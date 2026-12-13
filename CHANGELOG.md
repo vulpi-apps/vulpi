@@ -2,6 +2,21 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.4] - 2026-12-13
+
+### Fixed
+
+- **CLI Multi-File Package Entry Target (`#50`):** Added
+  `v_compile_target(resolved_entry)` in `cmd/vulpi/project.v` so custom entry
+  paths ending in `/main.v` or `\main.v` (such as `"entry": "src-vulpi/main.v"`)
+  pass the package directory (`src-vulpi`) to `v`, compiling sibling `.v` files
+  while preserving `BuildPlan.entry` for `vulpi_assets_gen.v` asset codegen.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.3` to `0.16.4`.
+
 ## [0.16.3] - 2026-12-13
 
 ### Fixed
