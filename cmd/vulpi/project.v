@@ -158,6 +158,25 @@ pub fn make_build_plan_with_options(project_dir string, project_name string, ent
 		is_windows, '')
 }
 
+// v_compile_target normalizes `resolved_entry` into the package directory or
+// target passed to `v` (e.g. `'src-vulpi/main.v'` -> `'src-vulpi'`), while
+// keeping `BuildPlan.entry` intact for asset codegen (`vulpi_assets_gen.v`).
+pub fn v_compile_target(resolved_entry string) string {
+	trimmed := resolved_entry.trim_space()
+	if trimmed == '' || trimmed == '.' || trimmed == 'main.v' {
+		return '.'
+	}
+	if trimmed.ends_with('/main.v') {
+		dir := trimmed[..trimmed.len - '/main.v'.len].trim_right('/')
+		return if dir == '' { '.' } else { dir }
+	}
+	if trimmed.ends_with('\\main.v') {
+		dir := trimmed[..trimmed.len - '\\main.v'.len].trim_right('\\')
+		return if dir == '' { '.' } else { dir }
+	}
+	return trimmed
+}
+
 // make_build_plan_with_cc constructs a `BuildPlan` with explicit `entry`,
 // `profile` (`''`, `'dev'`, `'release'`), `target`, `is_windows`, and
 // optional C compiler override `cc` (e.g. `'gcc'` for MinGW on Windows).
@@ -188,6 +207,7 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 	} else {
 		entry.trim_space()
 	}
+	v_target := v_compile_target(resolved_entry)
 	norm_cc := cc.trim_space().to_lower()
 	mut cmd := ['v']
 	if norm_profile == 'release' {
@@ -233,7 +253,7 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 	}
 	cmd << '-o'
 	cmd << output
-	cmd << resolved_entry
+	cmd << v_target
 	return BuildPlan{
 		project_dir:  project_dir
 		project_name: project_name

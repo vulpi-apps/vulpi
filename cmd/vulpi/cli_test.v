@@ -561,11 +561,18 @@ fn test_vulpi_config_json_custom_entry_and_windows_exe_suffix() {
 	assert cfg.capabilities == ['fs.read']
 
 	win_plan := make_build_plan_with_options(proj, name, entry_file, 'release', 'windows', true)!
+	assert win_plan.entry == 'src-vulpi/main.v'
 	assert win_plan.output == 'target/release/customapp.exe'
 	assert win_plan.build_cmd == ['v', '-prod', '-os', 'windows', '-o', 'target/release/customapp.exe',
-		'src-vulpi/main.v']
+		'src-vulpi']
 	dev_plan := make_build_plan_with_options(proj, name, entry_file, 'dev', 'linux', false)!
+	assert dev_plan.entry == 'src-vulpi/main.v'
 	assert dev_plan.output == 'target/debug/customapp'
+	assert dev_plan.build_cmd == ['v', '-os', 'linux', '-o', 'target/debug/customapp', 'src-vulpi']
+
+	dev_loop_plan := dev_plan_with_options(proj, false)!
+	assert dev_loop_plan.entry == 'src-vulpi/main.v'
+	assert dev_loop_plan.build_cmd.last() == 'src-vulpi'
 }
 
 fn test_asset_embedding_codegen_and_dev_url_marker() {
@@ -756,6 +763,7 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 
 	macos_plan := make_build_plan_with_options('/tmp/app', 'app', 'src-vulpi/main.v', 'release',
 		'macos', false)!
+	assert macos_plan.entry == 'src-vulpi/main.v'
 	assert macos_plan.build_cmd == [
 		'v',
 		'-prod',
@@ -767,7 +775,7 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 		'macos',
 		'-o',
 		'target/release/app',
-		'src-vulpi/main.v',
+		'src-vulpi',
 	]
 
 	// Windows default (MSVC/TCC compatible): `-prod` only, no GCC flags.
@@ -858,4 +866,48 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	bad_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"0.16.3","window":{"drag_drop_enabled":"yes"}}'
 	bad_issues := validate_json_against_schema(bad_cfg, 'config', 'vulpi.config.json')
 	assert bad_issues.any(it.path == r'$.window.drag_drop_enabled')
+}
+
+fn test_multifile_src_vulpi_entry_compiles_sibling_files_and_embeds_assets() {
+	assert v_compile_target('main.v') == '.'
+	assert v_compile_target('./main.v') == '.'
+	assert v_compile_target('src-vulpi/main.v') == 'src-vulpi'
+	assert v_compile_target(r'src-vulpi\main.v') == 'src-vulpi'
+	assert v_compile_target('src/app/main.v') == 'src/app'
+	assert v_compile_target('cmd/tool.v') == 'cmd/tool.v'
+
+	if os.find_abs_path_of_executable('v') or { '' } == '' {
+		return
+	}
+	root := os.join_path(os.temp_dir(), 'vulpi-cli-multifile-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+	proj := os.join_path(root, 'multifile')
+	os.mkdir_all(os.join_path(proj, 'src-vulpi'))!
+	os.mkdir_all(os.join_path(proj, 'dist'))!
+	os.write_file(os.join_path(proj, 'v.mod'),
+		"Module {\n\tname: 'multifile'\n\tversion: '0.1.0'\n}\n")!
+	os.write_file(os.join_path(proj, 'vulpi.config.json'),
+		'{"entry":"src-vulpi/main.v","distDir":"dist"}\n')!
+	os.write_file(os.join_path(proj, 'dist', 'index.html'), '<h1>ok</h1>')!
+	os.write_file(os.join_path(proj, 'src-vulpi', 'helper.v'),
+		"module main\nfn helper_value() string {\n\treturn 'helper-ok'\n}\n")!
+	os.write_file(os.join_path(proj, 'src-vulpi', 'main.v'),
+		"module main\nfn main() {\n\tprintln('\${helper_value()}:\${vulpi_embedded_assets().len}')\n}\n")!
+
+	rel_plan := build_plan_with_options(proj, 'release', '')!
+	assert rel_plan.entry == 'src-vulpi/main.v'
+	assert rel_plan.build_cmd.last() == 'src-vulpi'
+
+	dev_plan := build_plan_with_options(proj, 'dev', '')!
+	assert dev_plan.entry == 'src-vulpi/main.v'
+	assert dev_plan.build_cmd.last() == 'src-vulpi'
+	build_rc := run_build_plan(dev_plan)
+	assert build_rc == 0
+	assert os.is_file(os.join_path(proj, 'src-vulpi', 'vulpi_assets_gen.v'))
+	out_bin := os.join_path(proj, dev_plan.output)
+	assert os.is_file(out_bin)
+	exec_res := os.exec([out_bin])
+	assert exec_res.exit_code == 0, exec_res.output
+	assert exec_res.output.trim_space() == 'helper-ok:1'
 }
