@@ -114,10 +114,10 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 		|| policy.max_cpu_seconds > 0 {
 		mut all_rlimits_ok := true
 		for pair in [
-			[C.RLIMIT_AS, policy.max_memory_bytes],
-			[C.RLIMIT_NOFILE, policy.max_open_files],
-			[C.RLIMIT_NPROC, policy.max_processes],
-			[C.RLIMIT_CPU, policy.max_cpu_seconds],
+			[u64(C.RLIMIT_AS), policy.max_memory_bytes],
+			[u64(C.RLIMIT_NOFILE), policy.max_open_files],
+			[u64(C.RLIMIT_NPROC), policy.max_processes],
+			[u64(C.RLIMIT_CPU), policy.max_cpu_seconds],
 		] {
 			if pair[1] == 0 {
 				continue
