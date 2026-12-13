@@ -2,6 +2,23 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.2] - 2026-12-13
+
+### Fixed
+
+- **Linux WebKitGTK Bridge JSC GC Root (`#45`, fixes `#44`):** Rooted the
+  `[window.webkit, window.webkit.messageHandlers, window.webkit.messageHandlers.vulpi]`
+  wrapper chain in a non-enumerable, non-writable, non-configurable frozen
+  `window.__vulpi_handler_root__` inside `wrap_linux_bridge_script`
+  (`webview/origin.v`), preventing JavaScriptCore from garbage-collecting the
+  patched `WebKitUserMessageHandler` wrapper under GC pressure and causing
+  subsequent `window.__vulpi__.invoke(...)` calls to hang.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.1` to `0.16.2`.
+
 ## [0.16.1] - 2026-12-13
 
 ### Security

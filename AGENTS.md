@@ -9,7 +9,7 @@ and [`vulpi-apps/.github/OWNERSHIP_MATRIX.md`](https://github.com/vulpi-apps/.gi
 
 - **Language & License:** V (no Electron, Tauri, Rust, Go, or Bun core
   runtime) — MIT License.
-- **Current Release:** `v0.16.1` (`v.mod`: `name: 'vulpi'`, `version: '0.16.1'`).
+- **Current Release:** `v0.16.2` (`v.mod`: `name: 'vulpi'`, `version: '0.16.2'`).
 - **System WebView Backends:** Linux WebKitGTK 4.1 (`webview_linux.c.v`),
   macOS WKWebView (`webview_darwin_shim.m`), Windows WebView2
   (`webview_windows_shim.cpp`).
