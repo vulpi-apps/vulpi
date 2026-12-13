@@ -368,6 +368,14 @@ pub fn wrap_linux_bridge_script(source string, token string) string {
         configurable: false
       });
     } catch (_e) {}
+    try {
+      Object.defineProperty(window, "__vulpi_handler_root__", {
+        value: Object.freeze([window.webkit, __handlers, __orig]),
+        enumerable: false,
+        writable: false,
+        configurable: false
+      });
+    } catch (_e2) {}
   }
 })();
 '

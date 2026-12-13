@@ -205,12 +205,17 @@ fn test_handle_bridge_context_message_enforces_per_message_origin() {
 	assert subframe_script.contains('_reject("12"') // perms scope only grants vulpi://app unless also scoped
 }
 
-// test_linux_per_frame_token_sealing verifies child frames cannot spoof parent origin.
+// test_linux_per_frame_token_sealing verifies child frames cannot spoof parent origin
+// and that the Linux prelude roots the patched WebKit message-handler wrapper chain
+// on `window` so JSC GC cannot collect it and restore an unpatched native wrapper (#44).
 fn test_linux_per_frame_token_sealing() {
 	token := 'tok-secret-123'
 	wrapped_js := wrap_linux_bridge_script(bridge_script(), token)
 	assert wrapped_js.contains('__vulpi_t')
 	assert wrapped_js.contains('window === window.top')
+	assert wrapped_js.contains('__vulpi_handler_root__')
+	assert wrapped_js.contains('Object.freeze([window.webkit, __handlers, __orig])')
+	assert wrapped_js.contains('enumerable: false')
 
 	// Legitimate top frame envelope -> resolves top-frame native URI.
 	inner, origin := unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":true,"__vulpi_u":"https://spoof.example/","__vulpi_m":"{\\"id\\":\\"1\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
