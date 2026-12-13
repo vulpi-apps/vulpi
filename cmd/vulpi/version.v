@@ -3,7 +3,7 @@
 module main
 
 // vulpi_version is the canonical single-source Vulpi version matching root v.mod.
-pub const vulpi_version = '0.16.0'
+pub const vulpi_version = '0.16.1'
 
 // cli_version is the CLI version constant matching `vulpi_version`.
 pub const cli_version = vulpi_version

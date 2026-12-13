@@ -2,6 +2,30 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.1] - 2026-12-13
+
+### Security
+
+- **Gate 2 Security & Confinement Hardening (`#41`):**
+  - Enforced strict `app_id` isolation in `secure_storage` and blocked unauthorized
+    `file_drop.grant_paths`/`webview_id` overrides.
+  - Hardened Windows process confinement with `CreateRestrictedToken` and Job
+    Object tree management (`plugins/confinement/confinement_windows.c.v`), and
+    fixed macOS `u64` rlimit typing (`confinement_darwin.c.v`).
+  - Blocked `postMessage` bridge bypasses from `"null"`-origin subframes in
+    WebView2 (`webview/webview_windows.v`, `webview/webview_windows_shim.cpp`).
+  - Escaped `</`, `\u2028`, and `\u2029` in `bridge_emit_script`
+    (`webview/bridge.v`), hardened `http.download` permissions (`0o600`), and
+    pinned `DarwinFilterCtx` against GC collection on macOS.
+  - Synced `schemas/v1/vulpi.config.schema.json` and `updater.schema.json` with
+    runtime fields (`window.visible`, `webview.disable_webrtc`,
+    `disable_link_preconnect`) and `updater` signature verification.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.0` to `0.16.1`.
+
 ## [0.16.0] - 2026-12-13
 
 ### Added
