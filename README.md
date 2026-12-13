@@ -51,7 +51,9 @@ following the standards in [AGENTS.md](AGENTS.md).
 
 ### npm (CLI & JS/TS SDK)
 
-Install the native `vulpi` CLI (`@vulpi-apps/cli@0.14.3` with staged `v0.16.1` binaries, zero `postinstall`) and typed runtime SDK (`@vulpi-apps/api`) directly from `registry.npmjs.org`:
+Install the native `vulpi` CLI (`@vulpi-apps/cli@0.14.3` with staged
+`v0.16.1` binaries, zero `postinstall`) and typed runtime SDK
+(`@vulpi-apps/api`) directly from `registry.npmjs.org`:
 
 ```bash
 npm install --save-dev @vulpi-apps/cli @vulpi-apps/api
@@ -158,7 +160,9 @@ The new backends have not yet been live GUI verified.
 
 ## Website
 
-The official bilingual documentation portal, architecture hub, and JSON Schemas are hosted on GitHub Pages at <https://vulpi-apps.github.io>. (There is no `vulpi.dev` site; `vulpi.dev` is unrelated to this project.)
+The official bilingual documentation portal, architecture hub, and JSON
+Schemas are hosted on GitHub Pages at <https://vulpi-apps.github.io>.
+(There is no `vulpi.dev` site; `vulpi.dev` is unrelated to this project.)
 
 ## License
 
