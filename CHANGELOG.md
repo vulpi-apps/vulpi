@@ -2,6 +2,12 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.5] - 2026-12-13
+
+- Fix Linux WebKitGTK 4.1 `WebKitWebDriver` automation session binding: construct `WebKitWebView` with `"is-controlled-by-automation"` and `"web-context"`, wire `"automation-started"` on `WebKitWebContext` and `"create-web-view"` on `WebKitAutomationSession`, and clean up the registered view on `"destroy"` ([#53](https://github.com/vulpi-apps/vulpi/pull/53)).
+- Add WebKitGTK automation property/callback tests in `webview/webview_test.v` and a live `WebKitWebDriver` `POST /session` probe in `.github/workflows/ci.yml` ([#53](https://github.com/vulpi-apps/vulpi/pull/53)).
+- Single-source `v.mod` version across `cmd/vulpi/version.v`, workflows, and documentation ([#52](https://github.com/vulpi-apps/vulpi/pull/52)).
+
 ## [0.16.4] - 2026-12-13
 
 ### Fixed
