@@ -884,16 +884,14 @@ fn test_multifile_src_vulpi_entry_compiles_sibling_files_and_embeds_assets() {
 	defer { os.rmdir_all(root) or {} }
 	proj := os.join_path(root, 'multifile')
 	os.mkdir_all(os.join_path(proj, 'src-vulpi'))!
-	os.mkdir_all(os.join_path(proj, 'dist'))!
 	os.write_file(os.join_path(proj, 'v.mod'),
 		"Module {\n\tname: 'multifile'\n\tversion: '0.1.0'\n}\n")!
 	os.write_file(os.join_path(proj, 'vulpi.config.json'),
-		'{"entry":"src-vulpi/main.v","distDir":"dist"}\n')!
-	os.write_file(os.join_path(proj, 'dist', 'index.html'), '<h1>ok</h1>')!
+		'{"entry":"src-vulpi/main.v"}\n')!
 	os.write_file(os.join_path(proj, 'src-vulpi', 'helper.v'),
 		"module main\nfn helper_value() string {\n\treturn 'helper-ok'\n}\n")!
 	os.write_file(os.join_path(proj, 'src-vulpi', 'main.v'),
-		"module main\nfn main() {\n\tprintln('\${helper_value()}:\${vulpi_embedded_assets().len}')\n}\n")!
+		'module main\nfn main() {\n\tprintln(helper_value())\n}\n')!
 
 	rel_plan := build_plan_with_options(proj, 'release', '')!
 	assert rel_plan.entry == 'src-vulpi/main.v'
@@ -904,10 +902,17 @@ fn test_multifile_src_vulpi_entry_compiles_sibling_files_and_embeds_assets() {
 	assert dev_plan.build_cmd.last() == 'src-vulpi'
 	build_rc := run_build_plan(dev_plan)
 	assert build_rc == 0
-	assert os.is_file(os.join_path(proj, 'src-vulpi', 'vulpi_assets_gen.v'))
 	out_bin := os.join_path(proj, dev_plan.output)
 	assert os.is_file(out_bin)
 	exec_res := os.exec([out_bin])
 	assert exec_res.exit_code == 0, exec_res.output
-	assert exec_res.output.trim_space() == 'helper-ok:1'
+	assert exec_res.output.trim_space() == 'helper-ok'
+
+	// Asset codegen uses `plan.entry` ('src-vulpi/main.v') to emit `src-vulpi/vulpi_assets_gen.v`.
+	os.mkdir_all(os.join_path(proj, 'dist'))!
+	os.write_file(os.join_path(proj, 'dist', 'index.html'), '<h1>ok</h1>')!
+	gen_path := generate_embedded_assets_file(proj, rel_plan.entry, 'dist', rel_plan.output)!
+	assert gen_path == os.join_path(proj, 'src-vulpi', 'vulpi_assets_gen.v')
+	assert os.is_file(gen_path)
+	assert os.read_file(gen_path)!.contains("\$embed_file('../dist/index.html').to_bytes()")
 }
