@@ -107,6 +107,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --quiet -y --no-install-recommends \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
+            webkit2gtk-driver \
             pkg-config \
             xvfb \
             weston
@@ -172,6 +173,106 @@ jobs:
           fi
           env -u DISPLAY WAYLAND_DISPLAY=wayland-vulpi XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland \
             "$RUNNER_TEMP/display_probe"
+
+      - name: WebKitWebDriver POST /session automation probe
+        if: matrix.mode == 'default'
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/webdriver_probe.v" <<'EOF'
+          import os
+          import vulpi.runtime
+
+          fn main() {
+          	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
+          		url:                        'vulpi://app/index.html'
+          		visible:                    false
+          		exit_on_last_window_closed: true
+          		automation:                 os.getenv('VULPI_WEBVIEW_AUTOMATION') in ['1', 'true']
+          		assets:                     {
+          			'index.html': '<!doctype html><html><head><title>VulpiDriverProbe</title></head><body>ok</body></html>'.bytes()
+          		}
+          	}) or { panic(err) }
+          	id := wb.create_window('Probe', 640, 480) or { panic(err) }
+          	wb.show_window(id) or { panic(err) }
+          	wb.run() or { panic(err) }
+          }
+          EOF
+          cd ~/.vmodules
+          v -no-parallel -cc gcc -o "$RUNNER_TEMP/webdriver_probe" "$RUNNER_TEMP/webdriver_probe.v"
+
+          env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 VULPI_WEBVIEW_AUTOMATION=1 \
+            xvfb-run -a python3 - "$RUNNER_TEMP/webdriver_probe" <<'PY'
+          import json
+          import socket
+          import subprocess
+          import sys
+          import time
+          import urllib.request
+
+          binary = sys.argv[1]
+          sock = socket.socket()
+          sock.bind(("127.0.0.1", 0))
+          port = sock.getsockname()[1]
+          sock.close()
+
+          drv = subprocess.Popen(
+              ["WebKitWebDriver", f"--port={port}"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+          )
+          session_id = None
+          try:
+              deadline = time.time() + 20.0
+              while time.time() < deadline:
+                  try:
+                      with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                          break
+                  except OSError:
+                      time.sleep(0.2)
+              else:
+                  raise RuntimeError("WebKitWebDriver did not listen in time")
+
+              req = urllib.request.Request(
+                  f"http://127.0.0.1:{port}/session",
+                  data=json.dumps({
+                      "capabilities": {
+                          "alwaysMatch": {
+                              "webkitgtk:browserOptions": {"binary": binary}
+                          }
+                      }
+                  }).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  body = json.loads(resp.read().decode("utf-8"))
+              session_id = body["value"]["sessionId"]
+              assert session_id, f"missing sessionId: {body}"
+
+              with urllib.request.urlopen(
+                  f"http://127.0.0.1:{port}/session/{session_id}/title", timeout=15
+              ) as resp:
+                  title_body = json.loads(resp.read().decode("utf-8"))
+              assert title_body["value"] == "VulpiDriverProbe", f"unexpected title: {title_body}"
+              print(f"WEBKIT_WEBDRIVER_PROBE_OK session={session_id} title={title_body['value']}")
+          finally:
+              if session_id:
+                  try:
+                      del_req = urllib.request.Request(
+                          f"http://127.0.0.1:{port}/session/{session_id}",
+                          method="DELETE",
+                      )
+                      urllib.request.urlopen(del_req, timeout=10).read()
+                  except Exception:
+                      pass
+              drv.terminate()
+              try:
+                  drv.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  drv.kill()
+                  drv.wait()
+          PY
 
       - name: TCC v run & unregistered-thread fork safety regression probe
         if: matrix.mode == 'default'

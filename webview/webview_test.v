@@ -472,3 +472,51 @@ fn test_linux_close_after_native_destroy_and_nil_callbacks_safe() {
 		assert wv.closed
 	}
 }
+
+fn test_linux_automation_callbacks_and_controlled_property() ! {
+	$if linux {
+		unsafe {
+			// Nil-safe even in headless environments without a display.
+			C.vulpi_gtk_set_automation_allowed(nil, 1)
+			C.vulpi_gtk_register_automation_view(nil, nil, c'vulpi')
+			assert C.vulpi_gtk_is_controlled_by_automation(nil) == 0
+		}
+		if !has_display() {
+			return
+		}
+		old_auto := os.getenv_opt('VULPI_WEBVIEW_AUTOMATION')
+		defer {
+			if prev := old_auto {
+				os.setenv('VULPI_WEBVIEW_AUTOMATION', prev, true)
+			} else {
+				os.unsetenv('VULPI_WEBVIEW_AUTOMATION')
+			}
+		}
+		os.unsetenv('VULPI_WEBVIEW_AUTOMATION')
+
+		mut auto_wv := new_linux_webview(Config{
+			app_id:     'dev.vulpi.autotest'
+			title:      'AutoTest'
+			url:        'about:blank'
+			visible:    false
+			automation: true
+		}) or {
+			if err is NoDisplayError {
+				return
+			}
+			return error('expected automation webview creation, got ${err}')
+		}
+		assert C.vulpi_gtk_is_controlled_by_automation(auto_wv.view) == 1
+		auto_wv.close()
+
+		mut plain_wv := new_linux_webview(Config{
+			app_id:     'dev.vulpi.plaintest'
+			title:      'PlainTest'
+			url:        'about:blank'
+			visible:    false
+			automation: false
+		}) or { return error('expected plain webview creation, got ${err}') }
+		assert C.vulpi_gtk_is_controlled_by_automation(plain_wv.view) == 0
+		plain_wv.close()
+	}
+}

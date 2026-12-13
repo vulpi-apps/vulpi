@@ -440,8 +440,9 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			}
 		}
 		schemes := merge_custom_schemes(cfg)
+		auto_on := automation_enabled(cfg)
 		ctx := C.webkit_web_context_get_default()
-		if ctx != nil && automation_enabled(cfg) {
+		if ctx != nil && auto_on {
 			C.vulpi_gtk_set_automation_allowed(ctx, 1)
 		}
 		ensure_linux_protocol_registered(schemes)
@@ -451,12 +452,24 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 				message: 'webview: gtk_window_new returned nil'
 			}
 		}
-		view := C.webkit_web_view_new()
+		view := if auto_on {
+			C.vulpi_gtk_new_automation_view(ctx)
+		} else {
+			C.webkit_web_view_new()
+		}
 		if view == nil {
 			C.gtk_widget_destroy(window)
 			return BackendError{
 				message: 'webview: webkit_web_view_new returned nil'
 			}
+		}
+		if ctx != nil && auto_on {
+			app_label := if cfg.app_id.trim_space() != '' {
+				cfg.app_id.trim_space()
+			} else {
+				cfg.title.trim_space()
+			}
+			C.vulpi_gtk_register_automation_view(ctx, view, app_label.str)
 		}
 		settings := C.webkit_web_view_get_settings(view)
 		if settings != nil {

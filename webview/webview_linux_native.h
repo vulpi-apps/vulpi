@@ -122,9 +122,79 @@ static const char *vulpi_gtk_scheme_request_header(void *request, const char *na
 #endif
 }
 
+static void vulpi_gtk_on_automation_view_destroy(GtkWidget *widget, gpointer user_data) {
+    WebKitWebContext *ctx = WEBKIT_WEB_CONTEXT(user_data);
+    if (ctx == NULL) return;
+    if (g_object_get_data(G_OBJECT(ctx), "vulpi-automation-view") == (gpointer)widget) {
+        g_object_set_data(G_OBJECT(ctx), "vulpi-automation-view", NULL);
+    }
+}
+
+static WebKitWebView *vulpi_gtk_on_create_web_view(WebKitAutomationSession *session,
+    gpointer user_data) {
+    (void)session;
+    WebKitWebContext *ctx = WEBKIT_WEB_CONTEXT(user_data);
+    if (ctx == NULL) return NULL;
+    gpointer view = g_object_get_data(G_OBJECT(ctx), "vulpi-automation-view");
+    if (view == NULL) return NULL;
+    return WEBKIT_WEB_VIEW(view);
+}
+
+static void vulpi_gtk_on_automation_started(WebKitWebContext *ctx,
+    WebKitAutomationSession *session, gpointer user_data) {
+    (void)user_data;
+    if (ctx == NULL || session == NULL) return;
+    WebKitApplicationInfo *info = webkit_application_info_new();
+    if (info != NULL) {
+        const char *app_name = (const char *)g_object_get_data(G_OBJECT(ctx), "vulpi-automation-app");
+        webkit_application_info_set_name(info,
+            (app_name != NULL && app_name[0] != '\0') ? app_name : "Vulpi");
+        webkit_application_info_set_version(info, 1, 0, 0);
+        webkit_automation_session_set_application_info(session, info);
+        webkit_application_info_unref(info);
+    }
+    g_signal_connect_data(session, "create-web-view",
+        G_CALLBACK(vulpi_gtk_on_create_web_view), ctx, NULL, (GConnectFlags)0);
+}
+
 static void vulpi_gtk_set_automation_allowed(void *ctx, int allowed) {
     if (ctx == NULL) return;
-    webkit_web_context_set_automation_allowed(WEBKIT_WEB_CONTEXT(ctx), allowed != 0 ? TRUE : FALSE);
+    WebKitWebContext *wctx = WEBKIT_WEB_CONTEXT(ctx);
+    webkit_web_context_set_automation_allowed(wctx, allowed != 0 ? TRUE : FALSE);
+    if (allowed != 0 && g_object_get_data(G_OBJECT(wctx), "vulpi-automation-hooked") == NULL) {
+        g_object_set_data(G_OBJECT(wctx), "vulpi-automation-hooked", GINT_TO_POINTER(1));
+        g_signal_connect_data(wctx, "automation-started",
+            G_CALLBACK(vulpi_gtk_on_automation_started), NULL, NULL, (GConnectFlags)0);
+    }
+}
+
+static void *vulpi_gtk_new_automation_view(void *ctx_ptr) {
+    if (ctx_ptr == NULL) {
+        return g_object_new(WEBKIT_TYPE_WEB_VIEW,
+            "is-controlled-by-automation", TRUE, NULL);
+    }
+    return g_object_new(WEBKIT_TYPE_WEB_VIEW,
+        "web-context", WEBKIT_WEB_CONTEXT(ctx_ptr),
+        "is-controlled-by-automation", TRUE, NULL);
+}
+
+static void vulpi_gtk_register_automation_view(void *ctx_ptr, void *view_ptr, const char *app_name) {
+    if (ctx_ptr == NULL || view_ptr == NULL) return;
+    GObject *ctx_obj = G_OBJECT(ctx_ptr);
+    g_object_set_data(ctx_obj, "vulpi-automation-view", view_ptr);
+    if (app_name != NULL && app_name[0] != '\0') {
+        g_object_set_data_full(ctx_obj, "vulpi-automation-app", g_strdup(app_name), g_free);
+    }
+    if (g_object_get_data(G_OBJECT(view_ptr), "vulpi-automation-destroy-hooked") == NULL) {
+        g_object_set_data(G_OBJECT(view_ptr), "vulpi-automation-destroy-hooked", GINT_TO_POINTER(1));
+        g_signal_connect_data(view_ptr, "destroy",
+            G_CALLBACK(vulpi_gtk_on_automation_view_destroy), ctx_ptr, NULL, (GConnectFlags)0);
+    }
+}
+
+static int vulpi_gtk_is_controlled_by_automation(void *view_ptr) {
+    if (view_ptr == NULL) return 0;
+    return webkit_web_view_is_controlled_by_automation(WEBKIT_WEB_VIEW(view_ptr)) ? 1 : 0;
 }
 
 static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect, int disable_webrtc) {

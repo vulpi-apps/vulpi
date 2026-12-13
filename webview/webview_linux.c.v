@@ -312,6 +312,15 @@ fn C.vulpi_gtk_scheme_request_header(request voidptr, name &char) &char
 // vulpi_gtk_set_automation_allowed enables WebDriver automation on `ctx`.
 fn C.vulpi_gtk_set_automation_allowed(ctx voidptr, allowed int)
 
+// vulpi_gtk_new_automation_view constructs a WebKitWebView with `is-controlled-by-automation` set.
+fn C.vulpi_gtk_new_automation_view(ctx voidptr) voidptr
+
+// vulpi_gtk_register_automation_view registers `view` on `ctx` for `create-web-view`.
+fn C.vulpi_gtk_register_automation_view(ctx voidptr, view voidptr, app_name &char)
+
+// vulpi_gtk_is_controlled_by_automation reports whether `view` allows WebDriver control.
+fn C.vulpi_gtk_is_controlled_by_automation(view voidptr) int
+
 // vulpi_gtk_settings_harden applies LinkPreconnect and WebRTC hardening toggles.
 fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect int, disable_webrtc int)
 
