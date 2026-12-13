@@ -532,6 +532,10 @@ fn test_text_outputs_cover_policy() {
 }
 
 fn test_version_sync_with_vmod() {
+	vmod_path := os.real_path(os.join_path(os.dir(@FILE), '..', '..', 'v.mod'))
+	vmod_ver := parse_vmod_field(os.read_file(vmod_path)!, 'version')
+	assert vmod_ver != ''
+	assert vulpi_version == vmod_ver
 	assert cli_version == vulpi_version
 	assert info_text().contains('version: ${cli_version}')
 	assert info_json().contains('"version":"${cli_version}"')
@@ -861,9 +865,9 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	}
 
 	// Schema accepts `window.drag_drop_enabled` boolean and rejects non-boolean values.
-	ok_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"0.16.3","window":{"visible":false,"drag_drop_enabled":false}}'
+	ok_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"${vulpi_version}","window":{"visible":false,"drag_drop_enabled":false}}'
 	assert validate_json_against_schema(ok_cfg, 'config', 'vulpi.config.json').len == 0
-	bad_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"0.16.3","window":{"drag_drop_enabled":"yes"}}'
+	bad_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"${vulpi_version}","window":{"drag_drop_enabled":"yes"}}'
 	bad_issues := validate_json_against_schema(bad_cfg, 'config', 'vulpi.config.json')
 	assert bad_issues.any(it.path == r'$.window.drag_drop_enabled')
 }

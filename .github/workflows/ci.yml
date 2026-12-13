@@ -644,19 +644,20 @@ jobs:
           proj="$RUNNER_TEMP/deb-smoke-app"
           rm -rf "$proj"
           mkdir -p "$proj/assets"
-          cat > "$proj/v.mod" <<'EOF'
+          v_ver="$(python3 -c "import re, pathlib; m = re.search(r\"^\\s*version\\s*:\\s*'([^']+)'\", pathlib.Path('vulpi/v.mod').read_text(encoding='utf-8'), re.M); assert m, 'version not found in vulpi/v.mod'; print(m.group(1))")"
+          cat > "$proj/v.mod" <<EOF
           Module {
           	name: 'vulpi_deb_smoke'
-          	version: '0.16.4'
+          	version: '${v_ver}'
           	description: 'Vulpi deb smoke fixture'
           	dependencies: []
           }
           EOF
-          cat > "$proj/vulpi.config.json" <<'EOF'
+          cat > "$proj/vulpi.config.json" <<EOF
           {
             "app_id": "dev.vulpi.debsmoke",
             "name": "vulpi_deb_smoke",
-            "version": "0.16.4",
+            "version": "${v_ver}",
             "entry": "main.v",
             "bundle": {
               "maintainer": "Vulpi CI <ci@vulpi.invalid>",
