@@ -49,6 +49,23 @@ following the standards in [AGENTS.md](AGENTS.md).
 
 ## Installing
 
+### npm (CLI & JS/TS SDK)
+
+Install the native `vulpi` CLI (`@vulpi-apps/cli@0.14.3` with staged `v0.16.1` binaries, zero `postinstall`) and typed runtime SDK (`@vulpi-apps/api`) directly from `registry.npmjs.org`:
+
+```bash
+npm install --save-dev @vulpi-apps/cli @vulpi-apps/api
+npx vulpi doctor
+```
+
+Or scaffold a new desktop app with Create-Node-App:
+
+```bash
+npx create-awesome-node-app my-app --template vulpi-vite-starter
+```
+
+### V Module (VPM / Source)
+
 The repository root is the `vulpi` module (root `v.mod`, name `vulpi`),
 so it installs directly:
 
@@ -141,9 +158,7 @@ The new backends have not yet been live GUI verified.
 
 ## Website
 
-There is no `vulpi.dev` site. A project site is TBD; when it exists it
-will be hosted on GitHub Pages. Until then, this repository is the
-canonical source of information.
+The official bilingual documentation portal, architecture hub, and JSON Schemas are hosted on GitHub Pages at <https://vulpi-apps.github.io>. (There is no `vulpi.dev` site; `vulpi.dev` is unrelated to this project.)
 
 ## License
 
