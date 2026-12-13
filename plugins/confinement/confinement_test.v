@@ -34,8 +34,10 @@ fn test_capabilities_discovery() {
 	}
 	$if windows {
 		assert caps.os == 'windows'
+		assert caps.process_groups
 		assert caps.job_objects
 		assert caps.restricted_token
+		assert caps.app_container_strategy == 'win32_job_kill_on_close+restricted_token'
 	}
 }
 
@@ -208,5 +210,24 @@ fn test_linux_process_group_tree_kill() {
 		assert C.waitpid(pid, &status, 0) == pid
 		// Killed by signal 9 (SIGKILL) -> status & 0x7f == 9.
 		assert (status & 0x7f) == C.SIGKILL
+	}
+}
+
+fn test_non_mandatory_rlimit_failure_reports_false() {
+	$if linux {
+		pid := C.fork()
+		assert pid >= 0
+		if pid == 0 {
+			// Invalid resource id -1 should fail setrlimit without aborting when mandatory == false.
+			mut ok := true
+			apply_clamp_rlimit(-1, 1024) or { ok = false }
+			if ok {
+				C._exit(2)
+			}
+			C._exit(0)
+		}
+		mut status := 0
+		assert C.waitpid(pid, &status, 0) == pid
+		assert status == 0
 	}
 }

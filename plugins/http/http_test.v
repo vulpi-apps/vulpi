@@ -468,6 +468,10 @@ fn test_download_direct_to_disk_and_inline() {
 	assert res.size == 11
 	assert res.status_code == 200
 	assert scoped.read('sub/file.bin')! == 'hello-world'
+	$if !windows {
+		st_mode := os.stat(res.path)!.get_mode()
+		assert (u32(st_mode.bitmask()) & 0o777) == 0o600
+	}
 
 	// Inline <= 64 KiB fallback
 	inline_res := client.download(DownloadOptions{

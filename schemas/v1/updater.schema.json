@@ -5,15 +5,7 @@
   "description": "Release update manifest format (`latest.json`) verified by `vulpi.updater` (`ADR-0008`), supporting single-artifact signed manifests and multi-platform release tables.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version"],
-  "anyOf": [
-    {
-      "required": ["url", "sha256"]
-    },
-    {
-      "required": ["platforms"]
-    }
-  ],
+  "required": ["version", "url", "sha256"],
   "properties": {
     "$schema": {
       "type": "string",

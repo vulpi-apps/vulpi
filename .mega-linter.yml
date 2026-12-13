@@ -30,6 +30,8 @@ ACTION_ZIZMOR_UNSECURED_ENV_VARIABLES:
 SPELL_LYCHEE_UNSECURED_ENV_VARIABLES:
   - GITHUB_TOKEN
 
+SPELL_LYCHEE_FILTER_REGEX_EXCLUDE: (package-lock\.json$)
+
 FILTER_REGEX_EXCLUDE: |
   (megalinter-reports/|\.git/|\.vscode/|node_modules/|webview/thirdparty/|examples/.*/.*\.png|examples/.*/.*\.jpg|\.svg$)
 

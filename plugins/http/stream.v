@@ -7,6 +7,12 @@ import sync
 import time
 import vulpi.plugins.fs
 
+$if !windows {
+	#include <sys/stat.h>
+
+	fn C.fchmod(fd i32, mode u32) int
+}
+
 // default_download_max_bytes caps streamed direct-to-disk downloads by default (64 MiB).
 pub const default_download_max_bytes = u64(64 * 1024 * 1024)
 
@@ -484,8 +490,14 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 		timeout_dur := i64(timeout_ms) * time.millisecond
 		mut st := &DownloadRunState{}
 		if is_disk {
-			st.tmp_file = os.create(tmp_path)!
-			os.chmod(tmp_path, 0o600) or {}
+			st.tmp_file = os.open_file(tmp_path, 'wbx', 0o600)!
+			$if !windows {
+				if C.fchmod(i32(st.tmp_file.fd), 0o600) != 0 {
+					st.tmp_file.close()
+					os.rm(tmp_path) or {}
+					return error('vulpi.plugins.http: fchmod failed for "${tmp_path}"')
+				}
+			}
 			st.tmp_open = true
 		}
 
@@ -611,6 +623,10 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 		}
 
 		if is_disk {
+			if dest_scoped.has_link_below(rel_path)! {
+				os.rm(tmp_path) or {}
+				return error('vulpi.plugins.fs: download target contains symlink before finalize: "${rel_path}"')
+			}
 			os.mv(tmp_path, dest_final) or {
 				os.rm(tmp_path) or {}
 				return error('vulpi.plugins.http: failed to finalize download "${dest_final}": ${err.msg()}')

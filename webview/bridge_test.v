@@ -235,3 +235,82 @@ fn test_linux_per_frame_token_sealing() {
 		token, 'vulpi://app/index.html', ['https://child.example'])!
 	assert sub_origin == 'https://child.example'
 }
+
+// test_bridge_script_escapes_script_breakout_and_line_separators covers Challenger Probe 3D.
+fn test_bridge_script_escapes_script_breakout_and_line_separators() {
+	ev_script := bridge_emit_script('ev</script>', '</script>; alert(1)\u2028\u2029')
+	assert !ev_script.contains('</script>')
+	assert ev_script.contains('"ev<\\/script>"')
+	assert ev_script.contains('<\\/script>; alert(1)\\u2028\\u2029')
+	assert !ev_script.contains('\u2028')
+	assert !ev_script.contains('\u2029')
+
+	res_script := bridge_resolve_script('id</script>\u2028', 'ok</script>\u2029')
+	assert !res_script.contains('</script>')
+	assert res_script.contains('id<\\/script>\\u2028')
+	assert res_script.contains('ok<\\/script>\\u2029')
+	assert !res_script.contains('\u2028')
+	assert !res_script.contains('\u2029')
+
+	rej_script := bridge_reject_script('id</script>\u2029', '</script>; alert(1)\u2028')
+	assert !rej_script.contains('</script>')
+	assert rej_script.contains('id<\\/script>\\u2029')
+	assert rej_script.contains('<\\/script>; alert(1)\\u2028')
+	assert !rej_script.contains('\u2028')
+	assert !rej_script.contains('\u2029')
+}
+
+// test_windows_bridge_origin_and_opaque_subframe_isolation verifies WebView2
+// rejects sandboxed opaque-origin subframes (`<iframe sandbox="allow-scripts" src="vulpi://app/...">`)
+// and unsealed direct `window.chrome.webview.postMessage(...)` calls.
+fn test_windows_bridge_origin_and_opaque_subframe_isolation() {
+	token := 'win-tok-secret-456'
+	wrapped := wrap_windows_bridge_script(bridge_script(), token, false)
+	assert wrapped.contains('__vulpi_t')
+	assert wrapped.contains('window === window.top')
+	assert wrapped.contains('window.origin')
+
+	// 1. Legitimate top-frame vulpi://app message succeeds.
+	inner, origin := unwrap_windows_bridge_message('{"__vulpi_t":"win-tok-secret-456","__vulpi_top":true,"__vulpi_u":"vulpi://app/index.html","__vulpi_o":"vulpi://app","__vulpi_m":"{\\"id\\":\\"1\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
+		token, 'vulpi://app/index.html', 'vulpi://app/index.html', [])!
+	assert inner.contains('"command":"echo"')
+	assert origin == 'vulpi://app'
+
+	// 2. Legitimate top-frame file:// page (opaque JS origin "null" on file://) succeeds.
+	_, file_origin := unwrap_windows_bridge_message('{"__vulpi_t":"win-tok-secret-456","__vulpi_top":true,"__vulpi_u":"file:///tmp/page.html","__vulpi_o":"null","__vulpi_m":"{\\"id\\":\\"2\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
+		token, 'file:///tmp/page.html', 'file:///tmp/page.html', [])!
+	assert file_origin == 'file://'
+
+	// 3. Direct unsealed window.chrome.webview.postMessage(...) from sandboxed same-URL iframe fails closed!
+	mut unsealed_denied := false
+	unwrap_windows_bridge_message('{"id":"3","command":"os.info","payload":""}', token,
+		'vulpi://app/index.html', 'vulpi://app/index.html', []) or { unsealed_denied = true }
+	assert unsealed_denied
+
+	// 4. Forged token fails closed.
+	mut forged_denied := false
+	unwrap_windows_bridge_message('{"__vulpi_t":"forged","__vulpi_top":true,"__vulpi_u":"vulpi://app/index.html","__vulpi_o":"vulpi://app","__vulpi_m":"{}"}',
+		token, 'vulpi://app/index.html', 'vulpi://app/index.html', []) or { forged_denied = true }
+	assert forged_denied
+
+	// 5. Sandboxed iframe (`window.origin === "null"`) with same URL fails closed even when allow_subframe_origins is set!
+	mut opaque_sub_denied := false
+	unwrap_windows_bridge_message('{"__vulpi_t":"win-tok-secret-456","__vulpi_top":false,"__vulpi_u":"vulpi://app/index.html","__vulpi_o":"null","__vulpi_m":"{}"}',
+		token, 'vulpi://app/index.html', 'vulpi://app/index.html', ['vulpi://app']) or {
+		opaque_sub_denied = true
+	}
+	assert opaque_sub_denied
+
+	// 6. Non-sandboxed subframe when allow_subframe_origins is empty fails closed.
+	mut dis_sub_denied := false
+	unwrap_windows_bridge_message('{"__vulpi_t":"win-tok-secret-456","__vulpi_top":false,"__vulpi_u":"vulpi://app/frame.html","__vulpi_o":"vulpi://app","__vulpi_m":"{}"}',
+		token, 'vulpi://app/frame.html', 'vulpi://app/index.html', []) or { dis_sub_denied = true }
+	assert dis_sub_denied
+
+	// 7. Opted-in non-opaque subframe succeeds with its own origin.
+	_, sub_origin := unwrap_windows_bridge_message('{"__vulpi_t":"win-tok-secret-456","__vulpi_top":false,"__vulpi_u":"https://widget.example/frame.html","__vulpi_o":"https://widget.example","__vulpi_m":"{\\"id\\":\\"4\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
+		token, 'https://widget.example/frame.html', 'vulpi://app/index.html', [
+			'https://widget.example',
+		])!
+	assert sub_origin == 'https://widget.example'
+}

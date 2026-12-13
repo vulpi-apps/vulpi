@@ -112,27 +112,24 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 	mut enforced_rlimits := false
 	if policy.max_memory_bytes > 0 || policy.max_open_files > 0 || policy.max_processes > 0
 		|| policy.max_cpu_seconds > 0 {
-		darwin_clamp_rlimit(C.RLIMIT_AS, policy.max_memory_bytes) or {
-			if policy.mandatory {
-				return err
+		mut all_rlimits_ok := true
+		for pair in [
+			[C.RLIMIT_AS, policy.max_memory_bytes],
+			[C.RLIMIT_NOFILE, policy.max_open_files],
+			[C.RLIMIT_NPROC, policy.max_processes],
+			[C.RLIMIT_CPU, policy.max_cpu_seconds],
+		] {
+			if pair[1] == 0 {
+				continue
+			}
+			darwin_clamp_rlimit(int(pair[0]), pair[1]) or {
+				if policy.mandatory {
+					return err
+				}
+				all_rlimits_ok = false
 			}
 		}
-		darwin_clamp_rlimit(C.RLIMIT_NOFILE, policy.max_open_files) or {
-			if policy.mandatory {
-				return err
-			}
-		}
-		darwin_clamp_rlimit(C.RLIMIT_NPROC, policy.max_processes) or {
-			if policy.mandatory {
-				return err
-			}
-		}
-		darwin_clamp_rlimit(C.RLIMIT_CPU, policy.max_cpu_seconds) or {
-			if policy.mandatory {
-				return err
-			}
-		}
-		enforced_rlimits = true
+		enforced_rlimits = all_rlimits_ok
 	}
 	profile := build_seatbelt_profile(policy)
 	return ConfinementReport{

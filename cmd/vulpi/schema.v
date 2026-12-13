@@ -640,7 +640,7 @@ fn matches_schema_pattern(s string, pat string) bool {
 	if pat.starts_with(r'^[0-9]+\.[0-9]+\.[0-9]+') {
 		return is_semver_str(s)
 	}
-	mut re := regex.regex_opt(pat) or { return true }
+	mut re := regex.regex_opt(pat) or { return false }
 	start, end := re.match_string(s)
 	return start == 0 && end == s.len
 }

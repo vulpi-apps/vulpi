@@ -964,13 +964,20 @@ struct WebMessageHandler final : ICoreWebView2WebMessageReceivedEventHandler {
         return static_cast<ULONG>(n);
     }
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *sender, ICoreWebView2WebMessageReceivedEventArgs *args) override {
-        (void)sender;
         if (owner == nullptr || owner->callback == nullptr || owner->ctx == nullptr || args == nullptr) return S_OK;
         LPWSTR src_wide = nullptr;
         std::string source_utf8;
         if (SUCCEEDED(args->get_Source(&src_wide)) && src_wide != nullptr) {
             source_utf8 = utf16_to_utf8(src_wide);
             CoTaskMemFree(src_wide);
+        }
+        std::string top_utf8;
+        if (sender != nullptr) {
+            LPWSTR top_wide = nullptr;
+            if (SUCCEEDED(sender->get_Source(&top_wide)) && top_wide != nullptr) {
+                top_utf8 = utf16_to_utf8(top_wide);
+                CoTaskMemFree(top_wide);
+            }
         }
         LPWSTR wide = nullptr;
         if (FAILED(args->TryGetWebMessageAsString(&wide)) || wide == nullptr) return S_OK;
@@ -981,7 +988,7 @@ struct WebMessageHandler final : ICoreWebView2WebMessageReceivedEventHandler {
             return S_OK;
         }
         if (!utf8.empty()) {
-            owner->callback(owner->ctx, utf8.c_str(), source_utf8.c_str());
+            owner->callback(owner->ctx, utf8.c_str(), source_utf8.c_str(), top_utf8.c_str());
         }
         return S_OK;
     }

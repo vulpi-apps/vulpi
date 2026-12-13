@@ -294,6 +294,48 @@ pub fn (a Adapters) set_executable_dir(dir string) {
 	st.executable_dir = dir
 }
 
+// set_app_id binds the host application identifier enforced by `secure_storage.*`.
+pub fn (a Adapters) set_app_id(app_id string) {
+	trimmed := app_id.trim_space()
+	if trimmed == '' {
+		return
+	}
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.app_id = trimmed
+}
+
+fn (a Adapters) host_app_id() string {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	if st.app_id.trim_space() != '' {
+		return st.app_id.trim_space()
+	}
+	if st.root_config.app_id.trim_space() != '' {
+		return st.root_config.app_id.trim_space()
+	}
+	return 'vulpi'
+}
+
+fn (a Adapters) resolve_webview_id(requested string) !string {
+	req := requested.trim_space()
+	if req != '' && req != a.window {
+		return error('vulpi.plugins.adapters: webview_id "${req}" does not match caller window "${a.window}"')
+	}
+	return a.window
+}
+
+fn (a Adapters) resolve_secure_storage_app_id(requested string) !string {
+	host_id := a.host_app_id()
+	req := requested.trim_space()
+	if req != '' && req != host_id {
+		return error('vulpi.plugins.adapters: secure_storage app_id "${req}" does not match host app_id "${host_id}"')
+	}
+	return host_id
+}
+
 struct FsRootPathInput {
 	root string
 	path string
@@ -558,7 +600,7 @@ pub fn (a Adapters) handle_grant_check(msg ipc.Message) !string {
 		return error('vulpi.plugins.adapters: invalid grant.check JSON: ${err.msg()}')
 	}
 	mode := capabilities.parse_grant_mode(if inp.mode == '' { 'read' } else { inp.mode })!
-	wv := if inp.webview_id != '' { inp.webview_id } else { a.window }
+	wv := a.resolve_webview_id(inp.webview_id)!
 	mut gr := a.grants()
 	if isnil(gr) {
 		return 'false'
@@ -601,7 +643,7 @@ pub fn (a Adapters) handle_asset_register(msg ipc.Message) !string {
 	inp := json2.decode[AssetRegisterInput](msg.payload) or {
 		return error('vulpi.plugins.adapters: invalid asset.register JSON: ${err.msg()}')
 	}
-	wv := if inp.webview_id != '' { inp.webview_id } else { a.window }
+	wv := a.resolve_webview_id(inp.webview_id)!
 	mut st := a.state
 	st.mu.lock()
 	mut host := st.asset_host

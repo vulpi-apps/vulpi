@@ -284,12 +284,52 @@ fn test_webview_backend_wires_desktop_host_and_full_track_c_and_dez_shutdown() {
 
 	drop_file := os.join_path(root, 'dropped.txt')
 	os.write_file(drop_file, 'hello')!
+	// Renderer-invented paths without a host drop event must fail closed.
+	mut unforged_drop_ok := true
+	wb.router.dispatch(ipc.new_message('fd-forged', adapters.command_file_drop_grant_paths,
+		json2.encode({
+			'paths': json2.Any([json2.Any(drop_file)])
+		}))) or { unforged_drop_ok = false }
+	assert !unforged_drop_ok
+	assert !wb.grants.check(drop_file, .read, 'main')
+
+	// Record native drop on host, then grant succeeds and consumes the path.
+	wb.record_dropped_paths('main', [drop_file])
 	grants_json := wb.router.dispatch(ipc.new_message('fd2', adapters.command_file_drop_grant_paths,
 		json2.encode({
 			'paths': json2.Any([json2.Any(drop_file)])
 		})))!
 	assert grants_json.contains('dropped.txt')
 	assert wb.grants.check(drop_file, .read, 'main')
+
+	// Replaying file_drop.grant_paths after consumption must fail closed.
+	mut replay_denied := false
+	wb.router.dispatch(ipc.new_message('fd-replay', adapters.command_file_drop_grant_paths,
+		json2.encode({
+			'paths': json2.Any([json2.Any(drop_file)])
+		}))) or { replay_denied = true }
+	assert replay_denied
+
+	// Forged app_id on secure_storage.* must fail closed at both adapter and WebviewDesktopHost layers.
+	for ss_call in [
+		[adapters.command_secure_storage_get, '{"app_id":"com.evil.app","key":"k"}'],
+		[adapters.command_secure_storage_set, '{"app_id":"com.evil.app","key":"k","value":"v"}'],
+		[adapters.command_secure_storage_delete, '{"app_id":"com.evil.app","key":"k"}'],
+	] {
+		mut ss_blocked := false
+		wb.router.dispatch(ipc.new_message('ss-forged', ss_call[0], ss_call[1])) or {
+			assert err.msg().contains('does not match host app_id')
+			ss_blocked = true
+		}
+		assert ss_blocked
+	}
+	mut direct_host := wb.as_desktop_host()
+	mut host_blocked := false
+	direct_host.secure_storage_get('com.evil.app', 'k') or {
+		assert err.msg().contains('does not match host app_id')
+		host_blocked = true
+	}
+	assert host_blocked
 
 	// Spawn a live streaming sidecar via wb.router and verify run_cleanup_hooks()
 	// triggers close_resources() -> close_sidecar_resources() cleanly.

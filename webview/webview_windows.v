@@ -10,10 +10,6 @@ import vulpi.capabilities
 import vulpi.ipc
 
 $if windows {
-	// webview2_adapter_script maps the WebKit handler name onto
-	// window.chrome.webview.postMessage (ADR 0007).
-	const webview2_adapter_script = 'window.webkit={messageHandlers:{vulpi:{postMessage:s=>window.chrome.webview.postMessage(s)}}};'
-
 	// WindowsNavGuard holds pinned navigation policy and content rules per view ID.
 	@[heap]
 	struct WindowsNavGuard {
@@ -206,12 +202,14 @@ $if windows {
 			} else {
 				ipc.default_max_message_bytes
 			}
+			token := generate_bridge_frame_token()
 			bridge_ctx := &BridgeContext{
 				router:                 &ipc.Router{}
 				view_id:                view_id
 				max_payload_bytes:      limit
 				allow_subframe_origins: cfg.allow_subframe_origins.clone()
 				eval_script_fn:         windows_eval_script_raw
+				frame_token:            token
 			}
 			retain_bridge_context(view_id, bridge_ctx)
 			mut reg := g_windows_registry
@@ -232,11 +230,8 @@ $if windows {
 			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
 			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
 			has_rules_flag := if cfg.content_rules_json.trim_space() != '' { 1 } else { 0 }
-			mut combined_script := webview2_adapter_script + '\n'
-			if cfg.allow_subframe_origins.len > 0 {
-				combined_script += 'window.__vulpi_allow_subframe__=true;\n'
-			}
-			combined_script += bridge_script()
+			combined_script := wrap_windows_bridge_script(bridge_script(), token,
+				cfg.allow_subframe_origins.len > 0)
 			mut hresult := i32(0)
 			handle := C.vulpi_wv2_create(cfg.title.str, cfg.width, cfg.height,
 				combined_script.str, cfg.user_data_folder.str, cfg.app_id.str,
@@ -311,10 +306,11 @@ $if windows {
 
 	// on_windows_script_message is the shim callback for WebMessages.
 	//
-	// Receives per-message `c_source_url` from `args->get_Source`, extracts
-	// its origin, enforces payload limits and origin verification, and
-	// dispatches through `handle_bridge_context_message`.
-	fn on_windows_script_message(user_data voidptr, c_text &char, c_source_url &char) {
+	// Validates the per-view sealed frame token envelope via
+	// `unwrap_windows_bridge_message`, rejects opaque-origin or unauthorized
+	// child frames (e.g. `<iframe sandbox="allow-scripts" src="vulpi://app/...">`),
+	// and dispatches through `handle_bridge_context_message`.
+	fn on_windows_script_message(user_data voidptr, c_text &char, c_source_url &char, c_top_url &char) {
 		unsafe {
 			if user_data == nil || c_text == nil {
 				return
@@ -324,12 +320,11 @@ $if windows {
 				return
 			}
 			raw := c_text.vstring().clone()
-			sender_origin := if c_source_url != nil {
-				extract_origin(c_source_url.vstring().clone())
-			} else {
-				''
-			}
-			script := handle_bridge_context_message(ctx, raw, sender_origin)
+			source_url := if c_source_url != nil { c_source_url.vstring().clone() } else { '' }
+			top_url := if c_top_url != nil { c_top_url.vstring().clone() } else { '' }
+			inner_raw, sender_origin := unwrap_windows_bridge_message(raw, ctx.frame_token,
+				source_url, top_url, ctx.allow_subframe_origins) or { return }
+			script := handle_bridge_context_message(ctx, inner_raw, sender_origin)
 			if script == '' {
 				return
 			}

@@ -10,8 +10,6 @@
 // destroying the window destroys the contained WebKitWebView.
 module webview
 
-import crypto.rand
-import encoding.hex
 import os
 import sync
 import time
@@ -376,15 +374,6 @@ fn on_linux_delete_event(_widget voidptr, _event voidptr, user_data voidptr) boo
 	return false
 }
 
-// generate_linux_frame_token generates a random hex token for Linux bridge sealing.
-fn generate_linux_frame_token() string {
-	bytes := rand.bytes(16) or {
-		now_ms := time.now().unix_milli()
-		return 'vtok-${now_ms}-${os.getpid()}'
-	}
-	return hex.encode(bytes)
-}
-
 // build_webkit_allow_lines formats `origins` into WebKit user script allow_list patterns.
 fn build_webkit_allow_lines(origins []string) string {
 	mut lines := []string{}
@@ -485,7 +474,7 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		} else {
 			ipc.default_max_message_bytes
 		}
-		token := generate_linux_frame_token()
+		token := generate_bridge_frame_token()
 		bridge_ctx := &BridgeContext{
 			view:                   view
 			router:                 &ipc.Router{}

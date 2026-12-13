@@ -441,3 +441,28 @@ fn test_json_manifest_and_trusted_keys_preserve_dollar_schema() {
 	assert trusted.len == 1
 	assert verify_manifest_json('2.0.0', signed_json, trusted, 'stable')!
 }
+
+fn test_json_manifest_signs_and_verifies_platforms_and_requires_top_level_url() {
+	kp := generate_keypair()!
+	trusted := trusted_keys_from_json('{"${kp.key_id}":"${kp.public_key_hex}"}')!
+	// Platforms-only without top-level url/sha256 must fail closed.
+	platforms_only := '{"version":"2.2.0","channel":"stable","platforms":{"linux-x86_64":{"url":"https://example.com/app-linux.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}}'
+	mut missing_top := false
+	sign_manifest_json(platforms_only, kp.seed_hex) or { missing_top = true }
+	assert missing_top
+
+	// Full manifest with platforms signs and verifies all platform entries.
+	full := '{"version":"2.2.0","url":"https://example.com/app.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","channel":"stable","platforms":{"linux-x86_64":{"url":"https://example.com/app-linux.tar.gz","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}'
+	signed := sign_manifest_json(full, kp.seed_hex)!
+	assert verify_manifest_json('2.1.0', signed, trusted, 'stable')!
+
+	// Tampering with a platform entry sha256 must fail verification.
+	tampered := signed.replace('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+		'0000000000000000000000000000000000000000000000000000000000000000')
+	mut plat_tampered := false
+	verify_manifest_json('2.1.0', tampered, trusted, 'stable') or {
+		assert err.msg().contains('platform "linux-x86_64"')
+		plat_tampered = true
+	}
+	assert plat_tampered
+}

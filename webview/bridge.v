@@ -200,7 +200,12 @@ pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_orig
 		view_ptr := ctx.view
 		view_id := ctx.view_id
 		eval_fn := ctx.eval_script_fn
-		q.submit(msg, 0, fn [view_ptr, view_id, eval_fn] (id string, result string, err_msg string) {
+		router_ptr := ctx.router
+		q.submit(msg, 0, fn [view_ptr, view_id, eval_fn, router_ptr] (id string, result string, err_msg string) {
+			if router_ptr != unsafe { nil } {
+				mut rt := unsafe { router_ptr }
+				rt.clear_cancelled(id)
+			}
 			script := if err_msg == '' {
 				bridge_resolve_script(id, result)
 			} else {
@@ -239,6 +244,13 @@ pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_orig
 	})
 }
 
+// escape_js_json_literal escapes `</`, U+2028, and U+2029 in a JSON-encoded
+// string or structured JSON literal so it can never break out of inline `<script>`
+// tags or JS string literals during script evaluation.
+fn escape_js_json_literal(encoded string) string {
+	return encoded.replace('</', '<\\/').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
+}
+
 // serialize_emit_payload_js formats `payload` for `window.__vulpi__.emit(event, payload)`.
 // When `payload` is valid structured JSON (`{...}`, `[...]`, JSON string, number,
 // boolean, or `null`) with no trailing code, it is emitted as a validated JS
@@ -247,11 +259,12 @@ pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_orig
 fn serialize_emit_payload_js(payload string) string {
 	trimmed := payload.trim_space()
 	if trimmed == '' {
-		return json2.encode(payload)
+		return escape_js_json_literal(json2.encode(payload))
 	}
-	parsed := json2.decode[json2.Any](trimmed) or { return json2.encode(payload) }
-	encoded := parsed.json_str()
-	return encoded.replace('\u2028', '\\u2028').replace('\u2029', '\\u2029').replace('</', '<\\/')
+	parsed := json2.decode[json2.Any](trimmed) or {
+		return escape_js_json_literal(json2.encode(payload))
+	}
+	return escape_js_json_literal(parsed.json_str())
 }
 
 // bridge_emit_script builds the JavaScript that delivers a native-to-JS
@@ -259,25 +272,30 @@ fn serialize_emit_payload_js(payload string) string {
 // structured JSON payloads (`ChannelFrame`, `window:moved`, etc.) as JS objects
 // rather than double-encoded JSON strings.
 pub fn bridge_emit_script(event string, payload string) string {
-	return 'window.__vulpi__ && window.__vulpi__.emit(${json2.encode(event)}, ${serialize_emit_payload_js(payload)});'
+	safe_event := escape_js_json_literal(json2.encode(event))
+	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${serialize_emit_payload_js(payload)});'
 }
 
 // bridge_resolve_script builds the JavaScript that resolves the
 // pending `invoke` promise for `id` with `result`.
 //
-// Both values are JSON-encoded, so quotes, backslashes, and control
-// characters in them can never break out of the string literal.
+// Both values are JSON-encoded and escaped for inline JS safety, so quotes,
+// backslashes, `</script>`, and U+2028/U+2029 line terminators can never break out.
 pub fn bridge_resolve_script(id string, result string) string {
-	return 'window.__vulpi__ && window.__vulpi__._resolve(${json2.encode(id)}, ${json2.encode(result)});'
+	safe_id := escape_js_json_literal(json2.encode(id))
+	safe_result := escape_js_json_literal(json2.encode(result))
+	return 'window.__vulpi__ && window.__vulpi__._resolve(${safe_id}, ${safe_result});'
 }
 
 // bridge_reject_script builds the JavaScript that rejects the pending
 // `invoke` promise for `id` with `error_msg`.
 //
-// Both values are JSON-encoded for the same reason as in
+// Both values are JSON-encoded and escaped for the same reason as in
 // `bridge_resolve_script`.
 pub fn bridge_reject_script(id string, error_msg string) string {
-	return 'window.__vulpi__ && window.__vulpi__._reject(${json2.encode(id)}, ${json2.encode(error_msg)});'
+	safe_id := escape_js_json_literal(json2.encode(id))
+	safe_err := escape_js_json_literal(json2.encode(error_msg))
+	return 'window.__vulpi__ && window.__vulpi__._reject(${safe_id}, ${safe_err});'
 }
 
 // bridge_response_script builds the JavaScript response for `outcome`.

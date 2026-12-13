@@ -3,8 +3,12 @@
 // token sealing, and Content-Security-Policy helpers for vulpi.webview.
 module webview
 
+import crypto.rand
+import encoding.hex
 import json2
 import net.urllib
+import os
+import time
 
 // default_csp_header is the default Content-Security-Policy applied to
 // `vulpi://app/` documents when no explicit `Config.csp` is set.
@@ -192,6 +196,147 @@ struct LinuxBridgeEnvelope {
 	is_top bool   @[json: '__vulpi_top']
 	url    string @[json: '__vulpi_u']
 	msg    string @[json: '__vulpi_m']
+}
+
+// WindowsBridgeEnvelope wraps a Windows WebView2 script message with a per-view
+// non-exportable frame token, JS `window.origin`, frame URL, and top-frame flag.
+struct WindowsBridgeEnvelope {
+	token     string @[json: '__vulpi_t']
+	is_top    bool   @[json: '__vulpi_top']
+	url       string @[json: '__vulpi_u']
+	js_origin string @[json: '__vulpi_o']
+	msg       string @[json: '__vulpi_m']
+}
+
+// generate_bridge_frame_token generates a cryptographically random per-view
+// hex token used to seal bridge messages against subframe/opaque-origin spoofing.
+fn generate_bridge_frame_token() string {
+	bytes := rand.bytes(16) or {
+		now_ms := time.now().unix_milli()
+		return 'vtok-${now_ms}-${os.getpid()}'
+	}
+	return hex.encode(bytes)
+}
+
+// wrap_windows_bridge_script seals outgoing WebView2 bridge messages with an
+// IIFE-private per-view token and frame metadata, refusing to expose the seal
+// or `window.webkit` adapter to disallowed subframes or opaque-origin frames
+// (such as `<iframe sandbox="allow-scripts" src="vulpi://app/...">`).
+pub fn wrap_windows_bridge_script(source string, token string, allow_subframes bool) string {
+	if token.trim_space() == '' {
+		if allow_subframes {
+			return 'window.__vulpi_allow_subframe__=true;\n' + source
+		}
+		return source
+	}
+	tok_json := json2.encode(token)
+	allow_flag := if allow_subframes { 'true' } else { 'false' }
+	prelude := '(function () {
+  "use strict";
+  var __tok = ' + tok_json + ';
+  var __allowSub = ' + allow_flag + ';
+  var __isTop = (window === window.top);
+  var __frameUrl = String((window.location && window.location.href) || "");
+  var __proto = String((window.location && window.location.protocol) || "");
+  var __jsOrigin = (typeof window.origin === "string") ? window.origin : "";
+  var __isOpaque = (__jsOrigin === "" || __jsOrigin === "null");
+  var __isLocalTop = (__isTop && (__proto === "file:" || __frameUrl === "about:blank"));
+  var __permitted = (__isTop && (!__isOpaque || __isLocalTop)) || (!__isTop && __allowSub && !__isOpaque);
+  if (!__permitted) {
+    return;
+  }
+  var __json = JSON.stringify;
+  var __cwv = window.chrome && window.chrome.webview;
+  var __boundPost = (__cwv && typeof __cwv.postMessage === "function") ? __cwv.postMessage.bind(__cwv) : null;
+  function __sealedPost(payload) {
+    if (!__boundPost) {
+      throw new Error("vulpi: vulpi message handler is not available");
+    }
+    var wrapped = __json({ __vulpi_t: __tok, __vulpi_top: __isTop, __vulpi_u: __frameUrl, __vulpi_o: __jsOrigin, __vulpi_m: String(payload) });
+    return __boundPost(wrapped);
+  }
+  try {
+    var __wk = Object.freeze({ messageHandlers: Object.freeze({ vulpi: Object.freeze({ postMessage: __sealedPost }) }) });
+    Object.defineProperty(window, "webkit", { value: __wk, writable: false, configurable: false });
+  } catch (_e) {
+    window.webkit = { messageHandlers: { vulpi: { postMessage: __sealedPost } } };
+  }
+  if (__cwv && typeof __cwv.postMessage === "function") {
+    try {
+      Object.defineProperty(__cwv, "postMessage", {
+        value: __sealedPost,
+        writable: false,
+        configurable: false
+      });
+    } catch (_e2) {}
+  }
+})();
+'
+	if allow_subframes {
+		return prelude + 'window.__vulpi_allow_subframe__=true;\n' + source
+	}
+	return prelude + source
+}
+
+// unwrap_windows_bridge_message validates the per-view `expected_token` on
+// Windows WebView2 and rejects unsealed messages, opaque-origin frames
+// (`window.origin === "null"` such as `<iframe sandbox="allow-scripts">`),
+// and unauthorized subframes.
+pub fn unwrap_windows_bridge_message(raw string, expected_token string, source_url string, top_url string, allow_subframe_origins []string) !(string, string) {
+	if expected_token.trim_space() == '' {
+		return error('webview.origin: missing Windows bridge frame token')
+	}
+	env := json2.decode[WindowsBridgeEnvelope](raw) or {
+		return error('webview.origin: missing Windows bridge frame envelope')
+	}
+	if env.token == '' || env.token != expected_token {
+		return error('webview.origin: invalid or forged frame token')
+	}
+	js_orig := env.js_origin.trim_space().to_lower()
+	native_src := source_url.trim_space()
+	native_top := top_url.trim_space()
+	if env.is_top {
+		top_target := if native_top != '' {
+			native_top
+		} else if native_src != '' {
+			native_src
+		} else {
+			env.url
+		}
+		resolved_top := extract_origin(top_target)
+		if resolved_top == '' {
+			return error('webview.origin: top frame has empty/unsafe origin')
+		}
+		if native_src != '' {
+			src_orig := extract_origin(native_src)
+			if src_orig != '' && src_orig != resolved_top {
+				return error('webview.origin: source URL origin "${src_orig}" does not match top origin "${resolved_top}"')
+			}
+		}
+		if js_orig == '' || js_orig == 'null' {
+			if resolved_top != 'file://' && resolved_top != 'about:blank' {
+				return error('webview.origin: opaque top-frame origin denied')
+			}
+		} else if js_orig != resolved_top {
+			return error('webview.origin: top-frame JS origin "${js_orig}" does not match "${resolved_top}"')
+		}
+		return env.msg, resolved_top
+	}
+	if allow_subframe_origins.len == 0 {
+		return error('webview.origin: subframe bridge call denied')
+	}
+	if js_orig == '' || js_orig == 'null' {
+		return error('webview.origin: opaque subframe origin denied')
+	}
+	sub_target := if native_src != '' { native_src } else { env.url }
+	sub_origin := extract_origin(sub_target)
+	if sub_origin == '' || sub_origin == 'about:blank' {
+		return error('webview.origin: subframe has empty/unsafe origin')
+	}
+	if js_orig != sub_origin {
+		return error('webview.origin: subframe JS origin "${js_orig}" does not match "${sub_origin}"')
+	}
+	return env.msg, sub_origin
 }
 
 // wrap_linux_bridge_script seals outgoing `window.webkit.messageHandlers.vulpi`

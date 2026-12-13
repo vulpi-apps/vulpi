@@ -42,6 +42,17 @@ $if darwin {
 		schemes []string
 	}
 
+	@[heap]
+	struct DarwinFilterRegistry {
+	mut:
+		mu      &sync.Mutex = sync.new_mutex()
+		pending map[u64]&DarwinFilterCtx
+	}
+
+	const g_darwin_filters = &DarwinFilterRegistry{
+		mu: sync.new_mutex()
+	}
+
 	// DarwinWebView is the macOS WebView backend (WKWebView + Cocoa).
 	// Its native handle is owned by the shim and is released only by
 	// `close`; do not copy this struct after creation.
@@ -124,7 +135,12 @@ $if darwin {
 		if user_data == unsafe { nil } {
 			return
 		}
-		mut fctx := &DarwinFilterCtx(user_data)
+		key := u64(user_data)
+		mut freg := unsafe { g_darwin_filters }
+		freg.mu.lock()
+		mut fctx := freg.pending[key] or { &DarwinFilterCtx(user_data) }
+		freg.pending.delete(key)
+		freg.mu.unlock()
 		fctx.ok = ok != 0
 		fctx.done = true
 		if fctx.ok {
@@ -200,7 +216,12 @@ $if darwin {
 		mut fctx := &DarwinFilterCtx{
 			schemes: schemes.clone()
 		}
-		ident := 'vulpi-rules-${os.getpid()}-${time.now().unix_milli()}'
+		key := u64(voidptr(fctx))
+		mut freg := unsafe { g_darwin_filters }
+		freg.mu.lock()
+		freg.pending[key] = fctx
+		freg.mu.unlock()
+		ident := 'vulpi-rules-${os.getpid()}-${key}-${time.now().unix_milli()}'
 		unsafe {
 			C.vulpi_darwin_install_content_rules(handle, ident.str, rules_json.str,
 				voidptr(on_darwin_filter_ready), voidptr(fctx))

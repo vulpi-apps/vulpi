@@ -185,14 +185,54 @@ pub fn (c PackageConfig) build_macos_dmg(source_dir string, out_dir string) !str
 	if os.exists(dmg_path) {
 		os.rm(dmg_path)!
 	}
-	res := os.exec([hdiutil, 'create', '-volname', macos_display_name(c.name), '-srcfolder', stage_dir,
-		'-ov', '-format', 'UDZO', dmg_path])
-	if res.exit_code != 0 {
-		if os.exists(dmg_path) {
-			os.rm(dmg_path) or {}
+	vol_name := macos_display_name(c.name)
+	mut created_via_layout := false
+	if osascript := os.find_abs_path_of_executable('osascript') {
+		rw_dmg := os.join_path(out_dir, 'rw-${os.getpid()}.dmg')
+		if os.exists(rw_dmg) {
+			os.rm(rw_dmg) or {}
 		}
-		return MacosBuildError{
-			message: 'hdiutil create failed (exit ${res.exit_code}): ${res.output.trim_space()}'
+		rw_res := os.exec([hdiutil, 'create', '-volname', vol_name, '-srcfolder', stage_dir, '-ov',
+			'-format', 'UDRW', rw_dmg])
+		if rw_res.exit_code == 0 {
+			defer {
+				os.rm(rw_dmg) or {}
+			}
+			attach_res := os.exec([hdiutil, 'attach', '-readwrite', '-noverify', '-noautoopen',
+				rw_dmg])
+			if attach_res.exit_code == 0 {
+				vol_path := '/Volumes/${vol_name}'
+				layout_script := c.macos_dmg_layout_script(vol_name)!
+				script_path := os.join_path(out_dir, 'dmg-layout-${os.getpid()}.applescript')
+				if _ := os.write_file(script_path, layout_script) {
+					// Best-effort Finder layout: headless/CI macOS runners may lack an interactive WindowServer.
+					_ = os.exec([osascript, script_path])
+					os.rm(script_path) or {}
+				}
+				det_res := os.exec([hdiutil, 'detach', vol_path])
+				if det_res.exit_code != 0 {
+					_ = os.exec([hdiutil, 'detach', '-force', vol_path])
+				}
+			}
+			conv_res := os.exec([hdiutil, 'convert', rw_dmg, '-format', 'UDZO', '-imagekey',
+				'zlib-level=9', '-o', dmg_path])
+			if conv_res.exit_code == 0 {
+				created_via_layout = true
+			} else if os.exists(dmg_path) {
+				os.rm(dmg_path) or {}
+			}
+		}
+	}
+	if !created_via_layout {
+		res := os.exec([hdiutil, 'create', '-volname', vol_name, '-srcfolder', stage_dir, '-ov',
+			'-format', 'UDZO', dmg_path])
+		if res.exit_code != 0 {
+			if os.exists(dmg_path) {
+				os.rm(dmg_path) or {}
+			}
+			return MacosBuildError{
+				message: 'hdiutil create failed (exit ${res.exit_code}): ${res.output.trim_space()}'
+			}
 		}
 	}
 	if c.notarize_profile.trim_space() != '' {

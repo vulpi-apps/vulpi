@@ -17,6 +17,10 @@ import time
 // message envelopes: 1 MiB.
 pub const default_max_message_bytes = 1024 * 1024
 
+// max_cancelled_tombstones bounds the cancellation tombstone table so
+// long-running sessions never leak unbounded cancelled request IDs.
+const max_cancelled_tombstones = 4096
+
 // command_ipc_cancel is the reserved IPC command name for cancelling an
 // in-flight request or stream by correlation id.
 pub const command_ipc_cancel = 'ipc.cancel'
@@ -68,13 +72,14 @@ struct DispatchJob {
 @[heap]
 struct RouterState {
 mut:
-	mu           &sync.RwMutex = sync.new_rwmutex()
-	handlers     map[string]Handler
-	pending      map[string]Message
-	pending_meta map[string]PendingMeta
-	cancelled    map[string]bool
-	channels     map[string]&Channel
-	schemas      map[string]CommandSpec
+	mu              &sync.RwMutex = sync.new_rwmutex()
+	handlers        map[string]Handler
+	pending         map[string]Message
+	pending_meta    map[string]PendingMeta
+	cancelled       map[string]bool
+	cancelled_order []string
+	channels        map[string]&Channel
+	schemas         map[string]CommandSpec
 }
 
 // new_router_state allocates a fresh RouterState with an initialized RwMutex.
@@ -417,7 +422,15 @@ pub fn (mut r Router) cancel(id string) bool {
 	was_pending := id in st.pending
 	st.pending.delete(id)
 	st.pending_meta.delete(id)
+	if id !in st.cancelled {
+		st.cancelled_order << id
+	}
 	st.cancelled[id] = true
+	for st.cancelled.len > max_cancelled_tombstones && st.cancelled_order.len > 0 {
+		oldest := st.cancelled_order[0]
+		st.cancelled_order.delete(0)
+		st.cancelled.delete(oldest)
+	}
 	mut ch_found := false
 	mut ch := &Channel(unsafe { nil })
 	if existing := st.channels[id] {
@@ -446,6 +459,9 @@ pub fn (mut r Router) clear_cancelled(id string) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.cancelled.delete(id)
+	if st.cancelled.len == 0 {
+		st.cancelled_order.clear()
+	}
 }
 
 // sweep_expired evicts all pending requests whose timeout has elapsed

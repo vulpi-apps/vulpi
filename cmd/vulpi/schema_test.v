@@ -60,6 +60,14 @@ fn test_schema_zero_drift_vulpi_config_and_bundler_fields() {
 		'deterministic_timestamp'] {
 		assert required_bundle in bundle_keys, 'missing bundleConfig property "${required_bundle}" in vulpi.config.schema.json'
 	}
+	win_keys := schema_def_props_keys(cfg_schema, 'windowOptions')
+	assert 'visible' in win_keys
+	cfg_doc := json2.decode[json2.Any](cfg_schema)!.as_map()
+	wv_props := (((cfg_doc['properties'] or { json2.Any('') }).as_map()['webview'] or {
+		json2.Any('')
+	}).as_map()['properties'] or { json2.Any('') }).as_map()
+	assert 'disable_webrtc' in wv_props
+	assert 'disable_link_preconnect' in wv_props
 }
 
 fn test_schema_zero_drift_capabilities_updater_and_resource_manifest() {
@@ -125,11 +133,23 @@ fn test_schema_validation_accepts_dollar_schema_and_rejects_bad_configs() {
 	assert bad_issues.any(it.path == r'$.bundler.architecture')
 	assert bad_issues.any(it.path == r'$.bundler.dmg_window_width')
 
-	// Updater validation rejects http:// and bad sha256
+	// Valid config with window.visible, webview.disable_webrtc, webview.disable_link_preconnect
+	hardened_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"0.14.0","window":{"visible":false},"webview":{"disable_webrtc":true,"disable_link_preconnect":true}}'
+	hardened_issues := validate_json_against_schema(hardened_cfg, 'config', 'vulpi.config.json')
+	assert hardened_issues.len == 0, 'unexpected hardened config issues: ${hardened_issues}'
+
+	// Updater validation rejects http:// and bad sha256, and rejects platforms-only without top-level url/sha256
 	bad_upd := '{"version":"1.0.0","url":"http://insecure.example.com/app.tar.gz","sha256":"short"}'
 	upd_issues := validate_json_against_schema(bad_upd, 'updater', 'latest.json')
 	assert upd_issues.any(it.path == r'$.url')
 	assert upd_issues.any(it.path == r'$.sha256')
+	platforms_only_upd := '{"version":"1.0.0","platforms":{"linux-x86_64":{"url":"https://example.com/a.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}}'
+	plat_upd_issues := validate_json_against_schema(platforms_only_upd, 'updater', 'latest.json')
+	assert plat_upd_issues.any(it.path == r'$.url')
+	assert plat_upd_issues.any(it.path == r'$.sha256')
+
+	// Invalid regex pattern fails closed (returns false, never true).
+	assert !matches_schema_pattern('anything', '[unclosed-regex')
 
 	// Resource manifest supports both array and map, and rejects path traversal
 	ok_res := '{"\$schema":"${vulpi_resource_manifest_schema_uri}","files":[{"path":"assets/app.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","size":14}]}'

@@ -15,6 +15,7 @@ mut:
 // test_validate_external_url verifies scheme allowlisting and hygiene.
 fn test_validate_external_url() {
 	assert validate_external_url('https://example.com/path?a=1')! == 'https://example.com/path?a=1'
+	assert validate_external_url('https://example.com/path?email=a@b.com')! == 'https://example.com/path?email=a@b.com'
 	assert validate_external_url('http://localhost:8080/cb')! == 'http://localhost:8080/cb'
 	assert validate_external_url('mailto:support@example.com')! == 'mailto:support@example.com'
 
@@ -25,6 +26,10 @@ fn test_validate_external_url() {
 		'smb://evil.local/share',
 		'ftp://example.com/file',
 		'https://example.com/\n',
+		'https://user:pass@example.com/',
+		'http://token@example.com/path',
+		'https://user@example.com#frag',
+		'mailto://user@example.com',
 	] {
 		mut denied := false
 		validate_external_url(bad) or { denied = true }

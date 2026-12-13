@@ -219,7 +219,7 @@ fn test_bridge_noop_handler_is_safe() {
 	}
 	$if windows {
 		unsafe {
-			on_windows_script_message(nil, nil, nil)
+			on_windows_script_message(nil, nil, nil, nil)
 		}
 	}
 	assert bridge_handler_name == 'vulpi'

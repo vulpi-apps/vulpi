@@ -473,61 +473,64 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 
 	mut closed_fds := false
 	if policy.close_inherited_fds {
+		mut fds_ok := true
 		close_inherited_fds() or {
 			if policy.mandatory {
 				return err
 			}
+			fds_ok = false
 		}
-		closed_fds = true
+		closed_fds = fds_ok
 	}
 
 	mut enforced_rlimits := false
 	if policy.max_memory_bytes > 0 || policy.max_open_files > 0 || policy.max_processes > 0
 		|| policy.max_cpu_seconds > 0 {
-		apply_clamp_rlimit(C.RLIMIT_AS, policy.max_memory_bytes) or {
-			if policy.mandatory {
-				return err
+		mut all_rlimits_ok := true
+		for pair in [
+			[u64(C.RLIMIT_AS), policy.max_memory_bytes],
+			[u64(C.RLIMIT_NOFILE), policy.max_open_files],
+			[u64(C.RLIMIT_NPROC), policy.max_processes],
+			[u64(C.RLIMIT_CPU), policy.max_cpu_seconds],
+		] {
+			if pair[1] == 0 {
+				continue
+			}
+			apply_clamp_rlimit(int(pair[0]), pair[1]) or {
+				if policy.mandatory {
+					return err
+				}
+				all_rlimits_ok = false
 			}
 		}
-		apply_clamp_rlimit(C.RLIMIT_NOFILE, policy.max_open_files) or {
-			if policy.mandatory {
-				return err
-			}
-		}
-		apply_clamp_rlimit(C.RLIMIT_NPROC, policy.max_processes) or {
-			if policy.mandatory {
-				return err
-			}
-		}
-		apply_clamp_rlimit(C.RLIMIT_CPU, policy.max_cpu_seconds) or {
-			if policy.mandatory {
-				return err
-			}
-		}
-		enforced_rlimits = true
+		enforced_rlimits = all_rlimits_ok
 	}
 
 	abi := detect_landlock_abi()
 	mut enforced_landlock := false
 	if abi >= 1 {
+		mut ll_ok := true
 		apply_landlock(policy, abi) or {
 			if policy.mandatory {
 				return err
 			}
+			ll_ok = false
 		}
-		enforced_landlock = true
+		enforced_landlock = ll_ok
 	} else if policy.mandatory {
 		return error('vulpi.plugins.confinement: mandatory confinement requires Landlock ABI >= 1 (kernel returned ABI ${abi})')
 	}
 
 	mut enforced_seccomp := false
 	if detect_seccomp_support() {
+		mut sc_ok := true
 		apply_seccomp(policy) or {
 			if policy.mandatory {
 				return err
 			}
+			sc_ok = false
 		}
-		enforced_seccomp = true
+		enforced_seccomp = sc_ok
 	} else if policy.mandatory {
 		return error('vulpi.plugins.confinement: mandatory confinement requires Seccomp-BPF support')
 	}

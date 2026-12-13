@@ -203,6 +203,16 @@
         },
         "csp": {
           "type": "string"
+        },
+        "disable_webrtc": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable WebRTC peer-connection support where supported by the webview engine."
+        },
+        "disable_link_preconnect": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable speculative `<link rel=\"preconnect\">` network hints where supported."
         }
       }
     },
@@ -659,6 +669,11 @@
           "type": "boolean",
           "default": false
         },
+        "visible": {
+          "type": "boolean",
+          "default": true,
+          "description": "Control whether the window is initially visible on launch."
+        },
         "url": {
           "type": "string",
           "default": "vulpi://app/index.html"
@@ -1059,6 +1074,16 @@
         },
         "csp": {
           "type": "string"
+        },
+        "disable_webrtc": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable WebRTC peer-connection support where supported by the webview engine."
+        },
+        "disable_link_preconnect": {
+          "type": "boolean",
+          "default": false,
+          "description": "Disable speculative `<link rel=\"preconnect\">` network hints where supported."
         }
       }
     },

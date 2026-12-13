@@ -12,8 +12,8 @@
 extern "C" {
 #endif
 
-// VulpiWv2MessageCallback receives one owning UTF-8 bridge message and source URL.
-typedef void (*VulpiWv2MessageCallback)(void *ctx, const char *text, const char *source_url);
+// VulpiWv2MessageCallback receives one owning UTF-8 bridge message, frame source URL, and top-level URL.
+typedef void (*VulpiWv2MessageCallback)(void *ctx, const char *text, const char *source_url, const char *top_url);
 
 // VulpiWv2SchemeCallback handles a custom scheme request synchronously.
 typedef void (*VulpiWv2SchemeCallback)(void *ctx, void *req_ctx, const char *uri,

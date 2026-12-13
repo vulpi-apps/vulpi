@@ -258,7 +258,8 @@ mut:
 	opener_dispatch  ?opener.OpenerDispatchFn
 	idle_query       ?idle.IdleQueryFn
 	executable_dir   string
-	next_bin_seq     u64 = 1
+	app_id           string = 'vulpi'
+	next_bin_seq     u64    = 1
 }
 
 // Adapters holds the plugin handles and the capability gate shared by

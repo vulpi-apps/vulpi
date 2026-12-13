@@ -185,6 +185,13 @@ fn test_cancellation_evicts_pending_and_stops_dispatch() {
 	router.clear_cancelled('c-1')
 	assert !router.is_cancelled('c-1')
 	assert router.dispatch(new_message('c-1', 'echo', 'hi'))! == 'echo:hi'
+
+	// Bounded cancellation table evicts oldest tombstones past max_cancelled_tombstones.
+	for i in 0 .. max_cancelled_tombstones + 64 {
+		router.cancel('bound-${i}')
+	}
+	assert !router.is_cancelled('bound-0')
+	assert router.is_cancelled('bound-${max_cancelled_tombstones + 63}')
 }
 
 // test_async_dispatch_queue covers bounded worker pool execution and close.

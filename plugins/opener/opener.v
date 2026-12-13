@@ -43,6 +43,19 @@ pub fn new_opener(cfg OpenerConfig) Opener {
 	}
 }
 
+fn has_credentials_in_authority(url string) bool {
+	scheme_end := url.index('://') or { return false }
+	rest := url[scheme_end + 3..]
+	mut end := rest.len
+	for i, ch in rest {
+		if ch == `/` || ch == `?` || ch == `#` {
+			end = i
+			break
+		}
+	}
+	return rest[..end].contains('@')
+}
+
 // validate_external_url validates `raw_url` strictly for `https://`, `http://`,
 // or `mailto:` schemes and rejects control characters and embedded credentials.
 pub fn validate_external_url(raw_url string) !string {
@@ -62,8 +75,21 @@ pub fn validate_external_url(raw_url string) !string {
 	if scheme !in ['https', 'http', 'mailto'] {
 		return error('vulpi.plugins.opener: url scheme "${scheme}" is not permitted (only https, http, mailto)')
 	}
-	if scheme != 'mailto' && parsed.host.trim_space() == '' {
-		return error('vulpi.plugins.opener: url must include a valid host')
+	if scheme != 'mailto' {
+		if parsed.host.trim_space() == '' {
+			return error('vulpi.plugins.opener: url must include a valid host')
+		}
+		mut has_user := has_credentials_in_authority(trimmed)
+		if u := parsed.user {
+			if u.username != '' || u.password != '' {
+				has_user = true
+			}
+		}
+		if has_user {
+			return error('vulpi.plugins.opener: url must not contain embedded credentials')
+		}
+	} else if trimmed.contains('://') {
+		return error('vulpi.plugins.opener: mailto url must not contain authority')
 	}
 	return trimmed
 }

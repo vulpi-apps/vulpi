@@ -266,8 +266,8 @@ pub:
 // DesktopSecretGetInput parses JSON arguments for `secure_storage.get`.
 pub struct DesktopSecretGetInput {
 pub:
-	// app_id overrides the credential namespace identifier.
-	app_id string = 'vulpi'
+	// app_id must be empty or match the host application identifier.
+	app_id string
 	// key is the credential identifier.
 	key string
 }
@@ -284,8 +284,8 @@ pub:
 // DesktopSecretSetInput parses JSON arguments for `secure_storage.set`.
 pub struct DesktopSecretSetInput {
 pub:
-	// app_id overrides the credential namespace identifier.
-	app_id string = 'vulpi'
+	// app_id must be empty or match the host application identifier.
+	app_id string
 	// key is the credential identifier.
 	key string
 	// value is the UTF-8 secret value.
@@ -295,8 +295,8 @@ pub:
 // DesktopSecretDeleteInput parses JSON arguments for `secure_storage.delete`.
 pub struct DesktopSecretDeleteInput {
 pub:
-	// app_id overrides the credential namespace identifier.
-	app_id string = 'vulpi'
+	// app_id must be empty or match the host application identifier.
+	app_id string
 	// key is the credential identifier.
 	key string
 }
@@ -358,6 +358,8 @@ mut:
 	notification_show(inp DesktopNotificationInput) !DesktopNotificationPayload
 	// file_drop_dragged_paths inspects active OS drag pasteboard file paths.
 	file_drop_dragged_paths() []string
+	// file_drop_consume_paths verifies and consumes host-recorded dropped paths for `webview_id`.
+	file_drop_consume_paths(webview_id string, requested []string) ![]string
 	// clipboard_read_text reads UTF-8 plain text from the OS clipboard.
 	clipboard_read_text() !DesktopClipboardTextPayload
 	// clipboard_write_text replaces the OS clipboard with UTF-8 plain text.
@@ -414,6 +416,10 @@ fn (mut _h UnboundDesktopHost) notification_show(_inp DesktopNotificationInput) 
 
 fn (mut _h UnboundDesktopHost) file_drop_dragged_paths() []string {
 	return []string{}
+}
+
+fn (mut _h UnboundDesktopHost) file_drop_consume_paths(_webview_id string, _requested []string) ![]string {
+	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
 fn (mut _h UnboundDesktopHost) clipboard_read_text() !DesktopClipboardTextPayload {
@@ -587,6 +593,7 @@ pub fn (a Adapters) handle_menu_set_enabled(msg ipc.Message) !string {
 }
 
 fn (a Adapters) issue_dialog_grants(res DesktopDialogPayload, inp DesktopDialogInput, mode capabilities.GrantMode) !DesktopDialogPayload {
+	wv := a.resolve_webview_id(inp.webview_id)!
 	if res.cancelled || !inp.grant {
 		return res
 	}
@@ -597,7 +604,6 @@ fn (a Adapters) issue_dialog_grants(res DesktopDialogPayload, inp DesktopDialogI
 	if targets.len == 0 {
 		return res
 	}
-	wv := if inp.webview_id.trim_space() != '' { inp.webview_id } else { a.window }
 	mut gr := a.grants()
 	issued := gr.grant_dialog_paths(targets, mode, wv, inp.grant_persistent)!
 	mut ids := res.granted_ids.clone()
@@ -623,6 +629,7 @@ pub fn (a Adapters) handle_dialog_open(msg ipc.Message) !string {
 			return error('vulpi.plugins.adapters: invalid dialog.open JSON: ${err.msg()}')
 		}
 	}
+	_ = a.resolve_webview_id(inp.webview_id)!
 	mut host := a.desktop_host()
 	res := host.dialog_open(inp)!
 	mode := if inp.directory { capabilities.GrantMode.dir } else { capabilities.GrantMode.read }
@@ -641,6 +648,7 @@ pub fn (a Adapters) handle_dialog_save(msg ipc.Message) !string {
 			return error('vulpi.plugins.adapters: invalid dialog.save JSON: ${err.msg()}')
 		}
 	}
+	_ = a.resolve_webview_id(inp.webview_id)!
 	mut host := a.desktop_host()
 	res := host.dialog_save(inp)!
 	enriched := a.issue_dialog_grants(res, inp, .read_write)!
@@ -682,9 +690,11 @@ pub fn (a Adapters) handle_file_drop_grant_paths(msg ipc.Message) !string {
 	inp := json2.decode[DesktopFileDropGrantInput](msg.payload.trim_space()) or {
 		return error('vulpi.plugins.adapters: invalid file_drop.grant_paths JSON: ${err.msg()}')
 	}
-	wv := if inp.webview_id.trim_space() != '' { inp.webview_id } else { a.window }
+	wv := a.resolve_webview_id(inp.webview_id)!
+	mut host := a.desktop_host()
+	verified_paths := host.file_drop_consume_paths(wv, inp.paths)!
 	mut gr := a.grants()
-	issued := gr.grant_dropped_paths(inp.paths, wv, inp.persistent)!
+	issued := gr.grant_dropped_paths(verified_paths, wv, inp.persistent)!
 	return json2.encode(issued)
 }
 
@@ -719,8 +729,9 @@ pub fn (a Adapters) handle_secure_storage_get(msg ipc.Message) !string {
 	inp := json2.decode[DesktopSecretGetInput](msg.payload.trim_space()) or {
 		return error('vulpi.plugins.adapters: invalid secure_storage.get JSON: ${err.msg()}')
 	}
+	app_id := a.resolve_secure_storage_app_id(inp.app_id)!
 	mut host := a.desktop_host()
-	res := host.secure_storage_get(inp.app_id, inp.key)!
+	res := host.secure_storage_get(app_id, inp.key)!
 	return json2.encode(res)
 }
 
@@ -730,8 +741,9 @@ pub fn (a Adapters) handle_secure_storage_set(msg ipc.Message) !string {
 	inp := json2.decode[DesktopSecretSetInput](msg.payload.trim_space()) or {
 		return error('vulpi.plugins.adapters: invalid secure_storage.set JSON: ${err.msg()}')
 	}
+	app_id := a.resolve_secure_storage_app_id(inp.app_id)!
 	mut host := a.desktop_host()
-	host.secure_storage_set(inp.app_id, inp.key, inp.value)!
+	host.secure_storage_set(app_id, inp.key, inp.value)!
 	return 'ok'
 }
 
@@ -741,8 +753,9 @@ pub fn (a Adapters) handle_secure_storage_delete(msg ipc.Message) !string {
 	inp := json2.decode[DesktopSecretDeleteInput](msg.payload.trim_space()) or {
 		return error('vulpi.plugins.adapters: invalid secure_storage.delete JSON: ${err.msg()}')
 	}
+	app_id := a.resolve_secure_storage_app_id(inp.app_id)!
 	mut host := a.desktop_host()
-	host.secure_storage_delete(inp.app_id, inp.key)!
+	host.secure_storage_delete(app_id, inp.key)!
 	return 'ok'
 }
 

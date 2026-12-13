@@ -910,10 +910,11 @@ fn test_dez_track_bdf_adapters() {
 
 struct MockDesktopHost {
 mut:
-	calls     []string
-	clipboard string
-	secrets   map[string]string
-	bounds    DesktopWindowBoundsPayload = DesktopWindowBoundsPayload{
+	calls         []string
+	clipboard     string
+	secrets       map[string]string
+	dropped_paths map[string][]string
+	bounds        DesktopWindowBoundsPayload = DesktopWindowBoundsPayload{
 		x:            12
 		y:            34
 		width:        1200
@@ -972,6 +973,29 @@ fn (mut m MockDesktopHost) notification_show(inp DesktopNotificationInput) !Desk
 
 fn (mut m MockDesktopHost) file_drop_dragged_paths() []string {
 	return ['/tmp/dragged-1.png', '/tmp/dragged-2.mp3']
+}
+
+fn (mut m MockDesktopHost) file_drop_consume_paths(webview_id string, requested []string) ![]string {
+	recorded := m.dropped_paths[webview_id] or { []string{} }
+	if recorded.len == 0 {
+		return error('no recorded dropped paths for ${webview_id}')
+	}
+	if requested.len == 0 {
+		m.dropped_paths.delete(webview_id)
+		return recorded.clone()
+	}
+	mut remaining := recorded.clone()
+	mut out := []string{}
+	for p in requested {
+		idx := remaining.index(p)
+		if idx < 0 {
+			return error('path "${p}" was not dropped on ${webview_id}')
+		}
+		out << remaining[idx]
+		remaining.delete(idx)
+	}
+	m.dropped_paths[webview_id] = remaining
+	return out
 }
 
 fn (mut m MockDesktopHost) clipboard_read_text() !DesktopClipboardTextPayload {
@@ -1042,8 +1066,13 @@ fn test_track_c_adapters_deny_by_default_and_dispatch() {
 			scopes:  ['https://app.local']
 		})
 	}
-	mut host := MockDesktopHost{}
+	mut host := MockDesktopHost{
+		dropped_paths: {
+			'main': ['/tmp/drop-file.png']
+		}
+	}
 	ads := new_adapters(scoped, mut logger, perms, 'main', 'https://app.local')
+	ads.set_app_id('dev.vulpi.app')
 	ads.set_desktop_host(host)
 	mut router := ipc.new_router()
 	ads.register_with_specs(mut router)!
@@ -1133,6 +1162,39 @@ fn test_track_c_adapters_deny_by_default_and_dispatch() {
 	assert drop_grants.len == 1
 	assert gr.check('/tmp/drop-file.png', .read, 'main')
 
+	// Forged file_drop.grant_paths (unrecorded path, replay, or forged webview_id) must fail closed.
+	for bad_drop in [
+		json2.encode({
+			'paths': json2.Any([json2.Any('/etc/passwd')])
+		}),
+		json2.encode({
+			'paths': json2.Any([json2.Any('/tmp/drop-file.png')])
+		}),
+		json2.encode({
+			'paths':      json2.Any([json2.Any('/tmp/drop-file.png')])
+			'webview_id': json2.Any('other-window')
+		}),
+	] {
+		mut drop_denied := false
+		router.dispatch(ipc.new_message('fd-bad', command_file_drop_grant_paths, bad_drop)) or {
+			drop_denied = true
+		}
+		assert drop_denied
+	}
+	assert !gr.check('/etc/passwd', .read, 'main')
+
+	// Forged webview_id on dialog.open / dialog.save must fail closed.
+	for dlg_cmd in [command_dialog_open, command_dialog_save] {
+		mut dlg_denied := false
+		router.dispatch(ipc.new_message('dlg-bad', dlg_cmd, json2.encode({
+			'webview_id': json2.Any('other-window')
+		}))) or {
+			assert err.msg().contains('does not match caller window')
+			dlg_denied = true
+		}
+		assert dlg_denied
+	}
+
 	// Clipboard
 	assert router.dispatch(ipc.new_message('cb1', command_clipboard_write_text, json2.encode({
 		'text': 'hello vulpi'
@@ -1141,12 +1203,40 @@ fn test_track_c_adapters_deny_by_default_and_dispatch() {
 		command_clipboard_read_text, ''))!)!
 	assert cb_res.has_text && cb_res.text == 'hello vulpi'
 
-	// Secure Storage
+	// Secure Storage (matching app_id, omitted app_id, and fail-closed forged app_id)
 	assert router.dispatch(ipc.new_message('ss1', command_secure_storage_set, json2.encode({
 		'app_id': 'dev.vulpi.app'
 		'key':    'api_key'
 		'value':  'secret-123'
 	})))! == 'ok'
+	// Omitted app_id binds to host app_id ('dev.vulpi.app').
+	ss_default := json2.decode[DesktopSecretValuePayload](router.dispatch(ipc.new_message('ss1b',
+		command_secure_storage_get, json2.encode({
+			'key': 'api_key'
+		})))!)!
+	assert ss_default.found && ss_default.value == 'secret-123'
+	for bad_ss in [
+		[command_secure_storage_get, json2.encode({
+			'app_id': 'com.evil.other'
+			'key':    'api_key'
+		})],
+		[command_secure_storage_set, json2.encode({
+			'app_id': 'com.evil.other'
+			'key':    'api_key'
+			'value':  'pwned'
+		})],
+		[command_secure_storage_delete, json2.encode({
+			'app_id': 'com.evil.other'
+			'key':    'api_key'
+		})],
+	] {
+		mut ss_denied := false
+		router.dispatch(ipc.new_message('ss-bad', bad_ss[0], bad_ss[1])) or {
+			assert err.msg().contains('does not match host app_id')
+			ss_denied = true
+		}
+		assert ss_denied
+	}
 	ss_get := json2.decode[DesktopSecretValuePayload](router.dispatch(ipc.new_message('ss2',
 		command_secure_storage_get, json2.encode({
 			'app_id': 'dev.vulpi.app'

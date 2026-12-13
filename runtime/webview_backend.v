@@ -144,6 +144,7 @@ mut:
 	channel_seqs         map[string]u64
 	views                map[int]webview.WebView
 	windows              map[int]window.Window
+	dropped_paths        map[string][]string
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -227,6 +228,94 @@ pub fn (mut b WebviewBackend) grant_capability(cap capabilities.Capability) {
 	b.mu.lock()
 	defer { b.mu.unlock() }
 	b.perms.grant(cap)
+}
+
+// effective_app_id returns the authoritative host application identifier.
+pub fn (b &WebviewBackend) effective_app_id() string {
+	if b.has_manifest && b.manifest_cfg.app_id.trim_space() != '' {
+		return b.manifest_cfg.app_id.trim_space()
+	}
+	trimmed := b.cfg.app_id.trim_space()
+	return if trimmed != '' { trimmed } else { 'vulpi' }
+}
+
+fn canonicalize_drop_path(raw string) !string {
+	cleaned := capabilities.clean_grant_path(raw)!
+	if os.exists(cleaned) {
+		real := os.real_path(cleaned)
+		if real != '' {
+			return capabilities.clean_grant_path(real) or { cleaned }
+		}
+	}
+	return cleaned
+}
+
+// record_dropped_paths records host-delivered OS file-drop paths for `webview_id`.
+pub fn (mut b WebviewBackend) record_dropped_paths(webview_id string, paths []string) {
+	wv := if webview_id.trim_space() != '' { webview_id.trim_space() } else { b.cfg.window_name }
+	mut normalized := []string{cap: paths.len}
+	for raw in paths {
+		canon := canonicalize_drop_path(raw) or { continue }
+		if canon !in normalized {
+			normalized << canon
+		}
+	}
+	if normalized.len == 0 {
+		return
+	}
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	mut cur := b.dropped_paths[wv] or { []string{} }
+	for p in normalized {
+		if p !in cur {
+			if cur.len >= 256 {
+				cur.delete(0)
+			}
+			cur << p
+		}
+	}
+	b.dropped_paths[wv] = cur
+}
+
+// consume_dropped_paths verifies that every path in `requested` was natively
+// dropped onto `webview_id`, consumes those entries so they cannot be replayed,
+// and returns the host-verified paths.
+pub fn (mut b WebviewBackend) consume_dropped_paths(webview_id string, requested []string) ![]string {
+	wv := if webview_id.trim_space() != '' { webview_id.trim_space() } else { b.cfg.window_name }
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	recorded := b.dropped_paths[wv] or { []string{} }
+	if recorded.len == 0 {
+		return error('vulpi.runtime: no host-recorded dropped paths for webview "${wv}"')
+	}
+	if requested.len == 0 {
+		b.dropped_paths.delete(wv)
+		return recorded.clone()
+	}
+	mut remaining := recorded.clone()
+	mut consumed := []string{cap: requested.len}
+	for raw in requested {
+		cleaned := capabilities.clean_grant_path(raw)!
+		canon := canonicalize_drop_path(raw) or { cleaned }
+		mut idx := -1
+		for i, entry in remaining {
+			if entry == canon || entry == cleaned {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return error('vulpi.runtime: path "${raw}" was not dropped onto webview "${wv}"')
+		}
+		consumed << remaining[idx]
+		remaining.delete(idx)
+	}
+	if remaining.len == 0 {
+		b.dropped_paths.delete(wv)
+	} else {
+		b.dropped_paths[wv] = remaining
+	}
+	return consumed
 }
 
 // effective_origin returns the expected bridge origin for `url`.
@@ -320,6 +409,13 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	b.mu.unlock()
 	webview.attach_view_bridge(mut view, mut b.router, perms, b.cfg.window_name,
 		origin)!
+	mut b_ref := b
+	wv_name := b.cfg.window_name
+	webview.set_file_drop_handler(mut view, fn [mut b_ref, wv_name] (ev webview.FileDropEvent) {
+		if ev.kind == .drop && ev.paths.len > 0 {
+			b_ref.record_dropped_paths(wv_name, ev.paths)
+		}
+	}) or {}
 	$if linux {
 		if b.queue != unsafe { nil } {
 			if mut view is webview.LinuxWebView {
@@ -1121,6 +1217,10 @@ fn (mut h WebviewDesktopHost) file_drop_dragged_paths() []string {
 	}) or { []string{} }
 }
 
+fn (mut h WebviewDesktopHost) file_drop_consume_paths(webview_id string, requested []string) ![]string {
+	return h.backend.consume_dropped_paths(webview_id, requested)
+}
+
 fn (mut h WebviewDesktopHost) clipboard_read_text() !adapters.DesktopClipboardTextPayload {
 	res := call_on_main_thread[webview.ClipboardText](fn () !webview.ClipboardText {
 		return webview.read_clipboard_text()
@@ -1137,8 +1237,17 @@ fn (mut h WebviewDesktopHost) clipboard_write_text(text string) ! {
 	})!
 }
 
+fn (h &WebviewDesktopHost) resolve_app_id(requested string) !string {
+	host_app_id := h.backend.effective_app_id()
+	req := requested.trim_space()
+	if req != '' && req != host_app_id {
+		return error('vulpi.runtime: secure_storage app_id "${req}" does not match host app_id "${host_app_id}"')
+	}
+	return host_app_id
+}
+
 fn (mut h WebviewDesktopHost) secure_storage_get(app_id string, key string) !adapters.DesktopSecretValuePayload {
-	ns := if app_id.trim_space() != '' { app_id.trim_space() } else { h.backend.cfg.app_id }
+	ns := h.resolve_app_id(app_id)!
 	store := webview.CredentialStore{
 		app_id: ns
 	}
@@ -1150,7 +1259,7 @@ fn (mut h WebviewDesktopHost) secure_storage_get(app_id string, key string) !ada
 }
 
 fn (mut h WebviewDesktopHost) secure_storage_set(app_id string, key string, value string) ! {
-	ns := if app_id.trim_space() != '' { app_id.trim_space() } else { h.backend.cfg.app_id }
+	ns := h.resolve_app_id(app_id)!
 	store := webview.CredentialStore{
 		app_id: ns
 	}
@@ -1158,7 +1267,7 @@ fn (mut h WebviewDesktopHost) secure_storage_set(app_id string, key string, valu
 }
 
 fn (mut h WebviewDesktopHost) secure_storage_delete(app_id string, key string) ! {
-	ns := if app_id.trim_space() != '' { app_id.trim_space() } else { h.backend.cfg.app_id }
+	ns := h.resolve_app_id(app_id)!
 	store := webview.CredentialStore{
 		app_id: ns
 	}
@@ -1264,6 +1373,7 @@ fn (mut h WebviewAssetHost) revoke_scoped_asset(target string) bool {
 // `secure_storage.*`, `window_bounds.*`), `binary_store`, `channel_emit`,
 // `GrantRegistry`, and `AssetRegistry` are connected cleanly.
 pub fn (mut b WebviewBackend) bind_window_adapters(ads adapters.Adapters) {
+	ads.set_app_id(b.effective_app_id())
 	ads.set_window_host(b.as_window_host())
 	ads.set_desktop_host(b.as_desktop_host())
 	ads.set_binary_store(mut b.binary_store)

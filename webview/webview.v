@@ -150,6 +150,12 @@ pub const bridge_script_source = '(function () {
   if (window !== window.top && !window.__vulpi_allow_subframe__) {
     return;
   }
+  var __orig = typeof window.origin === "string" ? window.origin : "";
+  var __proto = window.location && window.location.protocol ? window.location.protocol : "";
+  var __href = window.location && window.location.href ? window.location.href : "";
+  if ((__orig === "" || __orig === "null") && (window !== window.top || (__proto !== "file:" && __href !== "about:blank"))) {
+    return;
+  }
   var nextId = 0;
   var listeners = Object.create(null);
   var pending = Object.create(null);
