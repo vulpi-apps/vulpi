@@ -674,6 +674,11 @@
           "default": true,
           "description": "Control whether the window is initially visible on launch."
         },
+        "drag_drop_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Control whether OS file drag-and-drop into the window is enabled."
+        },
         "url": {
           "type": "string",
           "default": "vulpi://app/index.html"

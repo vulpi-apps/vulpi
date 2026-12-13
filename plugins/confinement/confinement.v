@@ -52,6 +52,12 @@ pub:
 	read_paths []string
 	// write_paths lists files/directories permitted for write/create/unlink access.
 	write_paths []string
+	// owned_write_paths lists files/directories permitted for write/create/unlink
+	// without cross-directory `LANDLOCK_ACCESS_FS_REFER` or symlink creation.
+	owned_write_paths []string
+	// append_create_paths lists directories permitted for non-destructive file
+	// creation and writing without delete/mkdir/symlink/refer rights.
+	append_create_paths []string
 	// exec_paths lists binaries/directories permitted for execution.
 	exec_paths []string
 	// allow_network permits TCP/outbound networking (denied when false if supported).
@@ -62,12 +68,19 @@ pub:
 	deny_raw_sockets bool = true
 	// deny_ptrace blocks `ptrace`/`process_vm_readv`/`process_vm_writev`.
 	deny_ptrace bool = true
+	// deny_symlinks blocks symlink and special-file creation in confined paths.
+	deny_symlinks bool
+	// strict_seccomp enables full syscall hardening (`AF_UNIX`, `io_uring_setup` -> `ENOSYS`,
+	// metadata/xattr/SysV IPC/POSIX MQ/keyrings/pgid/prlimit64 guards).
+	strict_seccomp bool
 	// isolate_process_group places the process in its own process group / Job Object.
 	isolate_process_group bool = true
 	// close_inherited_fds closes non-stdio file descriptors (>= 3) before running.
 	close_inherited_fds bool = true
 	// max_memory_bytes caps address space (`RLIMIT_AS` / Job memory limit) when > 0.
 	max_memory_bytes u64
+	// max_data_bytes caps heap/data segment (`RLIMIT_DATA` on Linux) when > 0.
+	max_data_bytes u64
 	// max_open_files caps open file descriptors (`RLIMIT_NOFILE`) when > 0.
 	max_open_files u64
 	// max_processes caps child process count (`RLIMIT_NPROC` / Job limit) when > 0.
@@ -117,7 +130,8 @@ pub fn capabilities() ConfinementCapabilities {
 
 // validate_policy performs platform-agnostic validation of `policy`.
 pub fn validate_policy(policy ConfinementPolicy) ! {
-	for list in [policy.read_paths, policy.write_paths, policy.exec_paths] {
+	for list in [policy.read_paths, policy.write_paths, policy.owned_write_paths,
+		policy.append_create_paths, policy.exec_paths] {
 		for p in list {
 			if p.trim_space() == '' || p.contains('\0') {
 				return error('vulpi.plugins.confinement: policy path must not be empty or contain NUL')
@@ -164,6 +178,18 @@ pub fn build_seatbelt_profile(policy ConfinementPolicy) string {
 	for p in policy.write_paths {
 		escaped := sbpl_escape(if p.starts_with('/') { p } else { os.abs_path(p) })
 		lines << '(allow file-read* file-write* (subpath "${escaped}"))'
+	}
+	for p in policy.owned_write_paths {
+		escaped := sbpl_escape(if p.starts_with('/') { p } else { os.abs_path(p) })
+		lines << '(allow file-read* file-write* (subpath "${escaped}"))'
+	}
+	for p in policy.append_create_paths {
+		escaped := sbpl_escape(if p.starts_with('/') { p } else { os.abs_path(p) })
+		lines << '(allow file-read-data file-write-data (subpath "${escaped}"))'
+		lines << '(allow file-write-create (require-all (subpath "${escaped}") (vnode-type REGULAR-FILE)))'
+	}
+	if policy.deny_symlinks {
+		lines << '(deny file-write-create (vnode-type SYMLINK))'
 	}
 	for p in policy.exec_paths {
 		escaped := sbpl_escape(if p.starts_with('/') { p } else { os.abs_path(p) })

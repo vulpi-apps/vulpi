@@ -58,6 +58,14 @@ const nr_landlock_add_rule = i64(445)
 const nr_landlock_restrict_self = i64(446)
 const nr_close_range = i64(436)
 
+const nr_io_uring_setup = u32(425)
+const nr_fchmodat2 = u32(452)
+const nr_setxattrat = u32(463)
+const nr_getxattrat = u32(464)
+const nr_listxattrat = u32(465)
+const nr_removexattrat = u32(466)
+const nr_file_setattr = u32(469)
+
 const landlock_create_ruleset_version = u32(1)
 const landlock_rule_path_beneath = u32(1)
 const landlock_rule_net_port = u32(2)
@@ -220,6 +228,60 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		u32(C.SYS_bpf),
 		u32(C.SYS_userfaultfd),
 	]
+	mut enosys_syscalls := []u32{}
+	if policy.strict_seccomp {
+		blocked_syscalls << [
+			u32(C.SYS_fchmodat),
+			nr_fchmodat2,
+			u32(C.SYS_fchownat),
+			u32(C.SYS_utimensat),
+			u32(C.SYS_setxattr),
+			u32(C.SYS_lsetxattr),
+			u32(C.SYS_removexattr),
+			u32(C.SYS_lremovexattr),
+			nr_setxattrat,
+			nr_removexattrat,
+			nr_file_setattr,
+			u32(C.SYS_truncate),
+			u32(C.SYS_getxattr),
+			u32(C.SYS_lgetxattr),
+			u32(C.SYS_listxattr),
+			u32(C.SYS_llistxattr),
+			nr_getxattrat,
+			nr_listxattrat,
+			u32(C.SYS_inotify_add_watch),
+			u32(C.SYS_fanotify_init),
+			u32(C.SYS_shmget),
+			u32(C.SYS_shmat),
+			u32(C.SYS_shmctl),
+			u32(C.SYS_msgget),
+			u32(C.SYS_msgsnd),
+			u32(C.SYS_msgrcv),
+			u32(C.SYS_msgctl),
+			u32(C.SYS_semget),
+			u32(C.SYS_semop),
+			u32(C.SYS_semtimedop),
+			u32(C.SYS_semctl),
+			u32(C.SYS_mq_open),
+			u32(C.SYS_mq_unlink),
+			u32(C.SYS_add_key),
+			u32(C.SYS_request_key),
+			u32(C.SYS_keyctl),
+			u32(C.SYS_setsid),
+			u32(C.SYS_setpgid),
+		]
+		$if amd64 {
+			blocked_syscalls << [
+				u32(C.SYS_chmod),
+				u32(C.SYS_chown),
+				u32(C.SYS_lchown),
+				u32(C.SYS_utime),
+				u32(C.SYS_utimes),
+				u32(C.SYS_futimesat),
+			]
+		}
+		enosys_syscalls << nr_io_uring_setup
+	}
 
 	mut denied_domains := []u32{}
 	if policy.deny_raw_sockets {
@@ -232,8 +294,11 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 			u32(C.AF_NETLINK),
 		]
 	}
+	if policy.strict_seccomp {
+		denied_domains << u32(C.AF_UNIX)
+	}
 
-	mut prog := []SeccompInstruction{cap: 40}
+	mut prog := []SeccompInstruction{cap: 80}
 	// 1. Validate architecture.
 	if arch != 0 {
 		prog << SeccompInstruction{
@@ -258,17 +323,21 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		k:    seccomp_data_nr_offset
 	}
 
-	// Calculate offset of return_errno instruction at the tail.
+	// Calculate offset of terminal return statements at the tail.
 	// Layout after syscall load:
-	//   - blocked_syscalls checks (each jumps jt->deny_idx if eq, jf->next)
+	//   - blocked_syscalls checks (each jumps jt->deny_eperm if eq, jf->next)
+	//   - enosys_syscalls checks (each jumps jt->deny_enosys if eq, jf->next)
 	//   - optional socket domain guard
+	//   - optional SYS_prlimit64 arg0 == 0 guard
 	//   - allow_stmt
-	//   - deny_stmt
+	//   - deny_eperm
+	//   - optional deny_enosys
 	socket_guard_len := if denied_domains.len > 0 { 2 + denied_domains.len } else { 0 }
-	allow_offset_after_blocked := socket_guard_len
+	prlimit_guard_len := if policy.strict_seccomp { 3 } else { 0 }
 	for i, nr in blocked_syscalls {
 		rem_blocked := blocked_syscalls.len - 1 - i
-		dist_to_deny := u8(rem_blocked + allow_offset_after_blocked + 1)
+		dist_to_deny := u8(rem_blocked + enosys_syscalls.len + socket_guard_len +
+			prlimit_guard_len + 1)
 		prog << SeccompInstruction{
 			code: bpf_jmp | bpf_jeq | bpf_k
 			jt:   dist_to_deny
@@ -276,10 +345,20 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 			k:    nr
 		}
 	}
+	for i, nr in enosys_syscalls {
+		rem_enosys := enosys_syscalls.len - 1 - i
+		dist_to_enosys := u8(rem_enosys + socket_guard_len + prlimit_guard_len + 2)
+		prog << SeccompInstruction{
+			code: bpf_jmp | bpf_jeq | bpf_k
+			jt:   dist_to_enosys
+			jf:   0
+			k:    nr
+		}
+	}
 
 	// 3. Optional SYS_socket domain checks.
 	if denied_domains.len > 0 {
-		// If syscall != SYS_socket, skip to allow_stmt (`jt: 0, jf: 1 + denied_domains.len`).
+		// If syscall != SYS_socket, skip to next guard/allow (`jt: 0, jf: 1 + denied_domains.len`).
 		prog << SeccompInstruction{
 			code: bpf_jmp | bpf_jeq | bpf_k
 			jt:   0
@@ -293,12 +372,33 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		}
 		for i, dom in denied_domains {
 			rem_dom := denied_domains.len - 1 - i
+			is_last := i == denied_domains.len - 1
 			prog << SeccompInstruction{
 				code: bpf_jmp | bpf_jeq | bpf_k
-				jt:   u8(rem_dom + 1)
-				jf:   0
+				jt:   u8(rem_dom + prlimit_guard_len + 1)
+				jf:   if is_last { u8(prlimit_guard_len) } else { u8(0) }
 				k:    dom
 			}
+		}
+	}
+
+	// 4. Optional SYS_prlimit64 guard: permit only pid == 0 (self).
+	if policy.strict_seccomp {
+		prog << SeccompInstruction{
+			code: bpf_jmp | bpf_jeq | bpf_k
+			jt:   0
+			jf:   2
+			k:    u32(C.SYS_prlimit64)
+		}
+		prog << SeccompInstruction{
+			code: bpf_ld | bpf_w | bpf_abs
+			k:    seccomp_data_arg0_lo_offset
+		}
+		prog << SeccompInstruction{
+			code: bpf_jmp | bpf_jeq | bpf_k
+			jt:   0
+			jf:   1
+			k:    u32(0)
 		}
 	}
 
@@ -310,6 +410,12 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 	prog << SeccompInstruction{
 		code: bpf_ret | bpf_k
 		k:    seccomp_ret_errno | u32(C.EPERM)
+	}
+	if enosys_syscalls.len > 0 {
+		prog << SeccompInstruction{
+			code: bpf_ret | bpf_k
+			k:    seccomp_ret_errno | u32(C.ENOSYS)
+		}
 	}
 	return prog
 }
@@ -396,8 +502,14 @@ fn apply_landlock(policy ConfinementPolicy, abi int) ! {
 	}
 	defer { C.close(ruleset_fd) }
 
+	special_and_sym := landlock_fs_make_sym | landlock_fs_make_fifo | landlock_fs_make_sock | landlock_fs_make_char | landlock_fs_make_block
 	mut read_rights := landlock_fs_read_file | landlock_fs_read_dir
 	mut write_rights := read_rights | landlock_fs_write_file | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_make_sym | landlock_fs_truncate | landlock_fs_refer
+	if policy.deny_symlinks {
+		write_rights &= ~special_and_sym
+	}
+	owned_write_rights := (read_rights | landlock_fs_write_file | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_truncate) & ~special_and_sym
+	append_create_rights := landlock_fs_read_file | landlock_fs_read_dir | landlock_fs_write_file | landlock_fs_make_reg | landlock_fs_truncate
 	mut exec_rights := read_rights | landlock_fs_execute
 
 	for p in policy.read_paths {
@@ -405,6 +517,12 @@ fn apply_landlock(policy ConfinementPolicy, abi int) ! {
 	}
 	for p in policy.write_paths {
 		add_landlock_path_rule(ruleset_fd, p, write_rights, abi)!
+	}
+	for p in policy.owned_write_paths {
+		add_landlock_path_rule(ruleset_fd, p, owned_write_rights, abi)!
+	}
+	for p in policy.append_create_paths {
+		add_landlock_path_rule(ruleset_fd, p, append_create_rights, abi)!
 	}
 	for p in policy.exec_paths {
 		add_landlock_path_rule(ruleset_fd, p, exec_rights, abi)!
@@ -484,11 +602,12 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 	}
 
 	mut enforced_rlimits := false
-	if policy.max_memory_bytes > 0 || policy.max_open_files > 0 || policy.max_processes > 0
-		|| policy.max_cpu_seconds > 0 {
+	if policy.max_memory_bytes > 0 || policy.max_data_bytes > 0 || policy.max_open_files > 0
+		|| policy.max_processes > 0 || policy.max_cpu_seconds > 0 {
 		mut all_rlimits_ok := true
 		for pair in [
 			[u64(C.RLIMIT_AS), policy.max_memory_bytes],
+			[u64(C.RLIMIT_DATA), policy.max_data_bytes],
 			[u64(C.RLIMIT_NOFILE), policy.max_open_files],
 			[u64(C.RLIMIT_NPROC), policy.max_processes],
 			[u64(C.RLIMIT_CPU), policy.max_cpu_seconds],

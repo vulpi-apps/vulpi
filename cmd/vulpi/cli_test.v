@@ -109,13 +109,24 @@ fn test_vmod_and_sanitize_names() {
 fn test_build_plan_json() {
 	plan := make_build_plan('/tmp/myapp', 'myapp')
 	expected_out := $if windows { 'target/release/myapp.exe' } $else { 'target/release/myapp' }
+	expected_cmd := $if windows {
+		['v', '-prod', '-o', expected_out, '.']
+	} $else $if macos {
+		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
+			'-Wl,-dead_strip', '-o', expected_out, '.']
+	} $else {
+		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
+			'-Wl,--gc-sections', '-o', expected_out, '.']
+	}
+	assert plan.profile == 'release'
 	assert plan.output == expected_out
-	assert plan.build_cmd == ['v', '-o', expected_out, '.']
+	assert plan.build_cmd == expected_cmd
 	out := build_plan_json(plan)
 	assert out.contains('"command":"build"')
 	assert out.contains('"project_name":"myapp"')
+	assert out.contains('"profile":"release"')
 	assert out.contains('"output":"${expected_out}"')
-	assert out.contains('"build_cmd":["v","-o","${expected_out}","."]')
+	assert out.contains('"build_cmd":${json_string_array(expected_cmd)}')
 	assert build_result_json(plan, true, 0).contains('"ok":true')
 }
 
@@ -722,4 +733,129 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 		&& ts.contains('secureStorageGet') && ts.contains('windowBoundsCapture')
 		&& ts.contains('sidecarRun') && ts.contains('sidecarWriteStdin')
 		&& ts.contains('sidecarCancel') && ts.contains('sidecarList')
+}
+
+fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
+	// Empty profile defaults to 'release' (`norm_profile` fix) and emits host OS release flags.
+	default_linux := make_build_plan_with_options('/tmp/app', 'app', 'main.v', '', 'linux',
+		false)!
+	assert default_linux.profile == 'release'
+	assert default_linux.build_cmd == [
+		'v',
+		'-prod',
+		'-cflags',
+		'-Os -ffunction-sections -fdata-sections -fno-lto',
+		'-ldflags',
+		'-Wl,--gc-sections',
+		'-os',
+		'linux',
+		'-o',
+		'target/release/app',
+		'.',
+	]
+
+	macos_plan := make_build_plan_with_options('/tmp/app', 'app', 'src-vulpi/main.v', 'release',
+		'macos', false)!
+	assert macos_plan.build_cmd == [
+		'v',
+		'-prod',
+		'-cflags',
+		'-Os -ffunction-sections -fdata-sections -fno-lto',
+		'-ldflags',
+		'-Wl,-dead_strip',
+		'-os',
+		'macos',
+		'-o',
+		'target/release/app',
+		'src-vulpi/main.v',
+	]
+
+	// Windows default (MSVC/TCC compatible): `-prod` only, no GCC flags.
+	win_default := make_build_plan_with_options('/tmp/app', 'app', '.', '', 'windows', true)!
+	assert win_default.profile == 'release'
+	assert win_default.build_cmd == ['v', '-prod', '-os', 'windows', '-o', 'target/release/app.exe',
+		'.']
+
+	// Windows MinGW GCC (`-cc gcc`): emits GCC size-optimization flags.
+	win_gcc := make_build_plan_with_cc('/tmp/app', 'app', '.', '', 'windows', true, 'gcc')!
+	assert win_gcc.build_cmd == [
+		'v',
+		'-prod',
+		'-cc',
+		'gcc',
+		'-cflags',
+		'-Os -ffunction-sections -fdata-sections -fno-lto',
+		'-ldflags',
+		'-Wl,--gc-sections',
+		'-os',
+		'windows',
+		'-o',
+		'target/release/app.exe',
+		'.',
+	]
+
+	// `dev` profile omits `-prod`, `-cflags`, and `-ldflags`.
+	dev_plan := make_build_plan_with_options('/tmp/app', 'app', '.', 'dev', 'linux', false)!
+	assert dev_plan.profile == 'dev'
+	assert '-prod' !in dev_plan.build_cmd
+	assert '-cflags' !in dev_plan.build_cmd
+	assert '-ldflags' !in dev_plan.build_cmd
+
+	// Strip command selection per target OS.
+	assert strip_command_for_target('strip', '/tmp/a', 'macos') == ['strip', '-x', '/tmp/a']
+	assert strip_command_for_target('strip', '/tmp/a', 'linux') == ['strip', '--strip-all', '/tmp/a']
+	assert strip_command_for_target('strip', 'a.exe', 'windows') == ['strip', '--strip-all', 'a.exe']
+
+	// Verify run_build_plan strip invocation + missing-strip skip + nonzero-strip failure on Unix.
+	$if !windows {
+		root := os.join_path(os.temp_dir(), 'vulpi-cli-strip-${os.getpid()}')
+		os.rmdir_all(root) or {}
+		defer { os.rmdir_all(root) or {} }
+		proj := os.join_path(root, 'proj')
+		bin_dir := os.join_path(root, 'bin')
+		os.mkdir_all(os.join_path(proj, 'target', 'release'))!
+		os.mkdir_all(bin_dir)!
+		os.write_file(os.join_path(proj, 'v.mod'),
+			"Module {\n\tname: 'stripapp'\n\tversion: '0.1.0'\n}\n")!
+		os.write_file(os.join_path(proj, 'main.v'), 'module main\nfn main() {}\n')!
+		os.write_file(os.join_path(proj, 'target', 'release', 'stripapp'), 'dummy')!
+
+		// 1. Missing `strip` on PATH -> non-fatal skip, returns 0.
+		old_path := os.getenv('PATH')
+		defer { os.setenv('PATH', old_path, true) }
+		true_exe := os.find_abs_path_of_executable('true') or { '/bin/true' }
+		os.setenv('PATH', bin_dir, true)
+		plan := BuildPlan{
+			project_dir:  proj
+			project_name: 'stripapp'
+			entry:        '.'
+			profile:      'release'
+			output:       'target/release/stripapp'
+			build_cmd:    [true_exe]
+		}
+		assert run_build_plan(plan) == 0
+
+		// 2. Present `strip` that succeeds -> returns 0 and receives expected args.
+		marker := os.join_path(root, 'strip_args.txt')
+		fake_strip := os.join_path(bin_dir, 'strip')
+		os.write_file(fake_strip, '#!/bin/sh\nprintf "%s\\n" "$@" > "${marker}"\nexit 0\n')!
+		os.chmod(fake_strip, 0o755)!
+		assert run_build_plan(plan) == 0
+		recorded := os.read_file(marker)!
+		expected_flag := $if macos { '-x' } $else { '--strip-all' }
+		assert recorded.contains(expected_flag)
+		assert recorded.contains(os.join_path(proj, 'target', 'release', 'stripapp'))
+
+		// 3. Present `strip` that exits nonzero -> fails with nonzero exit code.
+		os.write_file(fake_strip, '#!/bin/sh\necho "strip error" >&2\nexit 7\n')!
+		os.chmod(fake_strip, 0o755)!
+		assert run_build_plan(plan) == 7
+	}
+
+	// Schema accepts `window.drag_drop_enabled` boolean and rejects non-boolean values.
+	ok_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"0.16.3","window":{"visible":false,"drag_drop_enabled":false}}'
+	assert validate_json_against_schema(ok_cfg, 'config', 'vulpi.config.json').len == 0
+	bad_cfg := '{"\$schema":"${vulpi_config_schema_uri}","app_id":"dev.vulpi.demo","name":"demo","version":"0.16.3","window":{"drag_drop_enabled":"yes"}}'
+	bad_issues := validate_json_against_schema(bad_cfg, 'config', 'vulpi.config.json')
+	assert bad_issues.any(it.path == r'$.window.drag_drop_enabled')
 }

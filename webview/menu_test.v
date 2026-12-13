@@ -186,3 +186,86 @@ fn test_menu_roles_checks_visibility_and_mutation() {
 	assert updated3[0].children[2].accelerator == 'Ctrl+Shift+B'
 	assert !updated3[0].children[2].enabled
 }
+
+fn test_menu_submenu_id_and_services_role_validation() {
+	// PredefinedMenuItem.Services() emits kind=.submenu, role=.services, id='services', children=[]
+	app_menu := [
+		MenuItem{
+			kind:     .submenu
+			id:       'app_menu'
+			label:    'Dez'
+			children: [
+				MenuItem{
+					kind:  .submenu
+					role:  .services
+					id:    'services'
+					label: 'Services'
+				},
+				MenuItem{
+					kind: .submenu
+					role: .services
+				},
+				MenuItem{
+					role: .quit
+				},
+			]
+		},
+		MenuItem{
+			kind:     .submenu
+			id:       'file_menu'
+			label:    'File'
+			children: [
+				MenuItem{
+					id:    'open'
+					label: 'Open'
+				},
+			]
+		},
+	]
+	prepared := prepare_menu_owned(app_menu, true)!
+	assert prepared.entries.len == 6
+	assert prepared.entries[1].kind == int(MenuItemKind.submenu)
+	assert prepared.entries[1].role == int(MenuItemRole.services)
+	assert prepared.entries[2].role == int(MenuItemRole.services)
+	assert unsafe { cstring_to_vstring(prepared.entries[2].label) } == 'Services'
+
+	// Duplicate submenu id (across submenus or with action) must still be rejected.
+	for bad_menu in [
+		[
+			MenuItem{
+				kind:     .submenu
+				id:       'dup'
+				label:    'First'
+				children: [MenuItem{ id: 'a1', label: 'A1' }]
+			},
+			MenuItem{
+				kind:     .submenu
+				id:       'dup'
+				label:    'Second'
+				children: [MenuItem{ id: 'a2', label: 'A2' }]
+			},
+		],
+		[
+			MenuItem{
+				kind:     .submenu
+				id:       'shared_id'
+				label:    'Sub'
+				children: [MenuItem{ id: 'shared_id', label: 'Action' }]
+			},
+		],
+		[
+			MenuItem{
+				kind:     .submenu
+				id:       '  '
+				label:    'BlankId'
+				children: [MenuItem{ id: 'a3', label: 'A3' }]
+			},
+		],
+	] {
+		prepare_menu_owned(bad_menu, true) or {
+			assert err is InvalidConfigError
+			continue
+		}
+		assert false, 'expected InvalidConfigError for invalid submenu id'
+	}
+}

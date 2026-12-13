@@ -488,10 +488,26 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 			}
 			eff_kind = .separator
 		} else if eff_kind == .submenu {
-			if item.id != '' || item.label.trim_space() == '' || item.children.len == 0 {
+			if eff_label.trim_space() == '' && item.role == .services {
+				eff_label = default_role_label(item.role)
+			}
+			if eff_label.trim_space() == '' || (item.children.len == 0 && item.role != .services) {
 				return InvalidConfigError{
-					message: 'webview: submenu needs a label and children, but no id'
+					message: 'webview: submenu needs a label and children (unless role is services)'
 				}
+			}
+			if eff_id != '' {
+				if eff_id.trim_space() == '' {
+					return InvalidConfigError{
+						message: 'webview: menu id must not be whitespace-only'
+					}
+				}
+				if eff_id in ids {
+					return InvalidConfigError{
+						message: 'webview: duplicate menu id "${eff_id}"'
+					}
+				}
+				ids[eff_id] = true
 			}
 		} else {
 			if item.children.len != 0 {

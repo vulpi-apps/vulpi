@@ -18,6 +18,7 @@ const helper_c_src = '
 #else
 #include <errno.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -141,6 +142,41 @@ int main(int argc, char **argv) {
 			fprintf(stderr, "NET_DENIED\\n");
 			return 43;
 		}
+		return 0;
+#endif
+	}
+	if (strcmp(mode, "dez-confinement") == 0 && argc >= 6) {
+#ifdef _WIN32
+		return 0;
+#else
+		const char *owned_file = argv[2];
+		const char *append_new = argv[3];
+		const char *append_existing = argv[4];
+		const char *sym_path = argv[5];
+		FILE *f1 = fopen(owned_file, "wb");
+		if (!f1) return 51;
+		fwrite("ok", 1, 2, f1);
+		fclose(f1);
+
+		FILE *f2 = fopen(append_new, "wb");
+		if (!f2) return 52;
+		fwrite("asset", 1, 5, f2);
+		fclose(f2);
+
+		if (remove(append_existing) == 0) return 53;
+		if (symlink(owned_file, sym_path) == 0) return 54;
+#ifdef __linux__
+		int us = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (us >= 0) {
+			close(us);
+			return 55;
+		}
+		if (errno != EPERM) return 56;
+		struct rlimit rl;
+		if (getrlimit(RLIMIT_DATA, &rl) != 0 || rl.rlim_cur > (rlim_t)(512ULL * 1024ULL * 1024ULL)) {
+			return 57;
+		}
+#endif
 		return 0;
 #endif
 	}
@@ -744,5 +780,82 @@ fn test_sidecar_mandatory_os_confinement() {
 				assert pre_exec_failed
 			}
 		}
+	}
+}
+
+fn test_sidecar_dez_confinement_parity() {
+	$if linux || macos {
+		// Verify Seatbelt profile generation includes owned, append-create, and symlink denial.
+		sb := build_sidecar_seatbelt_profile(confinement.ConfinementPolicy{
+			owned_write_paths:   ['/tmp/dez-work']
+			append_create_paths: ['/tmp/dez-assets']
+			deny_symlinks:       true
+			allow_network:       false
+		})
+		assert sb.contains('(allow file-read* file-write* (subpath "/tmp/dez-work"))')
+		assert sb.contains('(allow file-read-data file-write-data (subpath "/tmp/dez-assets"))')
+		assert sb.contains('(allow file-write-create (require-all (subpath "/tmp/dez-assets") (vnode-type REGULAR-FILE)))')
+		deny_idx := sb.index('(deny file-write-create (vnode-type SYMLINK))') or { -1 }
+		app_idx := sb.index('(allow file-write-create (require-all (subpath "/tmp/dez-assets") (vnode-type REGULAR-FILE)))') or {
+			-1
+		}
+		assert deny_idx > app_idx && app_idx > 0
+
+		caps := confinement.capabilities()
+		can_enforce := $if linux {
+			caps.landlock_fs && caps.seccomp_bpf
+		} $else {
+			caps.seatbelt_exec
+		}
+		if !can_enforce {
+			return
+		}
+
+		base := os.join_path(os.temp_dir(), 'vulpi_sidecar_dez_parity_${os.getpid()}')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		owned_dir := os.join_path(base, 'work')
+		assets_dir := os.join_path(base, 'assets')
+		os.mkdir_all(owned_dir)!
+		os.mkdir_all(assets_dir)!
+
+		owned_file := os.join_path(owned_dir, 'out.txt')
+		append_new := os.join_path(assets_dir, 'new_asset.txt')
+		append_existing := os.join_path(assets_dir, 'existing_asset.txt')
+		sym_path := os.join_path(owned_dir, 'bad_sym')
+		os.write_file(append_existing, 'keep')!
+
+		helper := build_sidecar_test_helper(base, 'dez-probe')!
+
+		mut reg := Registry{}
+		reg.register_profile(SidecarProfile{
+			name:                  'dez-parity'
+			executable:            helper
+			fixed_args:            ['dez-confinement', owned_file, append_new, append_existing,
+				sym_path]
+			mandatory_confinement: true
+			confinement:           confinement.ConfinementPolicy{
+				mandatory:             true
+				owned_write_paths:     [owned_dir]
+				append_create_paths:   [assets_dir]
+				deny_symlinks:         true
+				strict_seccomp:        true
+				allow_network:         false
+				deny_raw_sockets:      true
+				deny_ptrace:           true
+				isolate_process_group: true
+				close_inherited_fds:   true
+				max_data_bytes:        512 * 1024 * 1024
+			}
+		})!
+
+		mut mgr := new_sidecar_manager(reg)
+		defer { mgr.shutdown() }
+		rid := mgr.spawn_streaming('dez-parity', SidecarRunOptions{}, unsafe { nil })!
+		res := mgr.wait_run(rid)!
+		assert res.exit_code == 0, 'dez-parity helper failed with exit_code=${res.exit_code}'
+		assert os.read_file(owned_file)! == 'ok'
+		assert os.read_file(append_new)! == 'asset'
+		assert os.is_file(append_existing)
 	}
 }

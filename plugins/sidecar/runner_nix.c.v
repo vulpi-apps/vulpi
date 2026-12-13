@@ -21,31 +21,37 @@ $if linux || macos {
 	@[typedef]
 	struct C.VulpiSidecarNixSpawnCfg {
 	mut:
-		exec_path      &char
-		argv           &&char
-		envp           &&char
-		working_dir    &char
-		isolate_pgid   int
-		close_fds      int
-		mandatory      int
-		rlimit_as      u64
-		rlimit_nofile  u64
-		rlimit_nproc   u64
-		rlimit_cpu     u64
-		apply_landlock int
-		landlock_abi   int
-		allow_network  int
-		ll_read_paths  &&char
-		ll_read_len    int
-		ll_write_paths &&char
-		ll_write_len   int
-		ll_exec_paths  &&char
-		ll_exec_len    int
-		net_ports      &u16
-		net_ports_len  int
-		apply_seccomp  int
-		seccomp_insns  &C.VulpiSidecarBpfInsn
-		seccomp_len    int
+		exec_path            &char
+		argv                 &&char
+		envp                 &&char
+		working_dir          &char
+		isolate_pgid         int
+		close_fds            int
+		mandatory            int
+		rlimit_as            u64
+		rlimit_data          u64
+		rlimit_nofile        u64
+		rlimit_nproc         u64
+		rlimit_cpu           u64
+		apply_landlock       int
+		landlock_abi         int
+		allow_network        int
+		deny_symlinks        int
+		ll_read_paths        &&char
+		ll_read_len          int
+		ll_write_paths       &&char
+		ll_write_len         int
+		ll_owned_write_paths &&char
+		ll_owned_write_len   int
+		ll_append_paths      &&char
+		ll_append_len        int
+		ll_exec_paths        &&char
+		ll_exec_len          int
+		net_ports            &u16
+		net_ports_len        int
+		apply_seccomp        int
+		seccomp_insns        &C.VulpiSidecarBpfInsn
+		seccomp_len          int
 	}
 
 	@[typedef]
@@ -126,6 +132,27 @@ $if linux || macos {
 		}
 	}
 
+	// append_seatbelt_append_rule appends non-destructive regular-file write/create
+	// rules for `raw_path` and its resolved canonical path.
+	fn append_seatbelt_append_rule(mut lines []string, raw_path string) {
+		if raw_path.trim_space() == '' {
+			return
+		}
+		abs := if os.is_abs_path(raw_path) { raw_path } else { os.abs_path(raw_path) }
+		mut candidates := [abs]
+		if os.exists(abs) {
+			real := os.real_path(abs)
+			if real != '' && real !in candidates {
+				candidates << real
+			}
+		}
+		for c in candidates {
+			esc := sbpl_escape_str(c)
+			lines << '(allow file-read-data file-write-data (subpath "${esc}"))'
+			lines << '(allow file-write-create (require-all (subpath "${esc}") (vnode-type REGULAR-FILE)))'
+		}
+	}
+
 	// build_sidecar_seatbelt_profile builds a macOS 15-compatible Seatbelt profile
 	// importing system.sb when available and enforcing read/write/exec/network rules.
 	fn build_sidecar_seatbelt_profile(policy confinement.ConfinementPolicy) string {
@@ -153,6 +180,15 @@ $if linux || macos {
 		}
 		for p in policy.write_paths {
 			append_seatbelt_path_rule(mut lines, 'file-read* file-write*', p)
+		}
+		for p in policy.owned_write_paths {
+			append_seatbelt_path_rule(mut lines, 'file-read* file-write*', p)
+		}
+		for p in policy.append_create_paths {
+			append_seatbelt_append_rule(mut lines, p)
+		}
+		if policy.deny_symlinks {
+			lines << '(deny file-write-create (vnode-type SYMLINK))'
 		}
 		for p in policy.exec_paths {
 			append_seatbelt_path_rule(mut lines, 'process-exec file-read*', p)
@@ -201,6 +237,7 @@ $if linux || macos {
 
 		mut enable_landlock := cfg.mandatory_confinement || policy.mandatory
 			|| policy.read_paths.len > 0 || policy.write_paths.len > 0
+			|| policy.owned_write_paths.len > 0 || policy.append_create_paths.len > 0
 			|| policy.exec_paths.len > 0
 
 		$if linux {
@@ -237,14 +274,17 @@ $if linux || macos {
 			}
 		}
 		if cfg.working_dir != '' && enable_landlock && cfg.working_dir !in ll_read
-			&& cfg.working_dir !in ll_write {
+			&& cfg.working_dir !in ll_write && cfg.working_dir !in policy.owned_write_paths
+			&& cfg.working_dir !in policy.append_create_paths {
 			ll_read << cfg.working_dir
 		}
 
 		$if macos {
 			use_seatbelt := policy.mandatory || cfg.mandatory_confinement
 				|| policy.read_paths.len > 0 || policy.write_paths.len > 0
-				|| policy.exec_paths.len > 0 || policy.allowed_tcp_ports.len > 0
+				|| policy.owned_write_paths.len > 0 || policy.append_create_paths.len > 0
+				|| policy.deny_symlinks || policy.exec_paths.len > 0
+				|| policy.allowed_tcp_ports.len > 0
 			if use_seatbelt && caps.seatbelt_exec {
 				sb_policy := confinement.ConfinementPolicy{
 					...policy
@@ -262,13 +302,15 @@ $if linux || macos {
 		envp_c := build_nix_c_str_array(cfg.env)
 		ll_read_c := build_nix_c_str_array(ll_read)
 		ll_write_c := build_nix_c_str_array(ll_write)
+		ll_owned_c := build_nix_c_str_array(policy.owned_write_paths)
+		ll_append_c := build_nix_c_str_array(policy.append_create_paths)
 		ll_exec_c := build_nix_c_str_array(ll_exec)
 
 		mut bpf_insns := []C.VulpiSidecarBpfInsn{}
 		mut apply_seccomp := 0
 		$if linux {
-			enable_seccomp := policy.mandatory || policy.deny_ptrace || policy.deny_raw_sockets
-				|| !policy.allow_network
+			enable_seccomp := policy.mandatory || policy.strict_seccomp || policy.deny_ptrace
+				|| policy.deny_raw_sockets || !policy.allow_network
 			if enable_seccomp && caps.seccomp_bpf {
 				raw_bpf := confinement.build_seccomp_filter(policy)
 				for ins in raw_bpf {
@@ -285,43 +327,49 @@ $if linux || macos {
 
 		mut net_ports := policy.allowed_tcp_ports.clone()
 		c_cfg := C.VulpiSidecarNixSpawnCfg{
-			exec_path:      &char(target_exec.str)
-			argv:           unsafe { &&char(argv_c.data) }
-			envp:           unsafe { &&char(envp_c.data) }
-			working_dir:    if cfg.working_dir != '' {
+			exec_path:            &char(target_exec.str)
+			argv:                 unsafe { &&char(argv_c.data) }
+			envp:                 unsafe { &&char(envp_c.data) }
+			working_dir:          if cfg.working_dir != '' {
 				&char(cfg.working_dir.str)
 			} else {
 				unsafe { &char(nil) }
 			}
-			isolate_pgid:   if policy.isolate_process_group { 1 } else { 0 }
-			close_fds:      if policy.close_inherited_fds { 1 } else { 0 }
-			mandatory:      if policy.mandatory { 1 } else { 0 }
-			rlimit_as:      policy.max_memory_bytes
-			rlimit_nofile:  policy.max_open_files
-			rlimit_nproc:   policy.max_processes
-			rlimit_cpu:     policy.max_cpu_seconds
-			apply_landlock: if enable_landlock && caps.landlock_fs { 1 } else { 0 }
-			landlock_abi:   caps.landlock_abi
-			allow_network:  if policy.allow_network { 1 } else { 0 }
-			ll_read_paths:  unsafe { &&char(ll_read_c.data) }
-			ll_read_len:    ll_read.len
-			ll_write_paths: unsafe { &&char(ll_write_c.data) }
-			ll_write_len:   ll_write.len
-			ll_exec_paths:  unsafe { &&char(ll_exec_c.data) }
-			ll_exec_len:    ll_exec.len
-			net_ports:      if net_ports.len > 0 {
+			isolate_pgid:         if policy.isolate_process_group { 1 } else { 0 }
+			close_fds:            if policy.close_inherited_fds { 1 } else { 0 }
+			mandatory:            if policy.mandatory { 1 } else { 0 }
+			rlimit_as:            policy.max_memory_bytes
+			rlimit_data:          policy.max_data_bytes
+			rlimit_nofile:        policy.max_open_files
+			rlimit_nproc:         policy.max_processes
+			rlimit_cpu:           policy.max_cpu_seconds
+			apply_landlock:       if enable_landlock && caps.landlock_fs { 1 } else { 0 }
+			landlock_abi:         caps.landlock_abi
+			allow_network:        if policy.allow_network { 1 } else { 0 }
+			deny_symlinks:        if policy.deny_symlinks { 1 } else { 0 }
+			ll_read_paths:        unsafe { &&char(ll_read_c.data) }
+			ll_read_len:          ll_read.len
+			ll_write_paths:       unsafe { &&char(ll_write_c.data) }
+			ll_write_len:         ll_write.len
+			ll_owned_write_paths: unsafe { &&char(ll_owned_c.data) }
+			ll_owned_write_len:   policy.owned_write_paths.len
+			ll_append_paths:      unsafe { &&char(ll_append_c.data) }
+			ll_append_len:        policy.append_create_paths.len
+			ll_exec_paths:        unsafe { &&char(ll_exec_c.data) }
+			ll_exec_len:          ll_exec.len
+			net_ports:            if net_ports.len > 0 {
 				unsafe { &u16(net_ports.data) }
 			} else {
 				unsafe { &u16(nil) }
 			}
-			net_ports_len:  net_ports.len
-			apply_seccomp:  apply_seccomp
-			seccomp_insns:  if bpf_insns.len > 0 {
+			net_ports_len:        net_ports.len
+			apply_seccomp:        apply_seccomp
+			seccomp_insns:        if bpf_insns.len > 0 {
 				unsafe { &C.VulpiSidecarBpfInsn(bpf_insns.data) }
 			} else {
 				unsafe { &C.VulpiSidecarBpfInsn(nil) }
 			}
-			seccomp_len:    bpf_insns.len
+			seccomp_len:          bpf_insns.len
 		}
 
 		mut res := C.VulpiSidecarNixSpawnResult{}
