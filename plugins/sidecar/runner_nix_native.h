@@ -417,7 +417,9 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 		}
 
 		if ((vulpi_sidecar_apply_rlimit(RLIMIT_AS, cfg->rlimit_as) != 0 ||
+#if defined(__linux__)
 			 vulpi_sidecar_apply_rlimit(RLIMIT_DATA, cfg->rlimit_data) != 0 ||
+#endif
 			 vulpi_sidecar_apply_rlimit(RLIMIT_NOFILE, cfg->rlimit_nofile) != 0 ||
 			 vulpi_sidecar_apply_rlimit(RLIMIT_NPROC, cfg->rlimit_nproc) != 0 ||
 			 vulpi_sidecar_apply_rlimit(RLIMIT_CPU, cfg->rlimit_cpu) != 0) &&
