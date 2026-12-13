@@ -2,6 +2,38 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.3] - 2026-12-13
+
+### Fixed
+
+- **CLI Release Build Flags, `norm_profile`, & Post-Build `strip` (`#48`):**
+  Fixed `make_build_plan_with_options` checking `profile == 'release'` instead of
+  `norm_profile == 'release'` so `vulpi build` with no `--profile` flag emits
+  `-prod`, wired cross-OS gated size-optimization flags (`-Os -ffunction-sections
+  -fdata-sections -fno-lto` with `-Wl,--gc-sections` on Linux/Windows-GCC and
+  `-Wl,-dead_strip` on macOS, preserving `-prod` only on Windows MSVC/TCC by
+  default), and added post-build `strip` (`-x` on macOS, `--strip-all` on
+  Linux/Windows-MinGW) with graceful skip if `strip` is absent from `PATH`.
+- **Menu `.submenu` & `Services` Validation (`#48`):** Allowed optional unique
+  `id` values on `.submenu` items and empty `children` when `role == .services`
+  (`webview/menu.v`), while preserving rejection of empty non-Services submenus.
+
+### Added
+
+- **Confinement & Sidecar Hardening Parity (`#48`):** Added `max_data_bytes`
+  (`RLIMIT_DATA` on Linux), `deny_symlinks`, `owned_write_paths`,
+  `append_create_paths`, and `strict_seccomp` (`AF_UNIX`, `SYS_io_uring_setup`
+  -> `ENOSYS`, metadata/xattr/SysV IPC/POSIX MQ/keyrings/pgid/prlimit64 guards)
+  across `plugins/confinement/` and `plugins/sidecar/`.
+- **Schema (`#48`):** Added optional `drag_drop_enabled` (`boolean`, default
+  `true`) to `$defs.windowOptions.properties` in
+  `schemas/v1/vulpi.config.schema.json`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.2` to `0.16.3`.
+
 ## [0.16.2] - 2026-12-13
 
 ### Fixed
