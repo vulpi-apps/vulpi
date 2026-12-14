@@ -721,3 +721,84 @@ fn test_byte_range_rejects_overflow_with_leading_zeroes() {
 	}
 	assert rejected
 }
+
+fn test_custom_scheme_allow_raw_uri_delegates_safe_path_and_intact_uri() ! {
+	mut reg := new_protocol_registry()
+	mut seen_paths := []string{}
+	mut seen_uris := []string{}
+	paths_ref := &seen_paths
+	uris_ref := &seen_uris
+	locked_csp := "default-src 'none'; sandbox"
+
+	reg.register_scheme_handler_with_options('dezapp', fn [paths_ref, uris_ref, locked_csp] (req ProtocolRequest) !ProtocolResponse {
+		unsafe {
+			*paths_ref << req.path
+			*uris_ref << req.uri
+		}
+		if req.path == '' {
+			return ProtocolResponse{
+				status:    404
+				reason:    'Not Found'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'No such file in this app.'.bytes()
+				headers:   {
+					'Content-Security-Policy': locked_csp
+				}
+			}
+		}
+		return ProtocolResponse{
+			status:    200
+			reason:    'OK'
+			mime_type: 'text/plain; charset=utf-8'
+			body:      'ok:${req.path}'.bytes()
+			headers:   {
+				'Content-Security-Policy': locked_csp
+			}
+		}
+	}, CustomSchemeOptions{
+		allow_raw_uri: true
+	})!
+
+	ok_resp := reg.resolve_uri('dezapp://localhost/works/chapter1.html')!
+	assert ok_resp.status == 200
+	assert ok_resp.body.bytestr() == 'ok:works/chapter1.html'
+	assert ok_resp.headers['Content-Security-Policy'] or { '' } == locked_csp
+
+	for bad_uri in [
+		'dezapp://localhost/works/..%2f..%2fapp_state.json',
+		'dezapp://localhost/works/../../app_state.json',
+		'dezapp://app/%2e%2e/secret',
+		'dezapp://app/foo%00bar',
+	] {
+		resp := reg.resolve_uri(bad_uri)!
+		assert resp.status == 404, 'expected 404 for "${bad_uri}", got ${resp.status}'
+		assert resp.body.bytestr() == 'No such file in this app.'
+		assert resp.headers['Content-Security-Policy'] or { '' } == locked_csp
+	}
+	assert seen_paths == ['works/chapter1.html', '', '', '', '']
+	assert seen_uris == [
+		'dezapp://localhost/works/chapter1.html',
+		'dezapp://localhost/works/..%2f..%2fapp_state.json',
+		'dezapp://localhost/works/../../app_state.json',
+		'dezapp://app/%2e%2e/secret',
+		'dezapp://app/foo%00bar',
+	]
+
+	// Re-registering without allow_raw_uri restores default fail-closed 400 behavior.
+	reg.register_scheme_handler('dezapp', fn (req ProtocolRequest) !ProtocolResponse {
+		return ProtocolResponse{
+			status:    200
+			reason:    'OK'
+			mime_type: 'text/plain; charset=utf-8'
+			body:      'ok:${req.path}'.bytes()
+		}
+	})!
+	default_resp := reg.resolve_uri('dezapp://localhost/works/..%2f..%2fapp_state.json')!
+	assert default_resp.status == 400
+	assert default_resp.body.bytestr() == 'Invalid path'
+
+	// Built-in vulpi:// still rejects traversal unconditionally.
+	mut vulpi_err := false
+	reg.resolve_uri('vulpi://app/works/..%2f..%2fapp_state.json') or { vulpi_err = true }
+	assert vulpi_err
+}

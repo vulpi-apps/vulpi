@@ -88,6 +88,16 @@ pub fn (r ProtocolRequest) effective_range() string {
 // CustomProtocolHandler handles custom URI scheme requests registered by host apps.
 pub type CustomProtocolHandler = fn (ProtocolRequest) !ProtocolResponse
 
+// CustomSchemeOptions configures routing behavior for a registered custom URI
+// scheme handler.
+pub struct CustomSchemeOptions {
+pub:
+	// allow_raw_uri delegates requests with traversal-shaped or non-canonical
+	// paths to the handler (with `req.path == ''` and intact `req.uri`) instead
+	// of returning HTTP `400` fail-closed before calling the handler.
+	allow_raw_uri bool
+}
+
 // ProtocolResponse represents a resolved custom URI response.
 pub struct ProtocolResponse {
 pub:
@@ -212,6 +222,7 @@ mut:
 	csp          string
 	binary_store &ipc.BinaryStore = unsafe { nil }
 	schemes      map[string]CustomProtocolHandler
+	scheme_opts  map[string]CustomSchemeOptions
 	gates        map[string]&SchemeGate
 	cors_origin  string = '*'
 }
@@ -327,8 +338,15 @@ pub fn is_valid_custom_scheme(scheme string) bool {
 }
 
 // register_scheme_handler registers a dynamic `CustomProtocolHandler` for `scheme`
-// (for example `dezapp` or `asset`).
+// (for example `dezapp` or `asset`). By default, traversal-shaped paths fail
+// closed with HTTP `400` before invoking the handler.
 pub fn (mut r ProtocolRegistry) register_scheme_handler(scheme string, handler CustomProtocolHandler) ! {
+	r.register_scheme_handler_with_options(scheme, handler, CustomSchemeOptions{})!
+}
+
+// register_scheme_handler_with_options registers a dynamic `CustomProtocolHandler`
+// for `scheme` with explicit `CustomSchemeOptions` (for example `allow_raw_uri`).
+pub fn (mut r ProtocolRegistry) register_scheme_handler_with_options(scheme string, handler CustomProtocolHandler, opts CustomSchemeOptions) ! {
 	norm := scheme.trim_space().to_lower()
 	if !is_valid_custom_scheme(norm) || norm == 'vulpi' {
 		return error('webview.protocol: invalid or reserved custom scheme "${scheme}"')
@@ -339,6 +357,7 @@ pub fn (mut r ProtocolRegistry) register_scheme_handler(scheme string, handler C
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	r.schemes[norm] = handler
+	r.scheme_opts[norm] = opts
 }
 
 // unregister_scheme_handler removes a previously registered custom scheme handler.
@@ -347,6 +366,7 @@ pub fn (mut r ProtocolRegistry) unregister_scheme_handler(scheme string) {
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	r.schemes.delete(norm)
+	r.scheme_opts.delete(norm)
 	r.gates.delete(norm)
 }
 
@@ -485,6 +505,7 @@ pub fn (mut r ProtocolRegistry) clear() {
 	defer { r.mu.unlock() }
 	r.assets.clear()
 	r.schemes.clear()
+	r.scheme_opts.clear()
 	r.gates.clear()
 	r.spa_fallback = true
 	r.csp = default_csp_header
@@ -594,6 +615,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	r.mu.rlock()
 	gate := r.gates[scheme] or { unsafe { nil } }
 	custom_handler := r.schemes[scheme] or { unsafe { nil } }
+	custom_opts := r.scheme_opts[scheme] or { CustomSchemeOptions{} }
 	mut store := r.binary_store
 	cors_origin := r.cors_origin
 	csp := r.csp
@@ -637,9 +659,12 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	}
 
 	if custom_handler != unsafe { nil } {
-		// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
-		// to custom protocol handlers (H-4).
-		custom_path := clean_protocol_path(raw_path) or {
+		mut custom_path := ''
+		if cleaned_custom := clean_protocol_path(raw_path) {
+			custom_path = cleaned_custom
+		} else if !custom_opts.allow_raw_uri {
+			// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
+			// to custom protocol handlers (H-4) unless explicitly opted in.
 			return finalize_protocol_response(ProtocolResponse{
 				status:    400
 				reason:    'Bad Request'
