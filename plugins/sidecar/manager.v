@@ -438,6 +438,7 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 		}
 		used := run.bytes_stdout + run.bytes_stderr
 		if used >= run.max_output {
+			chunk = []u8{}
 			run.output_exceeded = true
 			hit_cap = true
 			emit_cap_err = true

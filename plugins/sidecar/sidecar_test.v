@@ -63,6 +63,20 @@ int main(int argc, char **argv) {
 		}
 		return 0;
 	}
+	if (strcmp(mode, "flood-exact") == 0) {
+		char blk[16384];
+		memset(blk, 66, sizeof(blk));
+		fwrite(blk, 1, sizeof(blk), stdout);
+		fflush(stdout);
+#ifdef _WIN32
+		Sleep(25);
+#else
+		usleep(25000);
+#endif
+		fwrite(blk, 1, 4096, stdout);
+		fflush(stdout);
+		return 0;
+	}
 	if (strcmp(mode, "sleep") == 0) {
 		fprintf(stdout, "READY\\n");
 		fflush(stdout);
@@ -535,13 +549,17 @@ fn test_streaming_binary_interactive_stdin_cap_tombstone_and_timeout() {
 		mut c := unsafe { flood_col }
 		c.mu.lock()
 		defer { c.mu.unlock() }
-		if ev.kind == .error {
-			c.errors << ev.code
+		match ev.kind {
+			.stdout { c.stdout_buf << ev.chunk }
+			.stderr { c.stderr_buf << ev.chunk }
+			.error { c.errors << ev.code }
+			else {}
 		}
 	})!
 	flood_res := mgr.wait_run(flood_id)!
 	assert flood_res.output_exceeded
 	assert flood_res.bytes_stdout + flood_res.bytes_stderr <= 1024
+	assert flood_col.stdout_buf.len + flood_col.stderr_buf.len <= 1024
 	assert 'output_limit' in flood_col.errors
 
 	// 4. Pre-spawn tombstone cancellation ring buffer (KEPT_CANCELS = 16)
@@ -1065,4 +1083,48 @@ fn test_sidecar_per_run_confinement_env_override_and_stdin_eof() {
 		time.sleep(50 * time.millisecond)
 		assert C.kill(i32(gc_pid), 0) != 0
 	}
+}
+
+fn test_streaming_max_output_exact_boundary_does_not_leak_extra_chunk() {
+	base := os.join_path(os.temp_dir(), 'vulpi_sidecar_exact_cap_${os.getpid()}')
+	os.rmdir_all(base) or {}
+	defer { os.rmdir_all(base) or {} }
+	helper := build_sidecar_test_helper(base, 'exactcap')!
+
+	mut reg := Registry{}
+	reg.register_profile(SidecarProfile{
+		name:             'flood-exact'
+		executable:       helper
+		fixed_args:       ['flood-exact']
+		max_output_bytes: u64(stream_read_chunk_bytes)
+	})!
+
+	mut mgr := new_sidecar_manager(reg)
+	defer { mgr.shutdown() }
+
+	col := &StreamCollector{}
+	mut ch := ipc.new_channel('exact-cap-ch', 64)!
+	run_id := mgr.spawn_streaming('flood-exact', SidecarRunOptions{
+		channel: ch
+	}, fn [col] (ev SidecarStreamEvent) {
+		mut c := unsafe { col }
+		c.mu.lock()
+		defer { c.mu.unlock() }
+		match ev.kind {
+			.stdout { c.stdout_buf << ev.chunk }
+			.stderr { c.stderr_buf << ev.chunk }
+			.error { c.errors << ev.code }
+			else {}
+		}
+	})!
+	res := mgr.wait_run(run_id)!
+	assert res.output_exceeded
+	assert res.bytes_stdout + res.bytes_stderr == u64(stream_read_chunk_bytes)
+	assert col.stdout_buf.len + col.stderr_buf.len == stream_read_chunk_bytes
+	mut total_channel_bytes := 0
+	for frame in ch.buffered_frames() {
+		total_channel_bytes += frame.payload.len
+	}
+	assert total_channel_bytes == stream_read_chunk_bytes
+	assert 'output_limit' in col.errors
 }
