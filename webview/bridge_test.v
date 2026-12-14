@@ -261,6 +261,13 @@ fn test_linux_per_frame_token_sealing() {
 	assert opaque_sub_denied
 }
 
+fn test_escape_js_json_literal_handles_each_escape_independently() {
+	assert escape_js_json_literal('{"text":"hello α"}') == '{"text":"hello α"}'
+	assert escape_js_json_literal('"</p>"') == '"<\\/p>"'
+	assert escape_js_json_literal('"a\u2028b"') == '"a\\u2028b"'
+	assert escape_js_json_literal('"a\u2029b"') == '"a\\u2029b"'
+}
+
 // test_bridge_script_escapes_script_breakout_and_line_separators covers Challenger Probe 3D.
 fn test_bridge_script_escapes_script_breakout_and_line_separators() {
 	ev_script := bridge_emit_script('ev</script>', '</script>; alert(1)\u2028\u2029')

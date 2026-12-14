@@ -248,6 +248,10 @@ pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_orig
 // string or structured JSON literal so it can never break out of inline `<script>`
 // tags or JS string literals during script evaluation.
 fn escape_js_json_literal(encoded string) string {
+	// string.replace clones even on a miss. Reuse ordinary JSON literals.
+	if !encoded.contains('</') && !encoded.contains('\u2028') && !encoded.contains('\u2029') {
+		return encoded
+	}
 	return encoded.replace('</', '<\\/').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
 }
 
