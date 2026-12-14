@@ -21,10 +21,10 @@ pub const default_binary_chunk_bytes = 64 * 1024
 
 const binary_base64_alphabet = make_binary_base64_alphabet()
 
-fn make_binary_base64_alphabet() [256]bool {
-	mut valid := [256]bool{}
+fn make_binary_base64_alphabet() [256]u8 {
+	mut valid := [256]u8{}
 	for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/' {
-		valid[c] = true
+		valid[c] = 1
 	}
 	return valid
 }
@@ -37,8 +37,11 @@ fn decode_binary_base64(data string) ![]u8 {
 		return base64.decode_strict(data)
 	}
 	last := data.len - 4
-	for i in 0 .. last {
-		if !binary_base64_alphabet[data[i]] {
+	// Combine four 0/1 lookups so each complete quartet needs one branch.
+	for i := 0; i < last; i += 4 {
+		valid := binary_base64_alphabet[data[i]] & binary_base64_alphabet[data[i + 1]] &
+			binary_base64_alphabet[data[i + 2]] & binary_base64_alphabet[data[i + 3]]
+		if valid == 0 {
 			return base64.decode_strict(data)
 		}
 	}

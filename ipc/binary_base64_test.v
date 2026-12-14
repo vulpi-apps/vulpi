@@ -12,7 +12,7 @@ fn test_binary_base64_matches_strict_across_padding_and_threshold() ! {
 fn test_binary_base64_matches_strict_for_every_byte_in_full_and_final_groups() ! {
 	for suffix in ['AAAA', 'AAA=', 'AA=='] {
 		mut wire := ('A'.repeat(252) + suffix).bytes()
-		for pos in [0, 251, 252, 253, 254, 255] {
+		for pos in [0, 1, 2, 3, 248, 249, 250, 251, 252, 253, 254, 255] {
 			original := wire[pos]
 			for value in 0 .. 256 {
 				wire[pos] = u8(value)
