@@ -33,11 +33,17 @@ A cozy, lightweight cross-platform desktop framework — built in V, no bundled 
 
 ---
 
-Vulpi lets you build crisp native desktop applications using web technologies for the UI and [V](https://vlang.io) for native logic — **built in V, no bundled Chromium**, and without a Rust or Go core. Your app renders through the operating system's native webview (WebKitGTK 4.1 on Linux, WKWebView on macOS, WebView2 on Windows) behind a deny-by-default capability boundary and typed IPC.
+Vulpi lets you build crisp native desktop applications using web technologies for
+the UI and [V](https://vlang.io) for native logic — **built in V, no bundled Chromium**,
+and without a Rust or Go core. Your app renders through the operating system's native
+webview (WebKitGTK 4.1 on Linux, WKWebView on macOS, WebView2 on Windows) behind a
+deny-by-default capability boundary and typed IPC.
 
 ## Real Measured Highlights
 
-All numbers below are reproducible measurements from the [Vulpi Benchmarks](https://vulpi-apps.github.io/benchmarks/) suite and the [Dez migration case study](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/):
+All numbers below are reproducible measurements from the
+[Vulpi Benchmarks](https://vulpi-apps.github.io/benchmarks/) suite and the
+[Dez migration case study](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/):
 
 | Metric | Vulpi | Comparison | Highlight |
 |---|---:|---:|---|
@@ -84,8 +90,10 @@ yay -S vulpi
   - Linux: WebKitGTK 4.1
   - macOS: WKWebView
   - Windows: WebView2
-- **Deny-by-default capabilities** — an application receives no native capability unless it explicitly declares and is granted one.
-- **Typed IPC** — communication between the web interface and native V code is typed, not ad-hoc string messaging.
+- **Deny-by-default capabilities** — an application receives no native
+  capability unless it explicitly declares and is granted one.
+- **Typed IPC** — communication between the web interface and native V
+  code is typed, not ad-hoc string messaging.
 - **No Rust or Go core** — the core is pure V.
 - **MIT licensed** — see [LICENSE](LICENSE).
 
@@ -97,45 +105,67 @@ yay -S vulpi
 | Implementation | 3 Implemented, 4 Unit tested (Linux) |
 | Release | [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases) (`v.mod` SSOT, cross-platform CLI archives) |
 
-Vulpi has tagged releases (see [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases), [CHANGELOG.md](CHANGELOG.md), and [STATUS.md](STATUS.md) — with cross-platform CLI archives, `SHA256SUMS`, CycloneDX SBOM, and build provenance attestations) but no production-ready guarantee yet. Core modules (`capabilities`, `ipc`, `platform`, `window`, `runtime`, Linux WebKitGTK webview) and the `vulpi` CLI are implemented with unit tests on Linux. The macOS WKWebView and Windows WebView2 backends are platform-verified in CI and manual smokes per [STATUS.md](STATUS.md); physical Windows hardware is not yet verified.
+Vulpi has tagged releases (see [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases),
+[CHANGELOG.md](CHANGELOG.md), and [STATUS.md](STATUS.md) — with cross-platform CLI archives,
+`SHA256SUMS`, CycloneDX SBOM, and build provenance attestations) but no production-ready
+guarantee yet. Core modules (`capabilities`, `ipc`, `platform`, `window`, `runtime`, Linux
+WebKitGTK webview) and the `vulpi` CLI are implemented with unit tests on Linux. The macOS
+WKWebView and Windows WebView2 backends are platform-verified in CI and manual smokes per
+[STATUS.md](STATUS.md); physical Windows hardware is not yet verified.
 
 ## Installing from Source / V Module (VPM)
 
-The repository root is the `vulpi` module (root `v.mod`, name `vulpi`), so it installs directly:
+The repository root is the `vulpi` module (root `v.mod`, name `vulpi`), so it installs
+directly:
 
 ```bash
 v install --git https://github.com/vulpi-apps/vulpi
 ```
 
-That makes `import vulpi.ipc`, `import vulpi.platform`, and the other `vulpi.*` modules available. Alternatively, link the repository root itself (not a `vulpi/` subdirectory) as `~/.vmodules/vulpi`:
+That makes `import vulpi.ipc`, `import vulpi.platform`, and the other `vulpi.*` modules
+available. Alternatively, link the repository root itself (not a `vulpi/` subdirectory)
+as `~/.vmodules/vulpi`:
 
 ```bash
 ln -s /path/to/vulpi ~/.vmodules/vulpi
 ```
 
-> **Note:** Existing `~/.vmodules/vulpi` links that pointed at the old nested `vulpi/` directory inside the checkout must be re-pointed at the repository root, or replaced by `v install --git` above.
+> **Note:** Existing `~/.vmodules/vulpi` links that pointed at the old nested `vulpi/`
+> directory inside the checkout must be re-pointed at the repository root, or replaced
+> by `v install --git` above.
 
-CLI commands: `doctor`, `info`, `capabilities`, `build`, `dev`, `check`, and `bundle [path]` (bundles a built project into `target/bundle/`; run `build` first, `--json` prints the plan only).
+CLI commands: `doctor`, `info`, `capabilities`, `build`, `dev`, `check`, and
+`bundle [path]` (bundles a built project into `target/bundle/`; run `build` first,
+`--json` prints the plan only).
 
 ## Local Environment (Reference)
 
-The skeleton was scaffolded against this local toolchain. These are observations, not yet exact pins enforced by CI:
+The skeleton was scaffolded against this local toolchain. These are observations,
+not yet exact pins enforced by CI:
 
 - V 0.5.3
 - `gtk+-3.0` 3.24.52
 - `webkit2gtk-4.1` 2.54.4
 
-Exact dependency pins are recorded per module as implementation lands, following the standards in [AGENTS.md](AGENTS.md).
+Exact dependency pins are recorded per module as implementation lands, following
+the standards in [AGENTS.md](AGENTS.md).
 
 ### Linux Rendering on Virtual Displays
 
-On X11 hosts without `/dev/dri` or `/dev/nvidiactl`, Vulpi turns off accelerated compositing for each WebView. This reduces memory use on software-rendered displays such as Xvfb. Graphics-heavy pages may render more slowly. Wayland and hosts with either device path keep WebKit's defaults.
+On X11 hosts without `/dev/dri` or `/dev/nvidiactl`, Vulpi turns off accelerated
+compositing for each WebView. This reduces memory use on software-rendered displays
+such as Xvfb. Graphics-heavy pages may render more slowly. Wayland and hosts with
+either device path keep WebKit's defaults.
 
-To let WebKit choose the policy on a virtual display, launch the app with `WEBKIT_DISABLE_COMPOSITING_MODE=0`. Vulpi leaves the policy alone whenever `WEBKIT_DISABLE_COMPOSITING_MODE` or `WEBKIT_DISABLE_DMABUF_RENDERER` is set.
+To let WebKit choose the policy on a virtual display, launch the app with
+`WEBKIT_DISABLE_COMPOSITING_MODE=0`. Vulpi leaves the policy alone whenever
+`WEBKIT_DISABLE_COMPOSITING_MODE` or `WEBKIT_DISABLE_DMABUF_RENDERER` is set.
 
 ## Repository Layout
 
-The root `v.mod` declares module `vulpi`; each module directory at the repository root is a submodule. Each submodule also keeps its own `v.mod` (needed for `@VMODROOT` in the webview `.c.v` files), with a `name` matching its import path.
+The root `v.mod` declares module `vulpi`; each module directory at the repository
+root is a submodule. Each submodule also keeps its own `v.mod` (needed for `@VMODROOT`
+in the webview `.c.v` files), with a `name` matching its import path.
 
 ```text
 .
@@ -163,17 +193,24 @@ The root `v.mod` declares module `vulpi`; each module directory at the repositor
 
 Each `<name>/` directory contains:
 
-- `v.mod` — module manifest; its `name` matches the import path (for example `vulpi.platform`).
+- `v.mod` — module manifest; its `name` matches the import path
+  (for example `vulpi.platform`).
 - `<name>.v` — module implementation with documented public APIs.
 - `<name>_test.v` — unit tests. Run `bin/test` for the full gate.
 
-Note: in-repo examples resolve `vulpi.*` because V resolves the parent module from the checkout when the checkout directory is named `vulpi` (as in CI). A checkout under a different name needs the install or the `~/.vmodules/vulpi` link above.
+Note: in-repo examples resolve `vulpi.*` because V resolves the parent module from
+the checkout when the checkout directory is named `vulpi` (as in CI). A checkout
+under a different name needs the install or the `~/.vmodules/vulpi` link above.
 
 ## Desktop Features
 
 ### System Tray
 
-Opt in with `webview.run_with_tray` to keep a window alive when it is closed, restore it from a native tray menu, and quit explicitly. Linux uses GTK 3 XEmbed on X11 and StatusNotifierItem/dbusmenu on Wayland, macOS uses `NSStatusItem`, and Windows uses `Shell_NotifyIconW`. Linux requires a compatible tray host; without one, closing the window exits normally (a missing Wayland session bus is a setup error).
+Opt in with `webview.run_with_tray` to keep a window alive when it is closed, restore
+it from a native tray menu, and quit explicitly. Linux uses GTK 3 XEmbed on X11 and
+StatusNotifierItem/dbusmenu on Wayland, macOS uses `NSStatusItem`, and Windows uses
+`Shell_NotifyIconW`. Linux requires a compatible tray host; without one, closing the
+window exits normally (a missing Wayland session bus is a setup error).
 
 ```v ignore
 import vulpi.webview
@@ -184,21 +221,36 @@ fn main() {
 }
 ```
 
-Run the complete example with `v run examples/tray/` (see Windows build requirements in the example). See the [system tray guide](docs/system_tray.md) for API defaults, platform requirements, ownership and errors, and the [tray example](examples/tray/README.md) for manual acceptance steps. The new backends have not yet been live GUI verified.
+Run the complete example with `v run examples/tray/` (see Windows build requirements
+in the example). See the [system tray guide](docs/system_tray.md) for API defaults,
+platform requirements, ownership and errors, and the
+[tray example](examples/tray/README.md) for manual acceptance steps. The new backends
+have not yet been live GUI verified.
 
 ### Native Menus
 
-See [Native menus](webview/MENUS.md) for the application and context menu API, selection events, limitations, and desktop verification instructions.
+See [Native menus](webview/MENUS.md) for the application and context menu API,
+selection events, limitations, and desktop verification instructions.
 
 ## Architecture & Security
 
-- **Architecture & Docs**: Explore the full architecture guides, plugin references, and JSON Schemas on the [Docs Hub](https://vulpi-apps.github.io/docs/) and in `docs/adr/`.
-- **Security Posture**: Vulpi enforces deny-by-default capabilities, strict origin and frame boundaries, and signed release provenance. See the [Security Posture](https://vulpi-apps.github.io/docs/security/) guide and our [Security Policy](https://github.com/vulpi-apps/.github/blob/main/SECURITY.md) for vulnerability reporting.
-- **Website**: Official documentation, architecture hub, and JSON Schemas live at <https://vulpi-apps.github.io>. (There is no `vulpi.dev` site; `vulpi.dev` is unrelated to this project.)
+- **Architecture & Docs**: Explore the full architecture guides, plugin references,
+  and JSON Schemas on the [Docs Hub](https://vulpi-apps.github.io/docs/) and in
+  `docs/adr/`.
+- **Security Posture**: Vulpi enforces deny-by-default capabilities, strict origin and
+  frame boundaries, and signed release provenance. See the
+  [Security Posture](https://vulpi-apps.github.io/docs/security/) guide and our
+  [Security Policy](https://github.com/vulpi-apps/.github/blob/main/SECURITY.md) for
+  vulnerability reporting.
+- **Website**: Official documentation, architecture hub, and JSON Schemas live at
+  <https://vulpi-apps.github.io>. (There is no `vulpi.dev` site; `vulpi.dev` is
+  unrelated to this project.)
 
 ## Contributing
 
-Contributions are welcome! Please read the [Contributing Guide](https://github.com/vulpi-apps/.github/blob/main/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before opening a pull request.
+Contributions are welcome! Please read the
+[Contributing Guide](https://github.com/vulpi-apps/.github/blob/main/CONTRIBUTING.md)
+and [AGENTS.md](AGENTS.md) before opening a pull request.
 
 ## License
 
