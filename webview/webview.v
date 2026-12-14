@@ -54,6 +54,11 @@ import os
 import vulpi.capabilities
 import vulpi.ipc
 
+// NavigationFilterFn decides whether navigating to `target_url` is allowed
+// (`is_main_frame` is true for top-level navigation and false for subframes/popups
+// when frame target context is known).
+pub type NavigationFilterFn = fn (target_url string, is_main_frame bool) bool
+
 // Config configures a WebView created by `create`. Pass it explicitly
 // or use V trailing-struct arguments such as `create(title: 'My app')`.
 @[params]
@@ -117,6 +122,9 @@ pub:
 	disable_link_preconnect bool
 	// disable_webrtc disables WebRTC peer-connection support where supported.
 	disable_webrtc bool
+	// navigation_filter optionally evaluates every navigation target before
+	// built-in custom-scheme or `about:blank` allowances accept it.
+	navigation_filter NavigationFilterFn = unsafe { nil }
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
@@ -824,6 +832,10 @@ pub fn close_view(mut view WebView) ! {
 			view.close()
 			return
 		}
+	}
+	if mut view is ClosableWebView {
+		view.close()
+		return
 	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement ClosableWebView'

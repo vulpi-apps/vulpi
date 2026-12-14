@@ -470,6 +470,10 @@ fn (v TestUiAffinityView) scale_factor() !f64 {
 	return 2.0
 }
 
+fn (mut v TestUiAffinityView) close() {
+	webview.assert_main_thread() or { panic(err) }
+}
+
 fn test_webview_backend_async_workers_marshals_ui_calls_to_main_thread() {
 	root := os.join_path(os.temp_dir(), 'vulpi_rt_async_ui_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -558,4 +562,84 @@ fn test_webview_backend_async_workers_marshals_ui_calls_to_main_thread() {
 	assert mock_view.state.last_title == 'OffThreadTitle'
 	assert mock_view.state.menu_count == 1
 	assert wb.window_state(1)!.config.title == 'OffThreadTitle'
+}
+
+fn test_webview_backend_forwards_navigation_filter_and_app_name() ! {
+	defer { webview.set_notification_app_name('Vulpi') }
+	wb := new_webview_backend(WebviewBackendConfig{
+		url:               'vulpi://app/index.html'
+		app_name:          'Dez'
+		custom_schemes:    ['dezapp', 'asset']
+		navigation_filter: fn (target_url string, _is_main bool) bool {
+			return target_url.starts_with('vulpi://app') || target_url.starts_with('dezapp://localhost')
+		}
+	})!
+	wv_cfg := wb.build_webview_config('Dez', 800, 600)
+	assert wv_cfg.navigation_filter != unsafe { nil }
+	assert webview.check_navigation_frame('dezapp://localhost/calc/index.html', wv_cfg, false)
+	assert !webview.check_navigation_frame('asset://localhost/media/file.png', wv_cfg, false)
+}
+
+fn test_webview_backend_destroy_window_from_dispatch_queue_runs_cleanup_without_deadlock() ! {
+	webview.reset_dispatcher()
+	webview.record_main_thread(true)
+	defer { webview.reset_dispatcher() }
+
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		url:           'vulpi://app/'
+		async_workers: 2
+	})!
+	cleanup_ch := chan bool{cap: 1}
+	wb.on_cleanup(fn [cleanup_ch] () {
+		cleanup_ch <- true
+	})
+
+	mock_view := TestUiAffinityView{}
+	wb.mu.lock()
+	wb.views[1] = webview.WebView(mock_view)
+	wb.windows[1] = window.new_window(window.WindowConfig{
+		title:  'CloseFromWorker'
+		width:  800
+		height: 600
+	})!
+	wb.mu.unlock()
+
+	mut wb_ptr := wb
+	wb.register_command('window.close_self', fn [mut wb_ptr] (_msg ipc.Message) !string {
+		wb_ptr.destroy_window(1)!
+		return 'ok'
+	})
+
+	done_ch := chan string{cap: 1}
+	mut q := wb.queue
+	q.submit(ipc.new_message('wc-1', 'window.close_self', '{}'), 5000, fn [done_ch] (_id string, res string, err_msg string) {
+		done_ch <- '${res}:${err_msg}'
+	})!
+
+	mut got_done := ''
+	mut got_cleanup := false
+	for _ in 0 .. 200 {
+		webview.flush_pending_dispatches()
+		select {
+			d := <-done_ch {
+				got_done = d
+			}
+			else {
+			}
+		}
+		select {
+			c := <-cleanup_ch {
+				got_cleanup = c
+			}
+			else {
+			}
+		}
+		if got_done != '' && got_cleanup {
+			break
+		}
+		time.sleep(5 * time.millisecond)
+	}
+	assert got_done == 'ok:', 'expected window.close_self to complete without deadlock, got ${got_done}'
+	assert got_cleanup, 'expected on_cleanup hooks to run on destroy_window from DispatchQueue'
+	assert wb.queue == unsafe { nil }
 }

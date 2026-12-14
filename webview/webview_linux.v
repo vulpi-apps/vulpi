@@ -258,7 +258,9 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type int
 					}
 				}
 			}
-			if !should_allow_popup(target, guard.cfg) {
+			if (guard.cfg.navigation_filter != unsafe { nil }
+				&& !guard.cfg.navigation_filter(target, false))
+				|| !should_allow_popup(target, guard.cfg) {
 				C.webkit_policy_decision_ignore(decision)
 				return true
 			}
@@ -278,7 +280,8 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type int
 				return false
 			}
 			target := c_uri.vstring().clone()
-			if !check_navigation(target, guard.cfg) {
+			is_main_frame := C.vulpi_gtk_decision_is_main_frame(decision) != 0
+			if !check_navigation_frame(target, guard.cfg, is_main_frame) {
 				C.webkit_policy_decision_ignore(decision)
 				return true
 			}
@@ -440,8 +443,9 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			}
 		}
 		schemes := merge_custom_schemes(cfg)
+		auto_on := automation_enabled(cfg)
 		ctx := C.webkit_web_context_get_default()
-		if ctx != nil && automation_enabled(cfg) {
+		if ctx != nil && auto_on {
 			C.vulpi_gtk_set_automation_allowed(ctx, 1)
 		}
 		ensure_linux_protocol_registered(schemes)
@@ -451,12 +455,24 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 				message: 'webview: gtk_window_new returned nil'
 			}
 		}
-		view := C.webkit_web_view_new()
+		view := if auto_on {
+			C.vulpi_gtk_new_automation_view(ctx)
+		} else {
+			C.webkit_web_view_new()
+		}
 		if view == nil {
 			C.gtk_widget_destroy(window)
 			return BackendError{
 				message: 'webview: webkit_web_view_new returned nil'
 			}
+		}
+		if ctx != nil && auto_on {
+			app_label := if cfg.app_id.trim_space() != '' {
+				cfg.app_id.trim_space()
+			} else {
+				cfg.title.trim_space()
+			}
+			C.vulpi_gtk_register_automation_view(ctx, view, app_label.str)
 		}
 		settings := C.webkit_web_view_get_settings(view)
 		if settings != nil {

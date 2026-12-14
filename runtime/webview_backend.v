@@ -100,6 +100,8 @@ pub:
 	user_data_folder string
 	// app_id identifies the application (default `'vulpi'`).
 	app_id string = 'vulpi'
+	// app_name optionally sets the desktop notification display name (defaults to `'Vulpi'`).
+	app_name string
 	// assets registers static/embedded `vulpi://app/` web assets.
 	assets map[string][]u8
 	// min_width sets an optional minimum window width in logical pixels.
@@ -118,6 +120,8 @@ pub:
 	disable_link_preconnect bool
 	// disable_webrtc disables WebRTC peer connections where supported.
 	disable_webrtc bool
+	// navigation_filter optionally installs a custom navigation predicate on `webview.Config`.
+	navigation_filter webview.NavigationFilterFn = unsafe { nil }
 }
 
 // WebviewBackend implements `runtime.Backend` on top of real native
@@ -178,6 +182,9 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	mut gr := capabilities.new_grant_registry()
 	mut ar := webview.new_asset_registry()
 	ar.attach_grants(gr, true)
+	if cfg.app_name.trim_space() != '' {
+		webview.set_notification_app_name(cfg.app_name.trim_space())
+	}
 	mut b := &WebviewBackend{
 		cfg:            cfg
 		manifest_cfg:   manifest
@@ -383,6 +390,7 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		content_rules_json:         b.cfg.content_rules_json
 		disable_link_preconnect:    b.cfg.disable_link_preconnect
 		disable_webrtc:             b.cfg.disable_webrtc
+		navigation_filter:          b.cfg.navigation_filter
 	}
 }
 
@@ -468,11 +476,14 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 		})!
 	}
 	if no_more {
-		if b.queue != unsafe { nil } {
-			b.queue.close()
-			b.queue = unsafe { nil }
-		}
 		b.run_cleanup_hooks()
+		b.mu.lock()
+		mut q := unsafe { b.queue }
+		b.queue = unsafe { nil }
+		b.mu.unlock()
+		if q != unsafe { nil } {
+			q.close()
+		}
 	}
 }
 

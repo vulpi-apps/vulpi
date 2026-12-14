@@ -519,14 +519,13 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 		}
 	}
 
-	cleaned := clean_protocol_path(raw_path)!
-
 	if has_custom && custom_handler != unsafe { nil } {
+		custom_path := clean_protocol_path(raw_path) or { raw_path }
 		norm_req := ProtocolRequest{
 			uri:     trimmed
 			scheme:  scheme
 			host:    host
-			path:    cleaned
+			path:    custom_path
 			method:  method
 			headers: req.headers
 			range:   range_hdr
@@ -534,6 +533,8 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 		resp := custom_handler(norm_req)!
 		return finalize_protocol_response(resp, method, range_hdr, cors_origin)
 	}
+
+	cleaned := clean_protocol_path(raw_path)!
 
 	if scheme != 'vulpi' {
 		return error('webview.protocol: unsupported scheme "${scheme}"')

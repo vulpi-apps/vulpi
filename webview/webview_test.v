@@ -472,3 +472,166 @@ fn test_linux_close_after_native_destroy_and_nil_callbacks_safe() {
 		assert wv.closed
 	}
 }
+
+fn test_linux_automation_callbacks_and_controlled_property() ! {
+	$if linux {
+		unsafe {
+			// Nil-safe even in headless environments without a display.
+			C.vulpi_gtk_set_automation_allowed(nil, 1)
+			C.vulpi_gtk_register_automation_view(nil, nil, c'vulpi')
+			assert C.vulpi_gtk_is_controlled_by_automation(nil) == 0
+		}
+		if !has_display() {
+			return
+		}
+		old_auto := os.getenv_opt('VULPI_WEBVIEW_AUTOMATION')
+		defer {
+			if prev := old_auto {
+				os.setenv('VULPI_WEBVIEW_AUTOMATION', prev, true)
+			} else {
+				os.unsetenv('VULPI_WEBVIEW_AUTOMATION')
+			}
+		}
+		os.unsetenv('VULPI_WEBVIEW_AUTOMATION')
+
+		mut auto_wv := new_linux_webview(Config{
+			app_id:     'dev.vulpi.autotest'
+			title:      'AutoTest'
+			url:        'about:blank'
+			visible:    false
+			automation: true
+		}) or {
+			if err is NoDisplayError {
+				return
+			}
+			return error('expected automation webview creation, got ${err}')
+		}
+		assert C.vulpi_gtk_is_controlled_by_automation(auto_wv.view) == 1
+		auto_wv.close()
+
+		mut plain_wv := new_linux_webview(Config{
+			app_id:     'dev.vulpi.plaintest'
+			title:      'PlainTest'
+			url:        'about:blank'
+			visible:    false
+			automation: false
+		}) or { return error('expected plain webview creation, got ${err}') }
+		assert C.vulpi_gtk_is_controlled_by_automation(plain_wv.view) == 0
+		plain_wv.close()
+	}
+}
+
+fn test_linux_settings_harden_and_hidden_geometry() ! {
+	$if linux {
+		unsafe {
+			assert C.vulpi_gtk_feature_enabled(nil, c'LinkPreconnect') == -1
+			assert C.vulpi_gtk_dns_prefetch_enabled(nil) == -1
+			mut iw := 0
+			mut ih := 0
+			mut ow := 0
+			mut oh := 0
+			mut ox := 0
+			mut oy := 0
+			mut sf := 0.0
+			C.vulpi_gtk_get_geometry(nil, nil, &iw, &ih, &ow, &oh, &ox, &oy, &sf)
+			assert iw == 0 && ih == 0 && sf == 1.0
+		}
+		if !has_display() {
+			return
+		}
+		mut wv := new_linux_webview(Config{
+			app_id:                  'dev.vulpi.geomtest'
+			title:                   'GeomTest'
+			url:                     'about:blank'
+			width:                   900
+			height:                  700
+			visible:                 false
+			disable_link_preconnect: true
+			disable_webrtc:          true
+		}) or {
+			if err is NoDisplayError {
+				return
+			}
+			return error('expected webview creation, got ${err}')
+		}
+		defer { wv.close() }
+
+		// Hidden unallocated WebView must report 900x700 (not 1x1 widget allocation).
+		sf := wv.scale_factor()!
+		in_before := wv.inner_size()!
+		out_before := wv.outer_size()!
+		assert in_before.width == int(900.0 * sf)
+		assert in_before.height == int(700.0 * sf)
+		assert out_before.width == in_before.width
+		assert out_before.height == in_before.height
+
+		// Installing an app menu bar and resizing must keep inner_size matching gtk_window_get_size.
+		menu := [
+			MenuItem{
+				id:       'file'
+				label:    'File'
+				kind:     .submenu
+				children: [
+					MenuItem{
+						id:          'quit'
+						label:       'Quit'
+						accelerator: 'CmdOrCtrl+Q'
+					},
+				]
+			},
+		]
+		wv.set_menu(menu)!
+		// Replacing the menu bar again with updated accelerators and clearing it
+		// must not dereference a previously freed GtkAccelGroup (menu.set_accelerator UAF).
+		updated_menu := [
+			MenuItem{
+				id:       'file'
+				label:    'File'
+				kind:     .submenu
+				children: [
+					MenuItem{
+						id:          'quit'
+						label:       'Quit'
+						accelerator: 'Ctrl+Shift+Q'
+					},
+				]
+			},
+		]
+		wv.set_menu(updated_menu)!
+		wv.set_menu([]MenuItem{})!
+		wv.set_menu(menu)!
+		wv.set_size(620, 400, true)!
+		for _ in 0 .. 10 {
+			unsafe {
+				if !C.g_main_context_iteration(nil, false) {
+					break
+				}
+			}
+		}
+		in_after := wv.inner_size()!
+		assert in_after.width == int(620.0 * sf)
+		assert in_after.height == int(400.0 * sf)
+
+		// Verify dlopen fallback actually disabled LinkPreconnect / LinkPreconnectEarlyHints / WebRTC.
+		unsafe {
+			settings := C.webkit_web_view_get_settings(wv.view)
+			assert settings != nil
+			lp := C.vulpi_gtk_feature_enabled(settings, c'LinkPreconnect')
+			lpeh := C.vulpi_gtk_feature_enabled(settings, c'LinkPreconnectEarlyHints')
+			pc := C.vulpi_gtk_feature_enabled(settings, c'PeerConnectionEnabled')
+			dns := C.vulpi_gtk_dns_prefetch_enabled(settings)
+			if lp != -1 {
+				assert lp == 0, 'expected LinkPreconnect disabled, got ${lp}'
+			}
+			if lpeh != -1 {
+				assert lpeh == 0, 'expected LinkPreconnectEarlyHints disabled, got ${lpeh}'
+			}
+			if pc != -1 {
+				assert pc == 0, 'expected PeerConnectionEnabled disabled, got ${pc}'
+			}
+			if dns != -1 {
+				assert dns == 0, 'expected dns prefetching disabled, got ${dns}'
+			}
+		}
+	}
+}

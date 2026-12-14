@@ -6,6 +6,7 @@ typedef void (*VulpiDarwinNotifActivatedFn)(const char *id, const char *action, 
 
 static VulpiDarwinNotifActivatedFn g_darwin_notif_cb = NULL;
 static void *g_darwin_notif_focus_window = NULL;
+static char g_darwin_notif_app_name[128] = "Vulpi";
 
 void vulpi_notification_set_activated_cb(void *cb) {
 	g_darwin_notif_cb = (VulpiDarwinNotifActivatedFn)cb;
@@ -13,6 +14,17 @@ void vulpi_notification_set_activated_cb(void *cb) {
 
 void vulpi_notification_set_focus_window(void *win) {
 	g_darwin_notif_focus_window = win;
+}
+
+void vulpi_notification_set_app_name(const char *app_name) {
+	const char *val = (app_name != NULL && app_name[0] != '\0') ? app_name : "Vulpi";
+	snprintf(g_darwin_notif_app_name, sizeof(g_darwin_notif_app_name), "%s", val);
+}
+
+void vulpi_notification_get_app_name(char *buf, int cap) {
+	if (buf == NULL || cap <= 0) return;
+	snprintf(buf, (size_t)cap, "%s",
+	    g_darwin_notif_app_name[0] != '\0' ? g_darwin_notif_app_name : "Vulpi");
 }
 
 @interface VulpiNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -128,6 +140,11 @@ void *vulpi_notification_show_ex(const char *id, const char *title, const char *
 		}];
 		return (void *)job;
 	}
+}
+
+void *vulpi_notification_show_with_app(const char *id, const char *title, const char *body, const char *action_label, const char *app_name) {
+	(void)app_name;
+	return vulpi_notification_show_ex(id, title, body, action_label);
 }
 
 void *vulpi_notification_show(const char *title, const char *body) {

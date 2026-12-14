@@ -122,23 +122,180 @@ static const char *vulpi_gtk_scheme_request_header(void *request, const char *na
 #endif
 }
 
+static void vulpi_gtk_on_automation_view_destroy(GtkWidget *widget, gpointer user_data) {
+    WebKitWebContext *ctx = WEBKIT_WEB_CONTEXT(user_data);
+    if (ctx == NULL) return;
+    if (g_object_get_data(G_OBJECT(ctx), "vulpi-automation-view") == (gpointer)widget) {
+        g_object_set_data(G_OBJECT(ctx), "vulpi-automation-view", NULL);
+    }
+}
+
+static WebKitWebView *vulpi_gtk_on_create_web_view(WebKitAutomationSession *session,
+    gpointer user_data) {
+    (void)session;
+    WebKitWebContext *ctx = WEBKIT_WEB_CONTEXT(user_data);
+    if (ctx == NULL) return NULL;
+    gpointer view = g_object_get_data(G_OBJECT(ctx), "vulpi-automation-view");
+    if (view == NULL) return NULL;
+    return WEBKIT_WEB_VIEW(view);
+}
+
+static void vulpi_gtk_on_automation_started(WebKitWebContext *ctx,
+    WebKitAutomationSession *session, gpointer user_data) {
+    (void)user_data;
+    if (ctx == NULL || session == NULL) return;
+    WebKitApplicationInfo *info = webkit_application_info_new();
+    if (info != NULL) {
+        const char *app_name = (const char *)g_object_get_data(G_OBJECT(ctx), "vulpi-automation-app");
+        webkit_application_info_set_name(info,
+            (app_name != NULL && app_name[0] != '\0') ? app_name : "Vulpi");
+        webkit_application_info_set_version(info, 1, 0, 0);
+        webkit_automation_session_set_application_info(session, info);
+        webkit_application_info_unref(info);
+    }
+    g_signal_connect_data(session, "create-web-view",
+        G_CALLBACK(vulpi_gtk_on_create_web_view), ctx, NULL, (GConnectFlags)0);
+}
+
 static void vulpi_gtk_set_automation_allowed(void *ctx, int allowed) {
     if (ctx == NULL) return;
-    webkit_web_context_set_automation_allowed(WEBKIT_WEB_CONTEXT(ctx), allowed != 0 ? TRUE : FALSE);
+    WebKitWebContext *wctx = WEBKIT_WEB_CONTEXT(ctx);
+    webkit_web_context_set_automation_allowed(wctx, allowed != 0 ? TRUE : FALSE);
+    if (allowed != 0 && g_object_get_data(G_OBJECT(wctx), "vulpi-automation-hooked") == NULL) {
+        g_object_set_data(G_OBJECT(wctx), "vulpi-automation-hooked", GINT_TO_POINTER(1));
+        g_signal_connect_data(wctx, "automation-started",
+            G_CALLBACK(vulpi_gtk_on_automation_started), NULL, NULL, (GConnectFlags)0);
+    }
+}
+
+static void *vulpi_gtk_new_automation_view(void *ctx_ptr) {
+    if (ctx_ptr == NULL) {
+        return g_object_new(WEBKIT_TYPE_WEB_VIEW,
+            "is-controlled-by-automation", TRUE, NULL);
+    }
+    return g_object_new(WEBKIT_TYPE_WEB_VIEW,
+        "web-context", WEBKIT_WEB_CONTEXT(ctx_ptr),
+        "is-controlled-by-automation", TRUE, NULL);
+}
+
+static void vulpi_gtk_register_automation_view(void *ctx_ptr, void *view_ptr, const char *app_name) {
+    if (ctx_ptr == NULL || view_ptr == NULL) return;
+    GObject *ctx_obj = G_OBJECT(ctx_ptr);
+    g_object_set_data(ctx_obj, "vulpi-automation-view", view_ptr);
+    if (app_name != NULL && app_name[0] != '\0') {
+        g_object_set_data_full(ctx_obj, "vulpi-automation-app", g_strdup(app_name), g_free);
+    }
+    if (g_object_get_data(G_OBJECT(view_ptr), "vulpi-automation-destroy-hooked") == NULL) {
+        g_object_set_data(G_OBJECT(view_ptr), "vulpi-automation-destroy-hooked", GINT_TO_POINTER(1));
+        g_signal_connect_data(view_ptr, "destroy",
+            G_CALLBACK(vulpi_gtk_on_automation_view_destroy), ctx_ptr, NULL, (GConnectFlags)0);
+    }
+}
+
+static int vulpi_gtk_is_controlled_by_automation(void *view_ptr) {
+    if (view_ptr == NULL) return 0;
+    return webkit_web_view_is_controlled_by_automation(WEBKIT_WEB_VIEW(view_ptr)) ? 1 : 0;
+}
+
+static void *vulpi_gtk_webkit_dl_handle(void) {
+    static void *cached = NULL;
+    if (cached != NULL) return cached;
+    void *self = dlopen(NULL, RTLD_LAZY);
+    if (self != NULL &&
+        (dlsym(self, "webkit_settings_get_all_features") != NULL ||
+         dlsym(self, "webkit_settings_set_enable_webrtc") != NULL)) {
+        cached = self;
+        return cached;
+    }
+    void *lib = dlopen("libwebkit2gtk-4.1.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (lib != NULL) {
+        cached = lib;
+        return cached;
+    }
+    return self;
+}
+
+static void *vulpi_gtk_find_feature_in_list(void *wk, void *all, const char *identifier) {
+    if (wk == NULL || all == NULL || identifier == NULL || identifier[0] == '\0') return NULL;
+    typedef gsize (*FeatureListGetLengthFn)(void *);
+    typedef void *(*FeatureListGetFn)(void *, gsize);
+    typedef const char *(*FeatureGetIdentifierFn)(void *);
+    FeatureListGetLengthFn list_len = NULL;
+    FeatureListGetFn list_get = NULL;
+    FeatureGetIdentifierFn feat_id = NULL;
+    *(void **)(&list_len) = dlsym(wk, "webkit_feature_list_get_length");
+    *(void **)(&list_get) = dlsym(wk, "webkit_feature_list_get");
+    *(void **)(&feat_id) = dlsym(wk, "webkit_feature_get_identifier");
+    if (list_len == NULL || list_get == NULL || feat_id == NULL) return NULL;
+    gsize n = list_len(all);
+    for (gsize i = 0; i < n; i++) {
+        void *f = list_get(all, i);
+        if (f == NULL) continue;
+        const char *id = feat_id(f);
+        if (id != NULL && strcmp(id, identifier) == 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
+static int vulpi_gtk_feature_enabled(void *settings_ptr, const char *feature_name) {
+    if (settings_ptr == NULL || feature_name == NULL || feature_name[0] == '\0') return -1;
+    typedef void *(*GetAllFeaturesFn)(void);
+    typedef void (*FeatureListUnrefFn)(void *);
+    typedef gboolean (*GetFeatureEnabledFn)(void *, void *);
+    void *wk = vulpi_gtk_webkit_dl_handle();
+    if (wk == NULL) return -1;
+    GetAllFeaturesFn get_all = NULL;
+    FeatureListUnrefFn list_unref = NULL;
+    GetFeatureEnabledFn get_feat = NULL;
+    *(void **)(&get_all) = dlsym(wk, "webkit_settings_get_all_features");
+    *(void **)(&list_unref) = dlsym(wk, "webkit_feature_list_unref");
+    *(void **)(&get_feat) = dlsym(wk, "webkit_settings_get_feature_enabled");
+    if (get_all == NULL || list_unref == NULL || get_feat == NULL) {
+        return -1;
+    }
+    void *all = get_all();
+    if (all == NULL) return -1;
+    int res = -1;
+    void *f = vulpi_gtk_find_feature_in_list(wk, all, feature_name);
+    if (f != NULL) {
+        res = get_feat(settings_ptr, f) ? 1 : 0;
+    }
+    list_unref(all);
+    return res;
+}
+
+static int vulpi_gtk_dns_prefetch_enabled(void *settings_ptr) {
+    if (settings_ptr == NULL) return -1;
+    typedef gboolean (*GetEnableDnsPrefetchFn)(void *);
+    void *wk = vulpi_gtk_webkit_dl_handle();
+    if (wk == NULL) return -1;
+    GetEnableDnsPrefetchFn get_dns = NULL;
+    *(void **)(&get_dns) = dlsym(wk, "webkit_settings_get_enable_dns_prefetching");
+    if (get_dns == NULL) return -1;
+    return get_dns(settings_ptr) ? 1 : 0;
 }
 
 static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect, int disable_webrtc) {
     if (settings_ptr == NULL) return;
     typedef void (*SetEnableWebrtcFn)(void *, gboolean);
+    typedef void (*SetEnableDnsPrefetchFn)(void *, gboolean);
     typedef void *(*GetAllFeaturesFn)(void);
-    typedef void *(*FeatureListFindFn)(void *, const gchar *);
+    typedef gsize (*FeatureListGetLengthFn)(void *);
+    typedef void *(*FeatureListGetFn)(void *, gsize);
+    typedef const char *(*FeatureGetIdentifierFn)(void *);
     typedef void (*FeatureListUnrefFn)(void *);
     typedef void (*SetFeatureEnabledFn)(void *, void *, gboolean);
-    void *wk = dlopen(NULL, RTLD_LAZY);
-    if (wk == NULL) {
-        wk = dlopen("libwebkit2gtk-4.1.so.0", RTLD_LAZY | RTLD_LOCAL);
-    }
+    void *wk = vulpi_gtk_webkit_dl_handle();
     if (wk == NULL) return;
+    if (disable_preconnect) {
+        SetEnableDnsPrefetchFn set_dns = NULL;
+        *(void **)(&set_dns) = dlsym(wk, "webkit_settings_set_enable_dns_prefetching");
+        if (set_dns != NULL) {
+            set_dns(settings_ptr, FALSE);
+        }
+    }
     if (disable_webrtc) {
         SetEnableWebrtcFn set_webrtc = NULL;
         *(void **)(&set_webrtc) = dlsym(wk, "webkit_settings_set_enable_webrtc");
@@ -147,25 +304,36 @@ static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect
         }
     }
     GetAllFeaturesFn get_all = NULL;
-    FeatureListFindFn list_find = NULL;
+    FeatureListGetLengthFn list_len = NULL;
+    FeatureListGetFn list_get = NULL;
+    FeatureGetIdentifierFn feat_id = NULL;
     FeatureListUnrefFn list_unref = NULL;
     SetFeatureEnabledFn set_feat = NULL;
     *(void **)(&get_all) = dlsym(wk, "webkit_settings_get_all_features");
-    *(void **)(&list_find) = dlsym(wk, "webkit_feature_list_find");
+    *(void **)(&list_len) = dlsym(wk, "webkit_feature_list_get_length");
+    *(void **)(&list_get) = dlsym(wk, "webkit_feature_list_get");
+    *(void **)(&feat_id) = dlsym(wk, "webkit_feature_get_identifier");
     *(void **)(&list_unref) = dlsym(wk, "webkit_feature_list_unref");
     *(void **)(&set_feat) = dlsym(wk, "webkit_settings_set_feature_enabled");
-    if (get_all != NULL && list_find != NULL && list_unref != NULL && set_feat != NULL) {
+    if (get_all != NULL && list_len != NULL && list_get != NULL &&
+        feat_id != NULL && list_unref != NULL && set_feat != NULL) {
         void *all = get_all();
         if (all != NULL) {
-            if (disable_preconnect) {
-                void *f1 = list_find(all, "LinkPreconnect");
-                if (f1 != NULL) set_feat(settings_ptr, f1, FALSE);
-                void *f2 = list_find(all, "LinkPreconnectEarlyHintsEnabled");
-                if (f2 != NULL) set_feat(settings_ptr, f2, FALSE);
-            }
-            if (disable_webrtc) {
-                void *fw = list_find(all, "PeerConnectionEnabled");
-                if (fw != NULL) set_feat(settings_ptr, fw, FALSE);
+            gsize n = list_len(all);
+            for (gsize i = 0; i < n; i++) {
+                void *f = list_get(all, i);
+                if (f == NULL) continue;
+                const char *id = feat_id(f);
+                if (id == NULL) continue;
+                if (disable_preconnect &&
+                    (strcmp(id, "LinkPreconnect") == 0 ||
+                     strcmp(id, "LinkPreconnectEarlyHints") == 0 ||
+                     strcmp(id, "LinkPreconnectEarlyHintsEnabled") == 0)) {
+                    set_feat(settings_ptr, f, FALSE);
+                }
+                if (disable_webrtc && strcmp(id, "PeerConnectionEnabled") == 0) {
+                    set_feat(settings_ptr, f, FALSE);
+                }
             }
             list_unref(all);
         }
@@ -353,6 +521,7 @@ static void vulpi_gtk_set_position(void *win_ptr, int x, int y, int logical) {
 
 static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, int *inner_h,
     int *outer_w, int *outer_h, int *outer_x, int *outer_y, double *out_scale) {
+    (void)view_ptr;
     *inner_w = 0;
     *inner_h = 0;
     *outer_w = 0;
@@ -368,14 +537,6 @@ static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, 
     gtk_window_get_size(win, &ow, &oh);
     gtk_window_get_position(win, &ox, &oy);
     int iw = ow, ih = oh;
-    if (view_ptr != NULL) {
-        int aw = gtk_widget_get_allocated_width(GTK_WIDGET(view_ptr));
-        int ah = gtk_widget_get_allocated_height(GTK_WIDGET(view_ptr));
-        if (aw > 0 && ah > 0) {
-            iw = aw;
-            ih = ah;
-        }
-    }
     *inner_w = (int)((double)iw * scale);
     *inner_h = (int)((double)ih * scale);
     *outer_w = (int)((double)ow * scale);
@@ -622,6 +783,28 @@ static void vulpi_gtk_disconnect_dnd(void *view_ptr, void *user_data) {
     if (user_data != NULL) {
         g_signal_handlers_disconnect_by_data(view_ptr, user_data);
     }
+}
+
+static int vulpi_gtk_decision_is_main_frame(void *decision_ptr) {
+    if (decision_ptr == NULL) return 1;
+    WebKitNavigationPolicyDecision *nav_dec = WEBKIT_NAVIGATION_POLICY_DECISION(decision_ptr);
+    const char *frame_name = NULL;
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(nav_dec);
+    if (action != NULL) {
+        frame_name = webkit_navigation_action_get_frame_name(action);
+    }
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    frame_name = webkit_navigation_policy_decision_get_frame_name(nav_dec);
+#pragma GCC diagnostic pop
+#endif
+    if (frame_name != NULL && frame_name[0] != '\0' &&
+        strcmp(frame_name, "_self") != 0 && strcmp(frame_name, "_top") != 0) {
+        return 0;
+    }
+    return 1;
 }
 
 #endif

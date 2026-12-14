@@ -70,6 +70,16 @@ pub fn host_is_windows() bool {
 	return false
 }
 
+// host_os_name returns the normalized host OS name (`linux`, `macos`, or `windows`).
+pub fn host_os_name() string {
+	$if windows {
+		return 'windows'
+	} $else $if macos {
+		return 'macos'
+	}
+	return 'linux'
+}
+
 // platform_binary_output computes the relative output binary path for
 // `project_name`, `profile`, and `is_windows`.
 pub fn platform_binary_output(project_name string, profile string, is_windows bool) string {
@@ -136,7 +146,7 @@ pub fn make_build_plan(project_dir string, project_name string) BuildPlan {
 			project_dir:  project_dir
 			project_name: project_name
 			output:       output
-			build_cmd:    ['v', '-o', output, '.']
+			build_cmd:    ['v', '-prod', '-o', output, '.']
 		}
 	}
 }
@@ -144,6 +154,33 @@ pub fn make_build_plan(project_dir string, project_name string) BuildPlan {
 // make_build_plan_with_options constructs a `BuildPlan` with explicit
 // `entry`, `profile` (`''`, `'dev'`, `'release'`), `target`, and `is_windows`.
 pub fn make_build_plan_with_options(project_dir string, project_name string, entry string, profile string, target string, is_windows bool) !BuildPlan {
+	return make_build_plan_with_cc(project_dir, project_name, entry, profile, target,
+		is_windows, '')
+}
+
+// v_compile_target normalizes `resolved_entry` into the package directory or
+// target passed to `v` (e.g. `'src-vulpi/main.v'` -> `'src-vulpi'`), while
+// keeping `BuildPlan.entry` intact for asset codegen (`vulpi_assets_gen.v`).
+pub fn v_compile_target(resolved_entry string) string {
+	trimmed := resolved_entry.trim_space()
+	if trimmed == '' || trimmed == '.' || trimmed == 'main.v' {
+		return '.'
+	}
+	if trimmed.ends_with('/main.v') {
+		dir := trimmed[..trimmed.len - '/main.v'.len].trim_right('/')
+		return if dir == '' { '.' } else { dir }
+	}
+	if trimmed.ends_with('\\main.v') {
+		dir := trimmed[..trimmed.len - '\\main.v'.len].trim_right('\\')
+		return if dir == '' { '.' } else { dir }
+	}
+	return trimmed
+}
+
+// make_build_plan_with_cc constructs a `BuildPlan` with explicit `entry`,
+// `profile` (`''`, `'dev'`, `'release'`), `target`, `is_windows`, and
+// optional C compiler override `cc` (e.g. `'gcc'` for MinGW on Windows).
+pub fn make_build_plan_with_cc(project_dir string, project_name string, entry string, profile string, target string, is_windows bool, cc string) !BuildPlan {
 	norm_profile := if profile == '' {
 		'release'
 	} else if profile in ['dev', 'debug'] {
@@ -156,16 +193,59 @@ pub fn make_build_plan_with_options(project_dir string, project_name string, ent
 	if target != '' && target !in ['linux', 'macos', 'windows'] {
 		return error('unknown target OS: ${target} (want linux, macos, or windows)')
 	}
-	target_win := if target != '' { target == 'windows' } else { is_windows }
+	eff_target := if target != '' {
+		target
+	} else if is_windows {
+		'windows'
+	} else {
+		host_os_name()
+	}
+	target_win := eff_target == 'windows'
 	output := platform_binary_output(project_name, norm_profile, target_win)
 	resolved_entry := if entry.trim_space() == '' || entry.trim_space() == 'main.v' {
 		'.'
 	} else {
 		entry.trim_space()
 	}
+	v_target := v_compile_target(resolved_entry)
+	norm_cc := cc.trim_space().to_lower()
 	mut cmd := ['v']
-	if profile == 'release' {
+	if norm_profile == 'release' {
 		cmd << '-prod'
+		if norm_cc != '' {
+			cmd << '-cc'
+			cmd << norm_cc
+		}
+		match eff_target {
+			'linux' {
+				if norm_cc != 'tcc' {
+					cmd << '-cflags'
+					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
+					cmd << '-ldflags'
+					cmd << '-Wl,--gc-sections'
+				}
+			}
+			'macos' {
+				if norm_cc != 'tcc' {
+					cmd << '-cflags'
+					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
+					cmd << '-ldflags'
+					cmd << '-Wl,-dead_strip'
+				}
+			}
+			'windows' {
+				if norm_cc == 'gcc' {
+					cmd << '-cflags'
+					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
+					cmd << '-ldflags'
+					cmd << '-Wl,--gc-sections'
+				}
+			}
+			else {}
+		}
+	} else if norm_cc != '' {
+		cmd << '-cc'
+		cmd << norm_cc
 	}
 	if target != '' {
 		cmd << '-os'
@@ -173,7 +253,7 @@ pub fn make_build_plan_with_options(project_dir string, project_name string, ent
 	}
 	cmd << '-o'
 	cmd << output
-	cmd << resolved_entry
+	cmd << v_target
 	return BuildPlan{
 		project_dir:  project_dir
 		project_name: project_name
@@ -421,9 +501,17 @@ pub fn run_exec_in_with_env(dir string, args []string, extra_env map[string]stri
 	return code
 }
 
+// strip_command_for_target returns the strip argv for `out_path` on `target_os`.
+pub fn strip_command_for_target(strip_exe string, out_path string, target_os string) []string {
+	if target_os == 'macos' {
+		return [strip_exe, '-x', out_path]
+	}
+	return [strip_exe, '--strip-all', out_path]
+}
+
 // run_build_plan prepares output dirs, runs configured frontend build,
 // embeds `dist/` assets into `vulpi://app/`, stages Windows WebView2 shim/DLL,
-// and executes `plan.build_cmd`.
+// executes `plan.build_cmd`, and strips host release binaries when `strip` is available.
 pub fn run_build_plan(plan BuildPlan) int {
 	out_abs := os.join_path(plan.project_dir, plan.output)
 	os.mkdir_all(os.dir(out_abs)) or {
@@ -451,7 +539,25 @@ pub fn run_build_plan(plan BuildPlan) int {
 	if vmodules_override != '' {
 		extra_env['VMODULES'] = vmodules_override
 	}
-	return run_exec_in_with_env(plan.project_dir, plan.build_cmd, extra_env)
+	rc := run_exec_in_with_env(plan.project_dir, plan.build_cmd, extra_env)
+	if rc != 0 {
+		return rc
+	}
+	if plan.profile == 'release' && (plan.target == '' || plan.target == host_os_name()) {
+		strip_exe := os.find_abs_path_of_executable('strip') or { '' }
+		if strip_exe == '' {
+			eprintln('notice: strip executable not found in PATH; skipping binary strip for ${plan.output}')
+		} else {
+			eff_target := if plan.target != '' { plan.target } else { host_os_name() }
+			strip_cmd := strip_command_for_target(strip_exe, out_abs, eff_target)
+			strip_rc := run_exec_in_with_env(plan.project_dir, strip_cmd, map[string]string{})
+			if strip_rc != 0 {
+				eprintln('error: strip failed for ${plan.output} (exit ${strip_rc})')
+				return strip_rc
+			}
+		}
+	}
+	return 0
 }
 
 // collect_watch_snapshot captures deterministic `relpath -> mtime:size` state

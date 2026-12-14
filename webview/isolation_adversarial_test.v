@@ -118,3 +118,48 @@ fn test_adversarial_range_dos_and_scheme_gate() {
 	}
 	assert false, 'expected oversized slice read to be rejected'
 }
+
+fn test_navigation_filter_blocks_custom_scheme_blob_and_subframes() {
+	// Without navigation_filter, any custom_schemes entry is permitted by check_navigation.
+	base_cfg := Config{
+		url:            'vulpi://app/index.html'
+		custom_schemes: ['dezapp', 'asset']
+	}
+	assert check_navigation('dezapp://localhost/calc/index.html', base_cfg)
+	assert check_navigation('asset://localhost/media/clip.mp4', base_cfg)
+	assert check_navigation('about:blank', base_cfg)
+
+	// With navigation_filter, custom schemes (`asset://`), `about:blank`, `blob:`,
+	// and subframe/popup targets can be rejected before scheme allowlists apply.
+	filtered_cfg := Config{
+		url:                     'vulpi://app/index.html'
+		custom_schemes:          ['dezapp', 'asset']
+		allow_remote_navigation: true
+		navigation_allowlist:    ['https://docs.example.com']
+		navigation_filter:       fn (target_url string, is_main_frame bool) bool {
+			if target_url.starts_with('vulpi://app') {
+				return is_main_frame
+			}
+			return target_url.starts_with('dezapp://localhost')
+		}
+	}
+	assert check_navigation_frame('vulpi://app/index.html', filtered_cfg, true)
+	assert !check_navigation_frame('vulpi://app/index.html', filtered_cfg, false)
+	assert check_navigation_frame('dezapp://localhost/calc/index.html', filtered_cfg, false)
+	assert !check_navigation_frame('asset://localhost/media/clip.mp4', filtered_cfg, false)
+	assert !check_navigation_frame('asset://localhost/media/clip.mp4', filtered_cfg, true)
+	assert !check_navigation_frame('about:blank', filtered_cfg, false)
+	assert !check_navigation_frame('blob:vulpi://app/1234', filtered_cfg, true)
+	assert !should_allow_popup('https://docs.example.com/page', filtered_cfg)
+
+	// Even if navigation_filter permits `blob:`, dangerous schemes remain denied.
+	permissive_filter_cfg := Config{
+		url:               'vulpi://app/index.html'
+		navigation_filter: fn (_target string, _is_main bool) bool {
+			return true
+		}
+	}
+	assert !check_navigation_frame('javascript:alert(1)', permissive_filter_cfg, true)
+	assert !check_navigation_frame('data:text/html,hi', permissive_filter_cfg, true)
+	assert !check_navigation_frame('blob:vulpi://app/1234', permissive_filter_cfg, true)
+}

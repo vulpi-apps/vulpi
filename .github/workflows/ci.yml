@@ -107,6 +107,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --quiet -y --no-install-recommends \
             libgtk-3-dev \
             libwebkit2gtk-4.1-dev \
+            webkit2gtk-driver \
             pkg-config \
             xvfb \
             weston
@@ -172,6 +173,112 @@ jobs:
           fi
           env -u DISPLAY WAYLAND_DISPLAY=wayland-vulpi XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland \
             "$RUNNER_TEMP/display_probe"
+
+      - name: WebKitWebDriver POST /session automation probe
+        if: matrix.mode == 'default'
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/webdriver_probe.v" <<'EOF'
+          import os
+          import vulpi.runtime
+
+          fn main() {
+          	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
+          		url:                        'vulpi://app/index.html'
+          		visible:                    false
+          		exit_on_last_window_closed: true
+          		automation:                 os.getenv('VULPI_WEBVIEW_AUTOMATION') in ['1', 'true']
+          		assets:                     {
+          			'index.html': '<!doctype html><html><head><title>VulpiDriverProbe</title></head><body>ok</body></html>'.bytes()
+          		}
+          	}) or { panic(err) }
+          	id := wb.create_window('Probe', 640, 480) or { panic(err) }
+          	wb.show_window(id) or { panic(err) }
+          	wb.run() or { panic(err) }
+          }
+          EOF
+          cd ~/.vmodules
+          v -no-parallel -cc gcc -o "$RUNNER_TEMP/webdriver_probe" "$RUNNER_TEMP/webdriver_probe.v"
+
+          env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 VULPI_WEBVIEW_AUTOMATION=1 \
+            xvfb-run -a python3 - "$RUNNER_TEMP/webdriver_probe" <<'PY'
+          import http.client
+          import ipaddress
+          import json
+          import socket
+          import subprocess
+          import sys
+          import time
+
+          binary = sys.argv[1]
+          loopback = str(ipaddress.IPv4Address((127 << 24) | 1))
+          sock = socket.socket()
+          sock.bind((loopback, 0))
+          port = sock.getsockname()[1]
+          sock.close()
+
+          drv = subprocess.Popen(
+              ["WebKitWebDriver", f"--port={port}"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+          )
+          session_id = None
+          try:
+              deadline = time.time() + 20.0
+              while time.time() < deadline:
+                  try:
+                      with socket.create_connection((loopback, port), timeout=0.5):
+                          break
+                  except OSError:
+                      time.sleep(0.2)
+              else:
+                  raise RuntimeError("WebKitWebDriver did not listen in time")
+
+              conn = http.client.HTTPConnection(loopback, port, timeout=30)
+              conn.request(
+                  "POST",
+                  "/session",
+                  body=json.dumps({
+                      "capabilities": {
+                          "alwaysMatch": {
+                              "webkitgtk:browserOptions": {"binary": binary}
+                          }
+                      }
+                  }).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+              )
+              resp = conn.getresponse()
+              assert resp.status == 200, f"unexpected POST /session status: {resp.status}"
+              body = json.loads(resp.read().decode("utf-8"))
+              conn.close()
+              session_id = body["value"]["sessionId"]
+              assert session_id, f"missing sessionId: {body}"
+
+              conn = http.client.HTTPConnection(loopback, port, timeout=15)
+              conn.request("GET", f"/session/{session_id}/title")
+              resp = conn.getresponse()
+              assert resp.status == 200, f"unexpected GET /title status: {resp.status}"
+              title_body = json.loads(resp.read().decode("utf-8"))
+              conn.close()
+              assert title_body["value"] == "VulpiDriverProbe", f"unexpected title: {title_body}"
+              print(f"WEBKIT_WEBDRIVER_PROBE_OK session={session_id} title={title_body['value']}")
+          finally:
+              if session_id:
+                  try:
+                      conn = http.client.HTTPConnection(loopback, port, timeout=10)
+                      conn.request("DELETE", f"/session/{session_id}")
+                      conn.getresponse().read()
+                      conn.close()
+                  except Exception:
+                      pass
+              drv.terminate()
+              try:
+                  drv.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  drv.kill()
+                  drv.wait()
+          PY
 
       - name: TCC v run & unregistered-thread fork safety regression probe
         if: matrix.mode == 'default'
@@ -644,19 +751,20 @@ jobs:
           proj="$RUNNER_TEMP/deb-smoke-app"
           rm -rf "$proj"
           mkdir -p "$proj/assets"
-          cat > "$proj/v.mod" <<'EOF'
+          v_ver="$(python3 -c "import re, pathlib; m = re.search(r\"^\\s*version\\s*:\\s*'([^']+)'\", pathlib.Path('vulpi/v.mod').read_text(encoding='utf-8'), re.M); assert m, 'version not found in vulpi/v.mod'; print(m.group(1))")"
+          cat > "$proj/v.mod" <<EOF
           Module {
           	name: 'vulpi_deb_smoke'
-          	version: '0.16.1'
+          	version: '${v_ver}'
           	description: 'Vulpi deb smoke fixture'
           	dependencies: []
           }
           EOF
-          cat > "$proj/vulpi.config.json" <<'EOF'
+          cat > "$proj/vulpi.config.json" <<EOF
           {
             "app_id": "dev.vulpi.debsmoke",
             "name": "vulpi_deb_smoke",
-            "version": "0.16.1",
+            "version": "${v_ver}",
             "entry": "main.v",
             "bundle": {
               "maintainer": "Vulpi CI <ci@vulpi.invalid>",

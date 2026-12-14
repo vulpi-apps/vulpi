@@ -193,21 +193,28 @@ static int vulpi_gtk_menu_set(void *window, void *view,
     const VulpiMenuEntry *entries, int count) {
     GtkWidget *box = g_object_get_data(G_OBJECT(window), "vulpi-menu-box");
     if (box == NULL) return 0;
+    GtkWidget *old = g_object_get_data(G_OBJECT(window), "vulpi-menu-bar");
     GtkAccelGroup *old_accel = g_object_get_data(G_OBJECT(window), "vulpi-accel-group");
+    if (old_accel != NULL) {
+        g_object_ref(old_accel);
+    }
+    if (old != NULL) {
+        gtk_widget_destroy(old);
+        g_object_set_data(G_OBJECT(window), "vulpi-menu-bar", NULL);
+    }
     if (old_accel != NULL) {
         gtk_window_remove_accel_group(GTK_WINDOW(window), old_accel);
         g_object_set_data(G_OBJECT(window), "vulpi-accel-group", NULL);
+        g_object_unref(old_accel);
     }
     GtkAccelGroup *new_accel = count > 0 ? gtk_accel_group_new() : NULL;
     if (new_accel != NULL) {
         gtk_window_add_accel_group(GTK_WINDOW(window), new_accel);
         g_object_set_data_full(G_OBJECT(window), "vulpi-accel-group", new_accel, g_object_unref);
     }
-    GtkWidget *old = g_object_get_data(G_OBJECT(window), "vulpi-menu-bar");
     GtkWidget *bar = count > 0
         ? vulpi_gtk_menu_build(GTK_WIDGET(window), GTK_WIDGET(view), entries, count, TRUE, new_accel)
         : NULL;
-    if (old != NULL) gtk_widget_destroy(old);
     g_object_set_data(G_OBJECT(window), "vulpi-menu-bar", bar);
     if (bar != NULL) {
         gtk_box_pack_start(GTK_BOX(box), bar, FALSE, FALSE, 0);

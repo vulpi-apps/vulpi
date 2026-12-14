@@ -373,3 +373,27 @@ fn test_schema_and_typescript_codegen() {
 	dts := generate_typescript_dts(specs)
 	assert dts.contains('export declare function createTypedClient(invoker: VulpiInvoker): VulpiTypedClient;')
 }
+
+fn test_dispatch_queue_close_from_inside_worker_does_not_deadlock() {
+	mut router := new_router()
+	mut queue := new_dispatch_queue(router, 2, 8)!
+	mut queue_ptr := queue
+	done := chan string{cap: 1}
+	router.register('self.close', fn [mut queue_ptr] (_msg Message) !string {
+		queue_ptr.close()
+		return 'closed-from-worker'
+	})
+	queue.submit(new_message('sc-1', 'self.close', '{}'), 1000, fn [done] (_id string, res string, err_msg string) {
+		done <- '${res}:${err_msg}'
+	})!
+	select {
+		got := <-done {
+			assert got == 'closed-from-worker:'
+		}
+		2000 * time.millisecond {
+			assert false, 'DispatchQueue.close() deadlocked when invoked from inside a worker'
+		}
+	}
+	// Second close call from caller thread must also be idempotent and non-blocking.
+	queue.close()
+}

@@ -63,7 +63,7 @@ jobs:
           ref: ${{ steps.tag.outputs.tag }}
           persist-credentials: false
 
-      - name: Verify v.mod and cmd/vulpi/version.v match tag
+      - name: Verify v.mod matches tag and CLI version derives from v.mod
         env:
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
@@ -82,13 +82,10 @@ jobs:
               raise SystemExit(f"v.mod version {m_vmod.group(1)!r} != tag version {expected!r}")
 
           ver_v = Path("cmd/vulpi/version.v").read_text(encoding="utf-8")
-          m_ver = re.search(r"pub\s+const\s+vulpi_version\s*=\s*'([^']+)'", ver_v)
-          if not m_ver:
-              raise SystemExit("vulpi_version not found in cmd/vulpi/version.v")
-          if m_ver.group(1) != expected:
-              raise SystemExit(f"cmd/vulpi/version.v {m_ver.group(1)!r} != tag version {expected!r}")
+          if "$embed_file('../../v.mod')" not in ver_v:
+              raise SystemExit("cmd/vulpi/version.v must derive vulpi_version from $embed_file('../../v.mod')")
 
-          print(f"Version alignment verified: {expected}")
+          print(f"Version SSOT alignment verified: {expected}")
           PY
 
   build:

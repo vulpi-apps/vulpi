@@ -38,16 +38,22 @@ typedef struct VulpiSidecarNixSpawnCfg {
 	int close_fds;
 	int mandatory;
 	uint64_t rlimit_as;
+	uint64_t rlimit_data;
 	uint64_t rlimit_nofile;
 	uint64_t rlimit_nproc;
 	uint64_t rlimit_cpu;
 	int apply_landlock;
 	int landlock_abi;
 	int allow_network;
+	int deny_symlinks;
 	const char *const *ll_read_paths;
 	int ll_read_len;
 	const char *const *ll_write_paths;
 	int ll_write_len;
+	const char *const *ll_owned_write_paths;
+	int ll_owned_write_len;
+	const char *const *ll_append_paths;
+	int ll_append_len;
 	const char *const *ll_exec_paths;
 	int ll_exec_len;
 	const uint16_t *net_ports;
@@ -219,7 +225,13 @@ static int vulpi_sidecar_apply_landlock_child(const VulpiSidecarNixSpawnCfg *cfg
 	}
 	uint64_t read_rights = (1ULL << 2) | (1ULL << 3);
 	uint64_t write_rights = read_rights | (1ULL << 1) | (1ULL << 4) | (1ULL << 5) | (1ULL << 7) |
-							(1ULL << 8) | (1ULL << 12) | (1ULL << 13) | (1ULL << 14);
+							(1ULL << 8) | (1ULL << 13) | (1ULL << 14);
+	if (!cfg->deny_symlinks) {
+		write_rights |= (1ULL << 12);
+	}
+	uint64_t owned_write_rights = read_rights | (1ULL << 1) | (1ULL << 4) | (1ULL << 5) |
+								  (1ULL << 7) | (1ULL << 8) | (1ULL << 14);
+	uint64_t append_rights = read_rights | (1ULL << 1) | (1ULL << 8) | (1ULL << 14);
 	uint64_t exec_rights = read_rights | (1ULL << 0);
 
 	for (int i = 0; i < cfg->ll_read_len; i++) {
@@ -237,6 +249,26 @@ static int vulpi_sidecar_apply_landlock_child(const VulpiSidecarNixSpawnCfg *cfg
 			close(ruleset_fd);
 			if (cfg->mandatory) {
 				vulpi_sidecar_report_err(err_fd, "confinement: landlock write rule failed");
+				return -1;
+			}
+			return 0;
+		}
+	}
+	for (int i = 0; i < cfg->ll_owned_write_len; i++) {
+		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_owned_write_paths[i], owned_write_rights, abi) != 0) {
+			close(ruleset_fd);
+			if (cfg->mandatory) {
+				vulpi_sidecar_report_err(err_fd, "confinement: landlock owned write rule failed");
+				return -1;
+			}
+			return 0;
+		}
+	}
+	for (int i = 0; i < cfg->ll_append_len; i++) {
+		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_append_paths[i], append_rights, abi) != 0) {
+			close(ruleset_fd);
+			if (cfg->mandatory) {
+				vulpi_sidecar_report_err(err_fd, "confinement: landlock append rule failed");
 				return -1;
 			}
 			return 0;
@@ -385,6 +417,9 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 		}
 
 		if ((vulpi_sidecar_apply_rlimit(RLIMIT_AS, cfg->rlimit_as) != 0 ||
+#if defined(__linux__)
+			 vulpi_sidecar_apply_rlimit(RLIMIT_DATA, cfg->rlimit_data) != 0 ||
+#endif
 			 vulpi_sidecar_apply_rlimit(RLIMIT_NOFILE, cfg->rlimit_nofile) != 0 ||
 			 vulpi_sidecar_apply_rlimit(RLIMIT_NPROC, cfg->rlimit_nproc) != 0 ||
 			 vulpi_sidecar_apply_rlimit(RLIMIT_CPU, cfg->rlimit_cpu) != 0) &&

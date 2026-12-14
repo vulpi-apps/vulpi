@@ -1,5 +1,7 @@
 # Vulpi
 
+[![Latest Release](https://img.shields.io/github/v/release/vulpi-apps/vulpi)](https://github.com/vulpi-apps/vulpi/releases/latest)
+
 > Web technologies. Native power. Built with V.
 
 Vulpi is a cross-platform application framework written in V. It lets you
@@ -12,11 +14,12 @@ for native logic, without a Rust or Go core.
 |------|--------|
 | Design | 2 Designed |
 | Implementation | 3 Implemented, 4 Unit tested (Linux) |
-| Release | v0.1.0–v0.16.1 (cross-platform CLI archives, per STATUS.md) |
+| Release | [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases) (`v.mod` SSOT, cross-platform CLI archives) |
 
-Vulpi has tagged releases (v0.1.0–v0.16.1, with cross-platform CLI archives,
-`SHA256SUMS`, CycloneDX SBOM, and build provenance attestations) but no
-production-ready guarantee yet. Core modules (capabilities, ipc, platform,
+Vulpi has tagged releases (see [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases),
+[CHANGELOG.md](CHANGELOG.md), and [STATUS.md](STATUS.md) — with cross-platform
+CLI archives, `SHA256SUMS`, CycloneDX SBOM, and build provenance attestations)
+but no production-ready guarantee yet. Core modules (capabilities, ipc, platform,
 window, runtime, Linux WebKitGTK webview) and the `vulpi` CLI are implemented
 with unit tests on Linux. The macOS WKWebView and Windows WebView2 backends are
 platform-verified in CI and manual smokes per STATUS.md; physical Windows
@@ -51,8 +54,8 @@ following the standards in [AGENTS.md](AGENTS.md).
 
 ### npm (CLI & JS/TS SDK)
 
-Install the native `vulpi` CLI (`@vulpi-apps/cli@0.14.3` with staged
-`v0.16.1` binaries, zero `postinstall`) and typed runtime SDK
+Install the native `vulpi` CLI (`@vulpi-apps/cli` with pre-staged platform
+binaries, zero `postinstall`) and typed runtime SDK
 (`@vulpi-apps/api`) directly from `registry.npmjs.org`:
 
 ```bash

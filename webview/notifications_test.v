@@ -77,3 +77,26 @@ fn test_notification_activation_dispatch_and_script() {
 	assert script.contains('window.__vulpi__.emit("notification:activated"')
 	assert script.contains('wayland-tok-123')
 }
+
+fn test_notification_app_name_configuration() ! {
+	defer { set_notification_app_name('Vulpi') }
+	assert notification_app_name() == 'Vulpi'
+	set_notification_app_name('Dez')
+	assert notification_app_name() == 'Dez'
+	set_notification_app_name('')
+	assert notification_app_name() == 'Vulpi'
+	NotificationOptions{
+		title:    'Export Complete'
+		body:     'Finished cleanly.'
+		app_name: 'Dez'
+	}.validate()!
+	NotificationOptions{
+		title:    'Bad'
+		body:     'Nul'
+		app_name: 'Dez\x00'
+	}.validate() or {
+		assert err is InvalidConfigError
+		return
+	}
+	assert false
+}

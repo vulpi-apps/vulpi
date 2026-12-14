@@ -82,6 +82,16 @@ pub:
 	window_id string = 'main'
 	// channel optionally tracks backpressure credits on an `ipc.Channel`.
 	channel &ipc.Channel = unsafe { nil }
+	// confinement_override optionally overrides the profile `ConfinementPolicy` for
+	// this run (e.g. dynamic per-run work/assets directories). Cannot weaken
+	// `mandatory_confinement`, `allow_network`, or Seccomp/symlink protections.
+	confinement_override ?confinement.ConfinementPolicy
+	// env_override optionally adds or overrides environment variables merged onto
+	// `build_clean_env(profile)` for this execution.
+	env_override map[string]string
+	// close_stdin_on_spawn closes the child stdin pipe immediately after launch
+	// to deliver immediate EOF for non-interactive commands.
+	close_stdin_on_spawn bool
 }
 
 // SidecarExitResult summarizes a completed, cancelled, or timed-out sidecar run.
@@ -297,7 +307,7 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 		working_dir = cleaned_wd
 	}
 
-	env := build_clean_env(prof)
+	env := build_clean_env_with_overrides(prof, opts.env_override)!
 	max_out := if opts.max_output_bytes > 0 {
 		opts.max_output_bytes
 	} else if prof.max_output_bytes > 0 {
@@ -308,9 +318,25 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	timeout_ms := if opts.timeout_ms > 0 { opts.timeout_ms } else { prof.default_timeout_ms }
 
 	mut policy := prof.confinement
+	if ov := opts.confinement_override {
+		confinement.validate_policy(ov)!
+		if prof.mandatory_confinement && !ov.mandatory {
+			return error('vulpi.plugins.sidecar: confinement_override cannot disable mandatory confinement')
+		}
+		if ov.allow_network != prof.confinement.allow_network {
+			return error('vulpi.plugins.sidecar: confinement_override cannot change allow_network')
+		}
+		if (prof.confinement.deny_raw_sockets && !ov.deny_raw_sockets)
+			|| (prof.confinement.deny_ptrace && !ov.deny_ptrace)
+			|| (prof.confinement.deny_symlinks && !ov.deny_symlinks)
+			|| (prof.confinement.strict_seccomp && !ov.strict_seccomp) {
+			return error('vulpi.plugins.sidecar: confinement_override cannot weaken profile confinement protections')
+		}
+		policy = ov
+	}
 	if prof.mandatory_confinement && !policy.mandatory {
 		policy = confinement.ConfinementPolicy{
-			...prof.confinement
+			...policy
 			mandatory: true
 		}
 	}
@@ -326,11 +352,15 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	})!
 
 	mut run := &ActiveRun{
-		run_id:     run_id
-		channel_id: channel_id
-		command:    name
-		child:      child
-		max_output: max_out
+		run_id:       run_id
+		channel_id:   channel_id
+		command:      name
+		child:        child
+		max_output:   max_out
+		stdin_closed: opts.close_stdin_on_spawn
+	}
+	if opts.close_stdin_on_spawn {
+		platform_close_stdin(mut run.child)
 	}
 
 	m.mu.lock()
@@ -351,6 +381,37 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	spawn supervise_sidecar_run(mut m, mut run, timeout_ms, emit, out_done, err_done)
 
 	return run_id
+}
+
+fn build_clean_env_with_overrides(profile SidecarProfile, env_override map[string]string) ![]string {
+	base := build_clean_env(profile)
+	if env_override.len == 0 {
+		return base
+	}
+	mut env_map := map[string]string{}
+	for entry in base {
+		if eq := entry.index('=') {
+			env_map[entry[..eq]] = entry[eq + 1..]
+		}
+	}
+	for k, v in env_override {
+		key := k.trim_space()
+		if key == '' || k != key || k.contains('=') || k.contains('\0') || v.contains('\0') {
+			return error('vulpi.plugins.sidecar: invalid env_override entry "${k}"')
+		}
+		upper := key.to_upper()
+		if upper in ['LD_PRELOAD', 'LD_AUDIT', 'DYLD_INSERT_LIBRARIES'] {
+			return error('vulpi.plugins.sidecar: disallowed env_override key "${key}"')
+		}
+		env_map[key] = v
+	}
+	mut keys := env_map.keys()
+	keys.sort()
+	mut out := []string{cap: keys.len}
+	for k in keys {
+		out << '${k}=${env_map[k]}'
+	}
+	return out
 }
 
 fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &ipc.Channel, done_ch chan bool) {

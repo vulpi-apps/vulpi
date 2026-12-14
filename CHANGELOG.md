@@ -2,6 +2,95 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.8] - 2026-12-14
+
+- Iterate `WebKitFeatureList` via `webkit_feature_list_get_length` / `webkit_feature_list_get` / `webkit_feature_get_identifier` (WebKitGTK 2.42+) instead of `webkit_feature_list_find` (2.54+) in `webview/webview_linux_native.h` so `LinkPreconnect`, `LinkPreconnectEarlyHints`, and `PeerConnectionEnabled` are disabled on Ubuntu 24.04 (`libwebkit2gtk-4.1-0` 2.52.6), and disable DNS prefetching via `webkit_settings_set_enable_dns_prefetching` ([#59](https://github.com/vulpi-apps/vulpi/pull/59)).
+- Delegate custom-scheme handlers (`has_custom && custom_handler != nil`) in `webview/protocol.v` before strict `clean_protocol_path(raw_path)!` so handlers like `dezapp://` can return HTTP `404`/`400` on encoded traversal (`..%2f`) paths while keeping built-in `vulpi://` strict rejection intact ([#59](https://github.com/vulpi-apps/vulpi/pull/59)).
+
+## [0.16.7] - 2026-12-14
+
+- Fix Linux WebKitGTK settings hardening in `webview/webview_linux_native.h` (`vulpi_gtk_settings_harden`) so `dlopen("libwebkit2gtk-4.1.so.0", ...)` runs when `dlopen(NULL, ...)` lacks WebKit symbols, and disable `"LinkPreconnect"`, `"LinkPreconnectEarlyHints"`, and `"LinkPreconnectEarlyHintsEnabled"` plus WebRTC ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Fix Linux `vulpi_gtk_get_geometry` (`webview/webview_linux_native.h`) to derive `inner_size` from `gtk_window_get_size` (`tao`-compatible), avoiding `1x1` sizes on hidden unallocated windows and keeping `inner_size` aligned with `set_size` when a `GtkMenuBar` is attached ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Fix Linux `vulpi_gtk_menu_set` (`webview/menu_linux.h`) use-after-free SIGSEGV when replacing/removing menu accelerators by destroying the old `GtkMenuBar` before releasing the old `GtkAccelGroup` ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Allow `/bin/bash` POSIX variant execution in macOS Seatbelt when `exec_paths` contains `/bin/sh` (`plugins/sidecar/runner_nix.c.v`, `plugins/confinement/confinement.v`) without loosening binary-only profiles ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Fix `window.close` `DispatchQueue.close()` self-deadlock (`ipc/ipc.v`, `runtime/webview_backend.v`, `webview/webview.v`), run `run_cleanup_hooks()` before queue teardown, and support `ClosableWebView` fallback in `close_view` ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+
+## [0.16.6] - 2026-12-14
+
+- Add configurable desktop notification `app_name` (`webview.set_notification_app_name`, `NotificationOptions.app_name`, and `WebviewBackendConfig.app_name`), replacing the hardcoded `"Vulpi"` in Linux `org.freedesktop.Notifications` calls ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
+- Extend `SidecarRunOptions` in `plugins/sidecar/manager.v` with `confinement_override`, `env_override`, and `close_stdin_on_spawn` so callers can bind per-run dynamic work/asset confinement and clean env vars while enforcing profile mandatory/network guarantees ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
+- Add host `NavigationFilterFn` (`navigation_filter`) on `webview.Config` and `runtime.WebviewBackendConfig`, enforced in `check_navigation_frame` / `should_allow_popup` / Linux, Darwin, and Windows policy handlers before permissive `about:blank` / `custom_schemes` checks ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
+
+## [0.16.5] - 2026-12-13
+
+- Fix Linux WebKitGTK 4.1 `WebKitWebDriver` automation session binding: construct `WebKitWebView` with `"is-controlled-by-automation"` and `"web-context"`, wire `"automation-started"` on `WebKitWebContext` and `"create-web-view"` on `WebKitAutomationSession`, and clean up the registered view on `"destroy"` ([#53](https://github.com/vulpi-apps/vulpi/pull/53)).
+- Add WebKitGTK automation property/callback tests in `webview/webview_test.v` and a live `WebKitWebDriver` `POST /session` probe in `.github/workflows/ci.yml` ([#53](https://github.com/vulpi-apps/vulpi/pull/53)).
+- Single-source `v.mod` version across `cmd/vulpi/version.v`, workflows, and documentation ([#52](https://github.com/vulpi-apps/vulpi/pull/52)).
+
+## [0.16.4] - 2026-12-13
+
+### Fixed
+
+- **CLI Multi-File Package Entry Target (`#50`):** Added
+  `v_compile_target(resolved_entry)` in `cmd/vulpi/project.v` so custom entry
+  paths ending in `/main.v` or `\main.v` (such as `"entry": "src-vulpi/main.v"`)
+  pass the package directory (`src-vulpi`) to `v`, compiling sibling `.v` files
+  while preserving `BuildPlan.entry` for `vulpi_assets_gen.v` asset codegen.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.3` to `0.16.4`.
+
+## [0.16.3] - 2026-12-13
+
+### Fixed
+
+- **CLI Release Build Flags, `norm_profile`, & Post-Build `strip` (`#48`):**
+  Fixed `make_build_plan_with_options` checking `profile == 'release'` instead of
+  `norm_profile == 'release'` so `vulpi build` with no `--profile` flag emits
+  `-prod`, wired cross-OS gated size-optimization flags (`-Os -ffunction-sections
+  -fdata-sections -fno-lto` with `-Wl,--gc-sections` on Linux/Windows-GCC and
+  `-Wl,-dead_strip` on macOS, preserving `-prod` only on Windows MSVC/TCC by
+  default), and added post-build `strip` (`-x` on macOS, `--strip-all` on
+  Linux/Windows-MinGW) with graceful skip if `strip` is absent from `PATH`.
+- **Menu `.submenu` & `Services` Validation (`#48`):** Allowed optional unique
+  `id` values on `.submenu` items and empty `children` when `role == .services`
+  (`webview/menu.v`), while preserving rejection of empty non-Services submenus.
+
+### Added
+
+- **Confinement & Sidecar Hardening Parity (`#48`):** Added `max_data_bytes`
+  (`RLIMIT_DATA` on Linux), `deny_symlinks`, `owned_write_paths`,
+  `append_create_paths`, and `strict_seccomp` (`AF_UNIX`, `SYS_io_uring_setup`
+  -> `ENOSYS`, metadata/xattr/SysV IPC/POSIX MQ/keyrings/pgid/prlimit64 guards)
+  across `plugins/confinement/` and `plugins/sidecar/`.
+- **Schema (`#48`):** Added optional `drag_drop_enabled` (`boolean`, default
+  `true`) to `$defs.windowOptions.properties` in
+  `schemas/v1/vulpi.config.schema.json`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.2` to `0.16.3`.
+
+## [0.16.2] - 2026-12-13
+
+### Fixed
+
+- **Linux WebKitGTK Bridge JSC GC Root (`#45`, fixes `#44`):** Rooted the
+  `[window.webkit, window.webkit.messageHandlers, window.webkit.messageHandlers.vulpi]`
+  wrapper chain in a non-enumerable, non-writable, non-configurable frozen
+  `window.__vulpi_handler_root__` inside `wrap_linux_bridge_script`
+  (`webview/origin.v`), preventing JavaScriptCore from garbage-collecting the
+  patched `WebKitUserMessageHandler` wrapper under GC pressure and causing
+  subsequent `window.__vulpi__.invoke(...)` calls to hang.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version constant
+  (`cmd/vulpi/version.v`) from `0.16.1` to `0.16.2`.
+
 ## [0.16.1] - 2026-12-13
 
 ### Security
