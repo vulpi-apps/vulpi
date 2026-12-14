@@ -387,7 +387,9 @@ pub:
 	// max_total_bytes caps total buffered bytes across all entries.
 	max_total_bytes int = default_max_binary_bytes
 mut:
-	mu          &sync.RwMutex = sync.new_rwmutex()
+	mu &sync.RwMutex = sync.new_rwmutex()
+	// Keep the first transfer inline. An empty id marks a vacant slot.
+	first       BinaryPayload
 	entries     map[string]BinaryPayload
 	total_bytes int
 }
@@ -413,13 +415,26 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 	}
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	prev_len := if prev := s.entries[payload.id] { prev.data.len } else { 0 }
-	next_total := s.total_bytes - prev_len + payload.data.len
-	if next_total > s.max_total_bytes {
+	// Refill a vacant slot only when the map is empty so an id can
+	// never be present in both places, including during replacement.
+	inline_entry := s.first.id == payload.id || (s.first.id == '' && s.entries.len == 0)
+	prev_len := if inline_entry {
+		s.first.data.len
+	} else if prev := s.entries[payload.id] {
+		prev.data.len
+	} else {
+		0
+	}
+	remaining := s.total_bytes - prev_len
+	if payload.data.len > s.max_total_bytes - remaining {
 		return error('ipc: binary store capacity ${s.max_total_bytes} exceeded')
 	}
-	s.entries[payload.id] = payload
-	s.total_bytes = next_total
+	if inline_entry {
+		s.first = payload
+	} else {
+		s.entries[payload.id] = payload
+	}
+	s.total_bytes = remaining + payload.data.len
 	return '${ipc_bin_prefix}${payload.id}'
 }
 
@@ -427,6 +442,9 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 pub fn (mut s BinaryStore) get(id string) !BinaryPayload {
 	s.mu.rlock()
 	defer { s.mu.runlock() }
+	if id != '' && id == s.first.id {
+		return s.first
+	}
 	return s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
 }
 
@@ -434,20 +452,27 @@ pub fn (mut s BinaryStore) get(id string) !BinaryPayload {
 pub fn (mut s BinaryStore) take(id string) !BinaryPayload {
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	payload := s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
-	s.entries.delete(id)
-	s.total_bytes -= payload.data.len
-	return payload
+	return s.remove_locked(id) or { return error('ipc: unknown binary payload "${id}"') }
 }
 
 // delete removes any entry stored at `id`.
 pub fn (mut s BinaryStore) delete(id string) {
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	if prev := s.entries[id] {
-		s.total_bytes -= prev.data.len
-		s.entries.delete(id)
+	s.remove_locked(id) or { return }
+}
+
+fn (mut s BinaryStore) remove_locked(id string) ?BinaryPayload {
+	if id != '' && id == s.first.id {
+		payload := s.first
+		s.first = BinaryPayload{}
+		s.total_bytes -= payload.data.len
+		return payload
 	}
+	payload := s.entries[id] or { return none }
+	s.entries.delete(id)
+	s.total_bytes -= payload.data.len
+	return payload
 }
 
 // total_bytes_used returns the total buffered byte size in the store.
