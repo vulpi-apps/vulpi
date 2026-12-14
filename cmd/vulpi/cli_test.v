@@ -112,7 +112,7 @@ fn test_build_plan_json() {
 	expected_cmd := $if windows {
 		['v', '-prod', '-o', expected_out, '.']
 	} $else $if macos {
-		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
+		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -flto=thin', '-ldflags',
 			'-Wl,-dead_strip', '-o', expected_out, '.']
 	} $else {
 		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
@@ -768,11 +768,12 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	macos_plan := make_build_plan_with_options('/tmp/app', 'app', 'src-vulpi/main.v', 'release',
 		'macos', false)!
 	assert macos_plan.entry == 'src-vulpi/main.v'
+	macos_lto := $if macos { '-flto=thin' } $else { '-fno-lto' }
 	assert macos_plan.build_cmd == [
 		'v',
 		'-prod',
 		'-cflags',
-		'-Os -ffunction-sections -fdata-sections -fno-lto',
+		'-Os -ffunction-sections -fdata-sections ${macos_lto}',
 		'-ldflags',
 		'-Wl,-dead_strip',
 		'-os',
@@ -919,4 +920,20 @@ fn test_multifile_src_vulpi_entry_compiles_sibling_files_and_embeds_assets() {
 	assert gen_path == os.join_path(proj, 'src-vulpi', 'vulpi_assets_gen.v')
 	assert os.is_file(gen_path)
 	assert os.read_file(gen_path)!.contains("\$embed_file('../dist/index.html').to_bytes()")
+}
+
+fn test_macos_release_lto_compiler_selection() {
+	clang := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'macos', false, 'clang')!
+	$if macos {
+		assert '-Os -ffunction-sections -fdata-sections -flto=thin' in clang.build_cmd
+	} $else {
+		assert '-Os -ffunction-sections -fdata-sections -fno-lto' in clang.build_cmd
+	}
+	gcc := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'macos', false, 'gcc')!
+	assert '-Os -ffunction-sections -fdata-sections -fno-lto' in gcc.build_cmd
+	tcc := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'macos', false, 'tcc')!
+	assert '-cflags' !in tcc.build_cmd
+	assert '-ldflags' !in tcc.build_cmd
+	dev := make_build_plan_with_options('/tmp/app', 'app', '.', 'dev', 'macos', false)!
+	assert '-cflags' !in dev.build_cmd
 }

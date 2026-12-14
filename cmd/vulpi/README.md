@@ -15,18 +15,21 @@ check `pgrep -a -x v`, run one V command at a time, and keep `VJOBS=1` under a
 ## Commands
 
 ```text
-vulpi doctor [--json]               Check V, WebKitGTK/WKWebView/WebView2, Wayland/X11 display, Node/npm, and packaging tools
+vulpi doctor [--json]               Check V, WebKitGTK/WKWebView/WebView2, Wayland/X11 display,
+                                    Node/npm, and packaging tools
 vulpi info [--json]                 Print framework metadata and synced CLI version
 vulpi capabilities [--json]         Print deny-by-default capability policy
 vulpi version [--json]              Print CLI version (also --version / -V)
 vulpi init [name] [flags]           Delegate project scaffolding strictly to create-vlang-app or create-node-app
-vulpi build [path] [flags]          Build V binary (--profile dev|release, --target), run frontend build, embed dist/ into vulpi://app/, stage WebView2 DLL
+vulpi build [path] [flags]          Build V binary (--profile dev|release, --target), run frontend build,
+                                    embed dist/ into vulpi://app/, stage WebView2 DLL
 vulpi dev [path] [--devtools]       Watch source files, coordinate .vulpi/dev-url HMR, rebuild, and restart
 vulpi run [path] [--json]           Run the built application (building first if missing)
 vulpi test [path] [--prod] [--json] Run project tests
 vulpi check [path] [--json]         Validate JSON schemas, verify formatting, and run project tests
 vulpi lint [path] [--json]          Run v fmt, v vet, tools/audit_public_docs.py, and capability manifest checks
-vulpi bundle [path] [flags]         Bundle into target/bundle or target/package (--format bundle|deb|appimage|rpm|tar.gz|app|dmg|pkg|windows|nsis|msi)
+vulpi bundle [path] [flags]         Bundle into target/bundle or target/package
+                                    (--format bundle|deb|appimage|rpm|tar.gz|app|dmg|pkg|windows|nsis|msi)
 vulpi package [path] [flags]        Build OS packages + SHA256SUMS + CycloneDX/SPDX SBOMs
 vulpi inspect [path] [--json]       Print project metadata, granted capabilities, bundle plan, and platform backend
 vulpi plugin <action>               Manage official non-reserved plugins (list, search, add, remove, update)
@@ -40,6 +43,13 @@ vulpi schema [name] [flags]         Print or export embedded Draft 2020-12 JSON 
 vulpi completion <bash|zsh|fish|pwsh>  Print shell completion script
 vulpi help                          Print usage text
 ```
+
+## macOS release builds
+
+When building on macOS for macOS, the default release plan uses Clang ThinLTO
+with `-Os` and linker dead stripping to reduce executable size. ThinLTO can
+increase link time. Development builds and cross-compilation keep their existing
+compiler flags.
 
 ## Tests
 
