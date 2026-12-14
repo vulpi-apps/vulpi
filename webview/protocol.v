@@ -445,10 +445,25 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.binary_store = unsafe { nil }
 }
 
+struct ProtocolTarget {
+	scheme string
+	host   string
+	path   string
+}
+
+fn parse_general_protocol_uri(uri string) !ProtocolTarget {
+	parsed := urllib.parse(uri)!
+	return ProtocolTarget{
+		scheme: parsed.scheme
+		host:   parsed.host
+		path:   parsed.path
+	}
+}
+
 // Only literal built-in authorities and unreserved ASCII path bytes need
 // no URL decoding. Leave all other syntax to urllib. The resolver still
 // applies clean_protocol_path to the selected path before asset lookup.
-fn parse_protocol_uri(uri string) !urllib.URL {
+fn parse_protocol_uri(uri string) !ProtocolTarget {
 	host := if uri.starts_with('vulpi://app/') {
 		'app'
 	} else if uri.starts_with('vulpi://ipc-bin/') {
@@ -456,16 +471,16 @@ fn parse_protocol_uri(uri string) !urllib.URL {
 	} else if uri.starts_with('vulpi://localhost/') {
 		'localhost'
 	} else {
-		return urllib.parse(uri)
+		return parse_general_protocol_uri(uri)
 	}
 	start := 'vulpi://'.len + host.len
 	for i in start .. uri.len {
 		c := uri[i]
 		if !c.is_alnum() && c !in [`/`, `-`, `.`, `_`, `~`] {
-			return urllib.parse(uri)
+			return parse_general_protocol_uri(uri)
 		}
 	}
-	return urllib.URL{
+	return ProtocolTarget{
 		scheme: 'vulpi'
 		host:   host
 		path:   uri[start..]
@@ -498,6 +513,19 @@ fn resolve_native_protocol_request(req ProtocolRequest) !ProtocolResponse {
 	return reg.resolve_with_body_mode(req, .native_copy)
 }
 
+// Preserve explicit request overrides. Most schemes and hosts arrive as
+// lowercase ASCII, so only mixed-case or Unicode inputs need a new string.
+fn protocol_component(override_value string, parsed string) string {
+	trimmed := override_value.trim_space()
+	value := if trimmed == '' { parsed } else { trimmed }
+	for b in value {
+		if b >= 0x80 || (b >= `A` && b <= `Z`) {
+			return value.to_lower()
+		}
+	}
+	return value
+}
+
 fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode ResponseBodyMode) !ProtocolResponse {
 	trimmed := req.uri.trim_space()
 	if trimmed == '' || trimmed.contains('\0') {
@@ -506,16 +534,8 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	parsed := parse_protocol_uri(trimmed) or {
 		return error('webview.protocol: invalid URI "${req.uri}"')
 	}
-	scheme := if req.scheme.trim_space() != '' {
-		req.scheme.trim_space().to_lower()
-	} else {
-		parsed.scheme.to_lower()
-	}
-	host := if req.host.trim_space() != '' {
-		req.host.trim_space().to_lower()
-	} else {
-		parsed.host.to_lower()
-	}
+	scheme := protocol_component(req.scheme, parsed.scheme)
+	host := protocol_component(req.host, parsed.host)
 	raw_path := if req.path != '' { req.path } else { parsed.path }
 	method := if req.method == 'GET' || req.method.trim_space() == '' {
 		'GET'
@@ -527,7 +547,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	r.mu.rlock()
 	gate := r.gates[scheme] or { unsafe { nil } }
 	custom_handler := r.schemes[scheme] or { unsafe { nil } }
-	has_custom := scheme in r.schemes
+	mut store := r.binary_store
 	cors_origin := r.cors_origin
 	csp := r.csp
 	spa := r.spa_fallback
@@ -550,7 +570,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 		}
 	}
 
-	if method == 'OPTIONS' && (has_custom || scheme == 'vulpi') {
+	if method == 'OPTIONS' && (custom_handler != unsafe { nil } || scheme == 'vulpi') {
 		mut opts_headers := {
 			'X-Content-Type-Options': 'nosniff'
 			'Cache-Control':          'no-store'
@@ -569,7 +589,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 		}
 	}
 
-	if has_custom && custom_handler != unsafe { nil } {
+	if custom_handler != unsafe { nil } {
 		// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
 		// to custom protocol handlers (H-4).
 		custom_path := clean_protocol_path(raw_path) or {
@@ -600,7 +620,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	}
 
 	if host == 'ipc-bin' {
-		return r.resolve_ipc_bin(cleaned, method, range_hdr, cors_origin, mode)
+		return resolve_ipc_bin(mut store, cleaned, method, range_hdr, cors_origin, mode)
 	}
 	if host != 'app' && host != 'localhost' {
 		return ProtocolResponse{
@@ -672,13 +692,10 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 }
 
 // resolve_ipc_bin serves a binary payload from the attached `ipc.BinaryStore`.
-fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
+fn resolve_ipc_bin(mut store ipc.BinaryStore, id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
 	if id == '' || id.contains('/') {
 		return error('webview.protocol: invalid ipc-bin id "${id}"')
 	}
-	r.mu.rlock()
-	mut store := r.binary_store
-	r.mu.runlock()
 	if store == unsafe { nil } {
 		return ProtocolResponse{
 			status:    404

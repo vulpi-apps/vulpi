@@ -207,6 +207,34 @@ fn test_protocol_range_206_and_disk_streaming() {
 	assert oob.headers['Content-Range'] or { '' } == 'bytes */16'
 }
 
+fn test_protocol_component_matches_lowercase_and_override_rules() {
+	for value in ['', ' ', 'ipc-bin', '  App  ', 'LOCALHOST:8080', 'Éxample.ORG', 'aΩ'] {
+		expected := if value.trim_space() == '' {
+			'fallback'
+		} else {
+			value.trim_space().to_lower()
+		}
+		assert protocol_component(value, 'FallBack') == expected
+	}
+	assert protocol_component('', 'aΩ') == 'aΩ'.to_lower()
+}
+
+fn test_protocol_routing_uses_current_binary_store() ! {
+	mut reg := new_protocol_registry()
+	uri := 'vulpi://ipc-bin/item'
+	assert reg.resolve_uri(uri)!.status == 404
+	mut first := ipc.new_binary_store(16)
+	first.put(ipc.BinaryPayload{ id: 'item', data: 'first'.bytes() })!
+	reg.attach_binary_store(&first)
+	assert reg.resolve_uri(uri)!.body.bytestr() == 'first'
+	mut second := ipc.new_binary_store(16)
+	second.put(ipc.BinaryPayload{ id: 'item', data: 'second'.bytes() })!
+	reg.attach_binary_store(&second)
+	assert reg.resolve_uri(uri)!.body.bytestr() == 'second'
+	reg.clear()
+	assert reg.resolve_uri(uri)!.status == 404
+}
+
 fn test_protocol_uri_matches_url_parser_for_builtin_paths() ! {
 	for uri in ['vulpi://app/', 'vulpi://app/static/A_z-1.~js', 'vulpi://localhost/a//b',
 		'vulpi://ipc-bin/payload-42'] {
