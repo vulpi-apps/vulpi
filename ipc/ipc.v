@@ -76,8 +76,9 @@ mut:
 	handlers        map[string]Handler
 	pending         map[string]Message
 	pending_meta    map[string]PendingMeta
-	cancelled       map[string]bool
+	cancelled       map[string]int
 	cancelled_order []string
+	cancelled_head  int
 	channels        map[string]&Channel
 	schemas         map[string]CommandSpec
 }
@@ -199,7 +200,7 @@ fn (r Router) lookup_handler(id string, command string) !Handler {
 	mut st := r.ensure_state()
 	st.mu.rlock()
 	defer { st.mu.runlock() }
-	if id != '' && st.cancelled[id] {
+	if id != '' && id in st.cancelled {
 		return error('ipc: request "${id}" was cancelled')
 	}
 	handler := st.handlers[command] or {
@@ -451,6 +452,40 @@ fn (r Router) evict_pending(id string) {
 	st.pending_meta.delete(id)
 }
 
+// Called under the router write lock. Empty slots mark cleared IDs, so
+// cancelling a reused ID gives it a fresh position in FIFO order.
+fn (mut st RouterState) remember_cancellation(id string) {
+	if id in st.cancelled {
+		return
+	}
+	if st.cancelled.len == max_cancelled_tombstones {
+		for st.cancelled_order[st.cancelled_head] == '' {
+			st.cancelled_head++
+		}
+		st.cancelled.delete(st.cancelled_order[st.cancelled_head])
+		st.cancelled_order[st.cancelled_head] = ''
+		st.cancelled_head++
+	}
+	// Compact in batches instead of shifting every entry on each eviction.
+	// At most half the slots are live here, even after repeated clears.
+	if st.cancelled_order.len == 2 * max_cancelled_tombstones {
+		mut next := 0
+		for i in st.cancelled_head .. st.cancelled_order.len {
+			key := st.cancelled_order[i]
+			if key != '' {
+				st.cancelled_order[i] = ''
+				st.cancelled_order[next] = key
+				st.cancelled[key] = next
+				next++
+			}
+		}
+		st.cancelled_order.trim(next)
+		st.cancelled_head = 0
+	}
+	st.cancelled[id] = st.cancelled_order.len
+	st.cancelled_order << id
+}
+
 // cancel marks request `id` as cancelled, evicts it from `pending`, and
 // cancels any streaming channel registered with the same `id`. It
 // returns true if a pending request or active channel was cancelled.
@@ -463,15 +498,7 @@ pub fn (mut r Router) cancel(id string) bool {
 	was_pending := id in st.pending
 	st.pending.delete(id)
 	st.pending_meta.delete(id)
-	if id !in st.cancelled {
-		st.cancelled_order << id
-	}
-	st.cancelled[id] = true
-	for st.cancelled.len > max_cancelled_tombstones && st.cancelled_order.len > 0 {
-		oldest := st.cancelled_order[0]
-		st.cancelled_order.delete(0)
-		st.cancelled.delete(oldest)
-	}
+	st.remember_cancellation(id)
 	mut ch_found := false
 	mut ch := &Channel(unsafe { nil })
 	if existing := st.channels[id] {
@@ -491,7 +518,7 @@ pub fn (r Router) is_cancelled(id string) bool {
 	mut st := r.ensure_state()
 	st.mu.rlock()
 	defer { st.mu.runlock() }
-	return st.cancelled[id]
+	return id in st.cancelled
 }
 
 // clear_cancelled removes a stale cancellation tombstone for `id`.
@@ -499,8 +526,14 @@ pub fn (mut r Router) clear_cancelled(id string) {
 	mut st := r.ensure_state()
 	st.mu.lock()
 	defer { st.mu.unlock() }
+	index := st.cancelled[id] or { return }
+	st.cancelled_order[index] = ''
+	if index == st.cancelled_order.len - 1 {
+		st.cancelled_order.trim(index)
+	}
 	st.cancelled.delete(id)
 	if st.cancelled.len == 0 {
+		st.cancelled_head = 0
 		st.cancelled_order.clear()
 	}
 }
