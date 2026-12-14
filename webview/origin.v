@@ -62,7 +62,7 @@ pub fn parse_content_rules(rules_json string) ![]ContentRule {
 	if trimmed == '' {
 		return []ContentRule{}
 	}
-	rules := json2.decode[[]ContentRule](trimmed) or {
+	rules := json2.decode_standard[[]ContentRule](trimmed) or {
 		return error('webview.origin: invalid content_rules_json: ${err.msg()}')
 	}
 	for rule in rules {
@@ -288,7 +288,7 @@ pub fn unwrap_windows_bridge_message(raw string, expected_token string, source_u
 	if expected_token.trim_space() == '' {
 		return error('webview.origin: missing Windows bridge frame token')
 	}
-	env := json2.decode[WindowsBridgeEnvelope](raw) or {
+	env := json2.decode_standard[WindowsBridgeEnvelope](raw) or {
 		return error('webview.origin: missing Windows bridge frame envelope')
 	}
 	if env.token == '' || env.token != expected_token {
@@ -404,7 +404,7 @@ pub fn unwrap_linux_bridge_message(raw string, expected_token string, top_frame_
 	if expected_token.trim_space() == '' {
 		return raw, extract_origin(top_frame_uri)
 	}
-	env := json2.decode[LinuxBridgeEnvelope](raw) or {
+	env := json2.decode_standard[LinuxBridgeEnvelope](raw) or {
 		return error('webview.origin: missing Linux bridge frame envelope')
 	}
 	if env.token == '' || env.token != expected_token {

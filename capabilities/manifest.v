@@ -108,7 +108,7 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 	if trimmed == '' || !trimmed.starts_with('{') {
 		return error('capabilities: manifest must be a JSON object')
 	}
-	root_any := json2.decode[json2.Any](trimmed) or {
+	root_any := json2.decode_standard[json2.Any](trimmed) or {
 		return error('capabilities: invalid manifest JSON: ${err.msg()}')
 	}
 	root := root_any.as_map()

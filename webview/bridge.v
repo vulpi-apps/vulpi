@@ -74,7 +74,7 @@ pub fn parse_bridge_message_with_limit(raw string, max_bytes int) !ipc.Message {
 	if raw.trim_space() == '' {
 		return error('webview: bridge message is empty')
 	}
-	msg := json2.decode[ipc.Message](raw) or {
+	msg := json2.decode_standard[ipc.Message](raw) or {
 		return error('webview: bridge message is not valid JSON: ${err.msg()}')
 	}
 	if msg.id == '' {
@@ -269,7 +269,7 @@ fn serialize_emit_payload_js(payload string) string {
 	if trimmed == '' {
 		return escape_js_json_literal(json2.encode(payload))
 	}
-	parsed := json2.decode[json2.Any](trimmed) or {
+	parsed := json2.decode_standard[json2.Any](trimmed) or {
 		return escape_js_json_literal(json2.encode(payload))
 	}
 	return escape_js_json_literal(parsed.json_str())
