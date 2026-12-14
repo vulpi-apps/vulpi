@@ -206,6 +206,22 @@ fn test_handle_bridge_context_message_enforces_per_message_origin() {
 	assert subframe_script.contains('_reject("12"') // perms scope only grants vulpi://app unless also scoped
 }
 
+fn test_linux_envelope_results_outlive_native_buffers() {
+	for encoded in ['ping', r'{\"id\":\"1\"}'] {
+		mut envelope := ('{"__vulpi_t":"token","__vulpi_top":true,"__vulpi_o":"vulpi://app","__vulpi_m":"' + encoded + '"}').bytes()
+		mut uri := 'vulpi://app/index.html'.bytes()
+		envelope << u8(0)
+		uri << u8(0)
+		raw := unsafe { (&u8(envelope.data)).vstring_literal() }
+		top_uri := unsafe { (&u8(uri.data)).vstring_literal() }
+		msg, origin := unwrap_linux_bridge_message(raw, 'token', top_uri, [])!
+		for i in 0 .. envelope.len { envelope[i] = 0 }
+		for i in 0 .. uri.len { uri[i] = 0 }
+		assert msg == if encoded == 'ping' { 'ping' } else { '{"id":"1"}' }
+		assert origin == 'vulpi://app'
+	}
+}
+
 // test_linux_per_frame_token_sealing verifies child frames cannot spoof parent origin
 // and that the Linux prelude roots the patched WebKit message-handler wrapper chain
 // on `window` so JSC GC cannot collect it and restore an unpatched native wrapper (#44).
