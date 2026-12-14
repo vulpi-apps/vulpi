@@ -987,13 +987,13 @@ pub fn read_protocol_file_slice(file_path string, start u64, end u64) ![]u8 {
 	if count == 0 {
 		return []u8{}
 	}
-	mut f := os.open_file(file_path, 'rb')!
+	mut f := open_protocol_slice_file(file_path)!
 	defer { f.close() }
 	// The file overwrites the buffer, so skip zeroing it. Only the initialized
 	// prefix may escape, including through the returned array's capacity.
 	data := unsafe { malloc_noscan(count) }
 	mut buf := unsafe { data.vbytes(count) }
-	n := read_protocol_bytes(mut f, start, mut buf) or {
+	n := f.read_at(start, mut buf) or {
 		unsafe { free(data) }
 		return err
 	}
@@ -1011,9 +1011,9 @@ pub fn read_protocol_file_slice_into(file_path string, start u64, end u64, mut b
 	if count > buffer.len {
 		return error('webview.protocol: slice requires ${count} bytes, buffer has ${buffer.len}')
 	}
-	mut f := os.open_file(file_path, 'rb')!
+	mut f := open_protocol_slice_file(file_path)!
 	defer { f.close() }
-	return read_protocol_bytes(mut f, start, mut buffer[..count])
+	return f.read_at(start, mut buffer[..count])
 }
 
 fn protocol_slice_length(start u64, end u64) !int {
@@ -1030,12 +1030,35 @@ fn protocol_slice_length(start u64, end u64) !int {
 	return int(end - start + 1)
 }
 
-fn read_protocol_bytes(mut f os.File, start u64, mut buf []u8) !int {
+// Open a fresh handle for each range so replacement and truncation remain visible.
+struct ProtocolSliceFile {
+	fd int
+mut:
+	file os.File
+}
+
+fn open_protocol_slice_file(path string) !ProtocolSliceFile {
+	$if linux || macos {
+		return ProtocolSliceFile{ fd: open_protocol_fd(path)! }
+	} $else {
+		return ProtocolSliceFile{ file: os.open_file(path, 'rb')! }
+	}
+}
+
+fn (mut f ProtocolSliceFile) close() {
+	$if linux || macos {
+		os.fd_close(f.fd)
+	} $else {
+		f.file.close()
+	}
+}
+
+fn (mut f ProtocolSliceFile) read_at(start u64, mut buf []u8) !int {
 	$if linux || macos {
 		return read_protocol_at(f.fd, buf.data, buf.len, start)
 	} $else {
-		f.seek(i64(start), .start)!
-		return f.read(mut buf) or {
+		f.file.seek(i64(start), .start)!
+		return f.file.read(mut buf) or {
 			if err is os.Eof {
 				return 0
 			}

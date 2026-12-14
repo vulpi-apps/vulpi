@@ -325,6 +325,27 @@ fn test_protocol_file_slice_short_read_and_independent_storage() ! {
 	assert read_protocol_file_slice(path, 9, 8)!.len == 0
 }
 
+fn test_protocol_slices_reopen_replaced_file() ! {
+	path := os.join_path(os.temp_dir(), 'vulpi_replace_slice_${os.getpid()}')
+	os.write_file(path, '012345')!
+	defer { os.rm(path) or {} }
+	assert read_protocol_file_slice(path, 1, 3)! == '123'.bytes()
+	os.rm(path)!
+	os.write_file(path, 'abcdef')!
+	mut buf := []u8{len: 3}
+	assert read_protocol_file_slice_into(path, 1, 3, mut buf)! == 3
+	assert buf == 'bcd'.bytes()
+}
+
+fn test_protocol_missing_file_leaves_reusable_buffer_untouched() {
+	path := os.join_path(os.temp_dir(), 'vulpi_missing_slice_${os.getpid()}')
+	mut buf := [u8(42)]
+	mut failed := false
+	read_protocol_file_slice_into(path, 0, 0, mut buf) or { failed = true }
+	assert failed
+	assert buf == [u8(42)]
+}
+
 fn test_protocol_file_slice_inclusive_length_overflow() {
 	mut rejected := false
 	read_protocol_file_slice('', 0, max_u64) or {
