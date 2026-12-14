@@ -5,6 +5,39 @@ import os
 import time
 import vulpi.ipc
 
+fn test_protocol_header_preserves_first_case_insensitive_match() {
+	req := ProtocolRequest{
+		headers: {
+			'X-Range': 'unrelated'
+			'rAnGe':   ' bytes=0-3 '
+			'Range':   'bytes=4-7'
+		}
+	}
+	assert req.header('RANGE') == ' bytes=0-3 '
+	assert req.effective_range() == 'bytes=0-3'
+	assert req.header('missing') == ''
+}
+
+fn test_protocol_header_preserves_unicode_case_matching() {
+	req := ProtocolRequest{
+		headers: {
+			'Other': 'a'
+			'X-Ä':   'b'
+		}
+	}
+	assert req.header('x-ä') == 'b'
+}
+
+fn test_protocol_explicit_range_precedes_header_lookup() {
+	req := ProtocolRequest{
+		range:   ' bytes=1-2 '
+		headers: {
+			'Range': 'bytes=0-3'
+		}
+	}
+	assert req.effective_range() == 'bytes=1-2'
+}
+
 fn test_native_binary_response_reuses_bytes_while_public_response_owns_snapshot() {
 	mut reg := new_protocol_registry()
 	mut store := ipc.new_binary_store(1024)

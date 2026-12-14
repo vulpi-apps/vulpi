@@ -55,9 +55,21 @@ pub fn (r ProtocolRequest) header(name string) string {
 	if r.headers.len == 0 {
 		return ''
 	}
-	target := name.to_lower()
+	// HTTP field names are ASCII. Compare them without allocating lowercase
+	// strings, keeping the original Unicode behavior for custom headers.
+	ascii := name.is_pure_ascii()
+	mut lower_name := ''
 	for k, v in r.headers {
-		if k.to_lower() == target {
+		if ascii && k.is_pure_ascii() {
+			if strings.equal_fold(k, name) {
+				return v
+			}
+			continue
+		}
+		if lower_name == '' {
+			lower_name = name.to_lower()
+		}
+		if k.to_lower() == lower_name {
 			return v
 		}
 	}
