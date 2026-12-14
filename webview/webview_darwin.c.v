@@ -14,8 +14,11 @@ $if darwin {
 	// vulpi_darwin_gui_available reports whether a main display exists (1/0).
 	fn C.vulpi_darwin_gui_available() int
 
+	fn C.vulpi_darwin_scheme_headers(mime_type &char, block &char) voidptr
+	fn C.vulpi_darwin_add_header(headers voidptr, name &char, name_len u64, value &char, value_len u64)
+
 	// vulpi_darwin_scheme_reply completes a WKURLSchemeTask synchronously.
-	fn C.vulpi_darwin_scheme_reply(task_ptr voidptr, status int, mime_type &char, headers_block &char, file_path &char, range_start u64, range_end u64, is_partial int, body voidptr, body_len int)
+	fn C.vulpi_darwin_scheme_reply(task_ptr voidptr, status int, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial int, body voidptr, body_len int)
 
 	// vulpi_darwin_scheme_fail fails a WKURLSchemeTask with an error message.
 	fn C.vulpi_darwin_scheme_fail(task_ptr voidptr, err_msg &char)
@@ -37,7 +40,7 @@ $if darwin {
 	// vulpi_darwin_load_html loads UTF-8 HTML with `vulpi://app/` base URL.
 	fn C.vulpi_darwin_load_html(handle voidptr, html &char)
 
-	fn C.vulpi_darwin_reply_string(bytes &char, length u64) voidptr
+	fn C.vulpi_darwin_reply_string(ok bool, bytes &char, length u64) voidptr
 
 	// vulpi_darwin_eval evaluates `script` (UTF-8) fire-and-forget.
 	fn C.vulpi_darwin_eval(handle voidptr, script &char)

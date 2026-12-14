@@ -125,6 +125,22 @@ fn test_webview_backend_deny_unknown_window_operations() {
 	assert wb.perms.check('x', 'main', 'vulpi://app')
 }
 
+fn test_channel_event_preserves_wire_format_for_empty_and_plain_payloads() {
+	assert format_channel_frame_json('s', .end, 0, '  ') == '{"channel_id":"s","event":"channel:s:end","kind":"end","payload":null,"seq":0}'
+	assert format_channel_frame_json('s', .error, 3, ' bad "input" ') == r'{"channel_id":"s","event":"channel:s:error","kind":"error","payload":" bad \"input\" ","seq":3}'
+}
+
+fn test_channel_event_preserves_structured_values_and_escaped_ids() {
+	assert format_channel_frame_json('a"b', .ack, 2, '[true,42,null]') == r'{"channel_id":"a\"b","event":"channel:a\"b:ack","kind":"ack","payload":[true,42,null],"seq":2}'
+}
+
+fn test_channel_event_keeps_existing_frame_fields_and_fills_missing_event() {
+	wrapped := '{"channel_id":"s","kind":"data","credits":4,"payload":"[1,2]"}'
+	assert format_channel_frame_json('s', .data, 8, wrapped) == '{"channel_id":"s","credits":4,"event":"channel:s:data","kind":"data","payload":[1,2]}'
+	custom := '{"channel_id":"s","event":"custom","kind":"data","payload":"[invalid"}'
+	assert format_channel_frame_json('s', .data, 8, custom) == custom
+}
+
 fn test_webview_backend_track_a_config_and_emit_channel_validation() {
 	rules := webview.default_child_frame_block_rules_json()
 	mut wb := new_webview_backend(WebviewBackendConfig{

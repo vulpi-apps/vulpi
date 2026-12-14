@@ -164,7 +164,21 @@ pub const bridge_script_source = '(function () {
   }
   var nextId = 0;
   var listeners = Object.create(null);
-  var pending = Object.create(null);
+  var pending = new Map();
+  function takePending(id) {
+    var entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    if (entry.signal && typeof entry.signal.removeEventListener === "function") {
+      try {
+        entry.signal.removeEventListener("abort", entry.onAbort);
+      } catch (_err) {
+        // A custom signal must not prevent the promise from settling.
+      }
+    }
+    return entry;
+  }
   function postRaw(message) {
     var handlers = window.webkit && window.webkit.messageHandlers;
     var handler = handlers && handlers.vulpi;
@@ -177,12 +191,8 @@ pub const bridge_script_source = '(function () {
     if (typeof id !== "string" || id.length === 0) {
       return false;
     }
-    var entry = pending[id];
+    var entry = takePending(id);
     if (entry) {
-      delete pending[id];
-      if (entry.timer) {
-        clearTimeout(entry.timer);
-      }
       entry.reject(new Error("vulpi: request cancelled"));
     }
     try {
@@ -197,7 +207,8 @@ pub const bridge_script_source = '(function () {
       throw new TypeError("vulpi: invoke requires a non-empty command string");
     }
     var opts = arguments.length > 2 && arguments[2] ? arguments[2] : {};
-    if (opts.signal && opts.signal.aborted) {
+    var signal = opts.signal;
+    if (signal && signal.aborted) {
       return Promise.reject(new Error("vulpi: request aborted"));
     }
     nextId += 1;
@@ -210,22 +221,23 @@ pub const bridge_script_source = '(function () {
       throw new Error("vulpi: vulpi message handler is not available");
     }
     var promise = new Promise(function (resolve, reject) {
-      var entry = { resolve: resolve, reject: reject, timer: null };
+      var entry = { resolve: resolve, reject: reject, timer: null, signal: null };
       if (typeof opts.timeoutMs === "number" && opts.timeoutMs > 0) {
         entry.timer = setTimeout(function () {
-          if (pending[id]) {
-            delete pending[id];
+          if (takePending(id)) {
             cancel(id);
             reject(new Error("vulpi: request timed out"));
           }
         }, opts.timeoutMs);
       }
-      if (opts.signal && typeof opts.signal.addEventListener === "function") {
-        opts.signal.addEventListener("abort", function () {
-          cancel(id);
-        }, { once: true });
+      if (signal && typeof signal.addEventListener === "function") {
+        entry.signal = signal;
+        entry.onAbort = function () {
+          if (pending.has(id)) cancel(id);
+        };
+        signal.addEventListener("abort", entry.onAbort, { once: true });
       }
-      pending[id] = entry;
+      pending.set(id, entry);
     });
     try {
       var reply = handler.postMessage(JSON.stringify(message));
@@ -245,10 +257,7 @@ pub const bridge_script_source = '(function () {
         });
       }
     } catch (err) {
-      if (pending[id] && pending[id].timer) {
-        clearTimeout(pending[id].timer);
-      }
-      delete pending[id];
+      takePending(id);
       throw err;
     }
     return promise;
@@ -257,10 +266,31 @@ pub const bridge_script_source = '(function () {
     if (typeof Uint8Array.prototype.toBase64 === "function") {
       return Uint8Array.prototype.toBase64.call(arr);
     }
-    // Keep apply calls small. Multiples of three avoid padding between chunks.
-    var chunkSize = 3 * 4096;
     var chunks = [];
-    for (var i = 0; i < arr.length; i += chunkSize) {
+    var i = 0;
+    // Encode full triples directly into at most 64 KiB of ASCII scratch space.
+    // Keep the final one or two bytes for btoa so only the tail gets padding.
+    if (arr.length >= 1024 && typeof TextDecoder === "function") {
+      var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      var decoder = new TextDecoder();
+      var full = arr.length - arr.length % 3;
+      var output = new Uint8Array(Math.min(full / 3, 16384) * 4);
+      while (i < full) {
+        var end = Math.min(full, i + 3 * 16384);
+        var pos = 0;
+        while (i < end) {
+          var bits = (arr[i++] << 16) | (arr[i++] << 8) | arr[i++];
+          output[pos++] = alphabet.charCodeAt(bits >>> 18);
+          output[pos++] = alphabet.charCodeAt((bits >>> 12) & 63);
+          output[pos++] = alphabet.charCodeAt((bits >>> 6) & 63);
+          output[pos++] = alphabet.charCodeAt(bits & 63);
+        }
+        chunks.push(decoder.decode(output.subarray(0, pos)));
+      }
+    }
+    // Keep apply calls small on older engines without TextDecoder.
+    var chunkSize = 3 * 4096;
+    for (; i < arr.length; i += chunkSize) {
       var chunk = arr.subarray(i, i + chunkSize);
       chunks.push(btoa(String.fromCharCode.apply(null, chunk)));
     }
@@ -322,25 +352,17 @@ pub const bridge_script_source = '(function () {
     return invoke(command, JSON.stringify(envelopeObj), opts);
   }
   function _resolve(id, result) {
-    var entry = pending[id];
+    var entry = takePending(id);
     if (!entry) {
       return false;
-    }
-    delete pending[id];
-    if (entry.timer) {
-      clearTimeout(entry.timer);
     }
     entry.resolve(result);
     return true;
   }
   function _reject(id, message) {
-    var entry = pending[id];
+    var entry = takePending(id);
     if (!entry) {
       return false;
-    }
-    delete pending[id];
-    if (entry.timer) {
-      clearTimeout(entry.timer);
     }
     entry.reject(new Error(String(message)));
     return true;
@@ -391,7 +413,9 @@ pub const bridge_script_source = '(function () {
     };
   }
   function emit(event, payload) {
-    var list = (listeners[event] || []).slice();
+    var current = listeners[event];
+    if (!current) return 0;
+    var list = current.slice();
     for (var i = 0; i < list.length; i += 1) {
       list[i](payload);
     }

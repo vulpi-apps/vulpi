@@ -21,10 +21,10 @@ pub const default_binary_chunk_bytes = 64 * 1024
 
 const binary_base64_alphabet = make_binary_base64_alphabet()
 
-fn make_binary_base64_alphabet() [256]bool {
-	mut valid := [256]bool{}
+fn make_binary_base64_alphabet() [256]u8 {
+	mut valid := [256]u8{}
 	for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/' {
-		valid[c] = true
+		valid[c] = 1
 	}
 	return valid
 }
@@ -37,8 +37,11 @@ fn decode_binary_base64(data string) ![]u8 {
 		return base64.decode_strict(data)
 	}
 	last := data.len - 4
-	for i in 0 .. last {
-		if !binary_base64_alphabet[data[i]] {
+	// Combine four 0/1 lookups so each complete quartet needs one branch.
+	for i := 0; i < last; i += 4 {
+		valid := binary_base64_alphabet[data[i]] & binary_base64_alphabet[data[i + 1]] &
+			binary_base64_alphabet[data[i + 2]] & binary_base64_alphabet[data[i + 3]]
+		if valid == 0 {
 			return base64.decode_strict(data)
 		}
 	}
@@ -89,6 +92,27 @@ pub:
 	is_last bool
 }
 
+// Only inline short printable ASCII metadata that needs no JSON escapes.
+// Bound the extra scan for long IDs and leave Unicode handling to json2.
+fn plain_binary_metadata(value string) bool {
+	if value.len > 128 {
+		return false
+	}
+	for c in value {
+		if c < 0x20 || c > 0x7e || c == `"` || c == `\\` {
+			return false
+		}
+	}
+	return true
+}
+
+fn binary_envelope_prefix(id string, mime string, size int) string {
+	if plain_binary_metadata(id) && plain_binary_metadata(mime) {
+		return '{"id":"${id}","mime_type":"${mime}","total_bytes":${size},"data_b64":"'
+	}
+	return '{"id":${json2.encode(id)},"mime_type":${json2.encode(mime)},"total_bytes":${size},"data_b64":"'
+}
+
 // encode_binary_envelope serializes `payload` into a JSON `BinaryEnvelope`.
 pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	if payload.id.trim_space() == '' {
@@ -99,11 +123,7 @@ pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	} else {
 		payload.mime_type
 	}
-	// Escape caller-supplied metadata with json2. Standard base64 contains
-	// no JSON string escapes, so avoid scanning the encoded payload again.
-	id_json := json2.encode(payload.id)
-	mime_json := json2.encode(mime)
-	prefix := '{"id":${id_json},"mime_type":${mime_json},"total_bytes":${payload.data.len},"data_b64":"'
+	prefix := binary_envelope_prefix(payload.id, mime, payload.data.len)
 	// Reserve four bytes per padded base64 group, two closing characters
 	// and the string terminator. Check the size before narrowing to int.
 	encoded_len := ((i64(payload.data.len) + 2) / 3) * 4
@@ -124,6 +144,30 @@ pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	}
 }
 
+// For large envelopes emitted by encode_binary_envelope, parse just the
+// metadata with json2. Require its exact wire representation before using
+// a borrowed view of the possible Base64 suffix. No borrowed bytes escape
+// decode_binary_envelope.
+fn binary_envelope_candidate(raw string) ?BinaryEnvelope {
+	if raw.len < 4096 || !raw.starts_with('{"id":') || !raw.ends_with('"}') {
+		return none
+	}
+	marker := ',"data_b64":"'
+	pos := raw.substr_unsafe(0, 4096).index(marker) or { return none }
+	start := pos + marker.len
+	end := raw.len - 2
+	if start > end {
+		return none
+	}
+	metadata := raw[..start] + '"}'
+	env := json2.decode[BinaryEnvelope](metadata) or { return none }
+	if json2.encode(env) != metadata {
+		return none
+	}
+	data := raw.substr_unsafe(start, end)
+	return BinaryEnvelope{ ...env, data_b64: data }
+}
+
 // decode_binary_envelope parses a JSON `BinaryEnvelope`, enforcing
 // `max_bytes` before base64 decoding to bound memory allocation.
 pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
@@ -137,9 +181,24 @@ pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
 	if raw.trim_space() == '' {
 		return error('ipc: binary envelope is empty')
 	}
+	// Strict Base64 excludes both quotes and backslashes. Only a failed
+	// candidate can contain JSON escapes or fields after data_b64.
+	if candidate := binary_envelope_candidate(raw) {
+		if payload := decode_binary_payload(candidate, limit) {
+			return payload
+		} else {
+			if !candidate.data_b64.contains_any('"\\') {
+				return err
+			}
+		}
+	}
 	env := json2.decode[BinaryEnvelope](raw) or {
 		return error('ipc: invalid binary envelope JSON: ${err.msg()}')
 	}
+	return decode_binary_payload(env, limit)
+}
+
+fn decode_binary_payload(env BinaryEnvelope, limit int) !BinaryPayload {
 	if env.id.trim_space() == '' {
 		return error('ipc: binary envelope missing id')
 	}
@@ -219,7 +278,9 @@ struct AssemblyBuffer {
 	total_bytes  int
 	mime_type    string
 mut:
-	chunks        map[int][]u8
+	// Keep the contiguous prefix in arrival order. Only gaps need a map.
+	ordered       [][]u8
+	sparse        map[int][]u8
 	received_size int
 }
 
@@ -276,7 +337,12 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 		}
 	}
 	a.mu.lock()
-	defer { a.mu.unlock() }
+	mut locked := true
+	defer {
+		if locked {
+			a.mu.unlock()
+		}
+	}
 	mut buf := a.pending[chunk.id] or {
 		mime := if chunk.mime_type == '' { 'application/octet-stream' } else { chunk.mime_type }
 		// Only a new transfer can finish here. An existing ID must still
@@ -299,16 +365,20 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 	if buf.total_chunks != chunk.total_chunks || buf.total_bytes != chunk.total_bytes {
 		return error('ipc: inconsistent chunk metadata for "${chunk.id}"')
 	}
-	if chunk.index in buf.chunks {
+	if chunk.index < buf.ordered.len || (buf.sparse.len > 0 && chunk.index in buf.sparse) {
 		return error('ipc: duplicate chunk index ${chunk.index} for "${chunk.id}"')
 	}
-	if buf.received_size + decoded.len > a.max_bytes {
+	if decoded.len > a.max_bytes - buf.received_size {
 		a.pending.delete(chunk.id)
 		return error('ipc: assembled binary payload exceeds max_bytes ${a.max_bytes}')
 	}
-	buf.chunks[chunk.index] = decoded
+	if chunk.index == buf.ordered.len {
+		buf.ordered << decoded
+	} else {
+		buf.sparse[chunk.index] = decoded
+	}
 	buf.received_size += decoded.len
-	if buf.chunks.len < buf.total_chunks {
+	if buf.ordered.len + buf.sparse.len < buf.total_chunks {
 		a.pending[chunk.id] = buf
 		return AssemblyResult{}
 	}
@@ -316,9 +386,16 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 	if buf.received_size != buf.total_bytes {
 		return error('ipc: assembled size ${buf.received_size} != declared ${buf.total_bytes}')
 	}
+	a.mu.unlock()
+	locked = false
+	// The completed transfer has been detached from pending. Other transfers
+	// can proceed while we copy the payload into its final buffer.
 	mut assembled := []u8{cap: buf.received_size}
-	for i := 0; i < buf.total_chunks; i++ {
-		part := buf.chunks[i] or {
+	for part in buf.ordered {
+		assembled << part
+	}
+	for i in buf.ordered.len .. buf.total_chunks {
+		part := buf.sparse[i] or {
 			return error('ipc: missing chunk ${i} for "${chunk.id}"')
 		}
 		assembled << part
@@ -358,7 +435,9 @@ pub:
 	// max_total_bytes caps total buffered bytes across all entries.
 	max_total_bytes int = default_max_binary_bytes
 mut:
-	mu          &sync.RwMutex = sync.new_rwmutex()
+	mu &sync.RwMutex = sync.new_rwmutex()
+	// Keep the first transfer inline. An empty id marks a vacant slot.
+	first       BinaryPayload
 	entries     map[string]BinaryPayload
 	total_bytes int
 }
@@ -379,25 +458,47 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 	if payload.id.trim_space() == '' {
 		return error('ipc: binary store id must not be empty')
 	}
-	if payload.id.contains('/') || payload.id.contains('\\') || payload.id.contains('..') {
+	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
+		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
 		return error('ipc: unsafe binary store id "${payload.id}"')
 	}
+	s.store_payload(payload)!
+	return ipc_bin_prefix + payload.id
+}
+
+// Keep URI allocation outside the write lock.
+fn (mut s BinaryStore) store_payload(payload BinaryPayload) ! {
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	prev_len := if prev := s.entries[payload.id] { prev.data.len } else { 0 }
-	next_total := s.total_bytes - prev_len + payload.data.len
-	if next_total > s.max_total_bytes {
+	// Refill a vacant slot only when the map is empty so an id can
+	// never be present in both places, including during replacement.
+	inline_entry := s.first.id == payload.id || (s.first.id == '' && s.entries.len == 0)
+	prev_len := if inline_entry {
+		s.first.data.len
+	} else if prev := s.entries[payload.id] {
+		prev.data.len
+	} else {
+		0
+	}
+	remaining := s.total_bytes - prev_len
+	if payload.data.len > s.max_total_bytes - remaining {
 		return error('ipc: binary store capacity ${s.max_total_bytes} exceeded')
 	}
-	s.entries[payload.id] = payload
-	s.total_bytes = next_total
-	return '${ipc_bin_prefix}${payload.id}'
+	if inline_entry {
+		s.first = payload
+	} else {
+		s.entries[payload.id] = payload
+	}
+	s.total_bytes = remaining + payload.data.len
 }
 
 // get returns a copy of the binary payload stored at `id`.
 pub fn (mut s BinaryStore) get(id string) !BinaryPayload {
 	s.mu.rlock()
 	defer { s.mu.runlock() }
+	if id != '' && id == s.first.id {
+		return s.first
+	}
 	return s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
 }
 
@@ -405,20 +506,27 @@ pub fn (mut s BinaryStore) get(id string) !BinaryPayload {
 pub fn (mut s BinaryStore) take(id string) !BinaryPayload {
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	payload := s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
-	s.entries.delete(id)
-	s.total_bytes -= payload.data.len
-	return payload
+	return s.remove_locked(id) or { return error('ipc: unknown binary payload "${id}"') }
 }
 
 // delete removes any entry stored at `id`.
 pub fn (mut s BinaryStore) delete(id string) {
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	if prev := s.entries[id] {
-		s.total_bytes -= prev.data.len
-		s.entries.delete(id)
+	s.remove_locked(id) or { return }
+}
+
+fn (mut s BinaryStore) remove_locked(id string) ?BinaryPayload {
+	if id != '' && id == s.first.id {
+		payload := s.first
+		s.first = BinaryPayload{}
+		s.total_bytes -= payload.data.len
+		return payload
 	}
+	payload := s.entries[id] or { return none }
+	s.entries.delete(id)
+	s.total_bytes -= payload.data.len
+	return payload
 }
 
 // total_bytes_used returns the total buffered byte size in the store.

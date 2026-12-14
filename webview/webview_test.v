@@ -214,7 +214,7 @@ fn test_bridge_noop_handler_is_safe() {
 	}
 	$if darwin {
 		unsafe {
-			on_darwin_script_message(nil, nil, nil, 1)
+			on_darwin_script_message(nil, nil, 0, nil, 1)
 		}
 	}
 	$if windows {
@@ -440,6 +440,23 @@ fn test_main_thread_affinity_and_dispatcher() {
 		nil_failed = true
 	}
 	assert nil_failed
+}
+
+fn test_linux_reply_bytes_preserve_status_and_exact_payload() {
+	$if linux {
+		for ok in [true, false] {
+			for payload in ['', 'a\0b', 'α🦊', '+-', 'x'.repeat(63), 'x'.repeat(64),
+				'x'.repeat(512 * 1024)] {
+				bytes := C.vulpi_gtk_reply_bytes(ok, payload.str, payload.len)
+				mut size := uint(0)
+				data := C.g_bytes_get_data(bytes, &size)
+				actual := unsafe { tos(data, int(size)).clone() }
+				C.g_bytes_unref(bytes)
+				expected := if ok { '+' + payload } else { '-' + payload }
+				assert actual == expected
+			}
+		}
+	}
 }
 
 // test_linux_close_after_native_destroy_and_nil_callbacks_safe verifies that

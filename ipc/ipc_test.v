@@ -170,6 +170,32 @@ fn test_timeout_and_pending_eviction() {
 	assert router.pending_count() == 0
 }
 
+fn test_expiry_scan_tracks_only_positive_timeouts() ! {
+	mut router := new_router()
+	plain := new_message('plain', 'echo', 'a')
+	negative := new_message('negative', 'echo', 'b')
+	router.track(plain)!
+	router.track_with_timeout(negative, -1)!
+	router.track_with_timeout_at(new_message('timed', 'echo', ''), 25, 100)!
+	assert router.pending_count() == 3
+	assert router.state.pending_meta.len == 1
+	assert router.evict_expired(125) == ['timed']
+	assert router.complete(plain)! == plain
+	assert router.complete(negative)! == negative
+	assert router.pending_count() == 0
+}
+
+fn test_completed_request_id_can_be_reused_without_timeout() ! {
+	mut router := new_router()
+	msg := new_message('reused', 'echo', 'a')
+	router.track_with_timeout_at(msg, 10, 100)!
+	assert router.complete(msg)! == msg
+	router.track_with_timeout_at(msg, 0, 105)!
+	assert router.state.pending_meta.len == 0
+	assert router.evict_expired(110).len == 0
+	assert router.complete(msg)! == msg
+}
+
 // test_cancellation_evicts_pending_and_stops_dispatch covers ipc.cancel semantics.
 fn test_cancellation_evicts_pending_and_stops_dispatch() {
 	mut router := new_router()
@@ -221,6 +247,21 @@ fn test_async_dispatch_queue() {
 	}
 	queue.close()
 	assert results.len == 4
+}
+
+fn test_streaming_channel_reuses_event_names_across_credit_windows() {
+	mut ch := new_channel('feed:α', 1)!
+	first := ch.send_data('one')!
+	ack := ch.ack_credits(1)!
+	second := ch.send_data('two')!
+	next_ack := ch.ack_credits(1)!
+	assert first.event == 'channel:feed:α:data'
+	assert ack.event == 'channel:feed:α:ack'
+	assert first.event.str == second.event.str
+	assert ack.event.str == next_ack.event.str
+	assert second.seq == 3
+	assert next_ack.seq == 4
+	assert ch.buffered_frames() == [first, second]
 }
 
 // test_streaming_channel_backpressure_and_cancel covers Channel frames, acks, and cancel.
@@ -473,6 +514,26 @@ fn test_binary_envelope_matches_json_wire_format() {
 		assert decoded.id == id
 		assert decoded.mime_type == mime
 		assert decoded.data == data
+	}
+}
+
+fn test_binary_envelope_metadata_matches_json_for_every_ascii_byte() ! {
+	for byte in 0 .. 128 {
+		value := [u8(97), u8(byte), u8(98)].bytestr()
+		for field in ['id', 'mime'] {
+			id := if field == 'id' { value } else { 'blob' }
+			mime := if field == 'mime' { value } else { 'text/plain' }
+			wire := encode_binary_envelope(BinaryPayload{ id: id, mime_type: mime })!
+			assert wire == json2.encode(BinaryEnvelope{ id: id, mime_type: mime })
+		}
+	}
+}
+
+fn test_binary_envelope_metadata_length_boundary() ! {
+	for size in [128, 129] {
+		id := 'x'.repeat(size)
+		wire := encode_binary_envelope(BinaryPayload{ id: id, mime_type: 'image/png' })!
+		assert wire == json2.encode(BinaryEnvelope{ id: id, mime_type: 'image/png' })
 	}
 }
 

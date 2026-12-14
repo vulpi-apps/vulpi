@@ -102,7 +102,10 @@ fn C.webkit_web_view_get_user_content_manager(web_view voidptr) voidptr
 
 fn C.vulpi_gtk_supports_reply() bool
 fn C.vulpi_gtk_register_bridge(manager voidptr, name &char) bool
-fn C.vulpi_gtk_reply_string(value voidptr, reply voidptr, text &char, len int)
+fn C.vulpi_gtk_reply_bytes(ok bool, text &char, len int) voidptr
+fn C.g_bytes_get_data(bytes voidptr, size &uint) &u8
+fn C.g_bytes_unref(bytes voidptr)
+fn C.vulpi_gtk_reply_string(value voidptr, reply voidptr, ok bool, text &char, len int)
 
 // webkit_user_content_manager_add_script adds a user `script` to
 // `manager`; the manager takes its own reference.
@@ -306,7 +309,7 @@ fn C.gtk_window_present(window voidptr)
 // g_main_context_iteration dispatches pending GLib main context events once.
 fn C.g_main_context_iteration(context voidptr, may_block bool) bool
 
-// vulpi_gtk_open_bounded_file_stream opens a 64-bit seekable bounded GInputStream.
+// vulpi_gtk_open_bounded_file_stream opens a bounded stream at a byte offset.
 fn C.vulpi_gtk_open_bounded_file_stream(file_path &char, start u64, length u64) voidptr
 
 // vulpi_gtk_scheme_request_method returns the HTTP method string for `request`.

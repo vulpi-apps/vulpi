@@ -55,9 +55,21 @@ pub fn (r ProtocolRequest) header(name string) string {
 	if r.headers.len == 0 {
 		return ''
 	}
-	target := name.to_lower()
+	// HTTP field names are ASCII. Compare them without allocating lowercase
+	// strings, keeping the original Unicode behavior for custom headers.
+	ascii := name.is_pure_ascii()
+	mut lower_name := ''
 	for k, v in r.headers {
-		if k.to_lower() == target {
+		if ascii && k.is_pure_ascii() {
+			if strings.equal_fold(k, name) {
+				return v
+			}
+			continue
+		}
+		if lower_name == '' {
+			lower_name = name.to_lower()
+		}
+		if k.to_lower() == lower_name {
 			return v
 		}
 	}
@@ -75,6 +87,16 @@ pub fn (r ProtocolRequest) effective_range() string {
 
 // CustomProtocolHandler handles custom URI scheme requests registered by host apps.
 pub type CustomProtocolHandler = fn (ProtocolRequest) !ProtocolResponse
+
+// CustomSchemeOptions configures routing behavior for a registered custom URI
+// scheme handler.
+pub struct CustomSchemeOptions {
+pub:
+	// allow_raw_uri delegates requests with traversal-shaped or non-canonical
+	// paths to the handler (with `req.path == ''` and intact `req.uri`) instead
+	// of returning HTTP `400` fail-closed before calling the handler.
+	allow_raw_uri bool
+}
 
 // ProtocolResponse represents a resolved custom URI response.
 pub struct ProtocolResponse {
@@ -200,8 +222,44 @@ mut:
 	csp          string
 	binary_store &ipc.BinaryStore = unsafe { nil }
 	schemes      map[string]CustomProtocolHandler
+	scheme_opts  map[string]CustomSchemeOptions
 	gates        map[string]&SchemeGate
 	cors_origin  string = '*'
+}
+
+// Clone the common header maps per request so range and policy changes
+// never affect another response. Only app assets receive the registry CSP.
+const asset_response_headers = response_header_defaults(true, true)
+const asset_headers_without_cors = response_header_defaults(true, false)
+const binary_response_headers = response_header_defaults(false, true)
+const binary_headers_without_cors = response_header_defaults(false, false)
+
+fn response_header_defaults(asset bool, cors bool) map[string]string {
+	mut headers := {
+		'Content-Type': ''
+	}
+	if asset {
+		headers['Content-Security-Policy'] = default_csp_header
+	}
+	headers['X-Content-Type-Options'] = 'nosniff'
+	headers['Cache-Control'] = 'no-store'
+	headers['Accept-Ranges'] = 'bytes'
+	if cors {
+		headers['Access-Control-Allow-Origin'] = '*'
+		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
+	}
+	return headers
+}
+
+fn response_headers_with_origin(defaults map[string]string, without_cors map[string]string, origin string) map[string]string {
+	if origin == '' {
+		return without_cors.clone()
+	}
+	mut headers := defaults.clone()
+	if origin != '*' {
+		headers['Access-Control-Allow-Origin'] = origin
+	}
+	return headers
 }
 
 // g_default_protocol_registry is the shared registry used by native
@@ -280,8 +338,15 @@ pub fn is_valid_custom_scheme(scheme string) bool {
 }
 
 // register_scheme_handler registers a dynamic `CustomProtocolHandler` for `scheme`
-// (for example `dezapp` or `asset`).
+// (for example `dezapp` or `asset`). By default, traversal-shaped paths fail
+// closed with HTTP `400` before invoking the handler.
 pub fn (mut r ProtocolRegistry) register_scheme_handler(scheme string, handler CustomProtocolHandler) ! {
+	r.register_scheme_handler_with_options(scheme, handler, CustomSchemeOptions{})!
+}
+
+// register_scheme_handler_with_options registers a dynamic `CustomProtocolHandler`
+// for `scheme` with explicit `CustomSchemeOptions` (for example `allow_raw_uri`).
+pub fn (mut r ProtocolRegistry) register_scheme_handler_with_options(scheme string, handler CustomProtocolHandler, opts CustomSchemeOptions) ! {
 	norm := scheme.trim_space().to_lower()
 	if !is_valid_custom_scheme(norm) || norm == 'vulpi' {
 		return error('webview.protocol: invalid or reserved custom scheme "${scheme}"')
@@ -292,6 +357,7 @@ pub fn (mut r ProtocolRegistry) register_scheme_handler(scheme string, handler C
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	r.schemes[norm] = handler
+	r.scheme_opts[norm] = opts
 }
 
 // unregister_scheme_handler removes a previously registered custom scheme handler.
@@ -300,6 +366,7 @@ pub fn (mut r ProtocolRegistry) unregister_scheme_handler(scheme string) {
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	r.schemes.delete(norm)
+	r.scheme_opts.delete(norm)
 	r.gates.delete(norm)
 }
 
@@ -384,12 +451,14 @@ pub fn (mut r ProtocolRegistry) register_asset(path string, data []u8, mime_type
 	} else {
 		mime_type_for_path(resolved_path)
 	}
-	r.mu.lock()
-	defer { r.mu.unlock() }
-	r.assets[resolved_path] = AssetEntry{
-		data:      data.clone()
+	// Finish the potentially large copy before blocking registry readers.
+	entry := AssetEntry{
+		data:      snapshot_bytes(data)
 		mime_type: resolved_mime
 	}
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.assets[resolved_path] = entry
 }
 
 // register_file_asset registers a disk-backed asset under `path` for `vulpi://app/<path>`
@@ -436,6 +505,7 @@ pub fn (mut r ProtocolRegistry) clear() {
 	defer { r.mu.unlock() }
 	r.assets.clear()
 	r.schemes.clear()
+	r.scheme_opts.clear()
 	r.gates.clear()
 	r.spa_fallback = true
 	r.csp = default_csp_header
@@ -443,10 +513,25 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.binary_store = unsafe { nil }
 }
 
+struct ProtocolTarget {
+	scheme string
+	host   string
+	path   string
+}
+
+fn parse_general_protocol_uri(uri string) !ProtocolTarget {
+	parsed := urllib.parse(uri)!
+	return ProtocolTarget{
+		scheme: parsed.scheme
+		host:   parsed.host
+		path:   parsed.path
+	}
+}
+
 // Only literal built-in authorities and unreserved ASCII path bytes need
 // no URL decoding. Leave all other syntax to urllib. The resolver still
 // applies clean_protocol_path to the selected path before asset lookup.
-fn parse_protocol_uri(uri string) !urllib.URL {
+fn parse_protocol_uri(uri string) !ProtocolTarget {
 	host := if uri.starts_with('vulpi://app/') {
 		'app'
 	} else if uri.starts_with('vulpi://ipc-bin/') {
@@ -454,16 +539,16 @@ fn parse_protocol_uri(uri string) !urllib.URL {
 	} else if uri.starts_with('vulpi://localhost/') {
 		'localhost'
 	} else {
-		return urllib.parse(uri)
+		return parse_general_protocol_uri(uri)
 	}
 	start := 'vulpi://'.len + host.len
 	for i in start .. uri.len {
 		c := uri[i]
 		if !c.is_alnum() && c !in [`/`, `-`, `.`, `_`, `~`] {
-			return urllib.parse(uri)
+			return parse_general_protocol_uri(uri)
 		}
 	}
-	return urllib.URL{
+	return ProtocolTarget{
 		scheme: 'vulpi'
 		host:   host
 		path:   uri[start..]
@@ -496,6 +581,19 @@ fn resolve_native_protocol_request(req ProtocolRequest) !ProtocolResponse {
 	return reg.resolve_with_body_mode(req, .native_copy)
 }
 
+// Preserve explicit request overrides. Most schemes and hosts arrive as
+// lowercase ASCII, so only mixed-case or Unicode inputs need a new string.
+fn protocol_component(override_value string, parsed string) string {
+	trimmed := override_value.trim_space()
+	value := if trimmed == '' { parsed } else { trimmed }
+	for b in value {
+		if b >= 0x80 || (b >= `A` && b <= `Z`) {
+			return value.to_lower()
+		}
+	}
+	return value
+}
+
 fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode ResponseBodyMode) !ProtocolResponse {
 	trimmed := req.uri.trim_space()
 	if trimmed == '' || trimmed.contains('\0') {
@@ -504,16 +602,8 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	parsed := parse_protocol_uri(trimmed) or {
 		return error('webview.protocol: invalid URI "${req.uri}"')
 	}
-	scheme := if req.scheme.trim_space() != '' {
-		req.scheme.trim_space().to_lower()
-	} else {
-		parsed.scheme.to_lower()
-	}
-	host := if req.host.trim_space() != '' {
-		req.host.trim_space().to_lower()
-	} else {
-		parsed.host.to_lower()
-	}
+	scheme := protocol_component(req.scheme, parsed.scheme)
+	host := protocol_component(req.host, parsed.host)
 	raw_path := if req.path != '' { req.path } else { parsed.path }
 	method := if req.method == 'GET' || req.method.trim_space() == '' {
 		'GET'
@@ -525,7 +615,8 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	r.mu.rlock()
 	gate := r.gates[scheme] or { unsafe { nil } }
 	custom_handler := r.schemes[scheme] or { unsafe { nil } }
-	has_custom := scheme in r.schemes
+	custom_opts := r.scheme_opts[scheme] or { CustomSchemeOptions{} }
+	mut store := r.binary_store
 	cors_origin := r.cors_origin
 	csp := r.csp
 	spa := r.spa_fallback
@@ -548,7 +639,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 		}
 	}
 
-	if method == 'OPTIONS' && (has_custom || scheme == 'vulpi') {
+	if method == 'OPTIONS' && (custom_handler != unsafe { nil } || scheme == 'vulpi') {
 		mut opts_headers := {
 			'X-Content-Type-Options': 'nosniff'
 			'Cache-Control':          'no-store'
@@ -567,10 +658,13 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 		}
 	}
 
-	if has_custom && custom_handler != unsafe { nil } {
-		// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
-		// to custom protocol handlers (H-4).
-		custom_path := clean_protocol_path(raw_path) or {
+	if custom_handler != unsafe { nil } {
+		mut custom_path := ''
+		if cleaned_custom := clean_protocol_path(raw_path) {
+			custom_path = cleaned_custom
+		} else if !custom_opts.allow_raw_uri {
+			// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
+			// to custom protocol handlers (H-4) unless explicitly opted in.
 			return finalize_protocol_response(ProtocolResponse{
 				status:    400
 				reason:    'Bad Request'
@@ -598,7 +692,7 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	}
 
 	if host == 'ipc-bin' {
-		return r.resolve_ipc_bin(cleaned, method, range_hdr, cors_origin, mode)
+		return resolve_ipc_bin(mut store, cleaned, method, range_hdr, cors_origin, mode)
 	}
 	if host != 'app' && host != 'localhost' {
 		return ProtocolResponse{
@@ -615,8 +709,11 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 
 	req_path := if cleaned == '' { 'index.html' } else { cleaned }
 	r.mu.rlock()
-	mut entry := r.assets[req_path] or { AssetEntry{} }
-	mut found := req_path in r.assets
+	mut found := true
+	mut entry := r.assets[req_path] or {
+		found = false
+		AssetEntry{}
+	}
 	if !found && spa && !has_file_extension(req_path) {
 		if fallback := r.assets['index.html'] {
 			entry = fallback
@@ -645,38 +742,23 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 			headers:   headers404
 		}
 	}
+	mut headers := response_headers_with_origin(asset_response_headers, asset_headers_without_cors, cors_origin)
+	headers['Content-Type'] = entry.mime_type
+	if csp != default_csp_header {
+		headers['Content-Security-Policy'] = csp
+	}
 	if entry.file_path != '' {
-		mut base_hdrs := {
-			'Content-Security-Policy': csp
-		}
-		if cors_origin != '' {
-			base_hdrs['Access-Control-Allow-Origin'] = cors_origin
-		}
-		return file_response(entry.file_path, entry.mime_type, method == 'HEAD', range_hdr,
-			mut base_hdrs)
-	}
-	mut headers := {
-		'Content-Type':            entry.mime_type
-		'Content-Security-Policy': csp
-		'X-Content-Type-Options':  'nosniff'
-		'Cache-Control':           'no-store'
-		'Accept-Ranges':           'bytes'
-	}
-	if cors_origin != '' {
-		headers['Access-Control-Allow-Origin'] = cors_origin
-		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
+		return finish_file_response(entry.file_path, entry.mime_type, method == 'HEAD',
+			range_hdr, mut headers)
 	}
 	return finish_bytes_response(entry.data, entry.mime_type, method, range_hdr, mut headers, mode)
 }
 
 // resolve_ipc_bin serves a binary payload from the attached `ipc.BinaryStore`.
-fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
+fn resolve_ipc_bin(mut store ipc.BinaryStore, id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
 	if id == '' || id.contains('/') {
 		return error('webview.protocol: invalid ipc-bin id "${id}"')
 	}
-	r.mu.rlock()
-	mut store := r.binary_store
-	r.mu.runlock()
 	if store == unsafe { nil } {
 		return ProtocolResponse{
 			status:    404
@@ -701,16 +783,8 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr 
 			}
 		}
 	}
-	mut headers := {
-		'Content-Type':           payload.mime_type
-		'X-Content-Type-Options': 'nosniff'
-		'Cache-Control':          'no-store'
-		'Accept-Ranges':          'bytes'
-	}
-	if cors_origin != '' {
-		headers['Access-Control-Allow-Origin'] = cors_origin
-		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
-	}
+	mut headers := response_headers_with_origin(binary_response_headers, binary_headers_without_cors, cors_origin)
+	headers['Content-Type'] = payload.mime_type
 	return finish_bytes_response(payload.data, payload.mime_type, method, range_hdr, mut headers, mode)
 }
 
@@ -742,7 +816,7 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 		} else {
 			'application/octet-stream'
 		}
-		return build_ranged_bytes_response(resp.body, mime, method, range_hdr, headers)
+		return ranged_bytes_with_headers(resp.body, mime, method, range_hdr, mut headers)
 	}
 	if method == 'HEAD' && resp.body.len > 0 {
 		if 'Content-Length' !in headers {
@@ -763,6 +837,11 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 // build_ranged_bytes_response builds a `200` or `206` (or `416`) response from `data`.
 pub fn build_ranged_bytes_response(data []u8, mime_type string, method string, range_hdr string, base_headers map[string]string) ProtocolResponse {
 	mut headers := base_headers.clone()
+	return ranged_bytes_with_headers(data, mime_type, method, range_hdr, mut headers)
+}
+
+// Both callers already cloned the source headers for this response.
+fn ranged_bytes_with_headers(data []u8, mime_type string, method string, range_hdr string, mut headers map[string]string) ProtocolResponse {
 	headers['Content-Type'] = mime_type
 	if 'X-Content-Type-Options' !in headers {
 		headers['X-Content-Type-Options'] = 'nosniff'
@@ -781,7 +860,16 @@ fn response_body(data []u8, method string, mode ResponseBodyMode) []u8 {
 	if mode == .native_copy {
 		return data
 	}
-	return data.clone()
+	return snapshot_bytes(data)
+}
+
+// V's array clone copies capacity, including spare space in a reused buffer.
+// A bounded slice limits both the allocation and the copy to the payload.
+fn snapshot_bytes(data []u8) []u8 {
+	if data.len == data.cap {
+		return data.clone()
+	}
+	return data[..data.len].clone()
 }
 
 // All callers supply fresh headers with MIME and range defaults.
@@ -842,15 +930,19 @@ pub fn parse_byte_range(header string, total_size u64) !(u64, u64) {
 			return error('webview.protocol: unsupported Range unit in "${header}"')
 		}
 	}
-	first, last := trim_range_bound(raw, 'bytes='.len, raw.len)
-	if first == last || raw.contains(',') {
+	if raw.index_u8(`,`) >= 0 {
 		return error('webview.protocol: invalid or multi-range spec "${header}"')
 	}
-	dash := raw.index('-') or {
+	dash := raw.index_u8(`-`)
+	if dash < 0 {
+		first, last := trim_range_bound(raw, 'bytes='.len, raw.len)
+		if first == last {
+			return error('webview.protocol: invalid or multi-range spec "${header}"')
+		}
 		return error('webview.protocol: malformed Range spec "${header}"')
 	}
-	_, left_end := trim_range_bound(raw, first, dash)
-	right_start, _ := trim_range_bound(raw, dash + 1, last)
+	first, left_end := trim_range_bound(raw, 'bytes='.len, dash)
+	right_start, last := trim_range_bound(raw, dash + 1, raw.len)
 	if first == left_end && right_start == last {
 		return error('webview.protocol: empty Range bounds')
 	}
@@ -897,6 +989,8 @@ fn trim_range_bound(raw string, start int, end int) (int, int) {
 
 // parse_strict_u64 parses a nonempty unsigned decimal interval.
 fn parse_strict_u64(raw string, start int, end int) !u64 {
+	// Every decimal with at most 19 digits fits in u64.
+	check_overflow := end - start > 19
 	mut value := u64(0)
 	for i in start .. end {
 		ch := raw[i]
@@ -904,7 +998,7 @@ fn parse_strict_u64(raw string, start int, end int) !u64 {
 			return error('webview.protocol: invalid digit in "${raw[start..end]}"')
 		}
 		digit := u64(ch - `0`)
-		if value > (max_u64 - digit) / 10 {
+		if check_overflow && value > (max_u64 - digit) / 10 {
 			return error('webview.protocol: range integer overflow')
 		}
 		value = value * 10 + digit
@@ -942,13 +1036,6 @@ pub fn stream_protocol_file_with_method(file_path string, mime_type string, meth
 
 // Internal callers already own a fresh response header map for each request.
 fn file_response(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string) ProtocolResponse {
-	// Read type and size from the same snapshot on every request. A registered
-	// file can be resized, removed or replaced between range requests.
-	info := os.stat(file_path) or { return missing_protocol_file(head) }
-	if info.get_filetype() == .directory {
-		return missing_protocol_file(head)
-	}
-	size := info.size
 	resolved_mime := if mime_type.trim_space() != '' {
 		mime_type.trim_space()
 	} else {
@@ -967,6 +1054,18 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 	if 'Access-Control-Expose-Headers' !in headers && 'Access-Control-Allow-Origin' in headers {
 		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
 	}
+	return finish_file_response(file_path, resolved_mime, head, range_header, mut headers)
+}
+
+// Registered assets already have a normalized MIME type and default headers.
+fn finish_file_response(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string) ProtocolResponse {
+	// Read type and size from the same snapshot on every request. A registered
+	// file can be resized, removed or replaced between range requests.
+	info := os.stat(file_path) or { return missing_protocol_file(head) }
+	if info.get_filetype() == .directory {
+		return missing_protocol_file(head)
+	}
+	size := info.size
 	if range_header.trim_space() != '' {
 		start, end := parse_byte_range(range_header, size) or {
 			headers['Content-Range'] = 'bytes */${size}'
@@ -985,7 +1084,7 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 		return ProtocolResponse{
 			status:      206
 			reason:      'Partial Content'
-			mime_type:   resolved_mime
+			mime_type:   mime_type
 			headers:     headers
 			file_path:   if head { '' } else { file_path }
 			total_size:  size
@@ -999,7 +1098,7 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 	return ProtocolResponse{
 		status:      200
 		reason:      'OK'
-		mime_type:   resolved_mime
+		mime_type:   mime_type
 		headers:     headers
 		file_path:   if head || size == 0 { '' } else { file_path }
 		total_size:  size
@@ -1015,13 +1114,13 @@ pub fn read_protocol_file_slice(file_path string, start u64, end u64) ![]u8 {
 	if count == 0 {
 		return []u8{}
 	}
-	mut f := os.open_file(file_path, 'rb')!
+	mut f := open_protocol_slice_file(file_path)!
 	defer { f.close() }
 	// The file overwrites the buffer, so skip zeroing it. Only the initialized
 	// prefix may escape, including through the returned array's capacity.
 	data := unsafe { malloc_noscan(count) }
 	mut buf := unsafe { data.vbytes(count) }
-	n := read_protocol_bytes(mut f, start, mut buf) or {
+	n := f.read_at(start, mut buf) or {
 		unsafe { free(data) }
 		return err
 	}
@@ -1039,9 +1138,9 @@ pub fn read_protocol_file_slice_into(file_path string, start u64, end u64, mut b
 	if count > buffer.len {
 		return error('webview.protocol: slice requires ${count} bytes, buffer has ${buffer.len}')
 	}
-	mut f := os.open_file(file_path, 'rb')!
+	mut f := open_protocol_slice_file(file_path)!
 	defer { f.close() }
-	return read_protocol_bytes(mut f, start, mut buffer[..count])
+	return f.read_at(start, mut buffer[..count])
 }
 
 fn protocol_slice_length(start u64, end u64) !int {
@@ -1058,12 +1157,35 @@ fn protocol_slice_length(start u64, end u64) !int {
 	return int(end - start + 1)
 }
 
-fn read_protocol_bytes(mut f os.File, start u64, mut buf []u8) !int {
+// Open a fresh handle for each range so replacement and truncation remain visible.
+struct ProtocolSliceFile {
+	fd int
+mut:
+	file os.File
+}
+
+fn open_protocol_slice_file(path string) !ProtocolSliceFile {
+	$if linux || macos {
+		return ProtocolSliceFile{ fd: open_protocol_fd(path)! }
+	} $else {
+		return ProtocolSliceFile{ file: os.open_file(path, 'rb')! }
+	}
+}
+
+fn (mut f ProtocolSliceFile) close() {
+	$if linux || macos {
+		os.fd_close(f.fd)
+	} $else {
+		f.file.close()
+	}
+}
+
+fn (mut f ProtocolSliceFile) read_at(start u64, mut buf []u8) !int {
 	$if linux || macos {
 		return read_protocol_at(f.fd, buf.data, buf.len, start)
 	} $else {
-		f.seek(i64(start), .start)!
-		return f.read(mut buf) or {
+		f.file.seek(i64(start), .start)!
+		return f.file.read(mut buf) or {
 			if err is os.Eof {
 				return 0
 			}
@@ -1078,7 +1200,7 @@ fn clean_header_field(field string) string {
 	if field.len == 0 {
 		return ''
 	}
-	if field.contains_any('\r\n') {
+	if field.contains_u8(`\r`) || field.contains_u8(`\n`) {
 		return field.replace('\r', '').replace('\n', '').trim_space()
 	}
 	if field[0].is_space() || field[field.len - 1].is_space() {
@@ -1093,7 +1215,10 @@ pub fn format_http_headers_block(headers map[string]string) string {
 	if headers.len == 0 {
 		return ''
 	}
-	mut block := strings.new_builder(headers.len * 48)
+	// Allow for a policy and CORS fields on full asset responses without
+	// scanning the map twice. Larger blocks grow as needed.
+	initial_size := if headers.len <= 128 { headers.len * 72 } else { 128 * 72 }
+	mut block := strings.new_builder(initial_size)
 	for k, v in headers {
 		name := clean_header_field(k)
 		if name == '' {

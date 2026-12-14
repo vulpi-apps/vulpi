@@ -651,25 +651,7 @@ fn handle_linux_message(value voidptr, reply voidptr, user_data voidptr) {
 		if js_value == nil || !C.jsc_value_is_string(js_value) {
 			return
 		}
-		c_text := C.jsc_value_to_string(js_value)
-		if c_text == nil {
-			return
-		}
-		// Check the borrowed string before cloning or decoding the envelope.
-		borrowed := c_text.vstring()
-		if ctx.max_payload_bytes > 0 && borrowed.len > ctx.max_payload_bytes + 4096 {
-			C.g_free(voidptr(c_text))
-			return
-		}
-		raw := borrowed.clone()
-		C.g_free(voidptr(c_text))
-		mut top_uri := ''
-		c_uri := C.webkit_web_view_get_uri(ctx.view)
-		if c_uri != nil {
-			top_uri = c_uri.vstring().clone()
-		}
-		inner_raw, sender_origin := unwrap_linux_bridge_message(raw, ctx.frame_token,
-			top_uri, ctx.allow_subframe_origins) or { return }
+		inner_raw, sender_origin := decode_linux_message(js_value, ctx) or { return }
 		outcome := dispatch_bridge_message(ctx, inner_raw, sender_origin)
 		if outcome.id == '' {
 			// WebKit replies with undefined. Queued work settles via dispatch_main.
@@ -677,11 +659,36 @@ fn handle_linux_message(value voidptr, reply voidptr, user_data voidptr) {
 		}
 		if reply != nil {
 			// A one-byte status keeps both success and error strings lossless.
-			text := if outcome.ok { '+' + outcome.result } else { '-' + outcome.error_msg }
-			C.vulpi_gtk_reply_string(js_value, reply, text.str, text.len)
+			text := if outcome.ok { outcome.result } else { outcome.error_msg }
+			C.vulpi_gtk_reply_string(js_value, reply, outcome.ok, text.str, text.len)
 			return
 		}
 		linux_eval_script_raw(ctx.view, bridge_response_script(outcome))
+	}
+}
+
+// Borrow both native strings only during synchronous envelope decoding. Release
+// the JSC allocation before dispatch, which may reenter WebKit or queue work.
+fn decode_linux_message(js_value voidptr, ctx &BridgeContext) !(string, string) {
+	// A blank token would make unwrap_linux_bridge_message return its input.
+	if ctx.frame_token.trim_space() == '' {
+		return error('missing Linux bridge frame token')
+	}
+	unsafe {
+		c_text := C.jsc_value_to_string(js_value)
+		if c_text == nil {
+			return error('missing Linux bridge message')
+		}
+		defer {
+			C.g_free(voidptr(c_text))
+		}
+		raw := c_text.vstring_literal()
+		if ctx.max_payload_bytes > 0 && raw.len > ctx.max_payload_bytes + 4096 {
+			return error('Linux bridge envelope too large')
+		}
+		c_uri := C.webkit_web_view_get_uri(ctx.view)
+		top_uri := if c_uri == nil { '' } else { c_uri.vstring_literal() }
+		return unwrap_linux_bridge_message(raw, ctx.frame_token, top_uri, ctx.allow_subframe_origins)
 	}
 }
 

@@ -1,5 +1,6 @@
 module webview
 
+import json2
 import time
 import vulpi.capabilities
 import vulpi.ipc
@@ -24,6 +25,93 @@ fn granted_router() (ipc.Router, capabilities.PermissionSet) {
 		command: 'echo'
 	})
 	return router, perms
+}
+
+fn test_bridge_message_fields_outlive_native_input() ! {
+	mut bytes := '{"id":"req-1","command":"echo","payload":"hello 🌍"}'.bytes()
+	raw := unsafe { (&char(bytes.data)).vstring_literal_with_len(bytes.len) }
+	msg := parse_bridge_message(raw)!
+	for i in 0 .. bytes.len {
+		bytes[i] = 0
+	}
+	assert msg.id == 'req-1'
+	assert msg.command == 'echo'
+	assert msg.payload == 'hello 🌍'
+}
+
+fn test_darwin_bridge_uses_explicit_message_length() {
+	$if darwin {
+		router, perms := granted_router()
+		ctx := &BridgeContext{
+			view:    unsafe { voidptr(1) }
+			router:  &router
+			perms:   perms
+			window:  'main'
+			origin:  'vulpi://app'
+			enabled: true
+		}
+		raw := '{"id":"1","command":"echo","payload":"hi"}'
+		reply := on_darwin_script_message(voidptr(ctx), &char(raw.str), u64(raw.len - 1), c'vulpi://app', 1)
+		assert reply == unsafe { nil }
+	}
+}
+
+fn test_plain_bridge_message_owns_fields() ! {
+	mut bytes := '{"id":"req-1","command":"bench.ping","payload":"hello !~"}'.bytes()
+	raw := unsafe { (&char(bytes.data)).vstring_literal_with_len(bytes.len) }
+	msg := plain_bridge_message(raw) or { return error('expected compact message') }
+	assert parse_bridge_message_with_limit(raw, raw.len)! == msg
+	for i in 0 .. bytes.len {
+		bytes[i] = 0
+	}
+	assert msg.id == 'req-1'
+	assert msg.command == 'bench.ping'
+	assert msg.payload == 'hello !~'
+}
+
+fn test_plain_bridge_message_requires_exact_layout() {
+	raw := '{"id":"1","command":"echo","payload":""}'
+	msg := plain_bridge_message(raw) or { panic('expected compact message') }
+	assert msg.payload == ''
+	for i in 0 .. raw.len {
+		assert plain_bridge_message(raw[..i]) == none
+	}
+	for other in [raw + ' ', raw.replace('}', ',"extra":1}'), raw.replace('command', 'cmd'),
+		raw.replace('echo', 'e\ncho'), raw.replace('echo', r'e\"cho'),
+		raw.replace('1', 'x'.repeat(256))] {
+		assert plain_bridge_message(other) == none
+	}
+}
+
+fn test_plain_bridge_message_accepts_utf8_in_each_field() {
+	raw := '{"id":"№1","command":"écho","payload":"你好 🌍"}'
+	msg := plain_bridge_message(raw) or { panic('expected compact UTF-8 message') }
+	assert msg.id == '№1'
+	assert msg.command == 'écho'
+	assert msg.payload == '你好 🌍'
+}
+
+fn test_plain_bridge_message_defers_invalid_utf8_to_decoder() {
+	raw := '{"id":"1","command":"echo","payload":"hello"}'
+	for field in ['1', 'echo', 'hello'] {
+		assert plain_bridge_message(raw.replace(field, '\xf0\x9f')) == none
+	}
+}
+
+fn test_parse_bridge_message_decodes_escaped_fields() ! {
+	msg := parse_bridge_message(r'{"id":"a\\b","command":"e\u0063ho","payload":"\"hi\""}')!
+	assert msg.id == r'a\b'
+	assert msg.command == 'echo'
+	assert msg.payload == '"hi"'
+}
+
+fn test_compact_bridge_message_respects_limit() {
+	raw := '{"id":"1","command":"echo","payload":""}'
+	parse_bridge_message_with_limit(raw, raw.len - 1) or {
+		assert err.msg().contains('exceeds max_payload_bytes')
+		return
+	}
+	assert false, 'expected size limit error'
 }
 
 // test_parse_bridge_message_accepts_wire_format covers the happy path.
@@ -116,6 +204,20 @@ fn test_handle_bridge_message_malformed_has_no_id() {
 	assert bridge_response_script(outcome) == ''
 }
 
+fn test_js_string_literal_matches_encoder_for_every_ascii_byte() {
+	for b in 0 .. 128 {
+		value := 'before' + [u8(b)].bytestr() + '/after'
+		assert js_string_literal(value) == escape_js_json_literal(json2.encode(value))
+	}
+}
+
+fn test_js_string_literal_matches_encoder_at_scan_boundary() {
+	for value in ['', 'x'.repeat(32), 'x'.repeat(33), 'x'.repeat(31) + '"', 'x'.repeat(32) + '\\',
+		'α</script>\u2028\u2029'] {
+		assert js_string_literal(value) == escape_js_json_literal(json2.encode(value))
+	}
+}
+
 // test_bridge_response_script_escapes_values covers JS string safety.
 fn test_bridge_response_script_escapes_values() {
 	script := bridge_resolve_script('a"b', 'line1\nline2\\end')
@@ -204,6 +306,22 @@ fn test_handle_bridge_context_message_enforces_per_message_origin() {
 	subframe_script := handle_bridge_context_message(ctx, '{"id":"12","command":"echo","payload":"hi"}',
 		'https://trusted-iframe.example')
 	assert subframe_script.contains('_reject("12"') // perms scope only grants vulpi://app unless also scoped
+}
+
+fn test_linux_envelope_results_outlive_native_buffers() {
+	for encoded in ['ping', r'{\"id\":\"1\"}'] {
+		mut envelope := ('{"__vulpi_t":"token","__vulpi_top":true,"__vulpi_o":"vulpi://app","__vulpi_m":"' + encoded + '"}').bytes()
+		mut uri := 'vulpi://app/index.html'.bytes()
+		envelope << u8(0)
+		uri << u8(0)
+		raw := unsafe { (&u8(envelope.data)).vstring_literal() }
+		top_uri := unsafe { (&u8(uri.data)).vstring_literal() }
+		msg, origin := unwrap_linux_bridge_message(raw, 'token', top_uri, [])!
+		for i in 0 .. envelope.len { envelope[i] = 0 }
+		for i in 0 .. uri.len { uri[i] = 0 }
+		assert msg == if encoded == 'ping' { 'ping' } else { '{"id":"1"}' }
+		assert origin == 'vulpi://app'
+	}
 }
 
 // test_linux_per_frame_token_sealing verifies child frames cannot spoof parent origin
@@ -305,6 +423,31 @@ fn test_windows_bridge_serializes_frame_metadata_once_per_document() {
 	assert post.contains('__prefix + __json(__str(payload))')
 }
 
+fn test_windows_envelope_results_outlive_shim_buffers() {
+	for is_top in [true, false] {
+		expected_origin := if is_top { 'vulpi://app' } else { 'https://child.example' }
+		payload := if is_top { r'{\"id\":\"1\"}' } else { 'ping' }
+		mut envelope := ('{"__vulpi_t":"token","__vulpi_top":${is_top},"__vulpi_o":"${expected_origin}","__vulpi_m":"${payload}"}').bytes()
+		mut source := '${expected_origin}/frame.html'.bytes()
+		mut top := 'vulpi://app/index.html'.bytes()
+		envelope << u8(0)
+		source << u8(0)
+		top << u8(0)
+		raw := unsafe { (&u8(envelope.data)).vstring_literal() }
+		source_url := unsafe { (&u8(source.data)).vstring_literal() }
+		top_url := unsafe { (&u8(top.data)).vstring_literal() }
+		msg, origin := unwrap_windows_bridge_message(raw, 'token', source_url, top_url,
+			['https://child.example'])!
+		unsafe {
+			envelope.reset()
+			source.reset()
+			top.reset()
+		}
+		assert msg == if is_top { '{"id":"1"}' } else { 'ping' }
+		assert origin == expected_origin
+	}
+}
+
 // test_windows_bridge_origin_and_opaque_subframe_isolation verifies WebView2
 // rejects sandboxed opaque-origin subframes (`<iframe sandbox="allow-scripts" src="vulpi://app/...">`)
 // and unsealed direct `window.chrome.webview.postMessage(...)` calls.
@@ -362,6 +505,42 @@ fn test_windows_bridge_origin_and_opaque_subframe_isolation() {
 
 $if darwin {
 	fn C.CFRunLoopRunInMode(mode voidptr, seconds f64, return_after_source bool) int
+	fn C.CFStringGetLength(value voidptr) i64
+	fn C.CFStringGetCharacterAtIndex(value voidptr, index i64) u16
+}
+
+fn test_darwin_reply_preserves_status_and_payload() {
+	$if darwin {
+		for ok in [true, false] {
+			for payload in ['', '+-α\0b', 'x'.repeat(255), 'x'.repeat(256), 'α\0'.repeat(100)] {
+				reply := C.vulpi_darwin_reply_string(ok, payload.str, u64(payload.len))
+				expected := if ok { '+' + payload } else { '-' + payload }
+				assert_darwin_reply(reply, expected)
+			}
+		}
+	}
+}
+
+fn test_darwin_invalid_utf8_reply_rejects_on_both_buffer_paths() {
+	$if darwin {
+		for size in [0, 256] {
+			payload := 'a'.repeat(size) + [u8(0xff)].bytestr()
+			reply := C.vulpi_darwin_reply_string(true, payload.str, u64(payload.len))
+			assert_darwin_reply(reply, '-vulpi: invalid UTF-8 reply')
+		}
+	}
+}
+
+// The fixtures use only characters that occupy a single UTF-16 code unit.
+fn assert_darwin_reply(reply voidptr, expected string) {
+	$if darwin {
+		assert reply != unsafe { nil }
+		chars := expected.runes()
+		assert C.CFStringGetLength(reply) == chars.len
+		for i, ch in chars {
+			assert C.CFStringGetCharacterAtIndex(reply, i) == u16(ch)
+		}
+	}
 }
 
 // Exercise the document-start script and native WebKit transport on a live display.
@@ -429,13 +608,20 @@ fn check_webkit_bridge_replies(queued bool) ! {
         throw Error("binary reply mismatch");
       }
     }
-    const data = Uint8Array.from({length: 24580}, (_, i) => i & 255);
+    const data = Uint8Array.from({length: 98310}, (_, i) => i & 255);
     await checkBinary(data.subarray(1, 24579));
     const encoder = Uint8Array.prototype.toBase64;
     try {
       if (encoder) Uint8Array.prototype.toBase64 = undefined;
-      for (const length of [0, 12287, 12288, 12289, 24578]) {
+      for (const length of [0, 1023, 1024, 1025, 12287, 12288, 12289, 24578, 49151, 49152, 49153, 98309]) {
         await checkBinary(data.subarray(1, 1 + length));
+      }
+      const decoder = window.TextDecoder;
+      try {
+        window.TextDecoder = undefined;
+        await checkBinary(data.subarray(1, 24579));
+      } finally {
+        window.TextDecoder = decoder;
       }
     } finally {
       if (encoder) Uint8Array.prototype.toBase64 = encoder;

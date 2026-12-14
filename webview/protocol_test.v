@@ -5,6 +5,39 @@ import os
 import time
 import vulpi.ipc
 
+fn test_protocol_header_preserves_first_case_insensitive_match() {
+	req := ProtocolRequest{
+		headers: {
+			'X-Range': 'unrelated'
+			'rAnGe':   ' bytes=0-3 '
+			'Range':   'bytes=4-7'
+		}
+	}
+	assert req.header('RANGE') == ' bytes=0-3 '
+	assert req.effective_range() == 'bytes=0-3'
+	assert req.header('missing') == ''
+}
+
+fn test_protocol_header_preserves_unicode_case_matching() {
+	req := ProtocolRequest{
+		headers: {
+			'Other': 'a'
+			'X-Ä':   'b'
+		}
+	}
+	assert req.header('x-ä') == 'b'
+}
+
+fn test_protocol_explicit_range_precedes_header_lookup() {
+	req := ProtocolRequest{
+		range:   ' bytes=1-2 '
+		headers: {
+			'Range': 'bytes=0-3'
+		}
+	}
+	assert req.effective_range() == 'bytes=1-2'
+}
+
 fn test_native_binary_response_reuses_bytes_while_public_response_owns_snapshot() {
 	mut reg := new_protocol_registry()
 	mut store := ipc.new_binary_store(1024)
@@ -30,6 +63,39 @@ fn test_native_binary_response_reuses_bytes_while_public_response_owns_snapshot(
 	assert reg.resolve_with_body_mode(req, .native_copy)!.status == 404
 }
 
+fn test_binary_snapshot_omits_spare_capacity() ! {
+	mut reg := new_protocol_registry()
+	mut store := ipc.new_binary_store(4)
+	reg.attach_binary_store(&store)
+	mut data := []u8{cap: 4096}
+	data << [u8(1), 2, 3, 4]
+	uri := store.put(ipc.BinaryPayload{ id: 'short', data: data })!
+	snapshot := reg.resolve_uri(uri)!
+	assert snapshot.body.cap == 4
+	assert snapshot.body.data != data.data
+	assert snapshot.body == data
+	assert snapshot.headers['Content-Length'] == '4'
+}
+
+fn test_registered_asset_owns_only_live_bytes() ! {
+	mut reg := new_protocol_registry()
+	mut data := []u8{len: 4096, init: 42}
+	data.trim(2)
+	reg.register_asset('short.bin', data, 'application/octet-stream')!
+	data[0] = 99
+	assert reg.assets['short.bin'].data.cap == 2
+	resp := reg.resolve_uri('vulpi://app/short.bin')!
+	assert resp.body == [u8(42), 42]
+}
+
+fn test_empty_snapshot_drops_reserved_buffer() {
+	data := []u8{cap: 4096}
+	resp := build_ranged_bytes_response(data, 'application/octet-stream', 'GET', '', {})
+	assert resp.status == 200
+	assert resp.body.len == 0
+	assert resp.body.cap == 0
+}
+
 fn test_native_asset_range_matches_public_response() {
 	mut reg := new_protocol_registry()
 	reg.register_asset('data.bin', [u8(1), 2, 3, 4], 'application/octet-stream')!
@@ -50,6 +116,44 @@ fn test_native_asset_range_matches_public_response() {
 	assert invalid.status == 416
 	assert invalid.body.len == 0
 	assert invalid.headers['Content-Range'] == 'bytes */4'
+}
+
+fn test_custom_ranges_leave_handler_headers_unchanged() ! {
+	source := ProtocolResponse{
+		status:  200
+		body:    'abcdef'.bytes()
+		headers: {
+			'Cache-Control': 'private'
+			'ETag':          '"original"'
+		}
+	}
+	partial := finalize_protocol_response(source, 'GET', 'bytes=1-3', '*')!
+	assert partial.status == 206
+	assert partial.body.bytestr() == 'bcd'
+	assert partial.headers['Content-Type'] == 'application/octet-stream'
+	assert partial.headers['Access-Control-Allow-Origin'] == '*'
+	assert partial.headers['Cache-Control'] == 'private'
+	assert partial.headers['X-Content-Type-Options'] == 'nosniff'
+	assert partial.headers['Accept-Ranges'] == 'bytes'
+	rejected := finalize_protocol_response(source, 'HEAD', 'bytes=6-', '')!
+	assert rejected.status == 416
+	assert rejected.headers['Content-Range'] == 'bytes */6'
+	assert 'Access-Control-Allow-Origin' !in rejected.headers
+	assert partial.headers['Content-Range'] == 'bytes 1-3/6'
+	assert source.headers.len == 2
+	assert source.headers['ETag'] == '"original"'
+}
+
+fn test_public_range_builder_preserves_caller_headers() {
+	headers := {
+		'Accept-Ranges': 'none'
+	}
+	resp := build_ranged_bytes_response('abcdef'.bytes(), 'text/plain', 'HEAD', 'bytes=1-3', headers)
+	assert resp.status == 206
+	assert resp.body.len == 0
+	assert resp.headers['Content-Length'] == '3'
+	assert resp.headers['Accept-Ranges'] == 'none'
+	assert headers.len == 1
 }
 
 // test_custom_scheme_registry_headers_cors_and_csp tests custom scheme registration,
@@ -114,6 +218,76 @@ fn test_custom_scheme_registry_headers_cors_and_csp() {
 	assert 'dezapp' !in reg.registered_schemes()
 }
 
+fn test_registered_file_headers_match_memory_across_range_requests() ! {
+	mut reg := new_protocol_registry()
+	reg.register_file_asset('file.bin', @FILE, '  application/octet-stream  ')!
+	reg.register_asset('memory.bin', os.read_bytes(@FILE)!, 'application/octet-stream')!
+	reg.set_csp("default-src 'none'")
+	for origin in ['https://app.example', ''] {
+		reg.set_cors_origin(origin)
+		for range in ['', 'bytes=1-2', 'bytes=999999999-'] {
+			req := ProtocolRequest{
+				uri:    'vulpi://app/file.bin'
+				method: 'HEAD'
+				range:  range
+			}
+			file := reg.resolve_request(req)!
+			memory := reg.resolve_request(ProtocolRequest{ ...req, uri: 'vulpi://app/memory.bin' })!
+			assert file.status == memory.status
+			assert file.headers == memory.headers
+			assert file.headers['Content-Security-Policy'] == "default-src 'none'"
+			assert file.headers['Content-Type'] == 'application/octet-stream'
+			assert file.file_path == ''
+		}
+	}
+}
+
+fn test_asset_response_headers_are_independent_across_policy_changes() ! {
+	mut reg := new_protocol_registry()
+	reg.register_text_asset('item', 'abc', 'text/plain')!
+	uri := 'vulpi://app/item'
+	first := reg.resolve_request(ProtocolRequest{ uri: uri, range: 'bytes=0-1' })!
+	reg.set_csp("default-src 'none'")
+	reg.set_cors_origin('')
+	second := reg.resolve_uri(uri)!
+	assert 'Content-Range' !in second.headers
+	assert 'Access-Control-Allow-Origin' !in second.headers
+	assert 'Access-Control-Expose-Headers' !in second.headers
+	assert second.headers['Content-Security-Policy'] == "default-src 'none'"
+	assert first.headers['Content-Security-Policy'] == default_csp_header
+	assert first.headers['Access-Control-Allow-Origin'] == '*'
+	assert first.headers['Content-Range'] == 'bytes 0-1/3'
+}
+
+fn test_binary_response_headers_follow_current_origin_without_asset_csp() ! {
+	mut reg := new_protocol_registry()
+	mut store := ipc.new_binary_store(1024)
+	reg.attach_binary_store(&store)
+	uri := store.put(ipc.BinaryPayload{ id: 'blob', mime_type: 'image/png', data: [u8(1)] })!
+	reg.set_cors_origin('https://app.example')
+	first := reg.resolve_uri(uri)!
+	reg.set_cors_origin('')
+	second := reg.resolve_uri(uri)!
+	assert 'Access-Control-Allow-Origin' !in second.headers
+	assert 'Access-Control-Expose-Headers' !in second.headers
+	assert first.headers['Access-Control-Allow-Origin'] == 'https://app.example'
+	assert first.headers['Access-Control-Expose-Headers'] == 'Content-Range, Content-Length, Accept-Ranges'
+	assert first.headers['Content-Type'] == 'image/png'
+	assert 'Content-Security-Policy' !in first.headers
+}
+
+fn test_empty_registered_route_wins_over_spa_fallback() ! {
+	mut reg := new_protocol_registry()
+	reg.register_text_asset('index.html', 'fallback', 'text/html')!
+	reg.register_asset('empty', []u8{}, 'application/octet-stream')!
+	empty := reg.resolve_uri('vulpi://app/empty')!
+	assert empty.status == 200
+	assert empty.body.len == 0
+	assert reg.resolve_uri('vulpi://app/missing')!.body.bytestr() == 'fallback'
+	reg.set_spa_fallback(false)
+	assert reg.resolve_uri('vulpi://app/missing')!.status == 404
+}
+
 // test_protocol_range_206_and_disk_streaming tests Range parsing (`206` & `416`)
 // and disk-backed file streaming without pre-loading full file into RAM.
 fn test_protocol_range_206_and_disk_streaming() {
@@ -172,6 +346,34 @@ fn test_protocol_range_206_and_disk_streaming() {
 	})!
 	assert oob.status == 416
 	assert oob.headers['Content-Range'] or { '' } == 'bytes */16'
+}
+
+fn test_protocol_component_matches_lowercase_and_override_rules() {
+	for value in ['', ' ', 'ipc-bin', '  App  ', 'LOCALHOST:8080', 'Éxample.ORG', 'aΩ'] {
+		expected := if value.trim_space() == '' {
+			'fallback'
+		} else {
+			value.trim_space().to_lower()
+		}
+		assert protocol_component(value, 'FallBack') == expected
+	}
+	assert protocol_component('', 'aΩ') == 'aΩ'.to_lower()
+}
+
+fn test_protocol_routing_uses_current_binary_store() ! {
+	mut reg := new_protocol_registry()
+	uri := 'vulpi://ipc-bin/item'
+	assert reg.resolve_uri(uri)!.status == 404
+	mut first := ipc.new_binary_store(16)
+	first.put(ipc.BinaryPayload{ id: 'item', data: 'first'.bytes() })!
+	reg.attach_binary_store(&first)
+	assert reg.resolve_uri(uri)!.body.bytestr() == 'first'
+	mut second := ipc.new_binary_store(16)
+	second.put(ipc.BinaryPayload{ id: 'item', data: 'second'.bytes() })!
+	reg.attach_binary_store(&second)
+	assert reg.resolve_uri(uri)!.body.bytestr() == 'second'
+	reg.clear()
+	assert reg.resolve_uri(uri)!.status == 404
 }
 
 fn test_protocol_uri_matches_url_parser_for_builtin_paths() ! {
@@ -366,6 +568,23 @@ fn test_http_headers_block_omits_blank_names() {
 	}) == ''
 }
 
+fn test_header_block_grows_past_initial_capacity() {
+	value := 'ab'.repeat(8192)
+	assert format_http_headers_block({
+		'X-Long': value
+	}) == 'X-Long: ${value}'
+}
+
+fn test_header_block_keeps_fields_after_initial_reservation_limit() {
+	mut headers := map[string]string{}
+	mut lines := []string{}
+	for i in 0 .. 140 {
+		headers['X-Field-${i}'] = 'value'
+		lines << 'X-Field-${i}: value'
+	}
+	assert format_http_headers_block(headers) == lines.join('\r\n')
+}
+
 fn test_protocol_file_slice_short_read_and_independent_storage() ! {
 	path := os.join_path(os.temp_dir(), 'vulpi_short_slice_${os.getpid()}')
 	os.write_file(path, '0123456789')!
@@ -377,6 +596,27 @@ fn test_protocol_file_slice_short_read_and_independent_storage() ! {
 	assert first == '2345'.bytes()
 	assert read_protocol_file_slice(path, 10, 20)!.len == 0
 	assert read_protocol_file_slice(path, 9, 8)!.len == 0
+}
+
+fn test_protocol_slices_reopen_replaced_file() ! {
+	path := os.join_path(os.temp_dir(), 'vulpi_replace_slice_${os.getpid()}')
+	os.write_file(path, '012345')!
+	defer { os.rm(path) or {} }
+	assert read_protocol_file_slice(path, 1, 3)! == '123'.bytes()
+	os.rm(path)!
+	os.write_file(path, 'abcdef')!
+	mut buf := []u8{len: 3}
+	assert read_protocol_file_slice_into(path, 1, 3, mut buf)! == 3
+	assert buf == 'bcd'.bytes()
+}
+
+fn test_protocol_missing_file_leaves_reusable_buffer_untouched() {
+	path := os.join_path(os.temp_dir(), 'vulpi_missing_slice_${os.getpid()}')
+	mut buf := [u8(42)]
+	mut failed := false
+	read_protocol_file_slice_into(path, 0, 0, mut buf) or { failed = true }
+	assert failed
+	assert buf == [u8(42)]
 }
 
 fn test_protocol_file_slice_inclusive_length_overflow() {
@@ -480,4 +720,102 @@ fn test_byte_range_accepts_max_u64_and_clamps_end() {
 	start, end := parse_byte_range('bytes=18446744073709551614-18446744073709551615', max_u64)!
 	assert start == max_u64 - 1
 	assert end == max_u64 - 1
+}
+
+fn test_byte_range_decimal_boundaries_and_leading_zeroes() {
+	start, end := parse_byte_range('bytes=9999999999999999999-10000000000000000000', max_u64)!
+	assert start == u64(9999999999999999999)
+	assert end == u64(10000000000000000000)
+	padded_start, padded_end := parse_byte_range('bytes=00000000000000000000001-00000000000000000000003', 10)!
+	assert padded_start == 1
+	assert padded_end == 3
+}
+
+fn test_byte_range_rejects_overflow_with_leading_zeroes() {
+	mut rejected := false
+	parse_byte_range('bytes=0-00018446744073709551616', max_u64) or {
+		rejected = err.msg().contains('overflow')
+	}
+	assert rejected
+}
+
+fn test_custom_scheme_allow_raw_uri_delegates_safe_path_and_intact_uri() ! {
+	mut reg := new_protocol_registry()
+	mut seen_paths := []string{}
+	mut seen_uris := []string{}
+	paths_ref := &seen_paths
+	uris_ref := &seen_uris
+	locked_csp := "default-src 'none'; sandbox"
+
+	reg.register_scheme_handler_with_options('dezapp', fn [paths_ref, uris_ref, locked_csp] (req ProtocolRequest) !ProtocolResponse {
+		unsafe {
+			*paths_ref << req.path
+			*uris_ref << req.uri
+		}
+		if req.path == '' {
+			return ProtocolResponse{
+				status:    404
+				reason:    'Not Found'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'No such file in this app.'.bytes()
+				headers:   {
+					'Content-Security-Policy': locked_csp
+				}
+			}
+		}
+		return ProtocolResponse{
+			status:    200
+			reason:    'OK'
+			mime_type: 'text/plain; charset=utf-8'
+			body:      'ok:${req.path}'.bytes()
+			headers:   {
+				'Content-Security-Policy': locked_csp
+			}
+		}
+	}, CustomSchemeOptions{
+		allow_raw_uri: true
+	})!
+
+	ok_resp := reg.resolve_uri('dezapp://localhost/works/chapter1.html')!
+	assert ok_resp.status == 200
+	assert ok_resp.body.bytestr() == 'ok:works/chapter1.html'
+	assert ok_resp.headers['Content-Security-Policy'] or { '' } == locked_csp
+
+	for bad_uri in [
+		'dezapp://localhost/works/..%2f..%2fapp_state.json',
+		'dezapp://localhost/works/../../app_state.json',
+		'dezapp://app/%2e%2e/secret',
+		'dezapp://app/foo%00bar',
+	] {
+		resp := reg.resolve_uri(bad_uri)!
+		assert resp.status == 404, 'expected 404 for "${bad_uri}", got ${resp.status}'
+		assert resp.body.bytestr() == 'No such file in this app.'
+		assert resp.headers['Content-Security-Policy'] or { '' } == locked_csp
+	}
+	assert seen_paths == ['works/chapter1.html', '', '', '', '']
+	assert seen_uris == [
+		'dezapp://localhost/works/chapter1.html',
+		'dezapp://localhost/works/..%2f..%2fapp_state.json',
+		'dezapp://localhost/works/../../app_state.json',
+		'dezapp://app/%2e%2e/secret',
+		'dezapp://app/foo%00bar',
+	]
+
+	// Re-registering without allow_raw_uri restores default fail-closed 400 behavior.
+	reg.register_scheme_handler('dezapp', fn (req ProtocolRequest) !ProtocolResponse {
+		return ProtocolResponse{
+			status:    200
+			reason:    'OK'
+			mime_type: 'text/plain; charset=utf-8'
+			body:      'ok:${req.path}'.bytes()
+		}
+	})!
+	default_resp := reg.resolve_uri('dezapp://localhost/works/..%2f..%2fapp_state.json')!
+	assert default_resp.status == 400
+	assert default_resp.body.bytestr() == 'Invalid path'
+
+	// Built-in vulpi:// still rejects traversal unconditionally.
+	mut vulpi_err := false
+	reg.resolve_uri('vulpi://app/works/..%2f..%2fapp_state.json') or { vulpi_err = true }
+	assert vulpi_err
 }

@@ -11,13 +11,16 @@
 #import <WebKit/WebKit.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "menu_native.h"
 
 // The callback returns an autoreleased NSString or NULL for deferred or ignored messages.
-typedef void *(*VulpiDarwinMessageCallback)(void *ctx, const char *text, const char *origin, int is_main_frame);
+typedef void *(*VulpiDarwinMessageCallback)(void *ctx, const char *text, size_t text_len, const char *origin, int is_main_frame);
 
 // VulpiDarwinSchemeCallback handles a custom URI scheme request synchronously.
 typedef void (*VulpiDarwinSchemeCallback)(void *ctx, void *task_ptr, const char *uri,
@@ -148,9 +151,23 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 }
 @end
 
-// Preserve embedded NULs in replies by using the exact UTF-8 byte count.
-static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
-	NSString *reply = [[[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] autorelease];
+// Include the status byte without allocating a temporary V string. The
+// length is a V string byte count, so embedded NULs survive the conversion.
+static void *vulpi_darwin_reply_string(int ok, const char *bytes, size_t length) {
+	if (length > INT32_MAX || (length && !bytes)) return @"-vulpi: invalid reply length";
+	char small[256];
+	char *data = length < sizeof small ? small : calloc(length + 1, 1);
+	if (data == NULL) return @"-vulpi: reply allocation failed";
+	data[0] = ok ? '+' : '-';
+	for (size_t i = 0; i < length; ++i) data[i + 1] = bytes[i];
+	NSString *reply;
+	if (data == small) {
+		reply = [[[NSString alloc] initWithBytes:data length:length + 1 encoding:NSUTF8StringEncoding] autorelease];
+	} else {
+		// Foundation takes ownership of the heap buffer, never V memory.
+		reply = [[[NSString alloc] initWithBytesNoCopy:data length:length + 1
+			encoding:NSUTF8StringEncoding freeWhenDone:YES] autorelease];
+	}
 	// Reserve nil for work without a synchronous result.
 	return reply != nil ? reply : @"-vulpi: invalid UTF-8 reply";
 }
@@ -164,15 +181,15 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 
 @implementation VulpiDarwinBridgeHandler
 - (NSString *)dispatchMessage:(WKScriptMessage *)message {
-	if (![message.body isKindOfClass:[NSString class]]) {
+	NSString *bodyStr = (NSString *)message.body;
+	if (![bodyStr isKindOfClass:[NSString class]]) {
 		return nil;
 	}
 	if (self.callback == NULL || self.ctx == NULL) {
 		return nil;
 	}
-	NSString *bodyStr = (NSString *)message.body;
-	if (self.maxPayloadBytes > 0 &&
-	    [bodyStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > (NSUInteger)self.maxPayloadBytes) {
+	NSUInteger byteCount = [bodyStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+	if (self.maxPayloadBytes > 0 && byteCount > (NSUInteger)self.maxPayloadBytes) {
 		return nil;
 	}
 	const char *utf8 = [bodyStr UTF8String];
@@ -181,8 +198,8 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 	}
 	NSString *originStr = @"";
 	WKFrameInfo *frameInfo = message.frameInfo;
-	if (frameInfo != nil && frameInfo.securityOrigin != nil) {
-		WKSecurityOrigin *sec = frameInfo.securityOrigin;
+	WKSecurityOrigin *sec = frameInfo.securityOrigin;
+	if (sec != nil) {
 		NSString *proto = sec.protocol != nil ? [sec.protocol lowercaseString] : @"";
 		if ([proto isEqualToString:@"file"]) {
 			originStr = @"file://";
@@ -200,8 +217,8 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 	}
 	int isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
 	const char *originUtf8 = [originStr UTF8String];
-	// V clones both borrowed strings before dispatch.
-	return (NSString *)self.callback(self.ctx, utf8, originUtf8 != NULL ? originUtf8 : "", isMainFrame);
+	// Both UTF-8 pointers are borrowed only for this synchronous callback.
+	return (NSString *)self.callback(self.ctx, utf8, byteCount, originUtf8 != NULL ? originUtf8 : "", isMainFrame);
 }
 
 - (void)userContentController:(WKUserContentController *)controller
@@ -286,6 +303,41 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 	[self finishTask:urlSchemeTask];
 }
 @end
+
+// Read one bounded chunk at a time. Each NSData owns its buffer so WebKit
+// can retain a chunk after didReceiveData returns. Return a POSIX error if
+// the file cannot supply the full range already advertised in the response.
+static int vulpi_darwin_stream_range(id<WKURLSchemeTask> task, const char *path,
+    unsigned long long start, unsigned long long end) {
+	if (end < start || end > INT64_MAX) return EINVAL;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return errno;
+	int error = 0;
+	while (start <= end) {
+		@autoreleasepool {
+			const size_t count = (size_t)MIN(end - start + 1, 262144ULL);
+			void *bytes = calloc(count, 1);
+			if (!bytes) {
+				error = ENOMEM;
+				break;
+			}
+			ssize_t n;
+			do {
+				n = pread(fd, bytes, count, (off_t)start);
+			} while (n < 0 && errno == EINTR);
+			if (n <= 0) {
+				error = n < 0 ? errno : EIO;
+				free(bytes);
+				break;
+			}
+			NSData *chunk = [NSData dataWithBytesNoCopy:bytes length:(NSUInteger)n freeWhenDone:YES];
+			[task didReceiveData:chunk];
+			start += (unsigned long long)n;
+		}
+	}
+	close(fd);
+	return error;
+}
 
 typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 
@@ -533,21 +585,9 @@ int vulpi_darwin_gui_available(void) {
 	return CGMainDisplayID() != 0 ? 1 : 0;
 }
 
-// vulpi_darwin_scheme_reply completes a WKURLSchemeTask synchronously,
-// forwarding custom headers and streaming `file_path` ranges in O(1) RAM.
-void vulpi_darwin_scheme_reply(void *task_ptr, int status, const char *mime_type,
-    const char *headers_block, const char *file_path,
-    unsigned long long range_start, unsigned long long range_end, int is_partial,
-    const void *body, int body_len) {
-	(void)is_partial;
-	if (task_ptr == NULL) {
-		return;
-	}
-	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	NSURL *url = task.request.URL;
-	if (url == nil) {
-		url = [NSURL URLWithString:@"vulpi://app/"];
-	}
+// Return an autoreleased dictionary for the synchronous scheme reply.
+// A formatted block is supplied only for fields needing Foundation parsing.
+static void *vulpi_darwin_scheme_headers(const char *mime_type, const char *headers_block) {
 	NSString *mimeStr = mime_type != NULL && mime_type[0] != '\0'
 	    ? [NSString stringWithUTF8String:mime_type]
 	    : @"application/octet-stream";
@@ -575,31 +615,45 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, const char *mime_type
 			}
 		}
 	}
+	return headers;
+}
+
+static void vulpi_darwin_add_header(void *headers, const char *name, size_t name_len,
+    const char *value, size_t value_len) {
+	NSString *key = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+	NSString *field = [[NSString alloc] initWithBytes:value length:value_len encoding:NSUTF8StringEncoding];
+	[(NSMutableDictionary *)headers setObject:field forKey:key];
+	[field release];
+	[key release];
+}
+
+// vulpi_darwin_scheme_reply completes a WKURLSchemeTask synchronously,
+// forwarding custom headers and streaming `file_path` ranges in O(1) RAM.
+void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const char *file_path,
+    unsigned long long range_start, unsigned long long range_end, int is_partial,
+    const void *body, int body_len) {
+	(void)is_partial;
+	if (task_ptr == NULL) {
+		return;
+	}
+	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+	NSURL *url = task.request.URL;
+	if (url == nil) {
+		url = [NSURL URLWithString:@"vulpi://app/"];
+	}
 	NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
 	    initWithURL:url
 	     statusCode:status
 	    HTTPVersion:@"HTTP/1.1"
-	   headerFields:headers];
+	   headerFields:(NSDictionary *)headers];
 	[task didReceiveResponse:resp];
 	[resp release];
 
 	if (file_path != NULL && file_path[0] != '\0') {
-		NSString *nsPath = [NSString stringWithUTF8String:file_path];
-		NSFileHandle *fh = nsPath != nil ? [NSFileHandle fileHandleForReadingAtPath:nsPath] : nil;
-		if (fh != nil) {
-			[fh seekToFileOffset:range_start];
-			unsigned long long remaining = range_end >= range_start ? (range_end - range_start + 1) : 0;
-			const NSUInteger kChunk = 262144;
-			while (remaining > 0) {
-				@autoreleasepool {
-					NSUInteger toRead = remaining < kChunk ? (NSUInteger)remaining : kChunk;
-					NSData *chunk = [fh readDataOfLength:toRead];
-					if (chunk == nil || [chunk length] == 0) break;
-					[task didReceiveData:chunk];
-					remaining -= [chunk length];
-				}
-			}
-			[fh closeFile];
+		int error = vulpi_darwin_stream_range(task, file_path, range_start, range_end);
+		if (error != 0) {
+			[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
+			return;
 		}
 	} else {
 		NSData *data = (body != NULL && body_len > 0)

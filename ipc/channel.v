@@ -56,6 +56,9 @@ mut:
 	closed    bool
 	cancelled bool
 	frames    []ChannelFrame
+	// Lazily initialized under mu. All frames of a kind share the same name.
+	data_event string
+	ack_event  string
 }
 
 // channel_event_name returns the canonical streaming event name for
@@ -163,9 +166,12 @@ pub fn (mut c Channel) send_data(payload string) !ChannelFrame {
 	}
 	c.credits--
 	c.seq++
+	if c.data_event == '' {
+		c.data_event = channel_event_name(c.id, .data)
+	}
 	frame := ChannelFrame{
 		channel_id: c.id
-		event:      channel_event_name(c.id, .data)
+		event:      c.data_event
 		kind:       .data
 		seq:        c.seq
 		payload:    payload
@@ -191,9 +197,12 @@ pub fn (mut c Channel) ack_credits(credits int) !ChannelFrame {
 	next_credits := c.credits + credits
 	c.credits = if next_credits > c.window_size { c.window_size } else { next_credits }
 	c.seq++
+	if c.ack_event == '' {
+		c.ack_event = channel_event_name(c.id, .ack)
+	}
 	frame := ChannelFrame{
 		channel_id: c.id
-		event:      channel_event_name(c.id, .ack)
+		event:      c.ack_event
 		kind:       .ack
 		seq:        c.seq
 		credits:    credits

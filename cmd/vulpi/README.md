@@ -49,6 +49,13 @@ vulpi completion <bash|zsh|fish|pwsh>  Print shell completion script
 vulpi help                          Print usage text
 ```
 
+## macOS release builds
+
+When building on macOS for macOS, the default release plan uses Clang ThinLTO
+with `-Os` and linker dead stripping to reduce executable size. ThinLTO can
+increase link time. Development builds and cross-compilation keep their existing
+compiler flags.
+
 ## Tests
 
 ```bash

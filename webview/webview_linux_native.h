@@ -20,10 +20,26 @@ static gboolean vulpi_gtk_register_bridge(WebKitUserContentManager *manager, con
 #endif
 }
 
-static void vulpi_gtk_reply_string(JSCValue *value, void *reply, const char *text, gsize len) {
+// Avoid a V allocation for the status prefix. For small replies GLib can
+// store a copy inline. Transfer larger buffers without a second copy.
+static GBytes *vulpi_gtk_reply_bytes(gboolean ok, const char *text, gsize len) {
+    // V string lengths fit in a signed int. Reserve one more byte for status.
+    if (len > G_MAXINT || (len && !text)) {
+        static const char invalid[] = "-vulpi: invalid reply length";
+        return g_bytes_new_static(invalid, sizeof invalid - 1);
+    }
+    char small[64];
+    char *data = len < sizeof small ? small : g_malloc(len + 1);
+    data[0] = ok ? '+' : '-';
+    for (gsize i = 0; i < len; ++i) data[i + 1] = text[i];
+    if (data == small) return g_bytes_new(small, len + 1);
+    return g_bytes_new_take(data, len + 1);
+}
+
+static void vulpi_gtk_reply_string(JSCValue *value, void *reply, gboolean ok, const char *text, gsize len) {
 #if WEBKIT_CHECK_VERSION(2, 40, 0)
     // Use an explicit length so embedded NULs survive the round trip.
-    GBytes *bytes = g_bytes_new(text, len);
+    GBytes *bytes = vulpi_gtk_reply_bytes(ok, text, len);
     JSCValue *result = jsc_value_new_string_from_bytes(jsc_value_get_context(value), bytes);
     g_bytes_unref(bytes);
     webkit_script_message_reply_return_value(reply, result);
@@ -35,11 +51,16 @@ typedef void (*VulpiLinuxFilterReadyFn)(void *user_data, int ok);
 typedef void (*VulpiLinuxGeometryFn)(void *user_data, int is_resize, int a, int b);
 typedef void (*VulpiLinuxDndFn)(void *user_data, int kind, const char * const *paths, int count, double x, double y);
 
-// --- Bounded GInputStream wrapper for O(1)-memory ranged file streaming ---
+// --- Bounded GInputStream for O(1)-memory ranged file streaming ---
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct _VulpiBoundedStream {
     GInputStream parent_instance;
-    GInputStream *inner;
+    int fd;
+    guint64 offset;
     guint64 remaining;
 } VulpiBoundedStream;
 
@@ -52,46 +73,44 @@ G_DEFINE_TYPE(VulpiBoundedStream, vulpi_bounded_stream, G_TYPE_INPUT_STREAM)
 static gssize vulpi_bounded_stream_read(GInputStream *stream, void *buffer, gsize count,
     GCancellable *cancellable, GError **error) {
     VulpiBoundedStream *self = (VulpiBoundedStream *)stream;
-    if (self->inner == NULL || self->remaining == 0 || count == 0) {
-        return 0;
+    if (self->remaining == 0 || count == 0) return 0;
+    gsize to_read = (gsize)MIN(self->remaining, count);
+    ssize_t n;
+    do {
+        if (g_cancellable_set_error_if_cancelled(cancellable, error)) return -1;
+        n = pread(self->fd, buffer, to_read, (off_t)self->offset);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        int code = errno;
+        g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(code), g_strerror(code));
+        return -1;
     }
-    gsize to_read = (guint64)count > self->remaining ? (gsize)self->remaining : count;
-    gssize n = g_input_stream_read(self->inner, buffer, to_read, cancellable, error);
-    if (n > 0) {
-        self->remaining -= (guint64)n;
-    }
+    self->offset += (guint64)n;
+    self->remaining -= (guint64)n;
     return n;
 }
 
 static gboolean vulpi_bounded_stream_close(GInputStream *stream, GCancellable *cancellable,
     GError **error) {
+    (void)cancellable;
     VulpiBoundedStream *self = (VulpiBoundedStream *)stream;
-    if (self->inner == NULL) {
-        return TRUE;
-    }
-    return g_input_stream_close(self->inner, cancellable, error);
-}
-
-static void vulpi_bounded_stream_finalize(GObject *object) {
-    VulpiBoundedStream *self = (VulpiBoundedStream *)object;
-    if (self->inner != NULL) {
-        g_object_unref(self->inner);
-        self->inner = NULL;
-    }
-    G_OBJECT_CLASS(vulpi_bounded_stream_parent_class)->finalize(object);
+    int fd = self->fd;
+    self->fd = -1;
+    if (fd < 0 || close(fd) == 0) return TRUE;
+    int code = errno;
+    g_set_error_literal(error, G_IO_ERROR, g_io_error_from_errno(code), g_strerror(code));
+    return FALSE;
 }
 
 static void vulpi_bounded_stream_init(VulpiBoundedStream *self) {
-    self->inner = NULL;
-    self->remaining = 0;
+    self->fd = -1;
 }
 
 static void vulpi_bounded_stream_class_init(VulpiBoundedStreamClass *klass) {
     GInputStreamClass *istream_class = G_INPUT_STREAM_CLASS(klass);
-    GObjectClass *object_class = G_OBJECT_CLASS(klass);
     istream_class->read_fn = vulpi_bounded_stream_read;
+    // GInputStream also invokes close_fn on disposal.
     istream_class->close_fn = vulpi_bounded_stream_close;
-    object_class->finalize = vulpi_bounded_stream_finalize;
 }
 
 static void *vulpi_gtk_open_bounded_file_stream(const char *file_path, guint64 start, guint64 length) {
@@ -101,21 +120,22 @@ static void *vulpi_gtk_open_bounded_file_stream(const char *file_path, guint64 s
     if (length == 0) {
         return g_memory_input_stream_new_from_data(NULL, 0, NULL);
     }
-    GFile *gfile = g_file_new_for_path(file_path);
-    if (gfile == NULL) {
-        return NULL;
-    }
-    GFileInputStream *raw = g_file_read(gfile, NULL, NULL);
-    g_object_unref(gfile);
-    if (raw == NULL) {
-        return NULL;
-    }
-    if (start > 0 && !g_seekable_seek(G_SEEKABLE(raw), (goffset)start, G_SEEK_SET, NULL, NULL)) {
-        g_object_unref(raw);
+    // Every requested byte must have a representable positional offset.
+    const guint64 max_offset = sizeof(off_t) >= 8 ? G_MAXINT64 : G_MAXINT32;
+    if (start > max_offset || length - 1 > max_offset - start) return NULL;
+    int fd;
+    do {
+        fd = open(file_path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return NULL;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        close(fd);
         return NULL;
     }
     VulpiBoundedStream *wrapped = (VulpiBoundedStream *)g_object_new(vulpi_bounded_stream_get_type(), NULL);
-    wrapped->inner = G_INPUT_STREAM(raw);
+    wrapped->fd = fd;
+    wrapped->offset = start;
     wrapped->remaining = length;
     return (void *)wrapped;
 }

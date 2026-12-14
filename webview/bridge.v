@@ -8,6 +8,7 @@
 // reply or a JavaScript callback.
 module webview
 
+import encoding.utf8
 import json2
 import vulpi.capabilities
 import vulpi.ipc
@@ -55,6 +56,53 @@ mut:
 	file_drop_cb FileDropCallback = unsafe { nil }
 }
 
+// Match only the compact JSON.stringify layout emitted by invoke. Bound the
+// extra scan when an escaped or differently formatted message needs json2.
+fn plain_bridge_message(raw string) ?ipc.Message {
+	id_prefix := '{"id":"'
+	command_prefix := '","command":"'
+	payload_prefix := '","payload":"'
+	if raw.len > 256 || raw.contains_u8(`\\`) || !raw.starts_with(id_prefix) {
+		return none
+	}
+	id_end := plain_field_end(raw, id_prefix.len, command_prefix)?
+	command_start := id_end + command_prefix.len
+	command_end := plain_field_end(raw, command_start, payload_prefix)?
+	payload_start := command_end + payload_prefix.len
+	payload_end := plain_field_end(raw, payload_start, '"}')?
+	if payload_end + 2 != raw.len {
+		return none
+	}
+	// The native input can be released as soon as the callback returns.
+	return ipc.Message{
+		id:      raw.substr(id_prefix.len, id_end)
+		command: raw.substr(command_start, command_end)
+		payload: raw.substr(payload_start, payload_end)
+	}
+}
+
+fn plain_field_end(raw string, start int, delimiter string) ?int {
+	mut non_ascii := false
+	for i in start .. raw.len {
+		c := raw[i]
+		if c == `"` {
+			if !raw.substr_unsafe(i, raw.len).starts_with(delimiter) {
+				return none
+			}
+			if non_ascii && !utf8.validate_str(raw.substr_unsafe(start, i)) {
+				return none
+			}
+			return i
+		}
+		if c >= 0x80 {
+			non_ascii = true
+		} else if c < 0x20 {
+			return none
+		}
+	}
+	return none
+}
+
 // parse_bridge_message parses one raw bridge message, enforcing the
 // default 1 MiB envelope limit (`ipc.default_max_message_bytes`) before
 // decoding JSON.
@@ -71,12 +119,19 @@ pub fn parse_bridge_message_with_limit(raw string, max_bytes int) !ipc.Message {
 	if raw.len > limit {
 		return error('webview: bridge message of ${raw.len} bytes exceeds max_payload_bytes ${limit}')
 	}
+	if msg := plain_bridge_message(raw) {
+		return validate_bridge_message(msg)
+	}
 	if raw.trim_space() == '' {
 		return error('webview: bridge message is empty')
 	}
 	msg := json2.decode_standard[ipc.Message](raw) or {
 		return error('webview: bridge message is not valid JSON: ${err.msg()}')
 	}
+	return validate_bridge_message(msg)
+}
+
+fn validate_bridge_message(msg ipc.Message) !ipc.Message {
 	if msg.id == '' {
 		return error('webview: bridge message has an empty id')
 	}
@@ -259,6 +314,20 @@ fn escape_js_json_literal(encoded string) string {
 	return encoded.replace('</', '<\\/').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
 }
 
+// Short IDs and replies often need only the surrounding JSON quotes.
+// Bound the scan so large strings go straight to the JSON encoder.
+fn js_string_literal(value string) string {
+	if value.len <= 32 {
+		for b in value {
+			if b < 0x20 || b > 0x7e || b in [`"`, `\\`, `<`] {
+				return escape_js_json_literal(json2.encode(value))
+			}
+		}
+		return '"${value}"'
+	}
+	return escape_js_json_literal(json2.encode(value))
+}
+
 // serialize_emit_payload_js formats `payload` for `window.__vulpi__.emit(event, payload)`.
 // When `payload` is valid structured JSON (`{...}`, `[...]`, JSON string, number,
 // boolean, or `null`) with no trailing code, it is emitted as a validated JS
@@ -267,10 +336,10 @@ fn escape_js_json_literal(encoded string) string {
 fn serialize_emit_payload_js(payload string) string {
 	trimmed := payload.trim_space()
 	if trimmed == '' {
-		return escape_js_json_literal(json2.encode(payload))
+		return js_string_literal(payload)
 	}
 	parsed := json2.decode_standard[json2.Any](trimmed) or {
-		return escape_js_json_literal(json2.encode(payload))
+		return js_string_literal(payload)
 	}
 	return escape_js_json_literal(parsed.json_str())
 }
@@ -280,7 +349,7 @@ fn serialize_emit_payload_js(payload string) string {
 // structured JSON payloads (`ChannelFrame`, `window:moved`, etc.) as JS objects
 // rather than double-encoded JSON strings.
 pub fn bridge_emit_script(event string, payload string) string {
-	safe_event := escape_js_json_literal(json2.encode(event))
+	safe_event := js_string_literal(event)
 	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${serialize_emit_payload_js(payload)});'
 }
 
@@ -290,8 +359,8 @@ pub fn bridge_emit_script(event string, payload string) string {
 // Both values are JSON-encoded and escaped for inline JS safety, so quotes,
 // backslashes, `</script>`, and U+2028/U+2029 line terminators can never break out.
 pub fn bridge_resolve_script(id string, result string) string {
-	safe_id := escape_js_json_literal(json2.encode(id))
-	safe_result := escape_js_json_literal(json2.encode(result))
+	safe_id := js_string_literal(id)
+	safe_result := js_string_literal(result)
 	return 'window.__vulpi__ && window.__vulpi__._resolve(${safe_id}, ${safe_result});'
 }
 
@@ -301,8 +370,8 @@ pub fn bridge_resolve_script(id string, result string) string {
 // Both values are JSON-encoded and escaped for the same reason as in
 // `bridge_resolve_script`.
 pub fn bridge_reject_script(id string, error_msg string) string {
-	safe_id := escape_js_json_literal(json2.encode(id))
-	safe_err := escape_js_json_literal(json2.encode(error_msg))
+	safe_id := js_string_literal(id)
+	safe_err := js_string_literal(error_msg)
 	return 'window.__vulpi__ && window.__vulpi__._reject(${safe_id}, ${safe_err});'
 }
 

@@ -232,7 +232,14 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 			'macos' {
 				if norm_cc != 'tcc' {
 					cmd << '-cflags'
-					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
+					// Native Apple Clang can remove unused code across modules.
+					// Keep the existing flags for other compilers and cross builds.
+					lto := if host_os_name() == 'macos' && norm_cc in ['', 'clang'] {
+						'-flto=thin'
+					} else {
+						'-fno-lto'
+					}
+					cmd << '-Os -ffunction-sections -fdata-sections ${lto}'
 					cmd << '-ldflags'
 					cmd << '-Wl,-dead_strip'
 				}
