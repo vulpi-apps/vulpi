@@ -170,6 +170,32 @@ fn test_timeout_and_pending_eviction() {
 	assert router.pending_count() == 0
 }
 
+fn test_expiry_scan_tracks_only_positive_timeouts() ! {
+	mut router := new_router()
+	plain := new_message('plain', 'echo', 'a')
+	negative := new_message('negative', 'echo', 'b')
+	router.track(plain)!
+	router.track_with_timeout(negative, -1)!
+	router.track_with_timeout_at(new_message('timed', 'echo', ''), 25, 100)!
+	assert router.pending_count() == 3
+	assert router.state.pending_meta.len == 1
+	assert router.evict_expired(125) == ['timed']
+	assert router.complete(plain)! == plain
+	assert router.complete(negative)! == negative
+	assert router.pending_count() == 0
+}
+
+fn test_completed_request_id_can_be_reused_without_timeout() ! {
+	mut router := new_router()
+	msg := new_message('reused', 'echo', 'a')
+	router.track_with_timeout_at(msg, 10, 100)!
+	assert router.complete(msg)! == msg
+	router.track_with_timeout_at(msg, 0, 105)!
+	assert router.state.pending_meta.len == 0
+	assert router.evict_expired(110).len == 0
+	assert router.complete(msg)! == msg
+}
+
 // test_cancellation_evicts_pending_and_stops_dispatch covers ipc.cancel semantics.
 fn test_cancellation_evicts_pending_and_stops_dispatch() {
 	mut router := new_router()

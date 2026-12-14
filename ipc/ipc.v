@@ -419,7 +419,8 @@ pub fn (mut r Router) track(msg Message) ! {
 // track_with_timeout records `msg` as a pending request under its id
 // with an optional timeout in milliseconds (`<= 0` means no timeout).
 pub fn (mut r Router) track_with_timeout(msg Message, timeout_ms i64) ! {
-	r.track_with_timeout_at(msg, timeout_ms, time.now().unix_milli())!
+	now_ms := if timeout_ms > 0 { time.utc().unix_milli() } else { i64(0) }
+	r.track_with_timeout_at(msg, timeout_ms, now_ms)!
 }
 
 // track_with_timeout_at records `msg` as pending at explicit `now_ms`.
@@ -434,9 +435,12 @@ pub fn (mut r Router) track_with_timeout_at(msg Message, timeout_ms i64, now_ms 
 		return error('ipc: duplicate request id "${msg.id}"')
 	}
 	st.pending[msg.id] = msg
-	st.pending_meta[msg.id] = PendingMeta{
-		created_at_ms: now_ms
-		timeout_ms:    timeout_ms
+	// Keep the expiry scan proportional to the number of timed requests.
+	if timeout_ms > 0 {
+		st.pending_meta[msg.id] = PendingMeta{
+			created_at_ms: now_ms
+			timeout_ms:    timeout_ms
+		}
 	}
 }
 
@@ -541,7 +545,7 @@ pub fn (mut r Router) clear_cancelled(id string) {
 // sweep_expired evicts all pending requests whose timeout has elapsed
 // at the current wall-clock time and returns the evicted request ids.
 pub fn (mut r Router) sweep_expired() []string {
-	return r.evict_expired(time.now().unix_milli())
+	return r.evict_expired(time.utc().unix_milli())
 }
 
 // evict_expired evicts all pending requests whose `timeout_ms > 0`
@@ -552,7 +556,7 @@ pub fn (mut r Router) evict_expired(now_ms i64) []string {
 	defer { st.mu.unlock() }
 	mut evicted := []string{}
 	for id, meta in st.pending_meta {
-		if meta.timeout_ms > 0 && now_ms - meta.created_at_ms >= meta.timeout_ms {
+		if now_ms - meta.created_at_ms >= meta.timeout_ms {
 			evicted << id
 		}
 	}
