@@ -410,9 +410,16 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 	if payload.id.trim_space() == '' {
 		return error('ipc: binary store id must not be empty')
 	}
-	if payload.id.contains('/') || payload.id.contains('\\') || payload.id.contains('..') {
+	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
+		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
 		return error('ipc: unsafe binary store id "${payload.id}"')
 	}
+	s.store_payload(payload)!
+	return ipc_bin_prefix + payload.id
+}
+
+// Keep URI allocation outside the write lock.
+fn (mut s BinaryStore) store_payload(payload BinaryPayload) ! {
 	s.mu.lock()
 	defer { s.mu.unlock() }
 	// Refill a vacant slot only when the map is empty so an id can
@@ -435,7 +442,6 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 		s.entries[payload.id] = payload
 	}
 	s.total_bytes = remaining + payload.data.len
-	return '${ipc_bin_prefix}${payload.id}'
 }
 
 // get returns a copy of the binary payload stored at `id`.

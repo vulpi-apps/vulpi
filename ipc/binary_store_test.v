@@ -54,3 +54,39 @@ fn test_binary_store_empty_key_never_matches_vacant_slot() {
 	assert store.take('empty')!.data.len == 0
 	assert store.total_bytes_used() == 1
 }
+
+fn test_binary_store_preserves_dotted_and_unicode_ids() ! {
+	mut store := new_binary_store(1)
+	for id in ['bench-4KiB', 'image.v1.png', '雪.🦊', 'a.', '.b'] {
+		payload := BinaryPayload{ id: id, data: [u8(42)] }
+		assert store.put(payload)! == 'vulpi://ipc-bin/${id}'
+		assert store.take(id)! == payload
+	}
+}
+
+fn test_binary_store_invalid_ids_leave_existing_transfer_unchanged() ! {
+	mut store := new_binary_store(2)
+	payload := BinaryPayload{ id: 'kept', data: [u8(42)] }
+	store.put(payload)!
+	for id in ['a/b', 'a\\b', '..', 'a..b', 'a.b..c', 'z'.repeat(128) + '..'] {
+		mut rejected := false
+		store.put(BinaryPayload{ id: id, data: [u8(1)] }) or {
+			rejected = err.msg() == 'ipc: unsafe binary store id "${id}"'
+		}
+		assert rejected
+		assert store.total_bytes_used() == 1
+		assert store.get('kept')! == payload
+	}
+}
+
+fn test_binary_store_rejects_blank_ids_before_storing() ! {
+	mut store := new_binary_store(1)
+	for id in ['', ' \t\n'] {
+		mut rejected := false
+		store.put(BinaryPayload{ id: id, data: [u8(1)] }) or {
+			rejected = err.msg() == 'ipc: binary store id must not be empty'
+		}
+		assert rejected
+		assert store.total_bytes_used() == 0
+	}
+}
