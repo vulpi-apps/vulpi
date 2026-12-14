@@ -223,6 +223,21 @@ fn test_async_dispatch_queue() {
 	assert results.len == 4
 }
 
+fn test_streaming_channel_reuses_event_names_across_credit_windows() {
+	mut ch := new_channel('feed:α', 1)!
+	first := ch.send_data('one')!
+	ack := ch.ack_credits(1)!
+	second := ch.send_data('two')!
+	next_ack := ch.ack_credits(1)!
+	assert first.event == 'channel:feed:α:data'
+	assert ack.event == 'channel:feed:α:ack'
+	assert first.event.str == second.event.str
+	assert ack.event.str == next_ack.event.str
+	assert second.seq == 3
+	assert next_ack.seq == 4
+	assert ch.buffered_frames() == [first, second]
+}
+
 // test_streaming_channel_backpressure_and_cancel covers Channel frames, acks, and cancel.
 fn test_streaming_channel_backpressure_and_cancel() {
 	mut router := new_router()
