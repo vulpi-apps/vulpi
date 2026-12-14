@@ -306,7 +306,7 @@ fn C.gtk_window_present(window voidptr)
 // g_main_context_iteration dispatches pending GLib main context events once.
 fn C.g_main_context_iteration(context voidptr, may_block bool) bool
 
-// vulpi_gtk_open_bounded_file_stream opens a 64-bit seekable bounded GInputStream.
+// vulpi_gtk_open_bounded_file_stream opens a bounded stream at a byte offset.
 fn C.vulpi_gtk_open_bounded_file_stream(file_path &char, start u64, length u64) voidptr
 
 // vulpi_gtk_scheme_request_method returns the HTTP method string for `request`.
