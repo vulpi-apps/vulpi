@@ -115,7 +115,7 @@ fn test_build_plan_json() {
 		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
 			'-Wl,-dead_strip', '-o', expected_out, '.']
 	} $else {
-		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
+		['v', '-prod', '-cflags', '-O1 -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
 			'-Wl,--gc-sections,--no-export-dynamic', '-o', expected_out, '.']
 	}
 	assert plan.profile == 'release'
@@ -746,6 +746,17 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 		&& ts.contains('sidecarCancel') && ts.contains('sidecarList')
 }
 
+fn test_linux_release_compiler_overrides() {
+	for cc in ['gcc', 'clang'] {
+		plan := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'linux', false, cc)!
+		assert plan.build_cmd[..6] == ['v', '-prod', '-cc', cc, '-cflags',
+			'-O1 -ffunction-sections -fdata-sections -fno-lto']
+	}
+	tcc := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'linux', false, 'tcc')!
+	assert '-cflags' !in tcc.build_cmd
+	assert '-ldflags' !in tcc.build_cmd
+}
+
 fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	// Empty profile defaults to 'release' (`norm_profile` fix) and emits host OS release flags.
 	default_linux := make_build_plan_with_options('/tmp/app', 'app', 'main.v', '', 'linux',
@@ -755,7 +766,7 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 		'v',
 		'-prod',
 		'-cflags',
-		'-Os -ffunction-sections -fdata-sections -fno-lto',
+		'-O1 -ffunction-sections -fdata-sections -fno-lto',
 		'-ldflags',
 		'-Wl,--gc-sections,--no-export-dynamic',
 		'-os',

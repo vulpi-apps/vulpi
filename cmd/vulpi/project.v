@@ -220,7 +220,8 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 			'linux' {
 				if norm_cc != 'tcc' {
 					cmd << '-cflags'
-					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
+					// Limit C optimization time on clean builds and recompiles.
+					cmd << '-O1 -ffunction-sections -fdata-sections -fno-lto'
 					// WebKitGTK pulls in GModule's --export-dynamic via libsoup.
 					// Exporting every global keeps unused sections live even with
 					// --gc-sections. Override it after the pkg-config flags.
