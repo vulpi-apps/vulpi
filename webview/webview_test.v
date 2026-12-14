@@ -572,12 +572,32 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 				kind:     .submenu
 				children: [
 					MenuItem{
-						id:    'quit'
-						label: 'Quit'
+						id:          'quit'
+						label:       'Quit'
+						accelerator: 'CmdOrCtrl+Q'
 					},
 				]
 			},
 		]
+		wv.set_menu(menu)!
+		// Replacing the menu bar again with updated accelerators and clearing it
+		// must not dereference a previously freed GtkAccelGroup (menu.set_accelerator UAF).
+		updated_menu := [
+			MenuItem{
+				id:       'file'
+				label:    'File'
+				kind:     .submenu
+				children: [
+					MenuItem{
+						id:          'quit'
+						label:       'Quit'
+						accelerator: 'Ctrl+Shift+Q'
+					},
+				]
+			},
+		]
+		wv.set_menu(updated_menu)!
+		wv.set_menu([]MenuItem{})!
 		wv.set_menu(menu)!
 		wv.set_size(620, 400, true)!
 		for _ in 0 .. 10 {

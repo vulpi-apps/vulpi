@@ -833,6 +833,10 @@ pub fn close_view(mut view WebView) ! {
 			return
 		}
 	}
+	if mut view is ClosableWebView {
+		view.close()
+		return
+	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement ClosableWebView'
 	}

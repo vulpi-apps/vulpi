@@ -476,11 +476,14 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 		})!
 	}
 	if no_more {
-		if b.queue != unsafe { nil } {
-			b.queue.close()
-			b.queue = unsafe { nil }
-		}
 		b.run_cleanup_hooks()
+		b.mu.lock()
+		mut q := unsafe { b.queue }
+		b.queue = unsafe { nil }
+		b.mu.unlock()
+		if q != unsafe { nil } {
+			q.close()
+		}
 	}
 }
 

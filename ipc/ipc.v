@@ -102,13 +102,16 @@ mut:
 
 // DispatchQueue runs IPC dispatches asynchronously on a bounded worker
 // pool so slow handlers never block the UI or caller thread.
+@[heap]
 pub struct DispatchQueue {
 mut:
-	router  Router
-	jobs    chan DispatchJob
-	workers []thread
-	mu      &sync.Mutex = sync.new_mutex()
-	closed  bool
+	router      Router
+	jobs        chan DispatchJob
+	workers     []thread
+	worker_tids []u64
+	in_flight   int
+	mu          &sync.Mutex = sync.new_mutex()
+	closed      bool
 }
 
 // new_message returns a Message with the given id, command, and payload.
@@ -293,31 +296,53 @@ pub fn new_dispatch_queue(router Router, workers int, queue_cap int) !&DispatchQ
 		return error('ipc: dispatch queue capacity must be positive')
 	}
 	mut q := &DispatchQueue{
-		router: router
-		jobs:   chan DispatchJob{cap: queue_cap}
+		router:      router
+		jobs:        chan DispatchJob{cap: queue_cap}
+		worker_tids: []u64{len: workers, init: 0}
 	}
-	for _ in 0 .. workers {
-		q.workers << spawn dispatch_worker(router, q.jobs)
+	for i in 0 .. workers {
+		q.workers << spawn dispatch_worker(mut q, i)
 	}
 	return q
 }
 
-// dispatch_worker consumes queued IPC jobs until a stop sentinel arrives.
-fn dispatch_worker(router Router, jobs chan DispatchJob) {
+// dispatch_worker consumes queued IPC jobs until `jobs` closes or a stop sentinel arrives.
+fn dispatch_worker(mut q DispatchQueue, worker_idx int) {
+	tid := sync.thread_id()
+	q.mu.lock()
+	if worker_idx >= 0 && worker_idx < q.worker_tids.len {
+		q.worker_tids[worker_idx] = tid
+	}
+	router := q.router
+	jobs := q.jobs
+	q.mu.unlock()
 	for {
 		job := <-jobs or { return }
 		if job.stop {
 			return
 		}
+		q.mu.lock()
+		q.in_flight++
+		q.mu.unlock()
 		res := router.dispatch_with_timeout(job.msg, job.timeout_ms) or {
 			if job.cb != unsafe { nil } {
 				job.cb(job.msg.id, '', err.msg())
 			}
+			q.mu.lock()
+			if q.in_flight > 0 {
+				q.in_flight--
+			}
+			q.mu.unlock()
 			continue
 		}
 		if job.cb != unsafe { nil } {
 			job.cb(job.msg.id, res, '')
 		}
+		q.mu.lock()
+		if q.in_flight > 0 {
+			q.in_flight--
+		}
+		q.mu.unlock()
 	}
 }
 
@@ -347,7 +372,9 @@ pub fn (mut q DispatchQueue) submit(msg Message, timeout_ms i64, cb AsyncCallbac
 }
 
 // close stops accepting new jobs, signals workers to exit, and waits
-// for in-flight jobs to complete.
+// for other workers to finish (reaping asynchronously when invoked while
+// a worker task is in-flight so re-entrant `window.close` calls from a
+// `DispatchQueue` worker or `dispatch_with_timeout` child thread cannot deadlock).
 pub fn (mut q DispatchQueue) close() {
 	q.mu.lock()
 	if q.closed {
@@ -355,14 +382,28 @@ pub fn (mut q DispatchQueue) close() {
 		return
 	}
 	q.closed = true
-	worker_count := q.workers.len
-	q.mu.unlock()
-	for _ in 0 .. worker_count {
-		q.jobs <- DispatchJob{
-			stop: true
+	in_flight := q.in_flight
+	caller_tid := sync.thread_id()
+	mut is_worker := false
+	for wtid in q.worker_tids {
+		if wtid != 0 && wtid == caller_tid {
+			is_worker = true
+			break
 		}
 	}
-	for w in q.workers {
+	workers := q.workers.clone()
+	mut jobs_ch := q.jobs
+	q.mu.unlock()
+	jobs_ch.close()
+	if is_worker || in_flight > 0 {
+		spawn fn (threads []thread) {
+			for w in threads {
+				w.wait()
+			}
+		}(workers)
+		return
+	}
+	for w in workers {
 		w.wait()
 	}
 }
