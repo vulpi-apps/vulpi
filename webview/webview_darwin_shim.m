@@ -11,6 +11,9 @@
 #import <WebKit/WebKit.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -286,6 +289,41 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 	[self finishTask:urlSchemeTask];
 }
 @end
+
+// Read one bounded chunk at a time. Each NSData owns its buffer so WebKit
+// can retain a chunk after didReceiveData returns. Return a POSIX error if
+// the file cannot supply the full range already advertised in the response.
+static int vulpi_darwin_stream_range(id<WKURLSchemeTask> task, const char *path,
+    unsigned long long start, unsigned long long end) {
+	if (end < start || end > INT64_MAX) return EINVAL;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) return errno;
+	int error = 0;
+	while (start <= end) {
+		@autoreleasepool {
+			const size_t count = (size_t)MIN(end - start + 1, 262144ULL);
+			void *bytes = malloc(count);
+			if (!bytes) {
+				error = ENOMEM;
+				break;
+			}
+			ssize_t n;
+			do {
+				n = pread(fd, bytes, count, (off_t)start);
+			} while (n < 0 && errno == EINTR);
+			if (n <= 0) {
+				error = n < 0 ? errno : EIO;
+				free(bytes);
+				break;
+			}
+			NSData *chunk = [NSData dataWithBytesNoCopy:bytes length:(NSUInteger)n freeWhenDone:YES];
+			[task didReceiveData:chunk];
+			start += (unsigned long long)n;
+		}
+	}
+	close(fd);
+	return error;
+}
 
 typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 
@@ -584,22 +622,10 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, const char *mime_type
 	[resp release];
 
 	if (file_path != NULL && file_path[0] != '\0') {
-		NSString *nsPath = [NSString stringWithUTF8String:file_path];
-		NSFileHandle *fh = nsPath != nil ? [NSFileHandle fileHandleForReadingAtPath:nsPath] : nil;
-		if (fh != nil) {
-			[fh seekToFileOffset:range_start];
-			unsigned long long remaining = range_end >= range_start ? (range_end - range_start + 1) : 0;
-			const NSUInteger kChunk = 262144;
-			while (remaining > 0) {
-				@autoreleasepool {
-					NSUInteger toRead = remaining < kChunk ? (NSUInteger)remaining : kChunk;
-					NSData *chunk = [fh readDataOfLength:toRead];
-					if (chunk == nil || [chunk length] == 0) break;
-					[task didReceiveData:chunk];
-					remaining -= [chunk length];
-				}
-			}
-			[fh closeFile];
+		int error = vulpi_darwin_stream_range(task, file_path, range_start, range_end);
+		if (error != 0) {
+			[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
+			return;
 		}
 	} else {
 		NSData *data = (body != NULL && body_len > 0)
