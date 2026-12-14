@@ -352,3 +352,30 @@ fn test_protocol_reusable_slice_rejects_small_buffer() {
 	assert rejected
 	assert buf == [u8(42)]
 }
+
+fn test_byte_range_preserves_whitespace_and_case_handling() {
+	start, end := parse_byte_range(' \tByTeS= 2 \t- 5\r\n', 10)!
+	assert start == 2
+	assert end == 5
+	suffix_start, suffix_end := parse_byte_range('bytes= \t- 3 ', 10)!
+	assert suffix_start == 7
+	assert suffix_end == 9
+	open_start, open_end := parse_byte_range('bytes= 4 - \t', 10)!
+	assert open_start == 4
+	assert open_end == 9
+}
+
+fn test_byte_range_rejects_invalid_decimal_intervals() {
+	for header in ['bytes= - ', 'bytes=1 2-3', 'bytes=0-2 3', 'bytes=0--1', 'bytes=1-2,4-5',
+		'bytes=+1-2', 'bytes=0-18446744073709551616', 'bytes=-18446744073709551616'] {
+		mut rejected := false
+		parse_byte_range(header, 100) or { rejected = true }
+		assert rejected, header
+	}
+}
+
+fn test_byte_range_accepts_max_u64_and_clamps_end() {
+	start, end := parse_byte_range('bytes=18446744073709551614-18446744073709551615', max_u64)!
+	assert start == max_u64 - 1
+	assert end == max_u64 - 1
+}

@@ -776,25 +776,30 @@ pub fn parse_byte_range(header string, total_size u64) !(u64, u64) {
 	if total_size == 0 {
 		return error('webview.protocol: range requested on empty resource')
 	}
-	trimmed := header.trim_space()
-	if !trimmed.starts_with('bytes=') && !trimmed.to_lower().starts_with('bytes=') {
-		return error('webview.protocol: unsupported Range unit in "${header}"')
+	// Keep the common lowercase form allocation-free. Normalize only
+	// when the unit has leading whitespace or mixed case.
+	mut raw := header
+	if !raw.starts_with('bytes=') {
+		raw = header.trim_space()
+		if !raw.to_lower().starts_with('bytes=') {
+			return error('webview.protocol: unsupported Range unit in "${header}"')
+		}
 	}
-	spec := trimmed['bytes='.len..].trim_space()
-	if spec == '' || spec.contains(',') {
+	first, last := trim_range_bound(raw, 'bytes='.len, raw.len)
+	if first == last || raw.contains(',') {
 		return error('webview.protocol: invalid or multi-range spec "${header}"')
 	}
-	dash := spec.index('-') or {
+	dash := raw.index('-') or {
 		return error('webview.protocol: malformed Range spec "${header}"')
 	}
-	left := spec[..dash].trim_space()
-	right := spec[dash + 1..].trim_space()
-	if left == '' && right == '' {
+	_, left_end := trim_range_bound(raw, first, dash)
+	right_start, _ := trim_range_bound(raw, dash + 1, last)
+	if first == left_end && right_start == last {
 		return error('webview.protocol: empty Range bounds')
 	}
-	if left == '' {
+	if first == left_end {
 		// Suffix range: bytes=-<suffix>
-		suffix := parse_strict_u64(right)!
+		suffix := parse_strict_u64(raw, right_start, last)!
 		if suffix == 0 {
 			return error('webview.protocol: zero-byte suffix range')
 		}
@@ -803,14 +808,14 @@ pub fn parse_byte_range(header string, total_size u64) !(u64, u64) {
 		}
 		return total_size - suffix, total_size - 1
 	}
-	start := parse_strict_u64(left)!
+	start := parse_strict_u64(raw, first, left_end)!
 	if start >= total_size {
 		return error('webview.protocol: range start ${start} >= total ${total_size}')
 	}
-	if right == '' {
+	if right_start == last {
 		return start, total_size - 1
 	}
-	mut end := parse_strict_u64(right)!
+	mut end := parse_strict_u64(raw, right_start, last)!
 	if end < start {
 		return error('webview.protocol: range end ${end} < start ${start}')
 	}
@@ -820,15 +825,26 @@ pub fn parse_byte_range(header string, total_size u64) !(u64, u64) {
 	return start, end
 }
 
-// parse_strict_u64 parses an unsigned base-10 integer string with no signs or junk.
-fn parse_strict_u64(raw string) !u64 {
-	if raw == '' {
-		return error('webview.protocol: empty integer')
+// Match trim_space on a half-open interval without copying the digits.
+fn trim_range_bound(raw string, start int, end int) (int, int) {
+	mut lo := start
+	mut hi := end
+	for lo < hi && raw[lo] in [` `, `\t`, `\n`, `\v`, `\f`, `\r`] {
+		lo++
 	}
+	for hi > lo && raw[hi - 1] in [` `, `\t`, `\n`, `\v`, `\f`, `\r`] {
+		hi--
+	}
+	return lo, hi
+}
+
+// parse_strict_u64 parses a nonempty unsigned decimal interval.
+fn parse_strict_u64(raw string, start int, end int) !u64 {
 	mut value := u64(0)
-	for ch in raw {
+	for i in start .. end {
+		ch := raw[i]
 		if ch < `0` || ch > `9` {
-			return error('webview.protocol: invalid digit in "${raw}"')
+			return error('webview.protocol: invalid digit in "${raw[start..end]}"')
 		}
 		digit := u64(ch - `0`)
 		if value > (max_u64 - digit) / 10 {
