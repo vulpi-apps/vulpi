@@ -221,8 +221,11 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 				if norm_cc != 'tcc' {
 					cmd << '-cflags'
 					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
+					// WebKitGTK pulls in GModule's --export-dynamic via libsoup.
+					// Exporting every global keeps unused sections live even with
+					// --gc-sections. Override it after the pkg-config flags.
 					cmd << '-ldflags'
-					cmd << '-Wl,--gc-sections'
+					cmd << '-Wl,--gc-sections,--no-export-dynamic'
 				}
 			}
 			'macos' {

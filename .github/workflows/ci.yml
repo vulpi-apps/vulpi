@@ -801,6 +801,10 @@ jobs:
 
           sudo dpkg -i "$deb_path"
           test -x /usr/bin/vulpi_deb_smoke
+          # Check the installed WebKitGTK fixture, including the CLI's release link and strip steps.
+          binary_bytes="$(stat -c %s /usr/bin/vulpi_deb_smoke)"
+          echo "Installed WebView smoke binary is $binary_bytes bytes"
+          test "$binary_bytes" -lt 2000000
           test -f /usr/share/applications/vulpi_deb_smoke.desktop
           launch_out="$(xvfb-run -a /usr/bin/vulpi_deb_smoke)"
           echo "$launch_out"
