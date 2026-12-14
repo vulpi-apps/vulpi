@@ -2,6 +2,11 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.8] - 2026-12-14
+
+- Iterate `WebKitFeatureList` via `webkit_feature_list_get_length` / `webkit_feature_list_get` / `webkit_feature_get_identifier` (WebKitGTK 2.42+) instead of `webkit_feature_list_find` (2.54+) in `webview/webview_linux_native.h` so `LinkPreconnect`, `LinkPreconnectEarlyHints`, and `PeerConnectionEnabled` are disabled on Ubuntu 24.04 (`libwebkit2gtk-4.1-0` 2.52.6), and disable DNS prefetching via `webkit_settings_set_enable_dns_prefetching` ([#59](https://github.com/vulpi-apps/vulpi/pull/59)).
+- Delegate custom-scheme handlers (`has_custom && custom_handler != nil`) in `webview/protocol.v` before strict `clean_protocol_path(raw_path)!` so handlers like `dezapp://` can return HTTP `404`/`400` on encoded traversal (`..%2f`) paths while keeping built-in `vulpi://` strict rejection intact ([#59](https://github.com/vulpi-apps/vulpi/pull/59)).
+
 ## [0.16.7] - 2026-12-14
 
 - Fix Linux WebKitGTK settings hardening in `webview/webview_linux_native.h` (`vulpi_gtk_settings_harden`) so `dlopen("libwebkit2gtk-4.1.so.0", ...)` runs when `dlopen(NULL, ...)` lacks WebKit symbols, and disable `"LinkPreconnect"`, `"LinkPreconnectEarlyHints"`, and `"LinkPreconnectEarlyHintsEnabled"` plus WebRTC ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
