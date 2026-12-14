@@ -139,7 +139,7 @@ pub fn (mut a AssetRegistry) attach_grants(grants &capabilities.GrantRegistry, r
 // register_asset validates `opts`, resolves canonical path (preventing symlink
 // escapes), optionally checks `GrantRegistry`, and registers a `ScopedAsset`.
 pub fn (mut a AssetRegistry) register_asset(opts RegisterAssetOptions) !ScopedAsset {
-	return a.register_asset_at(opts, time.now().unix())
+	return a.register_asset_at(opts, time.unix_now())
 }
 
 // register_asset_at registers an asset using explicit Unix time `now_unix`.
@@ -259,7 +259,7 @@ pub fn (mut a AssetRegistry) list() []ScopedAsset {
 // enforcing explicit registration (or active `GrantRegistry`), expiry,
 // TOCTOU canonical verification, and O(1) disk streaming with `206 Range`.
 pub fn (mut a AssetRegistry) resolve_request(req ProtocolRequest) !ProtocolResponse {
-	return a.resolve_request_at(req, time.now().unix())
+	return a.resolve_request_at(req, time.unix_now())
 }
 
 // resolve_request_at resolves `req` at Unix time `now_unix`.

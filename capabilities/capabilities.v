@@ -56,7 +56,7 @@ pub fn (mut s PermissionSet) revoke(cap Capability) {
 // at the current time. It is deny-by-default: it returns false when no
 // allow capability matches or when any deny capability matches.
 pub fn (s PermissionSet) check(command string, window string, origin string) bool {
-	return s.check_at(command, window, origin, time.now().unix())
+	return s.check_at(command, window, origin, time.unix_now())
 }
 
 // check_at reports whether `command` from `window` and `origin` is
@@ -81,7 +81,7 @@ pub fn (s PermissionSet) check_at(command string, window string, origin string, 
 // `check`, and the path must then lie inside one of the path scopes of a
 // matching allow capability without using `..` traversal.
 pub fn (s PermissionSet) check_path(command string, window string, origin string, path string) bool {
-	return s.check_path_at(command, window, origin, path, time.now().unix())
+	return s.check_path_at(command, window, origin, path, time.unix_now())
 }
 
 // check_path_at reports whether `path` is allowed for `command` from

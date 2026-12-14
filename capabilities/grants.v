@@ -140,7 +140,7 @@ pub fn new_grant_registry() &GrantRegistry {
 
 // grant validates `req`, records a `DynamicGrant`, and returns it.
 pub fn (mut r GrantRegistry) grant(req GrantRequest) !DynamicGrant {
-	return r.grant_at(req, time.now().unix())
+	return r.grant_at(req, time.unix_now())
 }
 
 // grant_at validates `req` and records a `DynamicGrant` at Unix time `now_unix`.
@@ -166,7 +166,7 @@ pub fn (mut r GrantRegistry) grant_at(req GrantRequest, now_unix i64) !DynamicGr
 
 // check reports whether `path` is covered by an active grant for `mode` and `webview_id`.
 pub fn (mut r GrantRegistry) check(path string, mode GrantMode, webview_id string) bool {
-	return r.check_at(path, mode, webview_id, time.now().unix())
+	return r.check_at(path, mode, webview_id, time.unix_now())
 }
 
 // check_at reports whether `path` is covered at Unix time `now_unix`.
@@ -287,7 +287,7 @@ pub fn (mut r GrantRegistry) prune_expired(now_unix i64) int {
 
 // save_persistent serializes persistent unexpired grants to `file_path` atomically.
 pub fn (mut r GrantRegistry) save_persistent(file_path string) ! {
-	now := time.now().unix()
+	now := time.unix_now()
 	r.mu.rlock()
 	mut persist := []DynamicGrant{}
 	for g in r.grants {
@@ -324,7 +324,7 @@ pub fn (mut r GrantRegistry) load_persistent(file_path string) !int {
 	entries := json2.decode[[]DynamicGrant](raw) or {
 		return error('capabilities.grants: invalid persistent grants JSON: ${err.msg()}')
 	}
-	now := time.now().unix()
+	now := time.unix_now()
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	mut loaded := 0

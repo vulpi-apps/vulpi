@@ -1,5 +1,7 @@
 module capabilities
 
+import time
+
 // test_check_allows_granted_capability covers the allow path.
 fn test_check_allows_granted_capability() {
 	mut set := new_permission_set()
@@ -57,6 +59,25 @@ fn test_check_expired_capability_denies() {
 	assert set.check_at('fs.read', 'main', '', 49)
 	assert !set.check_at('fs.read', 'main', '', 50)
 	assert !set.check_at('fs.read', 'main', '', 51)
+}
+
+fn test_permission_checks_use_unix_seconds_for_expiry() {
+	now := time.now().unix()
+	mut set := new_permission_set()
+	set.grant(Capability{
+		window:  'main'
+		command: 'fs.read'
+		scopes:  ['data']
+		expires: now + 3600
+	})
+	set.revoke(Capability{
+		window:  'main'
+		command: 'fs.read'
+		scopes:  ['data']
+		expires: now - 3600
+	})
+	assert set.check('fs.read', 'main', 'data')
+	assert set.check_path('fs.read', 'main', 'data', 'data/file.txt')
 }
 
 // test_is_path_allowed_inside_scope covers an in-scope path.
