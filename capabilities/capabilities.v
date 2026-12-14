@@ -173,10 +173,13 @@ fn check_decoded_traversal(original string) ! {
 		if cur.contains('\0') {
 			return error('path traversal denied: null byte in "${original}"')
 		}
-		norm := cur.replace('\\', '/')
-		for seg in norm.split('/') {
-			if seg == '..' {
-				return error('path traversal denied: .. segment in "${original}"')
+		// Only split a layer when it could contain a traversal segment.
+		if cur.contains('..') {
+			norm := cur.replace('\\', '/')
+			for seg in norm.split('/') {
+				if seg == '..' {
+					return error('path traversal denied: .. segment in "${original}"')
+				}
 			}
 		}
 		next := percent_decode_once(cur)
@@ -193,6 +196,13 @@ fn check_decoded_traversal(original string) ! {
 // traversal can never be cleaned into an allowed path.
 pub fn clean_path(path string) !string {
 	check_decoded_traversal(path)!
+	// Single-component asset paths and BinaryStore IDs need no split/join.
+	if !path.contains('\\') {
+		name := path.trim_left('/')
+		if name != '.' && !name.contains('/') {
+			return name
+		}
+	}
 	normalised := path.replace('\\', '/')
 	mut parts := []string{}
 	for part in normalised.split('/') {

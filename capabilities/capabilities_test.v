@@ -212,3 +212,21 @@ fn test_load_manifest_json_accepts_dollar_schema() {
 	assert cfg.to_permission_set().check('fs.read', 'main', 'vulpi://app')
 	assert cfg.is_http_host_allowed('api.example.com')
 }
+
+fn test_clean_path_single_component_normalization() {
+	assert clean_path('///blob-1')! == 'blob-1'
+	assert clean_path('/.hidden')! == '.hidden'
+	assert clean_path('name..txt')! == 'name..txt'
+	assert clean_path('/file%20name')! == 'file%20name'
+	assert clean_path('///')! == ''
+	assert clean_path('/.')! == ''
+	assert clean_path('/dir\\file')! == 'dir/file'
+}
+
+fn test_clean_path_checks_each_encoded_layer_before_returning_name() {
+	for path in ['/.%2e', '/%252e%252e%255csecret', '/a%2500b'] {
+		mut rejected := false
+		clean_path(path) or { rejected = err.msg().contains('traversal') }
+		assert rejected, 'expected rejection for ${path}'
+	}
+}
