@@ -744,7 +744,7 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 		} else {
 			'application/octet-stream'
 		}
-		return build_ranged_bytes_response(resp.body, mime, method, range_hdr, headers)
+		return ranged_bytes_with_headers(resp.body, mime, method, range_hdr, mut headers)
 	}
 	if method == 'HEAD' && resp.body.len > 0 {
 		if 'Content-Length' !in headers {
@@ -765,6 +765,11 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 // build_ranged_bytes_response builds a `200` or `206` (or `416`) response from `data`.
 pub fn build_ranged_bytes_response(data []u8, mime_type string, method string, range_hdr string, base_headers map[string]string) ProtocolResponse {
 	mut headers := base_headers.clone()
+	return ranged_bytes_with_headers(data, mime_type, method, range_hdr, mut headers)
+}
+
+// Both callers already cloned the source headers for this response.
+fn ranged_bytes_with_headers(data []u8, mime_type string, method string, range_hdr string, mut headers map[string]string) ProtocolResponse {
 	headers['Content-Type'] = mime_type
 	if 'X-Content-Type-Options' !in headers {
 		headers['X-Content-Type-Options'] = 'nosniff'

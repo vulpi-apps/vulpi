@@ -85,6 +85,44 @@ fn test_native_asset_range_matches_public_response() {
 	assert invalid.headers['Content-Range'] == 'bytes */4'
 }
 
+fn test_custom_ranges_leave_handler_headers_unchanged() ! {
+	source := ProtocolResponse{
+		status:  200
+		body:    'abcdef'.bytes()
+		headers: {
+			'Cache-Control': 'private'
+			'ETag':          '"original"'
+		}
+	}
+	partial := finalize_protocol_response(source, 'GET', 'bytes=1-3', '*')!
+	assert partial.status == 206
+	assert partial.body.bytestr() == 'bcd'
+	assert partial.headers['Content-Type'] == 'application/octet-stream'
+	assert partial.headers['Access-Control-Allow-Origin'] == '*'
+	assert partial.headers['Cache-Control'] == 'private'
+	assert partial.headers['X-Content-Type-Options'] == 'nosniff'
+	assert partial.headers['Accept-Ranges'] == 'bytes'
+	rejected := finalize_protocol_response(source, 'HEAD', 'bytes=6-', '')!
+	assert rejected.status == 416
+	assert rejected.headers['Content-Range'] == 'bytes */6'
+	assert 'Access-Control-Allow-Origin' !in rejected.headers
+	assert partial.headers['Content-Range'] == 'bytes 1-3/6'
+	assert source.headers.len == 2
+	assert source.headers['ETag'] == '"original"'
+}
+
+fn test_public_range_builder_preserves_caller_headers() {
+	headers := {
+		'Accept-Ranges': 'none'
+	}
+	resp := build_ranged_bytes_response('abcdef'.bytes(), 'text/plain', 'HEAD', 'bytes=1-3', headers)
+	assert resp.status == 206
+	assert resp.body.len == 0
+	assert resp.headers['Content-Length'] == '3'
+	assert resp.headers['Accept-Ranges'] == 'none'
+	assert headers.len == 1
+}
+
 // test_custom_scheme_registry_headers_cors_and_csp tests custom scheme registration,
 // CORS, no-store, X-Content-Type-Options, HEAD requests, and per-route CSP overrides.
 fn test_custom_scheme_registry_headers_cors_and_csp() {
