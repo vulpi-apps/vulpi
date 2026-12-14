@@ -29,6 +29,39 @@ fn test_native_binary_response_reuses_bytes_while_public_response_owns_snapshot(
 	assert reg.resolve_with_body_mode(req, .native_copy)!.status == 404
 }
 
+fn test_binary_snapshot_omits_spare_capacity() ! {
+	mut reg := new_protocol_registry()
+	mut store := ipc.new_binary_store(4)
+	reg.attach_binary_store(&store)
+	mut data := []u8{cap: 4096}
+	data << [u8(1), 2, 3, 4]
+	uri := store.put(ipc.BinaryPayload{ id: 'short', data: data })!
+	snapshot := reg.resolve_uri(uri)!
+	assert snapshot.body.cap == 4
+	assert snapshot.body.data != data.data
+	assert snapshot.body == data
+	assert snapshot.headers['Content-Length'] == '4'
+}
+
+fn test_registered_asset_owns_only_live_bytes() ! {
+	mut reg := new_protocol_registry()
+	mut data := []u8{len: 4096, init: 42}
+	data.trim(2)
+	reg.register_asset('short.bin', data, 'application/octet-stream')!
+	data[0] = 99
+	assert reg.assets['short.bin'].data.cap == 2
+	resp := reg.resolve_uri('vulpi://app/short.bin')!
+	assert resp.body == [u8(42), 42]
+}
+
+fn test_empty_snapshot_drops_reserved_buffer() {
+	data := []u8{cap: 4096}
+	resp := build_ranged_bytes_response(data, 'application/octet-stream', 'GET', '', {})
+	assert resp.status == 200
+	assert resp.body.len == 0
+	assert resp.body.cap == 0
+}
+
 fn test_native_asset_range_matches_public_response() {
 	mut reg := new_protocol_registry()
 	reg.register_asset('data.bin', [u8(1), 2, 3, 4], 'application/octet-stream')!

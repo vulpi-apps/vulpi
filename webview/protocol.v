@@ -383,12 +383,14 @@ pub fn (mut r ProtocolRegistry) register_asset(path string, data []u8, mime_type
 	} else {
 		mime_type_for_path(resolved_path)
 	}
-	r.mu.lock()
-	defer { r.mu.unlock() }
-	r.assets[resolved_path] = AssetEntry{
-		data:      data.clone()
+	// Finish the potentially large copy before blocking registry readers.
+	entry := AssetEntry{
+		data:      snapshot_bytes(data)
 		mime_type: resolved_mime
 	}
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.assets[resolved_path] = entry
 }
 
 // register_file_asset registers a disk-backed asset under `path` for `vulpi://app/<path>`
@@ -753,7 +755,16 @@ fn response_body(data []u8, method string, mode ResponseBodyMode) []u8 {
 	if mode == .native_copy {
 		return data
 	}
-	return data.clone()
+	return snapshot_bytes(data)
+}
+
+// V's array clone copies capacity, including spare space in a reused buffer.
+// A bounded slice limits both the allocation and the copy to the payload.
+fn snapshot_bytes(data []u8) []u8 {
+	if data.len == data.cap {
+		return data.clone()
+	}
+	return data[..data.len].clone()
 }
 
 // All callers supply fresh headers with MIME and range defaults.
