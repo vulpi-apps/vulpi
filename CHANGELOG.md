@@ -2,6 +2,15 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.9] - 2026-12-14
+
+- Drop unused symbols (`-Wl,--gc-sections`) in Linux release builds from `cmd/vulpi/project.v` to shrink released binary sizes ([#64](https://github.com/vulpi-apps/vulpi/pull/64)).
+- Decouple WebView host contracts into `vulpi.plugins.hosts` (`plugins/hosts/hosts.v`) so minimal WebView workspaces skip unused plugin implementations at compile time ([#66](https://github.com/vulpi-apps/vulpi/pull/66)).
+- Reduce WebKitGTK compositing memory on X11 hosts without GPU render nodes (`/dev/dri/renderD128`) in `webview/webview_linux.{v,c.v}` by defaulting `WEBKIT_DISABLE_COMPOSITING_MODE=1` when not explicitly configured ([#62](https://github.com/vulpi-apps/vulpi/pull/62)).
+- Add pure-V screen placement helpers in `window/positioner.v` (`Point`, `Size`, `Rect`, `center`, `center_in`, `clamp`, `clamp_in`) supporting multi-monitor work areas with negative origins and normalized dimensions ([#46](https://github.com/vulpi-apps/vulpi/pull/46)).
+- Remediate adversarial audit findings C-1 and H-1..H-5 across `capabilities`, `plugins/opener`, `plugins/adapters`, `updater`, and `webview` ([#63](https://github.com/vulpi-apps/vulpi/pull/63)), and document remediations in `docs/SECURITY_POSTURE.md` alongside CodeQL, OpenSSF Scorecard, and npm Dependabot workflows ([#61](https://github.com/vulpi-apps/vulpi/pull/61), [#68](https://github.com/vulpi-apps/vulpi/pull/68)).
+- Clear the pending read buffer chunk in `plugins/sidecar/manager.v` (`read_sidecar_pipe`) when `used >= run.max_output`, preventing an extra chunk past `max_output_bytes` on exact boundary reads ([#69](https://github.com/vulpi-apps/vulpi/pull/69)).
+
 ## [0.16.8] - 2026-12-14
 
 - Iterate `WebKitFeatureList` via `webkit_feature_list_get_length` / `webkit_feature_list_get` / `webkit_feature_get_identifier` (WebKitGTK 2.42+) instead of `webkit_feature_list_find` (2.54+) in `webview/webview_linux_native.h` so `LinkPreconnect`, `LinkPreconnectEarlyHints`, and `PeerConnectionEnabled` are disabled on Ubuntu 24.04 (`libwebkit2gtk-4.1-0` 2.52.6), and disable DNS prefetching via `webkit_settings_set_enable_dns_prefetching` ([#59](https://github.com/vulpi-apps/vulpi/pull/59)).
