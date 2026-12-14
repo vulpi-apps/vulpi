@@ -435,6 +435,23 @@ fn test_http_headers_block_omits_blank_names() {
 	}) == ''
 }
 
+fn test_header_block_grows_past_initial_capacity() {
+	value := 'ab'.repeat(8192)
+	assert format_http_headers_block({
+		'X-Long': value
+	}) == 'X-Long: ${value}'
+}
+
+fn test_header_block_keeps_fields_after_initial_reservation_limit() {
+	mut headers := map[string]string{}
+	mut lines := []string{}
+	for i in 0 .. 140 {
+		headers['X-Field-${i}'] = 'value'
+		lines << 'X-Field-${i}: value'
+	}
+	assert format_http_headers_block(headers) == lines.join('\r\n')
+}
+
 fn test_protocol_file_slice_short_read_and_independent_storage() ! {
 	path := os.join_path(os.temp_dir(), 'vulpi_short_slice_${os.getpid()}')
 	os.write_file(path, '0123456789')!

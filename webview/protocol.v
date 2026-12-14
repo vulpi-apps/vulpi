@@ -1114,7 +1114,7 @@ fn clean_header_field(field string) string {
 	if field.len == 0 {
 		return ''
 	}
-	if field.contains_any('\r\n') {
+	if field.contains_u8(`\r`) || field.contains_u8(`\n`) {
 		return field.replace('\r', '').replace('\n', '').trim_space()
 	}
 	if field[0].is_space() || field[field.len - 1].is_space() {
@@ -1129,7 +1129,10 @@ pub fn format_http_headers_block(headers map[string]string) string {
 	if headers.len == 0 {
 		return ''
 	}
-	mut block := strings.new_builder(headers.len * 48)
+	// Allow for a policy and CORS fields on full asset responses without
+	// scanning the map twice. Larger blocks grow as needed.
+	initial_size := if headers.len <= 128 { headers.len * 72 } else { 128 * 72 }
+	mut block := strings.new_builder(initial_size)
 	for k, v in headers {
 		name := clean_header_field(k)
 		if name == '' {
