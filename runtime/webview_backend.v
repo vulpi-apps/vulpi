@@ -515,62 +515,59 @@ pub fn (mut b WebviewBackend) emit_all(event string, payload_json string) ! {
 	}
 }
 
+// Keep the field order of the sorted JSON map used on the wire. Unlike
+// ipc.ChannelFrame, the JS event carries a structured payload.
+struct ChannelEventFrame {
+	channel_id string
+	event      string
+	kind       ipc.ChannelEventKind
+	payload    json2.Any
+	seq        i64
+}
+
 // format_channel_frame_json builds a structured JSON `ChannelFrame` object
 // (`{ channel_id, event, kind, seq, payload }`) whose `payload` preserves
 // structured JSON values directly (objects/arrays/booleans/numbers/null)
 // instead of double-encoding JSON into a nested string.
 pub fn format_channel_frame_json(channel_id string, kind ipc.ChannelEventKind, seq u64, payload_json string) string {
-	event_name := ipc.channel_event_name(channel_id, kind)
-	kind_str := match kind {
-		.data { 'data' }
-		.end { 'end' }
-		.error { 'error' }
-		.ack { 'ack' }
-	}
+	return encode_channel_event(channel_id, ipc.channel_event_name(channel_id, kind), kind, seq,
+		payload_json)
+}
+
+fn encode_channel_event(channel_id string, event_name string, kind ipc.ChannelEventKind, seq u64, payload_json string) string {
 	trimmed := payload_json.trim_space()
-	if trimmed != '' {
-		if any_val := json2.decode[json2.Any](trimmed) {
-			if any_val is map[string]json2.Any {
-				mut m := any_val.as_map().clone()
-				has_frame := ('channel_id' in m) && ('kind' in m)
-					&& (('payload' in m) || ('data' in m) || ('error' in m))
-				if has_frame {
-					if 'event' !in m || m['event'] or { json2.Any('') }.str() == '' {
-						m['event'] = json2.Any(event_name)
-					}
-					if p := m['payload'] {
-						if p is string {
-							p_trim := p.trim_space()
-							if p_trim.starts_with('{') || p_trim.starts_with('[') {
-								if nested := json2.decode[json2.Any](p_trim) {
-									m['payload'] = nested
-								}
-							}
-						}
-					}
-					return json2.Any(m).json_str()
-				}
-			}
-			mut frame := map[string]json2.Any{}
-			frame['channel_id'] = json2.Any(channel_id)
-			frame['event'] = json2.Any(event_name)
-			frame['kind'] = json2.Any(kind_str)
-			frame['seq'] = json2.Any(i64(seq))
-			frame['payload'] = any_val
-			return json2.Any(frame).json_str()
-		}
-	}
-	mut frame := map[string]json2.Any{}
-	frame['channel_id'] = json2.Any(channel_id)
-	frame['event'] = json2.Any(event_name)
-	frame['kind'] = json2.Any(kind_str)
-	frame['seq'] = json2.Any(i64(seq))
-	frame['payload'] = if trimmed == '' {
+	mut payload := if trimmed == '' {
 		json2.Any(json2.null)
 	} else {
-		json2.Any(payload_json)
+		json2.decode_standard[json2.Any](trimmed) or { json2.Any(payload_json) }
 	}
-	return json2.Any(frame).json_str()
+	// A pre-wrapped frame owns its decoded map. Preserve any extra fields.
+	if mut payload is map[string]json2.Any {
+		if 'channel_id' in payload && 'kind' in payload
+			&& ('payload' in payload || 'data' in payload || 'error' in payload) {
+			if 'event' !in payload || payload['event'] or { json2.Any('') }.str() == '' {
+				payload['event'] = json2.Any(event_name)
+			}
+			if p := payload['payload'] {
+				if p is string {
+					nested := p.trim_space()
+					if nested.starts_with('{') || nested.starts_with('[') {
+						if decoded := json2.decode_standard[json2.Any](nested) {
+							payload['payload'] = decoded
+						}
+					}
+				}
+			}
+			return json2.encode(payload)
+		}
+	}
+	return json2.encode(ChannelEventFrame{
+		channel_id: channel_id
+		event:      event_name
+		kind:       kind
+		payload:    payload
+		seq:        i64(seq)
+	})
 }
 
 // emit_channel pushes a streaming `ipc.Channel` event (`channel:<id>:<kind>`)
@@ -586,7 +583,7 @@ pub fn (mut b WebviewBackend) emit_channel(window_id int, channel_id string, kin
 	b.channel_seqs[channel_id] = next_seq
 	b.mu.unlock()
 	event_name := ipc.channel_event_name(channel_id, kind)
-	frame_json := format_channel_frame_json(channel_id, kind, next_seq, payload_json)
+	frame_json := encode_channel_event(channel_id, event_name, kind, next_seq, payload_json)
 	b.emit_event(target_id, event_name, frame_json)!
 }
 
