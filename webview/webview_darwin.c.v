@@ -37,7 +37,7 @@ $if darwin {
 	// vulpi_darwin_load_html loads UTF-8 HTML with `vulpi://app/` base URL.
 	fn C.vulpi_darwin_load_html(handle voidptr, html &char)
 
-	fn C.vulpi_darwin_reply_string(bytes &char, length u64) voidptr
+	fn C.vulpi_darwin_reply_string(ok bool, bytes &char, length u64) voidptr
 
 	// vulpi_darwin_eval evaluates `script` (UTF-8) fire-and-forget.
 	fn C.vulpi_darwin_eval(handle voidptr, script &char)

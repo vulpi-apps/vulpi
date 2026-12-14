@@ -362,6 +362,42 @@ fn test_windows_bridge_origin_and_opaque_subframe_isolation() {
 
 $if darwin {
 	fn C.CFRunLoopRunInMode(mode voidptr, seconds f64, return_after_source bool) int
+	fn C.CFStringGetLength(value voidptr) i64
+	fn C.CFStringGetCharacterAtIndex(value voidptr, index i64) u16
+}
+
+fn test_darwin_reply_preserves_status_and_payload() {
+	$if darwin {
+		for ok in [true, false] {
+			for payload in ['', '+-α\0b', 'x'.repeat(255), 'x'.repeat(256), 'α\0'.repeat(100)] {
+				reply := C.vulpi_darwin_reply_string(ok, payload.str, u64(payload.len))
+				expected := if ok { '+' + payload } else { '-' + payload }
+				assert_darwin_reply(reply, expected)
+			}
+		}
+	}
+}
+
+fn test_darwin_invalid_utf8_reply_rejects_on_both_buffer_paths() {
+	$if darwin {
+		for size in [0, 256] {
+			payload := 'a'.repeat(size) + [u8(0xff)].bytestr()
+			reply := C.vulpi_darwin_reply_string(true, payload.str, u64(payload.len))
+			assert_darwin_reply(reply, '-vulpi: invalid UTF-8 reply')
+		}
+	}
+}
+
+// The fixtures use only characters that occupy a single UTF-16 code unit.
+fn assert_darwin_reply(reply voidptr, expected string) {
+	$if darwin {
+		assert reply != unsafe { nil }
+		chars := expected.runes()
+		assert C.CFStringGetLength(reply) == chars.len
+		for i, ch in chars {
+			assert C.CFStringGetCharacterAtIndex(reply, i) == u16(ch)
+		}
+	}
 }
 
 // Exercise the document-start script and native WebKit transport on a live display.

@@ -369,8 +369,8 @@ $if darwin {
 			if outcome.id == '' {
 				return nil
 			}
-			text := if outcome.ok { '+' + outcome.result } else { '-' + outcome.error_msg }
-			return C.vulpi_darwin_reply_string(text.str, u64(text.len))
+			text := if outcome.ok { outcome.result } else { outcome.error_msg }
+			return C.vulpi_darwin_reply_string(outcome.ok, text.str, u64(text.len))
 		}
 	}
 

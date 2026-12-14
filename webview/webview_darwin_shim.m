@@ -148,9 +148,22 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 }
 @end
 
-// Preserve embedded NULs in replies by using the exact UTF-8 byte count.
-static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
-	NSString *reply = [[[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] autorelease];
+// Include the status byte without allocating a temporary V string. The
+// length is a V string byte count, so embedded NULs survive the conversion.
+static void *vulpi_darwin_reply_string(int ok, const char *bytes, size_t length) {
+	char small[256];
+	char *data = length < sizeof small ? small : malloc(length + 1);
+	if (data == NULL) return @"-vulpi: reply allocation failed";
+	data[0] = ok ? '+' : '-';
+	if (length) memcpy(data + 1, bytes, length);
+	NSString *reply;
+	if (data == small) {
+		reply = [[[NSString alloc] initWithBytes:data length:length + 1 encoding:NSUTF8StringEncoding] autorelease];
+	} else {
+		// Foundation takes ownership of the malloc buffer, never V memory.
+		reply = [[[NSString alloc] initWithBytesNoCopy:data length:length + 1
+			encoding:NSUTF8StringEncoding freeWhenDone:YES] autorelease];
+	}
 	// Reserve nil for work without a synchronous result.
 	return reply != nil ? reply : @"-vulpi: invalid UTF-8 reply";
 }
