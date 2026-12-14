@@ -392,7 +392,9 @@ pub const bridge_script_source = '(function () {
     };
   }
   function emit(event, payload) {
-    var list = (listeners[event] || []).slice();
+    var current = listeners[event];
+    if (!current) return 0;
+    var list = current.slice();
     for (var i = 0; i < list.length; i += 1) {
       list[i](payload);
     }

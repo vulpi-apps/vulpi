@@ -78,3 +78,26 @@ test("synchronous posting failure releases request resources", () => {
   assert.throws(() => bridge.invoke("ping", "", { signal, timeoutMs: 50 }), /offline/);
   assertReleased();
 });
+
+test("channel events return zero before subscription and after cleanup", () => {
+  const { bridge } = setup();
+  const received = [];
+  const event = "channel:one:data";
+  assert.equal(bridge.emit(event, 0), 0);
+  const close = bridge.listenChannel("one", { onData: value => received.push(value) });
+  assert.equal(bridge.emit(event, 1), 1);
+  close();
+  close();
+  assert.equal(bridge.emit(event, 2), 0);
+  assert.deepEqual(received, [1]);
+});
+
+test("listener cleanup affects the next emission without changing the current snapshot", () => {
+  const { bridge } = setup();
+  const received = [];
+  bridge.listen("update", () => remove());
+  const remove = bridge.listen("update", value => received.push(value));
+  assert.equal(bridge.emit("update", 1), 2);
+  assert.equal(bridge.emit("update", 2), 1);
+  assert.deepEqual(received, [1]);
+});
