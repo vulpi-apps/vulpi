@@ -267,6 +267,15 @@ pub fn (a Adapters) set_opener_dispatch(dispatch opener.OpenerDispatchFn) {
 	st.opener_dispatch = dispatch
 }
 
+// set_opener_allowed_open_with configures the explicit host allowlist of
+// approved viewer IDs/paths permitted in `opener.open_url` / `opener.open_path`.
+pub fn (a Adapters) set_opener_allowed_open_with(allowed []string) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.opener_allowed_open_with = allowed.clone()
+}
+
 // set_idle_query overrides the `idle.user_idle_ms` probe (used by tests).
 pub fn (a Adapters) set_idle_query(query idle.IdleQueryFn) {
 	mut st := a.state
@@ -1156,10 +1165,12 @@ fn (a Adapters) make_opener() opener.Opener {
 	rc := st.root_config
 	gr := st.grants
 	disp := st.opener_dispatch
+	allowed := st.opener_allowed_open_with.clone()
 	st.mu.unlock()
 	mut cfg := opener.OpenerConfig{
-		root_config: rc
-		grants:      gr
+		root_config:       rc
+		grants:            gr
+		allowed_open_with: allowed
 	}
 	if d := disp {
 		cfg.dispatch = d

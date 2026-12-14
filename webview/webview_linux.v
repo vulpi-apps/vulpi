@@ -504,7 +504,12 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		} else {
 			ipc.default_max_message_bytes
 		}
-		token := generate_bridge_frame_token()
+		token := generate_bridge_frame_token() or {
+			mark_window_closed(view_id)
+			return BackendError{
+				message: err.msg()
+			}
+		}
 		bridge_ctx := &BridgeContext{
 			view:                   view
 			router:                 &ipc.Router{}
@@ -641,6 +646,14 @@ fn on_script_message_received(_manager voidptr, js_result voidptr, user_data voi
 		c_text := C.jsc_value_to_string(js_value)
 		if c_text == nil {
 			return
+		}
+		if ctx.max_payload_bytes > 0 {
+			// Guard against oversized payloads before cloning or JSON-decoding (M-4).
+			max_env_bytes := ctx.max_payload_bytes + 4096
+			if vstrlen(c_text) > max_env_bytes {
+				C.g_free(voidptr(c_text))
+				return
+			}
 		}
 		raw := c_text.vstring().clone()
 		C.g_free(voidptr(c_text))

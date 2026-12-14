@@ -218,7 +218,7 @@ fn test_linux_per_frame_token_sealing() {
 	assert wrapped_js.contains('enumerable: false')
 
 	// Legitimate top frame envelope -> resolves top-frame native URI.
-	inner, origin := unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":true,"__vulpi_u":"https://spoof.example/","__vulpi_m":"{\\"id\\":\\"1\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
+	inner, origin := unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":true,"__vulpi_u":"https://spoof.example/","__vulpi_o":"vulpi://app","__vulpi_m":"{\\"id\\":\\"1\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
 		token, 'vulpi://app/index.html', [])!
 	assert inner.contains('"command":"echo"')
 	assert origin == 'vulpi://app'
@@ -231,14 +231,34 @@ fn test_linux_per_frame_token_sealing() {
 
 	// Unauthorized child frame even with token when allow_subframe_origins is empty -> rejected!
 	mut denied_sub := false
-	unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":false,"__vulpi_u":"https://child.example/","__vulpi_m":"{}"}',
+	unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":false,"__vulpi_u":"https://child.example/","__vulpi_o":"https://child.example","__vulpi_m":"{}"}',
 		token, 'vulpi://app/index.html', []) or { denied_sub = true }
 	assert denied_sub
 
 	// Opted-in subframe -> preserves child's own origin (never masks as parent vulpi://app).
-	_, sub_origin := unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":false,"__vulpi_u":"https://child.example/frame.html","__vulpi_m":"{\\"id\\":\\"3\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
+	_, sub_origin := unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":false,"__vulpi_u":"https://child.example/frame.html","__vulpi_o":"https://child.example","__vulpi_m":"{\\"id\\":\\"3\\",\\"command\\":\\"echo\\",\\"payload\\":\\"ok\\"}"}',
 		token, 'vulpi://app/index.html', ['https://child.example'])!
 	assert sub_origin == 'https://child.example'
+
+	// H-1: Neither Linux nor Windows bridge wrappers may pass an object literal
+	// containing `__tok` to `__json(...)` (prevents Object.prototype.toJSON hijacking).
+	assert !wrapped_js.contains('__json({ __vulpi_t')
+	assert wrapped_js.contains('__json(__str(__tok))')
+	win_wrapped_js := wrap_windows_bridge_script(bridge_script(), token, false)
+	assert !win_wrapped_js.contains('__json({ __vulpi_t')
+	assert win_wrapped_js.contains('__json(__str(__tok))')
+
+	// H-2: Linux wrapper refuses opaque-origin sandboxed frames and unwrapper rejects them.
+	assert wrapped_js.contains('__jsOrigin === "null"')
+	mut opaque_top_denied := false
+	unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":true,"__vulpi_u":"vulpi://app/index.html","__vulpi_o":"null","__vulpi_m":"{}"}',
+		token, 'vulpi://app/index.html', []) or { opaque_top_denied = true }
+	assert opaque_top_denied
+
+	mut opaque_sub_denied := false
+	unwrap_linux_bridge_message('{"__vulpi_t":"tok-secret-123","__vulpi_top":false,"__vulpi_u":"https://child.example/frame.html","__vulpi_o":"null","__vulpi_m":"{}"}',
+		token, 'vulpi://app/index.html', ['https://child.example']) or { opaque_sub_denied = true }
+	assert opaque_sub_denied
 }
 
 // test_bridge_script_escapes_script_breakout_and_line_separators covers Challenger Probe 3D.

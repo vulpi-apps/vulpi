@@ -116,7 +116,7 @@ fn test_build_plan_json() {
 			'-Wl,-dead_strip', '-o', expected_out, '.']
 	} $else {
 		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
-			'-Wl,--gc-sections', '-o', expected_out, '.']
+			'-Wl,--gc-sections,--no-export-dynamic', '-o', expected_out, '.']
 	}
 	assert plan.profile == 'release'
 	assert plan.output == expected_out
@@ -757,7 +757,7 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 		'-cflags',
 		'-Os -ffunction-sections -fdata-sections -fno-lto',
 		'-ldflags',
-		'-Wl,--gc-sections',
+		'-Wl,--gc-sections,--no-export-dynamic',
 		'-os',
 		'linux',
 		'-o',

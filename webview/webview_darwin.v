@@ -347,13 +347,16 @@ $if darwin {
 	// Receives the real per-frame `origin` extracted from
 	// `message.frameInfo.securityOrigin`, enforces payload limits and origin
 	// verification, and dispatches through `handle_bridge_context_message`.
-	fn on_darwin_script_message(user_data voidptr, c_text &char, c_origin &char) {
+	fn on_darwin_script_message(user_data voidptr, c_text &char, c_origin &char, is_main_frame int) {
 		unsafe {
 			if user_data == nil || c_text == nil {
 				return
 			}
 			ctx := &BridgeContext(user_data)
 			if ctx == nil || !ctx.enabled || ctx.view == nil {
+				return
+			}
+			if is_main_frame == 0 && ctx.allow_subframe_origins.len == 0 {
 				return
 			}
 			raw := c_text.vstring().clone()

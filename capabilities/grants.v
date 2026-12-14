@@ -15,15 +15,19 @@ pub enum GrantMode {
 	write
 	read_write
 	dir
+	dir_read
+	dir_read_write
 }
 
-// grant_mode_name returns the canonical wire string (`read`, `write`, `read_write`, `dir`).
+// grant_mode_name returns the canonical wire string (`read`, `write`, `read_write`, `dir`, `dir_read`, `dir_read_write`).
 pub fn grant_mode_name(mode GrantMode) string {
 	return match mode {
 		.read { 'read' }
 		.write { 'write' }
 		.read_write { 'read_write' }
 		.dir { 'dir' }
+		.dir_read { 'dir_read' }
+		.dir_read_write { 'dir_read_write' }
 	}
 }
 
@@ -34,6 +38,8 @@ pub fn parse_grant_mode(raw string) !GrantMode {
 		'write' { GrantMode.write }
 		'read_write', 'readwrite', 'rw' { GrantMode.read_write }
 		'dir', 'directory' { GrantMode.dir }
+		'dir_read', 'dir-read' { GrantMode.dir_read }
+		'dir_read_write', 'dir-read-write', 'dir_rw' { GrantMode.dir_read_write }
 		else { error('capabilities.grants: invalid grant mode "${raw}"') }
 	}
 }
@@ -183,7 +189,7 @@ pub fn (mut r GrantRegistry) check_at(path string, mode GrantMode, webview_id st
 		if !grant_mode_satisfies(g_mode, mode) {
 			continue
 		}
-		if g_mode == .dir {
+		if g_mode in [.dir, .dir_read, .dir_read_write] {
 			if grant_path_within_dir(cleaned, g.path) {
 				return true
 			}
@@ -351,7 +357,8 @@ fn grant_mode_satisfies(held GrantMode, requested GrantMode) bool {
 		.read { requested == .read }
 		.write { requested == .write }
 		.read_write { requested == .read || requested == .write || requested == .read_write }
-		.dir { true }
+		.dir_read { requested == .read || requested == .dir_read }
+		.dir_read_write, .dir { true }
 	}
 }
 
@@ -363,8 +370,9 @@ fn grant_path_within_dir(candidate string, dir_path string) bool {
 	return candidate == norm_dir || candidate.starts_with('${norm_dir}/')
 }
 
-// grant_dropped_paths validates and records dynamic grants for user-dropped
-// local paths (`.dir` for directories, `.read` for files) scoped to `webview_id`.
+// grant_dropped_paths validates and records dynamic read-only grants for
+// user-dropped local paths (`.dir_read` for directories, `.read` for files)
+// scoped to `webview_id` so drops never escalate to write access (H-5).
 pub fn (mut r GrantRegistry) grant_dropped_paths(paths []string, webview_id string, persistent bool) ![]DynamicGrant {
 	mut out := []DynamicGrant{cap: paths.len}
 	for raw in paths {
@@ -372,7 +380,7 @@ pub fn (mut r GrantRegistry) grant_dropped_paths(paths []string, webview_id stri
 		if trimmed == '' {
 			continue
 		}
-		mode := if os.is_dir(trimmed) { GrantMode.dir } else { GrantMode.read }
+		mode := if os.is_dir(trimmed) { GrantMode.dir_read } else { GrantMode.read }
 		out << r.grant(GrantRequest{
 			path:       trimmed
 			mode:       mode
@@ -384,8 +392,9 @@ pub fn (mut r GrantRegistry) grant_dropped_paths(paths []string, webview_id stri
 }
 
 // grant_dialog_paths validates and records dynamic grants for user-chosen
-// dialog paths (`.dir` when `mode == .dir` or the target is a directory,
-// otherwise `mode`) scoped to `webview_id`.
+// dialog paths scoped to `webview_id`. Read-only directory selections grant
+// `.dir_read` (never `.write` / `.read_write`), while write/read_write
+// directory selections grant `.dir_read_write` (H-5).
 pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, webview_id string, persistent bool) ![]DynamicGrant {
 	mut out := []DynamicGrant{cap: paths.len}
 	for raw in paths {
@@ -393,7 +402,17 @@ pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, 
 		if trimmed == '' {
 			continue
 		}
-		eff_mode := if mode == .dir || os.is_dir(trimmed) { GrantMode.dir } else { mode }
+		eff_mode := if mode in [.dir, .dir_read, .dir_read_write] {
+			mode
+		} else if os.is_dir(trimmed) {
+			if mode == .read {
+				GrantMode.dir_read
+			} else {
+				GrantMode.dir_read_write
+			}
+		} else {
+			mode
+		}
 		out << r.grant(GrantRequest{
 			path:       trimmed
 			mode:       eff_mode

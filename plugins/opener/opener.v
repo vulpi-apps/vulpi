@@ -25,6 +25,10 @@ pub mut:
 	root_config fs.RootConfig = fs.default_root_config('vulpi')
 	// grants provides optional dynamic path grant verification.
 	grants &capabilities.GrantRegistry = unsafe { nil }
+	// allowed_open_with is the explicit host-configured allowlist of approved
+	// viewer IDs or absolute binary paths permitted in `open_with`. An empty
+	// allowlist fails closed for any non-empty `open_with`.
+	allowed_open_with []string
 	// dispatch overrides actual OS launch execution when provided by tests.
 	dispatch OpenerDispatchFn = default_dispatch
 }
@@ -94,8 +98,39 @@ pub fn validate_external_url(raw_url string) !string {
 	return trimmed
 }
 
-// validate_open_with ensures `open_with` contains no control characters or traversal.
-fn validate_open_with(open_with string) !string {
+// windows_forbidden_open_extensions enumerates executable and script file
+// extensions rejected by `open_path` on Windows to prevent arbitrary code
+// execution via `ShellExecuteW`.
+const windows_forbidden_open_extensions = [
+	'.exe',
+	'.bat',
+	'.cmd',
+	'.com',
+	'.ps1',
+	'.vbs',
+	'.js',
+	'.msi',
+	'.hta',
+	'.scr',
+	'.lnk',
+	'.pif',
+	'.cpl',
+]
+
+// validate_windows_open_path rejects Windows executable and script extensions
+// that `ShellExecuteW` would execute instead of opening in a viewer.
+pub fn validate_windows_open_path(target string) ! {
+	lower := target.trim_space().to_lower().trim_right(' .')
+	for ext in windows_forbidden_open_extensions {
+		if lower.ends_with(ext) {
+			return error('vulpi.plugins.opener: opening executable/script "${ext}" is denied on Windows')
+		}
+	}
+}
+
+// validate_open_with ensures `open_with` contains no control/shell characters
+// and matches the host-configured `allowed` allowlist (default empty = fail closed).
+fn validate_open_with(open_with string, allowed []string) !string {
 	trimmed := open_with.trim_space()
 	if trimmed == '' {
 		return ''
@@ -106,14 +141,22 @@ fn validate_open_with(open_with string) !string {
 			return error('vulpi.plugins.opener: invalid character in open_with')
 		}
 	}
-	return trimmed
+	if allowed.len == 0 {
+		return error('vulpi.plugins.opener: open_with "${trimmed}" denied (no allowed_open_with allowlist configured)')
+	}
+	for entry in allowed {
+		if entry.trim_space() != '' && entry.trim_space() == trimmed {
+			return trimmed
+		}
+	}
+	return error('vulpi.plugins.opener: open_with "${trimmed}" is not in allowed_open_with allowlist')
 }
 
 // open_url opens `raw_url` in the system browser/mail client using an
 // arg-array process invocation (or Win32 ShellExecuteW), never via shell.
 pub fn (o Opener) open_url(raw_url string, open_with string) ! {
 	url := validate_external_url(raw_url)!
-	app := validate_open_with(open_with)!
+	app := validate_open_with(open_with, o.config.allowed_open_with)!
 	o.config.dispatch(.open_url, url, app)!
 }
 
@@ -134,7 +177,10 @@ fn (o Opener) resolve_scoped_target(root_name string, path string, webview_id st
 // open_path opens a scoped/granted file or directory with the OS default handler.
 pub fn (o Opener) open_path(root_name string, path string, open_with string, webview_id string) !string {
 	target := o.resolve_scoped_target(root_name, path, webview_id)!
-	app := validate_open_with(open_with)!
+	$if windows {
+		validate_windows_open_path(target)!
+	}
+	app := validate_open_with(open_with, o.config.allowed_open_with)!
 	o.config.dispatch(.open_path, target, app)!
 	return target
 }

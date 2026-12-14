@@ -56,7 +56,9 @@ fn test_grant_dropped_paths_and_dragged_pasteboard() {
 	assert issued.len == 2
 	assert grants.check(file_path, .read, 'main')
 	assert !grants.check(file_path, .write, 'main')
-	assert grants.check(os.join_path(drop_dir, 'sub/item.txt'), .write, 'main')
+	// H-5: Dropped directories grant read-only dir access (.dir_read), never write.
+	assert grants.check(os.join_path(drop_dir, 'sub/item.txt'), .read, 'main')
+	assert !grants.check(os.join_path(drop_dir, 'sub/item.txt'), .write, 'main')
 
 	// Headless / idle drag pasteboard returns safely without crashing.
 	_ = dragged_file_paths()

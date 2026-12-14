@@ -21,6 +21,9 @@ const sw_shownormal = 1
 fn platform_windows_open(action OpenerAction, target string, open_with string) ! {
 	match action {
 		.open_url, .open_path {
+			if action == .open_path {
+				validate_windows_open_path(target)!
+			}
 			exe := if open_with != '' { open_with } else { target }
 			params := if open_with != '' { target } else { '' }
 			p_ptr := if params != '' { params.to_wide() } else { unsafe { &u16(nil) } }

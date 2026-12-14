@@ -75,7 +75,25 @@ runtime security checks:
 
 ---
 
-## 3. Honest Status of External Audits & Known Boundaries
+## 3. Recent Internal Adversarial Hardening (`v0.16.8+`)
+
+Prior to any external firm audit, an internal adversarial security review identified and
+remediated the following issues, each paired with automated CI regression tests:
+
+| Finding | Remediation | Merged PR / Commit | Regression Tests |
+| :--- | :--- | :--- | :--- |
+| **Opener `open_with` & Windows exec launch (C-1)** | Fail-closed host allowlist (`OpenerConfig.allowed_open_with`, default empty); rejects executable/script extensions (`.exe`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.msi`, `.hta`, `.scr`, `.lnk`, `.pif`, `.cpl`) in `opener.open_path` on Windows | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`plugins/opener/opener_test.v`](../plugins/opener/opener_test.v) |
+| **Bridge `Object.prototype.toJSON` hijacking (H-1)** | Linux and Windows bridge wrappers serialize sealed envelopes via primitive-only `__json(__str(...))` concatenation instead of passing an object literal containing `__tok` | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`webview/bridge_test.v`](../webview/bridge_test.v) |
+| **Linux opaque-origin sandboxed iframe bypass (H-2)** | `wrap_linux_bridge_script` refuses to seal opaque-origin frames (`window.origin === "null"`) and `unwrap_linux_bridge_message` validates `__vulpi_o` | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`webview/bridge_test.v`](../webview/bridge_test.v) |
+| **Windows WebView2 subframe navigation filter (H-3)** | Hooks `ICoreWebView2::add_FrameNavigationStarting` (`is_main_frame = 0`) into `check_navigation_frame` | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`webview/webview_windows_shim.cpp`](../webview/webview_windows_shim.cpp) |
+| **Custom protocol traversal fail-closed (H-4)** | Rejects `..`, `%2e%2e`, and NUL bytes with HTTP `400` before invoking custom protocol handlers | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`webview/protocol_test.v`](../webview/protocol_test.v) |
+| **Directory grant write escalation (H-5)** | Splits `.dir_read` from `.dir_read_write` so dropped folders and read-only dialogs never grant `.write` | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`capabilities/grants_test.v`](../capabilities/grants_test.v), [`webview/file_drop_test.v`](../webview/file_drop_test.v) |
+| **Darwin subframe IPC, Linux pre-clone cap, CSPRNG fail-closed & PS1 hygiene (M-2, M-4, L-2, L-4)** | Enforces `frameInfo.isMainFrame` on macOS, `vstrlen` cap before clone on Linux, CSPRNG fail-closed token generation, and CR/LF/NUL rejection in Windows swap plans | [`vulpi#63`](https://github.com/vulpi-apps/vulpi/pull/63) (`fc6d113`) | [`webview/webview_test.v`](../webview/webview_test.v), [`updater/updater_test.v`](../updater/updater_test.v) |
+| **Windows `.cmd`/`.bat` CLI launcher override (M-6)** | Rejects `.cmd`/`.bat` in `VULPI_CLI_BINARY` on Windows and removes `shell: true` spawn fallback | [`js#24`](https://github.com/vulpi-apps/js/pull/24) | `vulpi-apps/js` `test/cli.test.mjs` |
+
+---
+
+## 4. Honest Status of External Audits & Known Boundaries
 
 - **Third-party audit status (`v0.16.x`):** Vulpi has **not yet undergone a paid third-party
   security firm audit**. Current security assurance rests on open-source inspection, the

@@ -16,8 +16,8 @@
 #include <string.h>
 #include "menu_native.h"
 
-// VulpiDarwinMessageCallback receives one strdup'd bridge message and origin.
-typedef void (*VulpiDarwinMessageCallback)(void *ctx, const char *text, const char *origin);
+// VulpiDarwinMessageCallback receives one strdup'd bridge message, origin, and isMainFrame flag.
+typedef void (*VulpiDarwinMessageCallback)(void *ctx, const char *text, const char *origin, int is_main_frame);
 
 // VulpiDarwinSchemeCallback handles a custom URI scheme request synchronously.
 typedef void (*VulpiDarwinSchemeCallback)(void *ctx, void *task_ptr, const char *uri,
@@ -197,9 +197,10 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 			originStr = [NSString stringWithFormat:@"%@://", proto];
 		}
 	}
+	int isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
 	const char *originUtf8 = [originStr UTF8String];
 	char *originCopy = strdup(originUtf8 != NULL ? originUtf8 : "");
-	self.callback(self.ctx, copy, originCopy != NULL ? originCopy : "");
+	self.callback(self.ctx, copy, originCopy != NULL ? originCopy : "", isMainFrame);
 	free(copy);
 	if (originCopy != NULL) {
 		free(originCopy);
