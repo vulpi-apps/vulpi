@@ -1,8 +1,11 @@
 # Vulpi Security Posture
 
-This document describes Vulpi's security architecture, what is **enforced and verified in CI today**, why Vulpi's footprint and performance characteristics do not come at the expense of security boundaries, and the honest status of external security audits.
+This document describes Vulpi's security architecture, what is **enforced and verified in CI
+today**, why Vulpi's footprint and performance characteristics do not come at the expense of
+security boundaries, and the honest status of external security audits.
 
-Every claim below links directly to the enforcing implementation, test suite, or GitHub Actions workflow so security-conscious developers can inspect the evidence directly.
+Every claim below links directly to the enforcing implementation, test suite, or GitHub Actions
+workflow so security-conscious developers can inspect the evidence directly.
 
 ---
 
@@ -10,7 +13,10 @@ Every claim below links directly to the enforcing implementation, test suite, or
 
 ### Runtime & Framework Controls (`vulpi-apps/vulpi`)
 
-All unit, adversarial, and fuzz tests below execute on every pull request and push to `main` via [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (in both default and `--prod` modes on Linux, plus cross-platform suites on macOS and Windows) through [`bin/test`](../bin/test).
+All unit, adversarial, and fuzz tests below execute on every pull request and push to `main`
+via [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (in both default and `--prod`
+modes on Linux, plus cross-platform suites on macOS and Windows) through
+[`bin/test`](../bin/test).
 
 | Control Area | Enforcement Model | Design Reference | Automated Test Coverage |
 | :--- | :--- | :--- | :--- |
@@ -39,29 +45,53 @@ All unit, adversarial, and fuzz tests below execute on every pull request and pu
 
 ## 2. Why Vulpi's Size, Disk, and Speed Optimizations Do NOT Weaken Security
 
-A common and healthy skepticism when evaluating lightweight desktop frameworks is: *"If the binary is ~20–50x smaller than Electron and starts faster, what security checks were removed?"*
+A common and healthy skepticism when evaluating lightweight desktop frameworks is: *"If the
+binary is ~20–50x smaller than Electron and starts faster, what security checks were removed?"*
 
-Vulpi's size and speed come from **architecture and compilation choices**, not from removing runtime security checks:
+Vulpi's size and speed come from **architecture and compilation choices**, not from removing
+runtime security checks:
 
 1. **OS-native WebViews instead of a bundled Chromium binary:**
-   - Vulpi delegates rendering to the operating system's native WebView (WebKitGTK 4.1 on Linux, WKWebView on macOS, Edge WebView2 on Windows) rather than shipping a ~150+ MB copy of Chromium and Node.js inside every application.
-   - This reduces bundle size and disk footprint dramatically while keeping browser-engine security updates aligned with the host OS security update channel (Linux distro security updates, macOS Software Update, Windows Update) rather than requiring every app to rebuild and redistribute a patched browser engine.
+   - Vulpi delegates rendering to the operating system's native WebView (WebKitGTK 4.1 on
+     Linux, WKWebView on macOS, Edge WebView2 on Windows) rather than shipping a ~150+ MB copy
+     of Chromium and Node.js inside every application.
+   - This reduces bundle size and disk footprint dramatically while keeping browser-engine
+     security updates aligned with the host OS security update channel (Linux distro security
+     updates, macOS Software Update, Windows Update) rather than requiring every app to
+     rebuild and redistribute a patched browser engine.
 2. **Ahead-of-time native host code via the V compiler:**
-   - The host process compiles directly to native machine code without a bundled JavaScript server runtime in the host process.
-   - None of Vulpi's security enforcement is compiled out in `--prod` builds: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the full test suite — including capability, IPC, adversarial WebView isolation, filesystem symlink, HTTP SSRF, confinement, and Ed25519 updater tests — in **both** default and `--prod` modes.
+   - The host process compiles directly to native machine code without a bundled JavaScript
+     server runtime in the host process.
+   - None of Vulpi's security enforcement is compiled out in `--prod` builds:
+     [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the full test suite —
+     including capability, IPC, adversarial WebView isolation, filesystem symlink, HTTP SSRF,
+     confinement, and Ed25519 updater tests — in **both** default and `--prod` modes.
 3. **Zero Node.js host exposure & `--ignore-scripts` JS packaging:**
-   - Web content runs inside the WebView with deny-by-default IPC capabilities; it does not have ambient Node.js or OS filesystem access.
-   - In `vulpi-apps/js`, native CLI binaries are staged and SHA-256 verified at build time and verified in CI under `npm/pnpm/yarn/bun` with `--ignore-scripts` so no postinstall scripts execute on developer machines.
+   - Web content runs inside the WebView with deny-by-default IPC capabilities; it does not
+     have ambient Node.js or OS filesystem access.
+   - In `vulpi-apps/js`, native CLI binaries are staged and SHA-256 verified at build time and
+     verified in CI under `npm/pnpm/yarn/bun` with `--ignore-scripts` so no postinstall
+     scripts execute on developer machines.
 
 ---
 
 ## 3. Honest Status of External Audits & Known Boundaries
 
-- **Third-party audit status (`v0.16.x`):** Vulpi has **not yet undergone a paid third-party security firm audit**. Current security assurance rests on open-source inspection, the automated unit/adversarial/fuzz test suites listed above, CodeQL, OpenSSF Scorecard, Zizmor, and SLSA OIDC build provenance.
+- **Third-party audit status (`v0.16.x`):** Vulpi has **not yet undergone a paid third-party
+  security firm audit**. Current security assurance rests on open-source inspection, the
+  automated unit/adversarial/fuzz test suites listed above, CodeQL, OpenSSF Scorecard, Zizmor,
+  and SLSA OIDC build provenance.
 - **Known boundaries and maturity notes:**
-  - **Updater key custody:** Ed25519 signature verification is implemented and unit-tested (`updater/updater_test.v`), while offline signing key custody and release-time manifest signing remain the responsibility of the consuming application's release pipeline (see [ADR-0008](adr/0008-signed-updater.md)).
-  - **Mobile targets:** Android and iOS targets are currently C-codegen compile-scaffolding only and are not device-verified (see [ADR-0009](adr/0009-mobile-android-ios.md)).
-  - **WebView engine patches:** Because Vulpi uses OS-native WebViews, WebView CVE remediation depends on the end user's OS keeping WebKitGTK / WKWebView / WebView2 up to date.
+  - **Updater key custody:** Ed25519 signature verification is implemented and unit-tested
+    (`updater/updater_test.v`), while offline signing key custody and release-time manifest
+    signing remain the responsibility of the consuming application's release pipeline (see
+    [ADR-0008](adr/0008-signed-updater.md)).
+  - **Mobile targets:** Android and iOS targets are currently C-codegen compile-scaffolding
+    only and are not device-verified (see [ADR-0009](adr/0009-mobile-android-ios.md)).
+  - **WebView engine patches:** Because Vulpi uses OS-native WebViews, WebView CVE remediation
+    depends on the end user's OS keeping WebKitGTK / WKWebView / WebView2 up to date.
 - **Independent review & responsible disclosure:**
   - We welcome independent security reviews, bug reports, and hardening PRs.
-  - Please report security vulnerabilities privately via **GitHub Security Advisories** on the affected repository, following the organization's security policy at [`vulpi-apps/.github/SECURITY.md`](https://github.com/vulpi-apps/.github/blob/main/SECURITY.md).
+  - Please report security vulnerabilities privately via **GitHub Security Advisories** on the
+    affected repository, following the organization's security policy at
+    [`vulpi-apps/.github/SECURITY.md`](https://github.com/vulpi-apps/.github/blob/main/SECURITY.md).
