@@ -2,6 +2,14 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.7] - 2026-12-14
+
+- Fix Linux WebKitGTK settings hardening in `webview/webview_linux_native.h` (`vulpi_gtk_settings_harden`) so `dlopen("libwebkit2gtk-4.1.so.0", ...)` runs when `dlopen(NULL, ...)` lacks WebKit symbols, and disable `"LinkPreconnect"`, `"LinkPreconnectEarlyHints"`, and `"LinkPreconnectEarlyHintsEnabled"` plus WebRTC ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Fix Linux `vulpi_gtk_get_geometry` (`webview/webview_linux_native.h`) to derive `inner_size` from `gtk_window_get_size` (`tao`-compatible), avoiding `1x1` sizes on hidden unallocated windows and keeping `inner_size` aligned with `set_size` when a `GtkMenuBar` is attached ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Fix Linux `vulpi_gtk_menu_set` (`webview/menu_linux.h`) use-after-free SIGSEGV when replacing/removing menu accelerators by destroying the old `GtkMenuBar` before releasing the old `GtkAccelGroup` ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Allow `/bin/bash` POSIX variant execution in macOS Seatbelt when `exec_paths` contains `/bin/sh` (`plugins/sidecar/runner_nix.c.v`, `plugins/confinement/confinement.v`) without loosening binary-only profiles ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+- Fix `window.close` `DispatchQueue.close()` self-deadlock (`ipc/ipc.v`, `runtime/webview_backend.v`, `webview/webview.v`), run `run_cleanup_hooks()` before queue teardown, and support `ClosableWebView` fallback in `close_view` ([#57](https://github.com/vulpi-apps/vulpi/pull/57)).
+
 ## [0.16.6] - 2026-12-14
 
 - Add configurable desktop notification `app_name` (`webview.set_notification_app_name`, `NotificationOptions.app_name`, and `WebviewBackendConfig.app_name`), replacing the hardcoded `"Vulpi"` in Linux `org.freedesktop.Notifications` calls ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
