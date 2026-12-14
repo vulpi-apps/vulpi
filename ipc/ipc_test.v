@@ -476,6 +476,26 @@ fn test_binary_envelope_matches_json_wire_format() {
 	}
 }
 
+fn test_binary_envelope_metadata_matches_json_for_every_ascii_byte() ! {
+	for byte in 0 .. 128 {
+		value := [u8(97), u8(byte), u8(98)].bytestr()
+		for field in ['id', 'mime'] {
+			id := if field == 'id' { value } else { 'blob' }
+			mime := if field == 'mime' { value } else { 'text/plain' }
+			wire := encode_binary_envelope(BinaryPayload{ id: id, mime_type: mime })!
+			assert wire == json2.encode(BinaryEnvelope{ id: id, mime_type: mime })
+		}
+	}
+}
+
+fn test_binary_envelope_metadata_length_boundary() ! {
+	for size in [128, 129] {
+		id := 'x'.repeat(size)
+		wire := encode_binary_envelope(BinaryPayload{ id: id, mime_type: 'image/png' })!
+		assert wire == json2.encode(BinaryEnvelope{ id: id, mime_type: 'image/png' })
+	}
+}
+
 fn test_binary_envelope_blank_mime_defaults_to_octet_stream() {
 	wire := encode_binary_envelope(BinaryPayload{
 		id:        'blob'

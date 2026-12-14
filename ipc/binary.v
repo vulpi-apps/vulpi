@@ -89,6 +89,27 @@ pub:
 	is_last bool
 }
 
+// Only inline short printable ASCII metadata that needs no JSON escapes.
+// Bound the extra scan for long IDs and leave Unicode handling to json2.
+fn plain_binary_metadata(value string) bool {
+	if value.len > 128 {
+		return false
+	}
+	for c in value {
+		if c < 0x20 || c > 0x7e || c == `"` || c == `\\` {
+			return false
+		}
+	}
+	return true
+}
+
+fn binary_envelope_prefix(id string, mime string, size int) string {
+	if plain_binary_metadata(id) && plain_binary_metadata(mime) {
+		return '{"id":"${id}","mime_type":"${mime}","total_bytes":${size},"data_b64":"'
+	}
+	return '{"id":${json2.encode(id)},"mime_type":${json2.encode(mime)},"total_bytes":${size},"data_b64":"'
+}
+
 // encode_binary_envelope serializes `payload` into a JSON `BinaryEnvelope`.
 pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	if payload.id.trim_space() == '' {
@@ -99,11 +120,7 @@ pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	} else {
 		payload.mime_type
 	}
-	// Escape caller-supplied metadata with json2. Standard base64 contains
-	// no JSON string escapes, so avoid scanning the encoded payload again.
-	id_json := json2.encode(payload.id)
-	mime_json := json2.encode(mime)
-	prefix := '{"id":${id_json},"mime_type":${mime_json},"total_bytes":${payload.data.len},"data_b64":"'
+	prefix := binary_envelope_prefix(payload.id, mime, payload.data.len)
 	// Reserve four bytes per padded base64 group, two closing characters
 	// and the string terminator. Check the size before narrowing to int.
 	encoded_len := ((i64(payload.data.len) + 2) / 3) * 4
