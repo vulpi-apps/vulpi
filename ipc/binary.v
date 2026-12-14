@@ -97,6 +97,33 @@ pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	}
 }
 
+// For large envelopes emitted by encode_binary_envelope, parse just the
+// metadata with json2. Require its exact wire representation before using
+// a borrowed view of the final string. Only the strict Base64 decoder reads
+// that view, and no borrowed bytes escape decode_binary_envelope.
+fn canonical_binary_envelope(raw string) ?BinaryEnvelope {
+	if raw.len < 4096 || !raw.starts_with('{"id":') || !raw.ends_with('"}') {
+		return none
+	}
+	marker := ',"data_b64":"'
+	pos := raw.substr_unsafe(0, 4096).index(marker) or { return none }
+	start := pos + marker.len
+	end := raw.len - 2
+	if start > end {
+		return none
+	}
+	metadata := raw[..start] + '"}'
+	env := json2.decode[BinaryEnvelope](metadata) or { return none }
+	if json2.encode(env) != metadata {
+		return none
+	}
+	data := raw.substr_unsafe(start, end)
+	if data.contains_any('"\\') {
+		return none
+	}
+	return BinaryEnvelope{ ...env, data_b64: data }
+}
+
 // decode_binary_envelope parses a JSON `BinaryEnvelope`, enforcing
 // `max_bytes` before base64 decoding to bound memory allocation.
 pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
@@ -110,8 +137,10 @@ pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
 	if raw.trim_space() == '' {
 		return error('ipc: binary envelope is empty')
 	}
-	env := json2.decode[BinaryEnvelope](raw) or {
-		return error('ipc: invalid binary envelope JSON: ${err.msg()}')
+	env := canonical_binary_envelope(raw) or {
+		json2.decode[BinaryEnvelope](raw) or {
+			return error('ipc: invalid binary envelope JSON: ${err.msg()}')
+		}
 	}
 	if env.id.trim_space() == '' {
 		return error('ipc: binary envelope missing id')
