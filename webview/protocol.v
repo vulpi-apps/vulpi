@@ -8,6 +8,7 @@ module webview
 import net.http.mime as http_mime
 import net.urllib
 import os
+import strings
 import sync
 import time
 import vulpi.capabilities
@@ -999,18 +1000,41 @@ fn read_protocol_bytes(mut f os.File, start u64, mut buf []u8) !int {
 	}
 }
 
-// format_http_headers_block encodes `headers` as CRLF-delimited `Key: Value` lines
-// for Windows WebView2 `CreateWebResourceResponse`.
-pub fn format_http_headers_block(headers map[string]string) string {
-	mut lines := []string{cap: headers.len}
-	for k, v in headers {
-		clean_k := k.replace('\r', '').replace('\n', '').trim_space()
-		clean_v := v.replace('\r', '').replace('\n', '').trim_space()
-		if clean_k != '' {
-			lines << '${clean_k}: ${clean_v}'
-		}
+// Most response fields are already clean. Keep the original bytes in that
+// case and reserve replacements and trimming for custom, padded fields.
+fn clean_header_field(field string) string {
+	if field.len == 0 {
+		return ''
 	}
-	return lines.join('\r\n')
+	if field.contains_any('\r\n') {
+		return field.replace('\r', '').replace('\n', '').trim_space()
+	}
+	if field[0].is_space() || field[field.len - 1].is_space() {
+		return field.trim_space()
+	}
+	return field
+}
+
+// format_http_headers_block encodes headers as CRLF-delimited lines for
+// WKWebView and WebView2.
+pub fn format_http_headers_block(headers map[string]string) string {
+	if headers.len == 0 {
+		return ''
+	}
+	mut block := strings.new_builder(headers.len * 48)
+	for k, v in headers {
+		name := clean_header_field(k)
+		if name == '' {
+			continue
+		}
+		if block.len > 0 {
+			block.write_string('\r\n')
+		}
+		block.write_string(name)
+		block.write_string(': ')
+		block.write_string(clean_header_field(v))
+	}
+	return block.str()
 }
 
 // register_protocol_asset registers an asset on the default global registry.

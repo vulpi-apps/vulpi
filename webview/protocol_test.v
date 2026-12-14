@@ -264,6 +264,29 @@ fn test_custom_scheme_and_vulpi_both_reject_traversal() {
 	assert vulpi_err
 }
 
+fn test_http_headers_block_preserves_range_and_empty_values() {
+	assert format_http_headers_block({
+		'Content-Range': 'bytes 0-9/100'
+		'X-Empty':       ''
+		'X-Label':       'café  au lait'
+	}) == 'Content-Range: bytes 0-9/100\r\nX-Empty: \r\nX-Label: café  au lait'
+}
+
+fn test_http_headers_block_strips_line_breaks_and_padding() {
+	assert format_http_headers_block({
+		' \tX-\rName\n ': ' \nfoo\r\nbar\t'
+		'\tX-Test ':      ' padded '
+	}) == 'X-Name: foobar\r\nX-Test: padded'
+}
+
+fn test_http_headers_block_omits_blank_names() {
+	assert format_http_headers_block(map[string]string{}) == ''
+	assert format_http_headers_block({
+		'\r\n ': 'ignored'
+		'':      'ignored'
+	}) == ''
+}
+
 fn test_protocol_file_slice_short_read_and_independent_storage() ! {
 	path := os.join_path(os.temp_dir(), 'vulpi_short_slice_${os.getpid()}')
 	os.write_file(path, '0123456789')!
