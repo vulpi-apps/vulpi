@@ -1,5 +1,6 @@
 module webview
 
+import net.urllib
 import os
 import time
 
@@ -123,6 +124,36 @@ fn test_protocol_range_206_and_disk_streaming() {
 	})!
 	assert oob.status == 416
 	assert oob.headers['Content-Range'] or { '' } == 'bytes */16'
+}
+
+fn test_protocol_uri_matches_url_parser_for_builtin_paths() ! {
+	for uri in ['vulpi://app/', 'vulpi://app/static/A_z-1.~js', 'vulpi://localhost/a//b',
+		'vulpi://ipc-bin/payload-42'] {
+		actual := parse_protocol_uri(uri)!
+		expected := urllib.parse(uri)!
+		assert actual.scheme == expected.scheme
+		assert actual.host == expected.host
+		assert actual.path == expected.path
+	}
+}
+
+fn test_protocol_uri_preserves_url_decoding_and_authority_boundaries() ! {
+	mut reg := new_protocol_registry()
+	reg.register_text_asset('main.js', 'ok', 'application/javascript')!
+	resp := reg.resolve_uri('vulpi://app/m%61in.js?v=2#entry')!
+	assert resp.body.bytestr() == 'ok'
+	unknown := reg.resolve_uri('vulpi://app.example/main.js')!
+	assert unknown.status == 404
+}
+
+fn test_protocol_uri_rejects_malformed_escape_with_explicit_path() {
+	mut reg := new_protocol_registry()
+	mut rejected := false
+	reg.resolve_request(ProtocolRequest{
+		uri:  'vulpi://app/bad%zz'
+		path: '/main.js'
+	}) or { rejected = true }
+	assert rejected
 }
 
 // test_scheme_gate_fails_closed_with_503_until_ready verifies readiness gate behavior.

@@ -439,6 +439,33 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.binary_store = unsafe { nil }
 }
 
+// Only literal built-in authorities and unreserved ASCII path bytes need
+// no URL decoding. Leave all other syntax to urllib. The resolver still
+// applies clean_protocol_path to the selected path before asset lookup.
+fn parse_protocol_uri(uri string) !urllib.URL {
+	host := if uri.starts_with('vulpi://app/') {
+		'app'
+	} else if uri.starts_with('vulpi://ipc-bin/') {
+		'ipc-bin'
+	} else if uri.starts_with('vulpi://localhost/') {
+		'localhost'
+	} else {
+		return urllib.parse(uri)
+	}
+	start := 'vulpi://'.len + host.len
+	for i in start .. uri.len {
+		c := uri[i]
+		if !c.is_alnum() && c !in [`/`, `-`, `.`, `_`, `~`] {
+			return urllib.parse(uri)
+		}
+	}
+	return urllib.URL{
+		scheme: 'vulpi'
+		host:   host
+		path:   uri[start..]
+	}
+}
+
 // resolve_uri resolves a `GET` request for `raw_uri` into a `ProtocolResponse`.
 pub fn (mut r ProtocolRegistry) resolve_uri(raw_uri string) !ProtocolResponse {
 	return r.resolve_request(ProtocolRequest{
@@ -454,7 +481,7 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 	if trimmed == '' || trimmed.contains('\0') {
 		return error('webview.protocol: empty or null URI')
 	}
-	parsed := urllib.parse(trimmed) or {
+	parsed := parse_protocol_uri(trimmed) or {
 		return error('webview.protocol: invalid URI "${req.uri}"')
 	}
 	scheme := if req.scheme.trim_space() != '' {
