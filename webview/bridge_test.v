@@ -1,5 +1,6 @@
 module webview
 
+import json2
 import time
 import vulpi.capabilities
 import vulpi.ipc
@@ -114,6 +115,20 @@ fn test_handle_bridge_message_malformed_has_no_id() {
 	assert !outcome.ok
 	assert outcome.id == ''
 	assert bridge_response_script(outcome) == ''
+}
+
+fn test_js_string_literal_matches_encoder_for_every_ascii_byte() {
+	for b in 0 .. 128 {
+		value := 'before' + [u8(b)].bytestr() + '/after'
+		assert js_string_literal(value) == escape_js_json_literal(json2.encode(value))
+	}
+}
+
+fn test_js_string_literal_matches_encoder_at_scan_boundary() {
+	for value in ['', 'x'.repeat(32), 'x'.repeat(33), 'x'.repeat(31) + '"', 'x'.repeat(32) + '\\',
+		'α</script>\u2028\u2029'] {
+		assert js_string_literal(value) == escape_js_json_literal(json2.encode(value))
+	}
 }
 
 // test_bridge_response_script_escapes_values covers JS string safety.

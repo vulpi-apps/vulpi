@@ -259,6 +259,20 @@ fn escape_js_json_literal(encoded string) string {
 	return encoded.replace('</', '<\\/').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
 }
 
+// Short IDs and replies often need only the surrounding JSON quotes.
+// Bound the scan so large strings go straight to the JSON encoder.
+fn js_string_literal(value string) string {
+	if value.len <= 32 {
+		for b in value {
+			if b < 0x20 || b > 0x7e || b in [`"`, `\\`, `<`] {
+				return escape_js_json_literal(json2.encode(value))
+			}
+		}
+		return '"${value}"'
+	}
+	return escape_js_json_literal(json2.encode(value))
+}
+
 // serialize_emit_payload_js formats `payload` for `window.__vulpi__.emit(event, payload)`.
 // When `payload` is valid structured JSON (`{...}`, `[...]`, JSON string, number,
 // boolean, or `null`) with no trailing code, it is emitted as a validated JS
@@ -267,10 +281,10 @@ fn escape_js_json_literal(encoded string) string {
 fn serialize_emit_payload_js(payload string) string {
 	trimmed := payload.trim_space()
 	if trimmed == '' {
-		return escape_js_json_literal(json2.encode(payload))
+		return js_string_literal(payload)
 	}
 	parsed := json2.decode[json2.Any](trimmed) or {
-		return escape_js_json_literal(json2.encode(payload))
+		return js_string_literal(payload)
 	}
 	return escape_js_json_literal(parsed.json_str())
 }
@@ -280,7 +294,7 @@ fn serialize_emit_payload_js(payload string) string {
 // structured JSON payloads (`ChannelFrame`, `window:moved`, etc.) as JS objects
 // rather than double-encoded JSON strings.
 pub fn bridge_emit_script(event string, payload string) string {
-	safe_event := escape_js_json_literal(json2.encode(event))
+	safe_event := js_string_literal(event)
 	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${serialize_emit_payload_js(payload)});'
 }
 
@@ -290,8 +304,8 @@ pub fn bridge_emit_script(event string, payload string) string {
 // Both values are JSON-encoded and escaped for inline JS safety, so quotes,
 // backslashes, `</script>`, and U+2028/U+2029 line terminators can never break out.
 pub fn bridge_resolve_script(id string, result string) string {
-	safe_id := escape_js_json_literal(json2.encode(id))
-	safe_result := escape_js_json_literal(json2.encode(result))
+	safe_id := js_string_literal(id)
+	safe_result := js_string_literal(result)
 	return 'window.__vulpi__ && window.__vulpi__._resolve(${safe_id}, ${safe_result});'
 }
 
@@ -301,8 +315,8 @@ pub fn bridge_resolve_script(id string, result string) string {
 // Both values are JSON-encoded and escaped for the same reason as in
 // `bridge_resolve_script`.
 pub fn bridge_reject_script(id string, error_msg string) string {
-	safe_id := escape_js_json_literal(json2.encode(id))
-	safe_err := escape_js_json_literal(json2.encode(error_msg))
+	safe_id := js_string_literal(id)
+	safe_err := js_string_literal(error_msg)
 	return 'window.__vulpi__ && window.__vulpi__._reject(${safe_id}, ${safe_err});'
 }
 
