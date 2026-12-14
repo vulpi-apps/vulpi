@@ -293,6 +293,18 @@ fn test_bridge_script_escapes_script_breakout_and_line_separators() {
 	assert !rej_script.contains('\u2029')
 }
 
+fn test_windows_bridge_serializes_frame_metadata_once_per_document() {
+	wrapped := wrap_windows_bridge_script('', 'win-token', false)
+	prelude := wrapped.all_before('function __sealedPost(payload)')
+	post := wrapped.all_after('function __sealedPost(payload)').all_before('return __boundPost')
+	assert prelude.contains('var __prefix =')
+	for field in ['__tok', '__frameUrl', '__jsOrigin'] {
+		assert prelude.contains('__json(__str(${field}))')
+		assert !post.contains(field)
+	}
+	assert post.contains('__prefix + __json(__str(payload))')
+}
+
 // test_windows_bridge_origin_and_opaque_subframe_isolation verifies WebView2
 // rejects sandboxed opaque-origin subframes (`<iframe sandbox="allow-scripts" src="vulpi://app/...">`)
 // and unsealed direct `window.chrome.webview.postMessage(...)` calls.

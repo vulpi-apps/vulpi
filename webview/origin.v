@@ -249,11 +249,12 @@ pub fn wrap_windows_bridge_script(source string, token string, allow_subframes b
   var __topStr = __isTop ? "true" : "false";
   var __cwv = window.chrome && window.chrome.webview;
   var __boundPost = (__cwv && typeof __cwv.postMessage === "function") ? __cwv.postMessage.bind(__cwv) : null;
+  var __prefix = "{\\"__vulpi_t\\":" + __json(__str(__tok)) + ",\\"__vulpi_top\\":" + __topStr + ",\\"__vulpi_u\\":" + __json(__str(__frameUrl)) + ",\\"__vulpi_o\\":" + __json(__str(__jsOrigin)) + ",\\"__vulpi_m\\":";
   function __sealedPost(payload) {
     if (!__boundPost) {
       throw new Error("vulpi: vulpi message handler is not available");
     }
-    var wrapped = "{\\"__vulpi_t\\":" + __json(__str(__tok)) + ",\\"__vulpi_top\\":" + __topStr + ",\\"__vulpi_u\\":" + __json(__str(__frameUrl)) + ",\\"__vulpi_o\\":" + __json(__str(__jsOrigin)) + ",\\"__vulpi_m\\":" + __json(__str(payload)) + "}";
+    var wrapped = __prefix + __json(__str(payload)) + "}";
     return __boundPost(wrapped);
   }
   try {
