@@ -192,7 +192,9 @@ struct AssemblyBuffer {
 	total_bytes  int
 	mime_type    string
 mut:
-	chunks        map[int][]u8
+	// Keep the contiguous prefix in arrival order. Only gaps need a map.
+	ordered       [][]u8
+	sparse        map[int][]u8
 	received_size int
 }
 
@@ -249,7 +251,12 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 		}
 	}
 	a.mu.lock()
-	defer { a.mu.unlock() }
+	mut locked := true
+	defer {
+		if locked {
+			a.mu.unlock()
+		}
+	}
 	mut buf := a.pending[chunk.id] or {
 		mime := if chunk.mime_type == '' { 'application/octet-stream' } else { chunk.mime_type }
 		// Only a new transfer can finish here. An existing ID must still
@@ -272,16 +279,20 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 	if buf.total_chunks != chunk.total_chunks || buf.total_bytes != chunk.total_bytes {
 		return error('ipc: inconsistent chunk metadata for "${chunk.id}"')
 	}
-	if chunk.index in buf.chunks {
+	if chunk.index < buf.ordered.len || (buf.sparse.len > 0 && chunk.index in buf.sparse) {
 		return error('ipc: duplicate chunk index ${chunk.index} for "${chunk.id}"')
 	}
-	if buf.received_size + decoded.len > a.max_bytes {
+	if decoded.len > a.max_bytes - buf.received_size {
 		a.pending.delete(chunk.id)
 		return error('ipc: assembled binary payload exceeds max_bytes ${a.max_bytes}')
 	}
-	buf.chunks[chunk.index] = decoded
+	if chunk.index == buf.ordered.len {
+		buf.ordered << decoded
+	} else {
+		buf.sparse[chunk.index] = decoded
+	}
 	buf.received_size += decoded.len
-	if buf.chunks.len < buf.total_chunks {
+	if buf.ordered.len + buf.sparse.len < buf.total_chunks {
 		a.pending[chunk.id] = buf
 		return AssemblyResult{}
 	}
@@ -289,9 +300,16 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 	if buf.received_size != buf.total_bytes {
 		return error('ipc: assembled size ${buf.received_size} != declared ${buf.total_bytes}')
 	}
+	a.mu.unlock()
+	locked = false
+	// The completed transfer has been detached from pending. Other transfers
+	// can proceed while we copy the payload into its final buffer.
 	mut assembled := []u8{cap: buf.received_size}
-	for i := 0; i < buf.total_chunks; i++ {
-		part := buf.chunks[i] or {
+	for part in buf.ordered {
+		assembled << part
+	}
+	for i in buf.ordered.len .. buf.total_chunks {
+		part := buf.sparse[i] or {
 			return error('ipc: missing chunk ${i} for "${chunk.id}"')
 		}
 		assembled << part
