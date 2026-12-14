@@ -347,9 +347,9 @@ $if darwin {
 	// Receives the real per-frame `origin` extracted from
 	// `message.frameInfo.securityOrigin`, enforces payload limits and origin
 	// verification, and dispatches through `dispatch_bridge_message`.
-	fn on_darwin_script_message(user_data voidptr, c_text &char, c_origin &char, is_main_frame int) voidptr {
+	fn on_darwin_script_message(user_data voidptr, c_text &char, text_len u64, c_origin &char, is_main_frame int) voidptr {
 		unsafe {
-			if user_data == nil || c_text == nil {
+			if user_data == nil || c_text == nil || text_len > u64(max_int) {
 				return nil
 			}
 			ctx := &BridgeContext(user_data)
@@ -359,9 +359,11 @@ $if darwin {
 			if is_main_frame == 0 && ctx.allow_subframe_origins.len == 0 {
 				return nil
 			}
-			raw := c_text.vstring().clone()
+			// json2 copies the decoded message fields before any worker can
+			// receive them. Neither native string is retained by dispatch.
+			raw := c_text.vstring_literal_with_len(int(text_len))
 			sender_origin := if c_origin != nil {
-				c_origin.vstring().clone()
+				c_origin.vstring_literal()
 			} else {
 				''
 			}

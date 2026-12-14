@@ -214,7 +214,7 @@ fn test_bridge_noop_handler_is_safe() {
 	}
 	$if darwin {
 		unsafe {
-			on_darwin_script_message(nil, nil, nil, 1)
+			on_darwin_script_message(nil, nil, 0, nil, 1)
 		}
 	}
 	$if windows {

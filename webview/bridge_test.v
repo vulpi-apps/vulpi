@@ -26,6 +26,35 @@ fn granted_router() (ipc.Router, capabilities.PermissionSet) {
 	return router, perms
 }
 
+fn test_bridge_message_fields_outlive_native_input() ! {
+	mut bytes := '{"id":"req-1","command":"echo","payload":"hello 🌍"}'.bytes()
+	raw := unsafe { (&char(bytes.data)).vstring_literal_with_len(bytes.len) }
+	msg := parse_bridge_message(raw)!
+	for i in 0 .. bytes.len {
+		bytes[i] = 0
+	}
+	assert msg.id == 'req-1'
+	assert msg.command == 'echo'
+	assert msg.payload == 'hello 🌍'
+}
+
+fn test_darwin_bridge_uses_explicit_message_length() {
+	$if darwin {
+		router, perms := granted_router()
+		ctx := &BridgeContext{
+			view:    unsafe { voidptr(1) }
+			router:  &router
+			perms:   perms
+			window:  'main'
+			origin:  'vulpi://app'
+			enabled: true
+		}
+		raw := '{"id":"1","command":"echo","payload":"hi"}'
+		reply := on_darwin_script_message(voidptr(ctx), &char(raw.str), u64(raw.len - 1), c'vulpi://app', 1)
+		assert reply == unsafe { nil }
+	}
+}
+
 // test_parse_bridge_message_accepts_wire_format covers the happy path.
 fn test_parse_bridge_message_accepts_wire_format() {
 	msg := parse_bridge_message('{"id":"req-1","command":"echo","payload":"hi"}')!

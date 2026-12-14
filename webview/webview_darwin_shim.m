@@ -17,7 +17,7 @@
 #include "menu_native.h"
 
 // The callback returns an autoreleased NSString or NULL for deferred or ignored messages.
-typedef void *(*VulpiDarwinMessageCallback)(void *ctx, const char *text, const char *origin, int is_main_frame);
+typedef void *(*VulpiDarwinMessageCallback)(void *ctx, const char *text, size_t text_len, const char *origin, int is_main_frame);
 
 // VulpiDarwinSchemeCallback handles a custom URI scheme request synchronously.
 typedef void (*VulpiDarwinSchemeCallback)(void *ctx, void *task_ptr, const char *uri,
@@ -164,15 +164,15 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 
 @implementation VulpiDarwinBridgeHandler
 - (NSString *)dispatchMessage:(WKScriptMessage *)message {
-	if (![message.body isKindOfClass:[NSString class]]) {
+	NSString *bodyStr = (NSString *)message.body;
+	if (![bodyStr isKindOfClass:[NSString class]]) {
 		return nil;
 	}
 	if (self.callback == NULL || self.ctx == NULL) {
 		return nil;
 	}
-	NSString *bodyStr = (NSString *)message.body;
-	if (self.maxPayloadBytes > 0 &&
-	    [bodyStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > (NSUInteger)self.maxPayloadBytes) {
+	NSUInteger byteCount = [bodyStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+	if (self.maxPayloadBytes > 0 && byteCount > (NSUInteger)self.maxPayloadBytes) {
 		return nil;
 	}
 	const char *utf8 = [bodyStr UTF8String];
@@ -181,8 +181,8 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 	}
 	NSString *originStr = @"";
 	WKFrameInfo *frameInfo = message.frameInfo;
-	if (frameInfo != nil && frameInfo.securityOrigin != nil) {
-		WKSecurityOrigin *sec = frameInfo.securityOrigin;
+	WKSecurityOrigin *sec = frameInfo.securityOrigin;
+	if (sec != nil) {
 		NSString *proto = sec.protocol != nil ? [sec.protocol lowercaseString] : @"";
 		if ([proto isEqualToString:@"file"]) {
 			originStr = @"file://";
@@ -200,8 +200,8 @@ static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
 	}
 	int isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
 	const char *originUtf8 = [originStr UTF8String];
-	// V clones both borrowed strings before dispatch.
-	return (NSString *)self.callback(self.ctx, utf8, originUtf8 != NULL ? originUtf8 : "", isMainFrame);
+	// Both UTF-8 pointers are borrowed only for this synchronous callback.
+	return (NSString *)self.callback(self.ctx, utf8, byteCount, originUtf8 != NULL ? originUtf8 : "", isMainFrame);
 }
 
 - (void)userContentController:(WKUserContentController *)controller
