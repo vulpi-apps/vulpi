@@ -302,7 +302,7 @@ static int vulpi_darwin_stream_range(id<WKURLSchemeTask> task, const char *path,
 	while (start <= end) {
 		@autoreleasepool {
 			const size_t count = (size_t)MIN(end - start + 1, 262144ULL);
-			void *bytes = malloc(count);
+			void *bytes = calloc(count, 1);
 			if (!bytes) {
 				error = ENOMEM;
 				break;
