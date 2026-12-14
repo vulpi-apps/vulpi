@@ -588,8 +588,11 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 
 	req_path := if cleaned == '' { 'index.html' } else { cleaned }
 	r.mu.rlock()
-	mut entry := r.assets[req_path] or { AssetEntry{} }
-	mut found := req_path in r.assets
+	mut found := true
+	mut entry := r.assets[req_path] or {
+		found = false
+		AssetEntry{}
+	}
 	if !found && spa && !has_file_extension(req_path) {
 		if fallback := r.assets['index.html'] {
 			entry = fallback
@@ -618,16 +621,6 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 			headers:   headers404
 		}
 	}
-	if entry.file_path != '' {
-		mut base_hdrs := {
-			'Content-Security-Policy': csp
-		}
-		if cors_origin != '' {
-			base_hdrs['Access-Control-Allow-Origin'] = cors_origin
-		}
-		return file_response(entry.file_path, entry.mime_type, method == 'HEAD', range_hdr,
-			mut base_hdrs)
-	}
 	mut headers := {
 		'Content-Type':            entry.mime_type
 		'Content-Security-Policy': csp
@@ -638,6 +631,10 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	if cors_origin != '' {
 		headers['Access-Control-Allow-Origin'] = cors_origin
 		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
+	}
+	if entry.file_path != '' {
+		return finish_file_response(entry.file_path, entry.mime_type, method == 'HEAD',
+			range_hdr, mut headers)
 	}
 	return finish_bytes_response(entry.data, entry.mime_type, method, range_hdr, mut headers, mode)
 }
@@ -915,13 +912,6 @@ pub fn stream_protocol_file_with_method(file_path string, mime_type string, meth
 
 // Internal callers already own a fresh response header map for each request.
 fn file_response(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string) ProtocolResponse {
-	// Read type and size from the same snapshot on every request. A registered
-	// file can be resized, removed or replaced between range requests.
-	info := os.stat(file_path) or { return missing_protocol_file(head) }
-	if info.get_filetype() == .directory {
-		return missing_protocol_file(head)
-	}
-	size := info.size
 	resolved_mime := if mime_type.trim_space() != '' {
 		mime_type.trim_space()
 	} else {
@@ -940,6 +930,18 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 	if 'Access-Control-Expose-Headers' !in headers && 'Access-Control-Allow-Origin' in headers {
 		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
 	}
+	return finish_file_response(file_path, resolved_mime, head, range_header, mut headers)
+}
+
+// Registered assets already have a normalized MIME type and default headers.
+fn finish_file_response(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string) ProtocolResponse {
+	// Read type and size from the same snapshot on every request. A registered
+	// file can be resized, removed or replaced between range requests.
+	info := os.stat(file_path) or { return missing_protocol_file(head) }
+	if info.get_filetype() == .directory {
+		return missing_protocol_file(head)
+	}
+	size := info.size
 	if range_header.trim_space() != '' {
 		start, end := parse_byte_range(range_header, size) or {
 			headers['Content-Range'] = 'bytes */${size}'
@@ -958,7 +960,7 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 		return ProtocolResponse{
 			status:      206
 			reason:      'Partial Content'
-			mime_type:   resolved_mime
+			mime_type:   mime_type
 			headers:     headers
 			file_path:   if head { '' } else { file_path }
 			total_size:  size
@@ -972,7 +974,7 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 	return ProtocolResponse{
 		status:      200
 		reason:      'OK'
-		mime_type:   resolved_mime
+		mime_type:   mime_type
 		headers:     headers
 		file_path:   if head || size == 0 { '' } else { file_path }
 		total_size:  size

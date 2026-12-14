@@ -113,6 +113,42 @@ fn test_custom_scheme_registry_headers_cors_and_csp() {
 	assert 'dezapp' !in reg.registered_schemes()
 }
 
+fn test_registered_file_headers_match_memory_across_range_requests() ! {
+	mut reg := new_protocol_registry()
+	reg.register_file_asset('file.bin', @FILE, '  application/octet-stream  ')!
+	reg.register_asset('memory.bin', os.read_bytes(@FILE)!, 'application/octet-stream')!
+	reg.set_csp("default-src 'none'")
+	for origin in ['https://app.example', ''] {
+		reg.set_cors_origin(origin)
+		for range in ['', 'bytes=1-2', 'bytes=999999999-'] {
+			req := ProtocolRequest{
+				uri:    'vulpi://app/file.bin'
+				method: 'HEAD'
+				range:  range
+			}
+			file := reg.resolve_request(req)!
+			memory := reg.resolve_request(ProtocolRequest{ ...req, uri: 'vulpi://app/memory.bin' })!
+			assert file.status == memory.status
+			assert file.headers == memory.headers
+			assert file.headers['Content-Security-Policy'] == "default-src 'none'"
+			assert file.headers['Content-Type'] == 'application/octet-stream'
+			assert file.file_path == ''
+		}
+	}
+}
+
+fn test_empty_registered_route_wins_over_spa_fallback() ! {
+	mut reg := new_protocol_registry()
+	reg.register_text_asset('index.html', 'fallback', 'text/html')!
+	reg.register_asset('empty', []u8{}, 'application/octet-stream')!
+	empty := reg.resolve_uri('vulpi://app/empty')!
+	assert empty.status == 200
+	assert empty.body.len == 0
+	assert reg.resolve_uri('vulpi://app/missing')!.body.bytestr() == 'fallback'
+	reg.set_spa_fallback(false)
+	assert reg.resolve_uri('vulpi://app/missing')!.status == 404
+}
+
 // test_protocol_range_206_and_disk_streaming tests Range parsing (`206` & `416`)
 // and disk-backed file streaming without pre-loading full file into RAM.
 fn test_protocol_range_206_and_disk_streaming() {
