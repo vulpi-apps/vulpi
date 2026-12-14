@@ -109,6 +109,22 @@ pub:
 	dmg_applications_x int = 460
 	// dmg_applications_y sets the `/Applications` alias Y coordinate in DMG layouts.
 	dmg_applications_y int = 200
+	// resources lists declarative production resource files and directories
+	// staged into the platform-native resources directory.
+	resources []ResourceEntry
+	// info_plist_merge is an optional relative path to a custom macOS `.plist`
+	// file whose `<dict>` entries are merged into the generated `Info.plist`.
+	info_plist_merge string
+	// info_plist_extra maps additional macOS `Info.plist` keys to values
+	// merged into the generated `Info.plist`.
+	info_plist_extra map[string]string
+	// minimum_system_version sets `LSMinimumSystemVersion` in macOS `Info.plist`.
+	minimum_system_version string
+	// copyright sets `NSHumanReadableCopyright` in macOS `Info.plist`.
+	copyright string
+	// adhoc_sign enables ad-hoc macOS code signing (`codesign --force --deep --sign -`)
+	// when `codesign_identity` is empty.
+	adhoc_sign bool
 }
 
 // validate reports whether the package configuration is well formed.
@@ -190,6 +206,22 @@ pub fn (c PackageConfig) validate() ! {
 	for eb in c.external_bins {
 		validate_relative_path('external_bins', eb)!
 	}
+	validate_resource_entries(c.resources)!
+	if c.info_plist_merge != '' {
+		validate_relative_path('info_plist_merge', c.info_plist_merge)!
+	}
+	for k, _ in c.info_plist_extra {
+		if k.trim_space() == '' || k.contains('\n') || k.contains('\r') || k.contains('<')
+			|| k.contains('>') {
+			return error('package info_plist_extra key "${k}" is invalid')
+		}
+	}
+	if c.minimum_system_version.contains('\n') || c.minimum_system_version.contains('\r') {
+		return error('package minimum_system_version must be a single line')
+	}
+	if c.copyright.contains('\n') || c.copyright.contains('\r') {
+		return error('package copyright must be a single line')
+	}
 	if c.license.contains('\n') || c.license.contains('\r') {
 		return error('package license must be a single line')
 	}
@@ -238,6 +270,9 @@ pub fn (c PackageConfig) bundle_plan() ![]string {
 	c.validate()!
 	mut plan := []string{}
 	plan << 'bin/${base_name(c.binary)}'
+	for eb in c.external_bins {
+		plan << 'bin/${canonical_external_bin_name(eb, 'linux')}'
+	}
 	plan << 'share/applications/${c.name}.desktop'
 	if c.icon != '' {
 		plan << 'share/icons/hicolor/256x256/apps/${base_name(c.icon)}'
@@ -260,20 +295,40 @@ pub fn (c PackageConfig) materialize_bundle(source_dir string, out_dir string) !
 	if c.icon != '' {
 		icon_src = resolve_bundle_source(source_dir, 'icon', c.icon)!
 	}
+	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, base_name(c.binary),
+		'linux', c.architecture)!
+	if c.resources.len > 0 {
+		resolve_resources(source_dir, c.resources, 'linux', c.architecture)!
+	}
 	entry := c.desktop_entry()!
 	mut written := []string{}
 	for rel in plan {
 		dest := os.join_path(out_dir, rel)
 		os.mkdir_all(os.dir(dest))!
-		if rel.starts_with('bin/') {
+		if rel == 'bin/${base_name(c.binary)}' {
 			os.cp(bin_src, dest)!
 			os.chmod(dest, 0o755)!
+		} else if rel.starts_with('bin/') {
+			eb_name := base_name(rel)
+			for rb in resolved_bins {
+				if rb.canonical_name == eb_name {
+					os.cp(rb.src_abs, dest)!
+					$if !windows {
+						os.chmod(dest, 0o755)!
+					}
+					break
+				}
+			}
 		} else if rel.ends_with('.desktop') {
 			os.write_file(dest, entry)!
 		} else {
 			os.cp(icon_src, dest)!
 		}
 		written << rel
+	}
+	if c.resources.len > 0 {
+		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'resources'),
+			'resources', 'linux', c.architecture)!
 	}
 	return written
 }
@@ -324,6 +379,9 @@ pub fn (c PackageConfig) deb_stage_plan() ![]string {
 	c.validate()!
 	mut plan := []string{}
 	plan << 'usr/bin/${c.name}'
+	for eb in c.external_bins {
+		plan << 'usr/bin/${canonical_external_bin_name(eb, 'linux')}'
+	}
 	plan << 'usr/share/applications/${c.name}.desktop'
 	if c.icon != '' {
 		plan << 'usr/share/icons/hicolor/256x256/apps/${base_name(c.icon)}'
@@ -355,6 +413,11 @@ pub fn (c PackageConfig) materialize_deb_staging(source_dir string, out_dir stri
 	if c.icon != '' {
 		icon_src = resolve_bundle_source(source_dir, 'icon', c.icon)!
 	}
+	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, c.name, 'linux',
+		c.architecture)!
+	if c.resources.len > 0 {
+		resolve_resources(source_dir, c.resources, 'linux', c.architecture)!
+	}
 	entry := c.desktop_entry()!
 	control := c.deb_control()!
 	mut written := []string{}
@@ -365,13 +428,28 @@ pub fn (c PackageConfig) materialize_deb_staging(source_dir string, out_dir stri
 			os.write_file(dest, control)!
 		} else if rel.ends_with('.desktop') {
 			os.write_file(dest, entry)!
-		} else if rel.starts_with('usr/bin/') {
+		} else if rel == 'usr/bin/${c.name}' {
 			os.cp(bin_src, dest)!
 			os.chmod(dest, 0o755)!
+		} else if rel.starts_with('usr/bin/') {
+			eb_name := base_name(rel)
+			for rb in resolved_bins {
+				if rb.canonical_name == eb_name {
+					os.cp(rb.src_abs, dest)!
+					$if !windows {
+						os.chmod(dest, 0o755)!
+					}
+					break
+				}
+			}
 		} else {
 			os.cp(icon_src, dest)!
 		}
 		written << rel
+	}
+	if c.resources.len > 0 {
+		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'usr', 'lib',
+			c.name, 'resources'), 'usr/lib/${c.name}/resources', 'linux', c.architecture)!
 	}
 	return written
 }
@@ -471,6 +549,9 @@ pub fn (c PackageConfig) windows_bundle_plan() ![]string {
 	mut plan := []string{}
 	exe_name := windows_exe_name(c.binary)
 	plan << exe_name
+	for eb in c.external_bins {
+		plan << canonical_external_bin_name(eb, 'windows')
+	}
 	if c.webview2_loader != '' {
 		plan << 'WebView2Loader.dll'
 	}
@@ -496,6 +577,7 @@ pub fn (c PackageConfig) windows_bundle_plan() ![]string {
 // configuration, so they cannot escape `out_dir`.
 pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir string) ![]string {
 	plan := c.windows_bundle_plan()!
+	exe_name := windows_exe_name(c.binary)
 	exe_src := resolve_bundle_source(source_dir, 'binary', c.binary)!
 	mut loader_src := ''
 	if c.webview2_loader != '' {
@@ -509,6 +591,11 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 	mut ico_src := ''
 	if c.ico != '' {
 		ico_src = resolve_bundle_source(source_dir, 'ico', c.ico)!
+	}
+	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, exe_name, 'windows',
+		c.architecture)!
+	if c.resources.len > 0 {
+		resolve_resources(source_dir, c.resources, 'windows', c.architecture)!
 	}
 	mut dpi_xml := ''
 	if c.emit_dpi_manifest {
@@ -526,10 +613,20 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 			os.cp(ico_src, dest)!
 		} else if rel.ends_with('.manifest') {
 			os.write_file(dest, dpi_xml)!
-		} else {
+		} else if rel == exe_name {
 			os.cp(exe_src, dest)!
 			$if !windows {
 				os.chmod(dest, 0o755)!
+			}
+		} else {
+			for rb in resolved_bins {
+				if rb.canonical_name == rel {
+					os.cp(rb.src_abs, dest)!
+					$if !windows {
+						os.chmod(dest, 0o755)!
+					}
+					break
+				}
 			}
 		}
 		written << rel
@@ -537,6 +634,10 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 	if c.resources_dir != '' {
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir,
 			'resources', 'dist'), 'resources/dist')!
+	}
+	if c.resources.len > 0 {
+		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'resources'),
+			'resources', 'windows', c.architecture)!
 	}
 	return written
 }
@@ -615,9 +716,21 @@ pub fn (c PackageConfig) info_plist() !string {
 		lines << '\t<key>CFBundleIconFile</key>'
 		lines << '\t<string>${xml_escape(icon_file)}</string>'
 	}
+	if c.minimum_system_version.trim_space() != '' {
+		lines << '\t<key>LSMinimumSystemVersion</key>'
+		lines << '\t<string>${xml_escape(c.minimum_system_version.trim_space())}</string>'
+	}
+	if c.copyright.trim_space() != '' {
+		lines << '\t<key>NSHumanReadableCopyright</key>'
+		lines << '\t<string>${xml_escape(c.copyright.trim_space())}</string>'
+	}
 	lines << '</dict>'
 	lines << '</plist>'
-	return lines.join('\n') + '\n'
+	base := lines.join('\n') + '\n'
+	if c.info_plist_extra.len > 0 {
+		return merge_info_plist(base, '', c.info_plist_extra)!
+	}
+	return base
 }
 
 // materialize_macos_bundle writes the macOS `.app` bundle into
@@ -637,7 +750,17 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 	} else if c.icon != '' {
 		icon_src = resolve_bundle_source(source_dir, 'icon', c.icon)!
 	}
-	plist := c.info_plist()!
+	mut car_src := ''
+	if c.assets_car != '' {
+		car_src = resolve_bundle_source(source_dir, 'assets_car', c.assets_car)!
+		assert_not_lfs_pointer(car_src, 'assets_car')!
+	}
+	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, c.name, 'macos',
+		c.architecture)!
+	if c.resources.len > 0 {
+		resolve_resources(source_dir, c.resources, 'macos', c.architecture)!
+	}
+	plist := c.render_info_plist(source_dir)!
 	mut written := []string{}
 	for rel in plan {
 		dest := os.join_path(out_dir, rel)
@@ -651,30 +774,30 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 			}
 		} else if rel.contains('/Contents/MacOS/') {
 			eb_name := base_name(rel)
-			mut eb_rel := ''
-			for eb in c.external_bins {
-				if macos_external_bin_name(eb) == eb_name {
-					eb_rel = eb
+			for rb in resolved_bins {
+				if rb.canonical_name == eb_name {
+					os.cp(rb.src_abs, dest)!
+					$if !windows {
+						os.chmod(dest, 0o755)!
+					}
 					break
 				}
 			}
-			eb_src := resolve_bundle_source(source_dir, 'external_bin', eb_rel)!
-			os.cp(eb_src, dest)!
-			$if !windows {
-				os.chmod(dest, 0o755)!
-			}
 		} else if c.assets_car != '' && rel.ends_with('/${base_name(c.assets_car)}') {
-			car_src := resolve_bundle_source(source_dir, 'assets_car', c.assets_car)!
 			os.cp(car_src, dest)!
 		} else {
 			os.cp(icon_src, dest)!
 		}
 		written << rel
 	}
+	app := '${macos_display_name(c.name)}.app'
 	if c.resources_dir != '' {
-		app := '${macos_display_name(c.name)}.app'
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir,
 			app, 'Contents', 'Resources', 'dist'), '${app}/Contents/Resources/dist')!
+	}
+	if c.resources.len > 0 {
+		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, app, 'Contents',
+			'Resources'), '${app}/Contents/Resources', 'macos', c.architecture)!
 	}
 	return written
 }
@@ -682,13 +805,7 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 // macos_external_bin_name strips common target triple suffixes so bundled
 // external binaries match `Contents/MacOS/<name>` lookups at runtime.
 pub fn macos_external_bin_name(rel string) string {
-	base := base_name(rel)
-	for suffix in ['-aarch64-apple-darwin', '-x86_64-apple-darwin', '-universal-apple-darwin'] {
-		if base.ends_with(suffix) && base.len > suffix.len {
-			return base[..base.len - suffix.len]
-		}
-	}
-	return base
+	return canonical_external_bin_name(rel, 'macos')
 }
 
 // macos_display_name returns `name` with its first letter

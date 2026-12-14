@@ -31,3 +31,43 @@ fn test_path_resolver_and_resource_containment() {
 		assert denied, 'expected resource traversal denial for "${bad}"'
 	}
 }
+
+// test_discover_resource_dir_layouts verifies resource discovery across
+// macOS `.app`, Linux `.deb`/AppImage, portable, Windows/dev, and env override.
+fn test_discover_resource_dir_layouts() {
+	root := os.join_path(os.temp_dir(), 'vulpi-paths-res-test-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+
+	// 1. Env override takes precedence
+	env_dir := os.join_path(root, 'env-res')
+	os.mkdir_all(env_dir)!
+	assert discover_resource_dir(os.join_path(root, 'bin', 'dez'), 'dez', env_dir) == env_dir
+
+	// 2. macOS `.app/Contents/MacOS/<bin>` -> `.app/Contents/Resources`
+	mac_bin_dir := os.join_path(root, 'Dez.app', 'Contents', 'MacOS')
+	mac_res_dir := os.join_path(root, 'Dez.app', 'Contents', 'Resources')
+	os.mkdir_all(mac_bin_dir)!
+	os.mkdir_all(mac_res_dir)!
+	assert discover_resource_dir(os.join_path(mac_bin_dir, 'dez'), 'com.taoeffect.dez', '') == mac_res_dir
+
+	// 3. Linux `.deb` / AppImage `usr/bin/<app>` -> `usr/lib/<app>/resources`
+	deb_bin_dir := os.join_path(root, 'deb', 'usr', 'bin')
+	deb_res_dir := os.join_path(root, 'deb', 'usr', 'lib', 'dez', 'resources')
+	os.mkdir_all(deb_bin_dir)!
+	os.mkdir_all(deb_res_dir)!
+	assert discover_resource_dir(os.join_path(deb_bin_dir, 'dez'), 'com.taoeffect.dez', '') == deb_res_dir
+
+	// 4. Windows / dev `<exe_dir>/resources`
+	win_dir := os.join_path(root, 'win')
+	win_res_dir := os.join_path(win_dir, 'resources')
+	os.mkdir_all(win_res_dir)!
+	assert discover_resource_dir(os.join_path(win_dir, 'dez.exe'), 'dez', '') == win_res_dir
+
+	// 5. Portable Unix `bin/<app>` -> `resources/`
+	port_bin_dir := os.join_path(root, 'portable', 'bin')
+	port_res_dir := os.join_path(root, 'portable', 'resources')
+	os.mkdir_all(port_bin_dir)!
+	os.mkdir_all(port_res_dir)!
+	assert discover_resource_dir(os.join_path(port_bin_dir, 'dez'), 'dez', '') == port_res_dir
+}

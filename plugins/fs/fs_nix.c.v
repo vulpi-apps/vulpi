@@ -18,6 +18,8 @@ fn C.unlinkat(dirfd i32, pathname &char, flags i32) i32
 fn C.readlinkat(dirfd i32, pathname &char, buf &char, bufsiz uint) int
 fn C.fstatat(dirfd i32, pathname &char, statbuf &C.stat, flags i32) i32
 fn C.fstat(fd i32, statbuf &C.stat) i32
+fn C.lstat(pathname &char, statbuf &C.stat) i32
+fn C.stat(pathname &char, statbuf &C.stat) i32
 fn C.fdopendir(fd i32) voidptr
 fn C.dup(fd i32) i32
 fn C.fsync(fd i32) i32
@@ -515,6 +517,52 @@ fn platform_stat(root string, cleaned string, orig_path string) !FileStat {
 		return stat_from_c(st, saw_link)
 	}
 	return error('vulpi.plugins.fs: unreachable')
+}
+
+// platform_lstat inspects an entry descriptor-relatively on POSIX without
+// following a symlink at the final component.
+fn platform_lstat(root string, cleaned string, orig_path string) !FileStat {
+	root_fd, resolved_root := open_root_fd(root)!
+	defer { C.close(root_fd) }
+	mut st := C.stat{}
+	if cleaned == '' {
+		if C.fstat(root_fd, &st) != 0 {
+			return error('vulpi.plugins.fs: lstat failed for root: ${os.posix_get_error_msg(int(C.errno))}')
+		}
+		return stat_from_c(st, false)
+	}
+	parts := cleaned.split('/')
+	parent_fd, leaf, _, _ := open_parent_dir_fd(root_fd, resolved_root, parts, orig_path, false)!
+	defer { C.close(parent_fd) }
+	if C.fstatat(parent_fd, &char(leaf.str), &st, C.AT_SYMLINK_NOFOLLOW) != 0 {
+		err_no := int(C.errno)
+		return error('vulpi.plugins.fs: lstat failed for "${orig_path}": ${os.posix_get_error_msg(err_no)}')
+	}
+	return stat_from_c(st, false)
+}
+
+// platform_stat_path inspects an arbitrary filesystem path on POSIX (following symlinks).
+fn platform_stat_path(path string) !FileStat {
+	mut lst := C.stat{}
+	mut is_lnk := false
+	if C.lstat(&char(path.str), &lst) == 0 {
+		is_lnk = (u32(lst.st_mode) & u32(C.S_IFMT)) == u32(C.S_IFLNK)
+	}
+	mut st := C.stat{}
+	if C.stat(&char(path.str), &st) != 0 {
+		return error('vulpi.plugins.fs: stat failed for "${path}": ${os.posix_get_error_msg(int(C.errno))}')
+	}
+	return stat_from_c(st, is_lnk)
+}
+
+// platform_lstat_path inspects an arbitrary filesystem path on POSIX without
+// following a symlink at the final component.
+fn platform_lstat_path(path string) !FileStat {
+	mut st := C.stat{}
+	if C.lstat(&char(path.str), &st) != 0 {
+		return error('vulpi.plugins.fs: lstat failed for "${path}": ${os.posix_get_error_msg(int(C.errno))}')
+	}
+	return stat_from_c(st, false)
 }
 
 // stat_from_c converts a `C.stat` struct to `FileStat`.

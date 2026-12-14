@@ -105,7 +105,12 @@ pub fn (c PackageConfig) appimage_apprun() !string {
 	if c.bundle_media_framework {
 		media_exports = 'export LD_LIBRARY_PATH="\$HERE/usr/lib:\${LD_LIBRARY_PATH:-}"\nexport GST_PLUGIN_PATH="\$HERE/usr/lib/gstreamer-1.0"\nexport GST_PLUGIN_SYSTEM_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"\n'
 	}
-	return '#!/bin/sh\nset -e\nHERE="\$(dirname "\$(readlink -f "\$0")")"\nexport PATH="\$HERE/usr/bin:\$PATH"\nexport VULPI_RESOURCES_DIR="\$HERE/usr/share/${c.name}/dist"\n${media_exports}exec "\$HERE/usr/bin/${c.name}" "\$@"\n'
+	res_dir := if c.resources.len > 0 && c.resources_dir == '' {
+		'\$HERE/usr/lib/${c.name}/resources'
+	} else {
+		'\$HERE/usr/share/${c.name}/dist'
+	}
+	return '#!/bin/sh\nset -e\nHERE="\$(dirname "\$(readlink -f "\$0")")"\nexport PATH="\$HERE/usr/bin:\$PATH"\nexport VULPI_RESOURCES_DIR="${res_dir}"\n${media_exports}exec "\$HERE/usr/bin/${c.name}" "\$@"\n'
 }
 
 // appimage_plan returns the relative paths inside an AppImage AppDir tree.
@@ -117,7 +122,7 @@ pub fn (c PackageConfig) appimage_plan() ![]string {
 	plan << 'usr/bin/${c.name}'
 	plan << 'usr/share/applications/${c.name}.desktop'
 	for eb in c.external_bins {
-		plan << 'usr/bin/${base_name(eb)}'
+		plan << 'usr/bin/${canonical_external_bin_name(eb, 'linux')}'
 	}
 	if c.icon != '' {
 		icon_base := base_name(c.icon)
@@ -173,6 +178,11 @@ pub fn (c PackageConfig) materialize_appdir(source_dir string, out_dir string) !
 	if c.icon != '' {
 		icon_src = resolve_bundle_source(source_dir, 'icon', c.icon)!
 	}
+	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, c.name, 'linux',
+		c.architecture)!
+	if c.resources.len > 0 {
+		resolve_resources(source_dir, c.resources, 'linux', c.architecture)!
+	}
 	apprun := c.appimage_apprun()!
 	entry := c.desktop_entry()!
 	mut written := []string{}
@@ -196,17 +206,14 @@ pub fn (c PackageConfig) materialize_appdir(source_dir string, out_dir string) !
 			}
 		} else if rel.starts_with('usr/bin/') {
 			eb_name := base_name(rel)
-			mut eb_rel := ''
-			for eb in c.external_bins {
-				if base_name(eb) == eb_name {
-					eb_rel = eb
+			for rb in resolved_bins {
+				if rb.canonical_name == eb_name {
+					os.cp(rb.src_abs, dest)!
+					$if !windows {
+						os.chmod(dest, 0o755)!
+					}
 					break
 				}
-			}
-			eb_src := resolve_bundle_source(source_dir, 'external_bin', eb_rel)!
-			os.cp(eb_src, dest)!
-			$if !windows {
-				os.chmod(dest, 0o755)!
 			}
 		} else {
 			os.cp(icon_src, dest)!
@@ -219,6 +226,10 @@ pub fn (c PackageConfig) materialize_appdir(source_dir string, out_dir string) !
 	if c.resources_dir != '' {
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir, 'usr',
 			'share', c.name, 'dist'), 'usr/share/${c.name}/dist')!
+	}
+	if c.resources.len > 0 {
+		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'usr', 'lib',
+			c.name, 'resources'), 'usr/lib/${c.name}/resources', 'linux', c.architecture)!
 	}
 	if c.bundle_media_framework {
 		written << stage_linux_media_framework(os.join_path(out_dir, 'usr', 'bin', c.name),

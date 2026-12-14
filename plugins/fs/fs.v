@@ -243,11 +243,39 @@ pub fn (s ScopedFs) exists(path string) bool {
 	return platform_exists(s.root, cleaned, path)
 }
 
-// stat returns metadata for `path` inside the root, rejecting symlink
-// escapes outside the root.
+// stat returns metadata for `path` inside the root, following in-root
+// symlinks while rejecting symlink escapes outside the root.
 pub fn (s ScopedFs) stat(path string) !FileStat {
 	cleaned := clean_relative(path)!
 	return platform_stat(s.root, cleaned, path)
+}
+
+// lstat returns metadata for `path` inside the root without following a
+// symlink or Windows reparse point at the final path component. Parent
+// directory symlinks are still verified to remain inside the root.
+pub fn (s ScopedFs) lstat(path string) !FileStat {
+	cleaned := clean_relative(path)!
+	return platform_lstat(s.root, cleaned, path)
+}
+
+// stat_path returns cross-platform filesystem metadata for `path` (following
+// symlinks / Windows reparse points), supporting Unicode paths on Linux,
+// macOS, and Windows.
+pub fn stat_path(path string) !FileStat {
+	if path.trim_space() == '' || path.contains('\0') {
+		return error('vulpi.plugins.fs: invalid path')
+	}
+	return platform_stat_path(path)
+}
+
+// lstat_path returns cross-platform filesystem metadata for `path` without
+// following a symlink or Windows reparse point at the final component,
+// supporting Unicode paths on Linux, macOS, and Windows.
+pub fn lstat_path(path string) !FileStat {
+	if path.trim_space() == '' || path.contains('\0') {
+		return error('vulpi.plugins.fs: invalid path')
+	}
+	return platform_lstat_path(path)
 }
 
 // mkdir creates the directory at `path` (including missing parents)

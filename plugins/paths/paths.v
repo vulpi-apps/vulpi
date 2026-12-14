@@ -17,22 +17,71 @@ pub mut:
 	executable_dir string
 }
 
+// discover_resource_dir resolves the application's bundled resource directory
+// from `exe_path`, `app_id`, and an optional `env_override` (such as
+// `VULPI_RESOURCES_DIR`). It checks platform-native bundle layouts first
+// (macOS `Contents/Resources`, Linux `../lib/<app>/resources`, portable
+// `../resources`, adjacent `resources/`, and legacy `../share/<app>/dist`)
+// before falling back to `os.dir(exe_path)`.
+pub fn discover_resource_dir(exe_path string, app_id string, env_override string) string {
+	trimmed_env := env_override.trim_space()
+	if trimmed_env != '' && os.is_dir(trimmed_env) {
+		return trimmed_env
+	}
+	norm_exe := exe_path.replace('\\', '/')
+	exe_dir := os.dir(exe_path)
+	exe_base := os.file_name(exe_path)
+	app_dir_name := if exe_base != '' {
+		exe_base.trim_string_right('.exe')
+	} else {
+		app_id.trim_space()
+	}
+
+	// macOS `.app/Contents/MacOS/<bin>` -> `.app/Contents/Resources`.
+	if norm_exe.contains('.app/Contents/MacOS/') {
+		bundle_res := os.join_path(os.dir(exe_dir), 'Resources')
+		if os.is_dir(bundle_res) {
+			return bundle_res
+		}
+	}
+
+	// Linux `.deb` (`/usr/bin/<app>` -> `/usr/lib/<app>/resources`) and
+	// AppImage (`$HERE/usr/bin/<app>` -> `$HERE/usr/lib/<app>/resources`).
+	parent_dir := os.dir(exe_dir)
+	mut candidates := []string{}
+	if app_dir_name != '' && parent_dir != '' && parent_dir != exe_dir {
+		candidates << os.join_path(parent_dir, 'lib', app_dir_name, 'resources')
+	}
+	if app_id.trim_space() != '' && app_id.trim_space() != app_dir_name && parent_dir != ''
+		&& parent_dir != exe_dir {
+		candidates << os.join_path(parent_dir, 'lib', app_id.trim_space(), 'resources')
+	}
+	// Adjacent `resources/` (Windows bundle and dev builds).
+	candidates << os.join_path(exe_dir, 'resources')
+	// Portable Unix bundle (`bin/<app>` -> `resources/`).
+	if parent_dir != '' && parent_dir != exe_dir {
+		candidates << os.join_path(parent_dir, 'resources')
+	}
+	// Legacy Linux dist layout (`usr/share/<app>/dist`).
+	if app_dir_name != '' && parent_dir != '' && parent_dir != exe_dir {
+		candidates << os.join_path(parent_dir, 'share', app_dir_name, 'dist')
+	}
+	for cand in candidates {
+		if os.is_dir(cand) {
+			return cand
+		}
+	}
+	return exe_dir
+}
+
 // new_path_resolver creates a `PathResolver` with OS defaults for `app_id`.
 pub fn new_path_resolver(app_id string) PathResolver {
 	mut cfg := fs.default_root_config(app_id)
-	$if macos {
-		exe := os.executable()
-		// Resolve Contents/Resources when running inside a `.app` bundle.
-		if exe.contains('.app/Contents/MacOS/') {
-			bundle_res := os.join_path(os.dir(os.dir(exe)), 'Resources')
-			if os.is_dir(bundle_res) {
-				cfg.resource_dir = bundle_res
-			}
-		}
-	}
+	exe := os.executable()
+	cfg.resource_dir = discover_resource_dir(exe, app_id, os.getenv('VULPI_RESOURCES_DIR'))
 	return PathResolver{
 		root_config:    cfg
-		executable_dir: os.dir(os.executable())
+		executable_dir: os.dir(exe)
 	}
 }
 

@@ -1,13 +1,78 @@
 // Windows implementation for `vulpi.plugins.fs`, enforcing lexical
-// cleaning, resolved-path containment, and reparse-point checks.
+// cleaning, resolved-path containment, Win32 `GetFileAttributesExW`
+// metadata / reparse-point checks, and `MoveFileExW` atomic writes.
 module fs
 
 import os
 
+const file_attribute_readonly = u32(0x1)
+const file_attribute_directory = u32(0x10)
 const file_attribute_reparse_point = u32(0x400)
 const invalid_file_attributes = u32(0xffffffff)
+const get_file_ex_info_standard = i32(0)
+const movefile_replace_existing = u32(0x1)
+const movefile_write_through = u32(0x8)
+const windows_to_unix_epoch_100ns = u64(116444736000000000)
+
+// Win32FileAttributeData mirrors Win32 `WIN32_FILE_ATTRIBUTE_DATA` (36 bytes,
+// nine 32-bit fields, identical ABI on MSVC and MinGW x86_64/arm64).
+struct Win32FileAttributeData {
+	dw_file_attributes u32
+	ft_creation_low    u32
+	ft_creation_high   u32
+	ft_access_low      u32
+	ft_access_high     u32
+	ft_write_low       u32
+	ft_write_high      u32
+	file_size_high     u32
+	file_size_low      u32
+}
 
 fn C.GetFileAttributesW(&u16) u32
+fn C.GetFileAttributesExW(&u16, i32, voidptr) int
+fn C.MoveFileExW(&u16, &u16, u32) int
+fn C.GetLastError() u32
+
+// win_filetime_to_unix converts a Win32 `FILETIME` pair to Unix epoch seconds.
+fn win_filetime_to_unix(low u32, high u32) i64 {
+	ticks := (u64(high) << 32) | u64(low)
+	if ticks <= windows_to_unix_epoch_100ns {
+		return 0
+	}
+	return i64((ticks - windows_to_unix_epoch_100ns) / u64(10000000))
+}
+
+// win32_lstat_raw queries `GetFileAttributesExW` directly (without following
+// reparse points / symlinks), supporting full UTF-16 Unicode paths.
+fn win32_lstat_raw(path string) !FileStat {
+	mut data := Win32FileAttributeData{}
+	if C.GetFileAttributesExW(path.to_wide(), get_file_ex_info_standard, voidptr(&data)) == 0 {
+		code := C.GetLastError()
+		return error('vulpi.plugins.fs: GetFileAttributesExW failed for "${path}" (win32 error ${code})')
+	}
+	attrs := data.dw_file_attributes
+	is_reparse := (attrs & file_attribute_reparse_point) != 0
+	is_dir_attr := (attrs & file_attribute_directory) != 0
+	is_readonly := (attrs & file_attribute_readonly) != 0
+	size := if is_dir_attr || is_reparse {
+		i64(0)
+	} else {
+		(i64(data.file_size_high) << 32) | i64(data.file_size_low)
+	}
+	mode := if is_dir_attr {
+		if is_readonly { u32(0o555) } else { u32(0o755) }
+	} else {
+		if is_readonly { u32(0o444) } else { u32(0o644) }
+	}
+	return FileStat{
+		size:        size
+		is_dir:      is_dir_attr && !is_reparse
+		is_file:     !is_dir_attr && !is_reparse
+		is_link:     is_reparse
+		modified_at: win_filetime_to_unix(data.ft_write_low, data.ft_write_high)
+		mode:        mode
+	}
+}
 
 // is_windows_reparse_point reports whether `path` is a Windows junction or symlink.
 fn is_windows_reparse_point(path string) bool {
@@ -64,9 +129,10 @@ fn platform_write_bytes_atomic(root string, cleaned string, orig_path string, da
 		os.rm(tmp) or {}
 		return err
 	}
-	os.mv(tmp, resolved) or {
+	if C.MoveFileExW(tmp.to_wide(), resolved.to_wide(), movefile_replace_existing | movefile_write_through) == 0 {
+		code := C.GetLastError()
 		os.rm(tmp) or {}
-		return err
+		return error('vulpi.plugins.fs: atomic replace failed for "${orig_path}" (win32 error ${code})')
 	}
 }
 
@@ -76,21 +142,69 @@ fn platform_list_dir(root string, _cleaned string, orig_path string) ![]string {
 	return os.ls(resolved)!
 }
 
-// platform_stat inspects file metadata on Windows.
+// platform_stat inspects file metadata on Windows using `GetFileAttributesExW`
+// (following in-root reparse points while reporting `is_link: true` when traversed).
 fn platform_stat(root string, _cleaned string, orig_path string) !FileStat {
 	resolved := resolve_safe_windows(root, orig_path)!
-	if !os.exists(resolved) {
-		return error('vulpi.plugins.fs: path not found: "${orig_path}"')
+	raw := win32_lstat_raw(resolved)!
+	if raw.is_link {
+		target := os.real_path(resolved)
+		s := ScopedFs{
+			root: root
+		}
+		s.check_contained(target, orig_path)!
+		target_stat := win32_lstat_raw(target)!
+		return FileStat{
+			size:        target_stat.size
+			is_dir:      target_stat.is_dir
+			is_file:     target_stat.is_file
+			is_link:     true
+			modified_at: target_stat.modified_at
+			mode:        target_stat.mode
+		}
 	}
-	st := os.stat(resolved)!
-	return FileStat{
-		size:        i64(st.size)
-		is_dir:      os.is_dir(resolved)
-		is_file:     os.is_file(resolved)
-		is_link:     os.is_link(resolved) || is_windows_reparse_point(resolved)
-		modified_at: i64(st.mtime)
-		mode:        u32(st.mode)
+	return raw
+}
+
+// platform_lstat inspects file metadata on Windows without following a reparse
+// point / symlink at the final component.
+fn platform_lstat(root string, _cleaned string, orig_path string) !FileStat {
+	s := ScopedFs{
+		root: root
 	}
+	cleaned := clean_relative(orig_path)!
+	lexical := if cleaned == '' { s.root } else { '${s.root}/${cleaned}' }
+	// Verify parent directory containment without resolving the leaf symlink itself.
+	parent := os.dir(lexical)
+	if parent != '' && parent != lexical {
+		s.check_contained(parent, orig_path)!
+	}
+	return win32_lstat_raw(lexical)
+}
+
+// platform_stat_path inspects an arbitrary filesystem path on Windows via
+// `GetFileAttributesExW` (following reparse points).
+fn platform_stat_path(path string) !FileStat {
+	raw := win32_lstat_raw(path)!
+	if raw.is_link {
+		target := os.real_path(path)
+		target_stat := win32_lstat_raw(target)!
+		return FileStat{
+			size:        target_stat.size
+			is_dir:      target_stat.is_dir
+			is_file:     target_stat.is_file
+			is_link:     true
+			modified_at: target_stat.modified_at
+			mode:        target_stat.mode
+		}
+	}
+	return raw
+}
+
+// platform_lstat_path inspects an arbitrary filesystem path on Windows via
+// `GetFileAttributesExW` without following reparse points.
+fn platform_lstat_path(path string) !FileStat {
+	return win32_lstat_raw(path)
 }
 
 // platform_exists reports whether `orig_path` exists safely on Windows.

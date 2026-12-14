@@ -220,3 +220,61 @@ fn test_vulpi_schema_cli_default_emission_and_check_integration() {
 	assert run_cli(['vulpi', 'check', proj]) == 1
 	assert run_cli(['vulpi', 'check', proj, '--json']) == 1
 }
+
+fn test_bundler_resources_and_macos_parity_config_and_schema() {
+	raw := '{
+  "name": "dez",
+  "version": "1.0.0",
+  "identifier": "com.taoeffect.dez",
+  "bundle": {
+    "assets_car": "macos/Assets.car",
+    "external_bins": ["binaries/ffmpeg", "binaries/ffprobe", "binaries/deno"],
+    "info_plist_merge": "macos/Info.extra.plist",
+    "info_plist_extra": {
+      "LSUIElement": true,
+      "NSCameraUsageDescription": "Capture photos"
+    },
+    "minimum_system_version": "13.0",
+    "copyright": "Copyright 2026 Tao Effect",
+    "adhoc_sign": true,
+    "resources": [
+      "assets/prompts",
+      {
+        "src": "scripts/helper.sh",
+        "dst": "bin/helper.sh",
+        "os": ["linux", "macos"],
+        "arch": ["x86_64", "aarch64"],
+        "executable": true
+      }
+    ]
+  }
+}'
+	issues := validate_json_against_schema(raw, 'config', 'vulpi.config.json')
+	assert issues.len == 0, 'unexpected schema issues: ${issues}'
+
+	cfg := parse_vulpi_config_json(raw, '', [])!
+	assert cfg.bundle.bundle_id == 'com.taoeffect.dez'
+	assert cfg.bundle.assets_car == 'macos/Assets.car'
+	assert cfg.bundle.external_bins == ['binaries/ffmpeg', 'binaries/ffprobe', 'binaries/deno']
+	assert cfg.bundle.info_plist_merge == 'macos/Info.extra.plist'
+	assert cfg.bundle.info_plist_extra['LSUIElement'] == 'true'
+	assert cfg.bundle.info_plist_extra['NSCameraUsageDescription'] == 'Capture photos'
+	assert cfg.bundle.minimum_system_version == '13.0'
+	assert cfg.bundle.copyright == 'Copyright 2026 Tao Effect'
+	assert cfg.bundle.adhoc_sign
+	assert cfg.bundle.resources.len == 2
+	assert cfg.bundle.resources[0].src == 'assets/prompts'
+	assert cfg.bundle.resources[1].src == 'scripts/helper.sh'
+	assert cfg.bundle.resources[1].dst == 'bin/helper.sh'
+	assert cfg.bundle.resources[1].os == ['linux', 'macos']
+	assert cfg.bundle.resources[1].arch == ['x86_64', 'aarch64']
+	assert cfg.bundle.resources[1].executable
+
+	// Map-style resources shorthand is also accepted by schema and parser.
+	map_raw := '{"name":"dez","version":"1.0.0","bundle":{"resources":{"assets/a.txt":"a.txt"}}}'
+	assert validate_json_against_schema(map_raw, 'config', 'vulpi.config.json').len == 0
+	map_cfg := parse_vulpi_config_json(map_raw, '', [])!
+	assert map_cfg.bundle.resources.len == 1
+	assert map_cfg.bundle.resources[0].src == 'assets/a.txt'
+	assert map_cfg.bundle.resources[0].dst == 'a.txt'
+}

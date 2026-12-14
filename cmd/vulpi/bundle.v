@@ -79,6 +79,18 @@ pub:
 	external_bins []string
 	// dmg_background is the optional custom DMG background image path.
 	dmg_background string
+	// resources lists declarative production resource mappings.
+	resources []bundler.ResourceEntry
+	// info_plist_merge is the optional custom macOS Info.plist merge path.
+	info_plist_merge string
+	// info_plist_extra maps extra macOS Info.plist keys to values.
+	info_plist_extra map[string]string
+	// minimum_system_version is the optional macOS LSMinimumSystemVersion.
+	minimum_system_version string
+	// copyright is the optional NSHumanReadableCopyright string.
+	copyright string
+	// adhoc_sign enables ad-hoc macOS codesign when codesign_identity is empty.
+	adhoc_sign bool
 }
 
 // parse_vmod_field extracts a quoted or bare field value from v.mod content.
@@ -183,6 +195,12 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		assets_car:             proj_cfg.bundle.assets_car
 		external_bins:          proj_cfg.bundle.external_bins
 		dmg_background:         proj_cfg.bundle.dmg_background
+		resources:              proj_cfg.bundle.resources
+		info_plist_merge:       proj_cfg.bundle.info_plist_merge
+		info_plist_extra:       proj_cfg.bundle.info_plist_extra
+		minimum_system_version: proj_cfg.bundle.minimum_system_version
+		copyright:              proj_cfg.bundle.copyright
+		adhoc_sign:             proj_cfg.bundle.adhoc_sign
 	}
 
 	mut output := 'target/bundle'
@@ -269,6 +287,12 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		assets_car:             proj_cfg.bundle.assets_car
 		external_bins:          proj_cfg.bundle.external_bins
 		dmg_background:         proj_cfg.bundle.dmg_background
+		resources:              proj_cfg.bundle.resources
+		info_plist_merge:       proj_cfg.bundle.info_plist_merge
+		info_plist_extra:       proj_cfg.bundle.info_plist_extra
+		minimum_system_version: proj_cfg.bundle.minimum_system_version
+		copyright:              proj_cfg.bundle.copyright
+		adhoc_sign:             proj_cfg.bundle.adhoc_sign
 	}
 }
 
@@ -299,6 +323,12 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		assets_car:             plan.assets_car
 		external_bins:          plan.external_bins
 		dmg_background:         plan.dmg_background
+		resources:              plan.resources
+		info_plist_merge:       plan.info_plist_merge
+		info_plist_extra:       plan.info_plist_extra
+		minimum_system_version: plan.minimum_system_version
+		copyright:              plan.copyright
+		adhoc_sign:             plan.adhoc_sign
 	}
 }
 

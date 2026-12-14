@@ -157,6 +157,103 @@ pub fn host_target_triple() string {
 	}
 }
 
+// resolve_bundled_binary locates a bundled external/sidecar executable named
+// `name` strictly inside the running application's bundle directories without
+// consulting ambient `$PATH`. It checks canonical stripped names first (for
+// installed macOS `.app`, Linux `.deb`/AppImage/portable, and Windows bundles)
+// and falls back to target-triple-suffixed names for local development builds.
+pub fn resolve_bundled_binary(name string) !string {
+	return resolve_bundled_binary_from(os.executable(), name, os.getenv('VULPI_RESOURCES_DIR'))
+}
+
+// resolve_bundled_binary_from locates a bundled external/sidecar executable
+// named `name` relative to `exe_path` and optional `resource_dir`, never
+// consulting `$PATH`.
+pub fn resolve_bundled_binary_from(exe_path string, name string, resource_dir string) !string {
+	clean_name := name.trim_space()
+	if clean_name == '' || clean_name.contains('\0') || clean_name.contains('\n')
+		|| clean_name.contains('\r') || clean_name.contains('..') || clean_name.starts_with('/')
+		|| clean_name.starts_with('\\') {
+		return error('sidecar: invalid bundled binary name "${name}"')
+	}
+	if clean_name.len >= 2 && clean_name[1] == `:` {
+		return error('sidecar: invalid bundled binary name "${name}"')
+	}
+	exe_ext := $if windows { '.exe' } $else { '' }
+	triple := host_target_triple()
+	os_tag := $if windows {
+		'windows'
+	} $else $if macos {
+		'darwin'
+	} $else {
+		'linux'
+	}
+	arch_tag := $if arm64 { 'arm64' } $else { 'x64' }
+
+	exe_dir := os.dir(exe_path)
+	exe_base := os.file_name(exe_path).trim_string_right('.exe')
+	parent_dir := os.dir(exe_dir)
+
+	mut search_roots := []string{}
+	if exe_dir != '' {
+		search_roots << exe_dir
+		search_roots << os.join_path(exe_dir, 'bin')
+		search_roots << os.join_path(exe_dir, 'resources')
+		search_roots << os.join_path(exe_dir, 'resources', 'bin')
+	}
+	if parent_dir != '' && parent_dir != exe_dir {
+		// macOS `<App>.app/Contents/Resources`
+		search_roots << os.join_path(parent_dir, 'Resources')
+		// Linux `.deb` / AppImage `usr/lib/<app>/resources` and `usr/lib/<app>/bin`
+		if exe_base != '' {
+			search_roots << os.join_path(parent_dir, 'lib', exe_base, 'bin')
+			search_roots << os.join_path(parent_dir, 'lib', exe_base, 'resources')
+		}
+		// Portable Unix `../resources`
+		search_roots << os.join_path(parent_dir, 'resources')
+	}
+	if resource_dir.trim_space() != '' {
+		res_abs := os.abs_path(resource_dir.trim_space())
+		if res_abs !in search_roots {
+			search_roots << res_abs
+			search_roots << os.join_path(res_abs, 'bin')
+		}
+	}
+
+	norm_name := clean_name.replace('\\', '/')
+	leaf := os.file_name(norm_name)
+	mut sub_rel_dir := ''
+	if slash := norm_name.last_index('/') {
+		sub_rel_dir = norm_name[..slash]
+	}
+
+	mut candidates := []string{}
+	if exe_ext != '' && leaf.to_lower().ends_with(exe_ext) {
+		candidates << leaf
+	} else {
+		candidates << '${leaf}${exe_ext}'
+	}
+	candidates << '${leaf}-${triple}${exe_ext}'
+	$if macos {
+		candidates << '${leaf}-universal-apple-darwin'
+	}
+	candidates << '${leaf}-${os_tag}-${arch_tag}${exe_ext}'
+
+	for root in search_roots {
+		dir := if sub_rel_dir != '' { os.join_path(root, sub_rel_dir) } else { root }
+		for cand in candidates {
+			if cand == '' {
+				continue
+			}
+			full := os.join_path(dir, cand)
+			if os.is_file(full) {
+				return os.real_path(full)
+			}
+		}
+	}
+	return error('sidecar: bundled binary "${name}" (${triple}) not found in application bundle')
+}
+
 // resolve_external_bin locates a bundled `externalBin` binary inside `base_dir`
 // (or the executable's directory / `bin` / `Resources` subdirectories) using
 // target-triple, OS-arch, and plain basename conventions.

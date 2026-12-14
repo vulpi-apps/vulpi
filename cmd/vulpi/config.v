@@ -4,6 +4,7 @@ module main
 
 import json2
 import os
+import vulpi.bundler
 import vulpi.capabilities
 
 // VulpiBundleConfig holds optional bundle metadata from `vulpi.config.json`.
@@ -51,6 +52,18 @@ pub:
 	external_bins []string
 	// dmg_background specifies a custom macOS DMG background image.
 	dmg_background string
+	// resources lists declarative production resources staged into the bundle.
+	resources []bundler.ResourceEntry
+	// info_plist_merge specifies a relative path to a custom macOS Info.plist merge file.
+	info_plist_merge string
+	// info_plist_extra specifies extra macOS Info.plist key/value pairs.
+	info_plist_extra map[string]string
+	// minimum_system_version sets LSMinimumSystemVersion on macOS.
+	minimum_system_version string
+	// copyright sets NSHumanReadableCopyright on macOS.
+	copyright string
+	// adhoc_sign enables ad-hoc macOS codesign (`--sign -`) when codesign_identity is empty.
+	adhoc_sign bool
 }
 
 // VulpiProjectConfig holds parsed `vulpi.config.json` and `v.mod` fields.
@@ -251,6 +264,12 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		assets_car:             cfg_str(b_map, 'assets_car')
 		external_bins:          cfg_str_list(b_map, 'external_bins')
 		dmg_background:         cfg_str(b_map, 'dmg_background')
+		resources:              cfg_resource_entries(b_map, 'resources')
+		info_plist_merge:       cfg_str(b_map, 'info_plist_merge')
+		info_plist_extra:       cfg_str_map(b_map, 'info_plist_extra')
+		minimum_system_version: cfg_str(b_map, 'minimum_system_version')
+		copyright:              cfg_str(b_map, 'copyright')
+		adhoc_sign:             cfg_bool(b_map, 'adhoc_sign')
 	}
 
 	return VulpiProjectConfig{
@@ -313,6 +332,73 @@ fn cfg_str_list(m map[string]json2.Any, key string) []string {
 		if item is string {
 			out << item
 		}
+	}
+	return out
+}
+
+fn cfg_str_map(m map[string]json2.Any, key string) map[string]string {
+	v := m[key] or { return map[string]string{} }
+	mut out := map[string]string{}
+	match v {
+		map[string]json2.Any {
+			for k, val in v {
+				match val {
+					string { out[k] = val }
+					bool { out[k] = if val { 'true' } else { 'false' } }
+					int, i64, f64 { out[k] = val.str() }
+					else {}
+				}
+			}
+		}
+		else {}
+	}
+	return out
+}
+
+fn cfg_resource_entries(m map[string]json2.Any, key string) []bundler.ResourceEntry {
+	v := m[key] or { return []bundler.ResourceEntry{} }
+	mut out := []bundler.ResourceEntry{}
+	match v {
+		[]json2.Any {
+			for item in v {
+				match item {
+					string {
+						if item.trim_space() != '' {
+							out << bundler.ResourceEntry{
+								src: item.trim_space()
+							}
+						}
+					}
+					map[string]json2.Any {
+						src := cfg_str(item, 'src')
+						if src.trim_space() != '' {
+							out << bundler.ResourceEntry{
+								src:        src
+								dst:        cfg_str(item, 'dst')
+								os:         cfg_str_list(item, 'os')
+								arch:       cfg_str_list(item, 'arch')
+								executable: cfg_bool(item, 'executable')
+							}
+						}
+					}
+					else {}
+				}
+			}
+		}
+		map[string]json2.Any {
+			mut keys := v.keys()
+			keys.sort()
+			for src in keys {
+				dst_any := v[src] or { continue }
+				if dst_any is string {
+					out << bundler.ResourceEntry{
+						src: src
+						dst: dst_any
+					}
+				}
+			}
+		}
+		else {}
 	}
 	return out
 }

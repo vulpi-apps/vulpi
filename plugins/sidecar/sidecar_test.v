@@ -1128,3 +1128,47 @@ fn test_streaming_max_output_exact_boundary_does_not_leak_extra_chunk() {
 	assert total_channel_bytes == stream_read_chunk_bytes
 	assert 'output_limit' in col.errors
 }
+
+fn test_resolve_bundled_binary_from() {
+	root := os.join_path(os.temp_dir(), 'vulpi_sidecar_bundled_bin_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+	exe_ext := $if windows { '.exe' } $else { '' }
+	triple := host_target_triple()
+
+	// 1. Canonical stripped binary next to main executable (macOS Contents/MacOS, Linux usr/bin, Windows root)
+	bin_dir := os.join_path(root, 'usr', 'bin')
+	os.mkdir_all(bin_dir)!
+	app_exe := os.join_path(bin_dir, 'dez${exe_ext}')
+	ffmpeg_bin := os.join_path(bin_dir, 'ffmpeg${exe_ext}')
+	os.write_file(app_exe, 'app')!
+	os.write_file(ffmpeg_bin, 'ffmpeg')!
+	found := resolve_bundled_binary_from(app_exe, 'ffmpeg', '')!
+	assert found == os.real_path(ffmpeg_bin)
+
+	// 2. Target-triple-suffixed binary in dev mode
+	ffprobe_bin := os.join_path(bin_dir, 'ffprobe-${triple}${exe_ext}')
+	os.write_file(ffprobe_bin, 'ffprobe')!
+	found_triple := resolve_bundled_binary_from(app_exe, 'ffprobe', '')!
+	assert found_triple == os.real_path(ffprobe_bin)
+
+	// 3. Binary inside resources dir
+	res_dir := os.join_path(root, 'usr', 'lib', 'dez', 'resources')
+	os.mkdir_all(res_dir)!
+	deno_bin := os.join_path(res_dir, 'deno${exe_ext}')
+	os.write_file(deno_bin, 'deno')!
+	found_res := resolve_bundled_binary_from(app_exe, 'deno', '')!
+	assert found_res == os.real_path(deno_bin)
+
+	// 4. Never falls back to ambient $PATH (even for `sh`/`cmd`)
+	mut missing := false
+	resolve_bundled_binary_from(app_exe, 'sh', '') or { missing = true }
+	assert missing
+
+	// 5. Rejects traversal / absolute / empty names
+	for bad in ['', '../ffmpeg', '/usr/bin/sh', 'a\x00b'] {
+		mut denied := false
+		resolve_bundled_binary_from(app_exe, bad, '') or { denied = true }
+		assert denied, 'expected denial for "${bad}"'
+	}
+}

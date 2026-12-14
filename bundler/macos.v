@@ -85,6 +85,227 @@ pub fn build_macos_universal_binary(primary_bin string, secondary_bin string, ou
 	return out_bin
 }
 
+// PlistEntry represents a single top-level `<key>` + value pair inside a plist `<dict>`.
+struct PlistEntry {
+	key       string
+	value_xml string
+}
+
+// extract_plist_dict_body extracts the inner XML between the outermost `<dict>` and `</dict>`.
+fn extract_plist_dict_body(xml_text string) !string {
+	open_idx := xml_text.index('<dict>') or {
+		return error('bundler.macos: plist is missing opening <dict> element')
+	}
+	close_idx := xml_text.last_index('</dict>') or {
+		return error('bundler.macos: plist is missing closing </dict> element')
+	}
+	if close_idx <= open_idx {
+		return error('bundler.macos: plist has malformed <dict> bounds')
+	}
+	return xml_text[open_idx + 6..close_idx]
+}
+
+// parse_plist_dict_entries parses top-level `<key>...</key>` + value XML pairs
+// from a plist `<dict>` body, supporting nested `<dict>` and `<array>` values.
+fn parse_plist_dict_entries(xml_text string) ![]PlistEntry {
+	body := extract_plist_dict_body(xml_text)!
+	mut entries := []PlistEntry{}
+	mut pos := 0
+	for pos < body.len {
+		// Skip whitespace and XML comments.
+		for pos < body.len && body[pos] in [` `, `\t`, `\n`, `\r`] {
+			pos++
+		}
+		if pos >= body.len {
+			break
+		}
+		if body[pos..].starts_with('<!--') {
+			end_comment := body.index_after('-->', pos + 4) or {
+				return error('bundler.macos: unclosed XML comment in plist')
+			}
+			pos = end_comment + 3
+			continue
+		}
+		if !body[pos..].starts_with('<key>') {
+			return error('bundler.macos: expected <key> in plist <dict>')
+		}
+		key_start := pos + 5
+		key_end := body.index_after('</key>', key_start) or {
+			return error('bundler.macos: unclosed <key> element in plist')
+		}
+		key_name := body[key_start..key_end].trim_space()
+		pos = key_end + 6
+		for pos < body.len && body[pos] in [` `, `\t`, `\n`, `\r`] {
+			pos++
+		}
+		if pos >= body.len || body[pos] != `<` {
+			return error('bundler.macos: missing value element for plist key "${key_name}"')
+		}
+		val_start := pos
+		// Parse the opening tag name.
+		tag_gt := body.index_after('>', pos + 1) or {
+			return error('bundler.macos: unclosed value tag for plist key "${key_name}"')
+		}
+		open_tag := body[pos + 1..tag_gt].trim_space()
+		// Self-closing tag such as `<true/>`, `<false/>`, `<string/>`, `<array/>`, `<dict/>`.
+		if open_tag.ends_with('/') {
+			val_end := tag_gt + 1
+			entries << PlistEntry{
+				key:       key_name
+				value_xml: body[val_start..val_end].trim_space()
+			}
+			pos = val_end
+			continue
+		}
+		tag_name := open_tag.split_any(' \t\n\r')[0]
+		if tag_name == '' {
+			return error('bundler.macos: empty value tag for plist key "${key_name}"')
+		}
+		open_pat := '<${tag_name}>'
+		close_pat := '</${tag_name}>'
+		mut depth := 1
+		mut scan := tag_gt + 1
+		for scan < body.len && depth > 0 {
+			next_close := body.index_after(close_pat, scan) or {
+				return error('bundler.macos: unclosed <${tag_name}> for plist key "${key_name}"')
+			}
+			// Count any nested occurrences of `<tag_name>` before `next_close`.
+			mut inner := scan
+			for {
+				next_open := body.index_after(open_pat, inner) or { break }
+				if next_open >= next_close {
+					break
+				}
+				depth++
+				inner = next_open + open_pat.len
+			}
+			depth--
+			scan = next_close + close_pat.len
+		}
+		if depth != 0 {
+			return error('bundler.macos: unbalanced <${tag_name}> for plist key "${key_name}"')
+		}
+		entries << PlistEntry{
+			key:       key_name
+			value_xml: body[val_start..scan].trim_space()
+		}
+		pos = scan
+	}
+	return entries
+}
+
+// format_plist_extra_value formats an `info_plist_extra` value as plist XML.
+fn format_plist_extra_value(raw string) string {
+	trimmed := raw.trim_space()
+	if trimmed == 'true' {
+		return '<true/>'
+	}
+	if trimmed == 'false' {
+		return '<false/>'
+	}
+	if trimmed.starts_with('<') && trimmed.ends_with('>') {
+		return trimmed
+	}
+	return '<string>${xml_escape(raw)}</string>'
+}
+
+// merge_info_plist merges custom plist XML entries (`merge_plist_xml`) and
+// `extra_keys` into `base_plist`, overriding duplicate keys in-place and
+// appending new keys deterministically.
+pub fn merge_info_plist(base_plist string, merge_plist_xml string, extra_keys map[string]string) !string {
+	mut entries := parse_plist_dict_entries(base_plist)!
+	if merge_plist_xml.trim_space() != '' {
+		merged := parse_plist_dict_entries(merge_plist_xml)!
+		for item in merged {
+			mut replaced := false
+			for i in 0 .. entries.len {
+				if entries[i].key == item.key {
+					entries[i] = item
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				entries << item
+			}
+		}
+	}
+	if extra_keys.len > 0 {
+		mut keys := extra_keys.keys()
+		keys.sort()
+		for k in keys {
+			entry := PlistEntry{
+				key:       k
+				value_xml: format_plist_extra_value(extra_keys[k])
+			}
+			mut replaced := false
+			for i in 0 .. entries.len {
+				if entries[i].key == k {
+					entries[i] = entry
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				entries << entry
+			}
+		}
+	}
+	mut lines := [
+		'<?xml version="1.0" encoding="UTF-8"?>',
+		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+		'<plist version="1.0">',
+		'<dict>',
+	]
+	for entry in entries {
+		lines << '\t<key>${xml_escape(entry.key)}</key>'
+		for vline in entry.value_xml.split('\n') {
+			lines << '\t${vline}'
+		}
+	}
+	lines << '</dict>'
+	lines << '</plist>'
+	return lines.join('\n') + '\n'
+}
+
+// render_info_plist renders `Info.plist` for `c`, merging any custom
+// `info_plist_merge` file from `source_dir` and `info_plist_extra` overrides.
+pub fn (c PackageConfig) render_info_plist(source_dir string) !string {
+	base := c.info_plist()!
+	if c.info_plist_merge == '' {
+		return base
+	}
+	merge_path := resolve_bundle_source(source_dir, 'info_plist_merge', c.info_plist_merge)!
+	merge_xml := os.read_file(merge_path)!
+	return merge_info_plist(base, merge_xml, c.info_plist_extra)!
+}
+
+// build_codesign_args builds the `codesign` argv for signing `app_path`.
+// Ad-hoc signing (`identity == '-'`) omits `--options runtime` unless an
+// explicit certificate identity is used, while still attaching `--entitlements`
+// when provided.
+pub fn build_codesign_args(codesign_bin string, app_path string, identity string, entitlements_path string) ![]string {
+	id := identity.trim_space()
+	if id == '' {
+		return MacosBuildError{
+			message: 'codesign identity must not be empty'
+		}
+	}
+	mut args := [codesign_bin, '--force', '--deep']
+	if id != '-' {
+		args << '--options'
+		args << 'runtime'
+	}
+	args << '--sign'
+	args << id
+	if entitlements_path.trim_space() != '' {
+		args << '--entitlements'
+		args << entitlements_path.trim_space()
+	}
+	args << app_path
+	return args
+}
+
 // codesign_macos_bundle signs `app_path` using `codesign` when an identity
 // is provided (or ad-hoc `-` when `identity` is `'-'`).
 pub fn codesign_macos_bundle(app_path string, identity string, entitlements_path string) ! {
@@ -98,17 +319,7 @@ pub fn codesign_macos_bundle(app_path string, identity string, entitlements_path
 			message: 'codesign not found on PATH'
 		}
 	}
-	if identity.trim_space() == '' {
-		return MacosBuildError{
-			message: 'codesign identity must not be empty'
-		}
-	}
-	mut args := [tool, '--force', '--deep', '--options', 'runtime', '--sign', identity]
-	if entitlements_path.trim_space() != '' {
-		args << '--entitlements'
-		args << entitlements_path
-	}
-	args << app_path
+	args := build_codesign_args(tool, app_path, identity, entitlements_path)!
 	res := os.exec(args)
 	if res.exit_code != 0 {
 		return MacosBuildError{
@@ -174,12 +385,19 @@ pub fn (c PackageConfig) build_macos_dmg(source_dir string, out_dir string) !str
 		os.mkdir_all(bg_dir)!
 		os.cp(bg_src, os.join_path(bg_dir, base_name(c.dmg_background)))!
 	}
-	if c.codesign_identity.trim_space() != '' {
+	sign_id := if c.codesign_identity.trim_space() != '' {
+		c.codesign_identity.trim_space()
+	} else if c.adhoc_sign {
+		'-'
+	} else {
+		''
+	}
+	if sign_id != '' {
 		mut ent_path := ''
 		if c.entitlements != '' {
 			ent_path = resolve_bundle_source(source_dir, 'entitlements', c.entitlements)!
 		}
-		codesign_macos_bundle(app_path, c.codesign_identity, ent_path)!
+		codesign_macos_bundle(app_path, sign_id, ent_path)!
 	}
 	dmg_path := os.join_path(out_dir, c.macos_dmg_file_name()!)
 	if os.exists(dmg_path) {
@@ -261,12 +479,19 @@ pub fn (c PackageConfig) build_macos_pkg(source_dir string, out_dir string) !str
 	}
 	c.materialize_macos_bundle(source_dir, stage_dir)!
 	app_path := os.join_path(stage_dir, '${macos_display_name(c.name)}.app')
-	if c.codesign_identity.trim_space() != '' {
+	sign_id := if c.codesign_identity.trim_space() != '' {
+		c.codesign_identity.trim_space()
+	} else if c.adhoc_sign {
+		'-'
+	} else {
+		''
+	}
+	if sign_id != '' {
 		mut ent_path := ''
 		if c.entitlements != '' {
 			ent_path = resolve_bundle_source(source_dir, 'entitlements', c.entitlements)!
 		}
-		codesign_macos_bundle(app_path, c.codesign_identity, ent_path)!
+		codesign_macos_bundle(app_path, sign_id, ent_path)!
 	}
 	pkg_path := os.join_path(out_dir, c.macos_pkg_file_name()!)
 	if os.exists(pkg_path) {

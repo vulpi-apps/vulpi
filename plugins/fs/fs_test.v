@@ -265,3 +265,78 @@ fn test_multi_root_and_dynamic_grants() {
 	mr.resolve_access('', ext_file, .read, 'wv-2') or { wrong_wv = true }
 	assert wrong_wv
 }
+
+// test_cross_platform_stat_lstat_unicode_and_atomic_overwrite verifies stat,
+// lstat, stat_path, lstat_path, Unicode paths, and atomic overwrite on Linux,
+// macOS, and Windows.
+fn test_cross_platform_stat_lstat_unicode_and_atomic_overwrite() {
+	root := make_test_root('stat-lstat-unicode')
+	defer { os.rmdir_all(root) or {} }
+	scoped := new_scoped_fs(root)!
+
+	// 1. Unicode file + atomic write + atomic overwrite
+	uni_rel := 'docs/café-日本語.txt'
+	scoped.write_bytes_atomic(uni_rel, 'first-v1'.bytes(), 0o600)!
+	assert scoped.read(uni_rel)! == 'first-v1'
+	scoped.write_bytes_atomic(uni_rel, 'second-version-longer'.bytes(), 0o600)!
+	assert scoped.read(uni_rel)! == 'second-version-longer'
+
+	// 2. ScopedFs.stat and ScopedFs.lstat on regular file and directory
+	st_file := scoped.stat(uni_rel)!
+	assert st_file.is_file
+	assert !st_file.is_dir
+	assert !st_file.is_link
+	assert st_file.size == i64('second-version-longer'.len)
+	assert st_file.modified_at > 0
+
+	lst_file := scoped.lstat(uni_rel)!
+	assert lst_file.is_file
+	assert !lst_file.is_link
+	assert lst_file.size == st_file.size
+
+	st_dir := scoped.stat('docs')!
+	assert st_dir.is_dir
+	assert !st_dir.is_file
+	assert !st_dir.is_link
+
+	// 3. Standalone stat_path / lstat_path on Unicode path
+	abs_uni := os.join_path(root, 'docs', 'café-日本語.txt')
+	sp := stat_path(abs_uni)!
+	assert sp.is_file
+	assert !sp.is_dir
+	assert sp.size == i64('second-version-longer'.len)
+	assert sp.modified_at > 0
+
+	lsp := lstat_path(abs_uni)!
+	assert lsp.is_file
+	assert !lsp.is_link
+
+	// 4. Missing path errors cleanly (never returns Unsupported OS)
+	mut miss_err := ''
+	lstat_path(os.join_path(root, 'nope.txt')) or { miss_err = err.msg() }
+	assert miss_err != ''
+	assert !miss_err.to_lower().contains('unsupported')
+
+	// 5. Symlink detection via lstat vs stat on POSIX
+	$if !windows {
+		link_abs := os.join_path(root, 'docs', 'link.txt')
+		os.symlink(abs_uni, link_abs)!
+		lst_link := scoped.lstat('docs/link.txt')!
+		assert lst_link.is_link
+		assert !lst_link.is_file
+		assert !lst_link.is_dir
+
+		st_link := scoped.stat('docs/link.txt')!
+		assert st_link.is_link
+		assert st_link.is_file
+		assert st_link.size == i64('second-version-longer'.len)
+
+		lsp_link := lstat_path(link_abs)!
+		assert lsp_link.is_link
+		assert !lsp_link.is_file
+
+		sp_link := stat_path(link_abs)!
+		assert sp_link.is_link
+		assert sp_link.is_file
+	}
+}
