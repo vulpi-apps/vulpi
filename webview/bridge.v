@@ -55,6 +55,47 @@ mut:
 	file_drop_cb FileDropCallback = unsafe { nil }
 }
 
+// Match only the compact JSON.stringify layout emitted by invoke. Bound the
+// extra scan when an escaped or differently formatted message needs json2.
+fn plain_bridge_message(raw string) ?ipc.Message {
+	id_prefix := '{"id":"'
+	command_prefix := '","command":"'
+	payload_prefix := '","payload":"'
+	if raw.len > 256 || !raw.starts_with(id_prefix) {
+		return none
+	}
+	id_end := plain_field_end(raw, id_prefix.len, command_prefix)?
+	command_start := id_end + command_prefix.len
+	command_end := plain_field_end(raw, command_start, payload_prefix)?
+	payload_start := command_end + payload_prefix.len
+	payload_end := plain_field_end(raw, payload_start, '"}')?
+	if payload_end + 2 != raw.len {
+		return none
+	}
+	// The native input can be released as soon as the callback returns.
+	return ipc.Message{
+		id:      raw.substr(id_prefix.len, id_end)
+		command: raw.substr(command_start, command_end)
+		payload: raw.substr(payload_start, payload_end)
+	}
+}
+
+fn plain_field_end(raw string, start int, delimiter string) ?int {
+	for i in start .. raw.len {
+		c := raw[i]
+		if c == `"` {
+			if raw.substr_unsafe(i, raw.len).starts_with(delimiter) {
+				return i
+			}
+			return none
+		}
+		if c < 0x20 || c > 0x7e || c == `\\` {
+			return none
+		}
+	}
+	return none
+}
+
 // parse_bridge_message parses one raw bridge message, enforcing the
 // default 1 MiB envelope limit (`ipc.default_max_message_bytes`) before
 // decoding JSON.
@@ -71,12 +112,19 @@ pub fn parse_bridge_message_with_limit(raw string, max_bytes int) !ipc.Message {
 	if raw.len > limit {
 		return error('webview: bridge message of ${raw.len} bytes exceeds max_payload_bytes ${limit}')
 	}
+	if msg := plain_bridge_message(raw) {
+		return validate_bridge_message(msg)
+	}
 	if raw.trim_space() == '' {
 		return error('webview: bridge message is empty')
 	}
 	msg := json2.decode[ipc.Message](raw) or {
 		return error('webview: bridge message is not valid JSON: ${err.msg()}')
 	}
+	return validate_bridge_message(msg)
+}
+
+fn validate_bridge_message(msg ipc.Message) !ipc.Message {
 	if msg.id == '' {
 		return error('webview: bridge message has an empty id')
 	}
