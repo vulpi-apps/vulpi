@@ -223,23 +223,40 @@ fn test_scheme_gate_wait_ready_channel() {
 	assert !gate.wait_ready(10)
 }
 
-fn test_custom_scheme_receives_encoded_traversal_while_vulpi_rejects_it() {
+fn test_custom_scheme_and_vulpi_both_reject_traversal() {
 	mut reg := new_protocol_registry()
 	reg.register_text_asset('index.html', 'ok', 'text/html')!
-	reg.register_scheme_handler('dezapp', fn (req ProtocolRequest) !ProtocolResponse {
+	mut handler_calls := 0
+	calls_ref := &handler_calls
+	reg.register_scheme_handler('dezapp', fn [calls_ref] (req ProtocolRequest) !ProtocolResponse {
+		unsafe {
+			*calls_ref++
+		}
 		return ProtocolResponse{
-			status:    404
-			reason:    'Not Found'
+			status:    200
+			reason:    'OK'
 			mime_type: 'text/plain; charset=utf-8'
-			body:      'No such file in this app: ${req.uri}'.bytes()
+			body:      'ok:${req.path}'.bytes()
 		}
 	})!
 
-	// Custom scheme handlers must receive traversal-shaped URIs so they can return
-	// structured HTTP 404/400 responses instead of clean_protocol_path aborting early.
-	resp := reg.resolve_uri('dezapp://localhost/works/..%2f..%2fapp_state.json')!
-	assert resp.status == 404
-	assert resp.body.bytestr().contains('..%2f..%2fapp_state.json')
+	// Legitimate custom-scheme routes continue to work cleanly.
+	ok_resp := reg.resolve_uri('dezapp://localhost/works/chapter1.html')!
+	assert ok_resp.status == 200
+	assert ok_resp.body.bytestr() == 'ok:works/chapter1.html'
+	assert handler_calls == 1
+
+	// H-4: Custom scheme handlers must NEVER receive traversal paths (`..`, `%2e%2e`, NUL).
+	for bad_uri in [
+		'dezapp://app/../../etc/passwd',
+		'dezapp://localhost/works/..%2f..%2fapp_state.json',
+		'dezapp://app/%2e%2e/secret',
+		'dezapp://app/foo%00bar',
+	] {
+		resp := reg.resolve_uri(bad_uri)!
+		assert resp.status == 400, 'expected 400 for "${bad_uri}", got ${resp.status}'
+	}
+	assert handler_calls == 1
 
 	// Built-in vulpi:// still strictly rejects traversal before asset lookup.
 	mut vulpi_err := false

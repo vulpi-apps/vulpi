@@ -20,7 +20,7 @@ typedef void (*VulpiWv2SchemeCallback)(void *ctx, void *req_ctx, const char *uri
     const char *method, const char *range_hdr);
 
 // VulpiWv2NavCallback returns 1 to allow navigation/popup, 0 to cancel.
-typedef int (*VulpiWv2NavCallback)(void *ctx, const char *url, int is_popup);
+typedef int (*VulpiWv2NavCallback)(void *ctx, const char *url, int is_popup, int is_main_frame);
 
 // VulpiWv2RuleCallback returns 1 to block a subresource request under content rules.
 typedef int (*VulpiWv2RuleCallback)(void *ctx, const char *url, const char *resource_type);

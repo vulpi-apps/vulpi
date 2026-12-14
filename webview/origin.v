@@ -7,8 +7,6 @@ import crypto.rand
 import encoding.hex
 import json2
 import net.urllib
-import os
-import time
 
 // default_csp_header is the default Content-Security-Policy applied to
 // `vulpi://app/` documents when no explicit `Config.csp` is set.
@@ -190,12 +188,13 @@ fn prefix_list_matches(prefixes []string, url string) bool {
 }
 
 // LinuxBridgeEnvelope wraps a Linux WebKitGTK script message with a per-view
-// non-exportable frame token, frame-origin string, and top-frame flag.
+// non-exportable frame token, JS `window.origin`, frame URL, and top-frame flag.
 struct LinuxBridgeEnvelope {
-	token  string @[json: '__vulpi_t']
-	is_top bool   @[json: '__vulpi_top']
-	url    string @[json: '__vulpi_u']
-	msg    string @[json: '__vulpi_m']
+	token     string @[json: '__vulpi_t']
+	is_top    bool   @[json: '__vulpi_top']
+	url       string @[json: '__vulpi_u']
+	js_origin string @[json: '__vulpi_o']
+	msg       string @[json: '__vulpi_m']
 }
 
 // WindowsBridgeEnvelope wraps a Windows WebView2 script message with a per-view
@@ -210,10 +209,10 @@ struct WindowsBridgeEnvelope {
 
 // generate_bridge_frame_token generates a cryptographically random per-view
 // hex token used to seal bridge messages against subframe/opaque-origin spoofing.
-fn generate_bridge_frame_token() string {
+// Fails closed if the OS CSPRNG is unavailable.
+fn generate_bridge_frame_token() !string {
 	bytes := rand.bytes(16) or {
-		now_ms := time.now().unix_milli()
-		return 'vtok-${now_ms}-${os.getpid()}'
+		return error('webview.origin: failed generating cryptographic bridge token: ${err.msg()}')
 	}
 	return hex.encode(bytes)
 }
@@ -246,13 +245,15 @@ pub fn wrap_windows_bridge_script(source string, token string, allow_subframes b
     return;
   }
   var __json = JSON.stringify;
+  var __str = String;
+  var __topStr = __isTop ? "true" : "false";
   var __cwv = window.chrome && window.chrome.webview;
   var __boundPost = (__cwv && typeof __cwv.postMessage === "function") ? __cwv.postMessage.bind(__cwv) : null;
   function __sealedPost(payload) {
     if (!__boundPost) {
       throw new Error("vulpi: vulpi message handler is not available");
     }
-    var wrapped = __json({ __vulpi_t: __tok, __vulpi_top: __isTop, __vulpi_u: __frameUrl, __vulpi_o: __jsOrigin, __vulpi_m: String(payload) });
+    var wrapped = "{\\"__vulpi_t\\":" + __json(__str(__tok)) + ",\\"__vulpi_top\\":" + __topStr + ",\\"__vulpi_u\\":" + __json(__str(__frameUrl)) + ",\\"__vulpi_o\\":" + __json(__str(__jsOrigin)) + ",\\"__vulpi_m\\":" + __json(__str(payload)) + "}";
     return __boundPost(wrapped);
   }
   try {
@@ -341,8 +342,8 @@ pub fn unwrap_windows_bridge_message(raw string, expected_token string, source_u
 
 // wrap_linux_bridge_script seals outgoing `window.webkit.messageHandlers.vulpi`
 // messages on Linux WebKitGTK 4.1 with an IIFE-private per-view token and the
-// executing frame's `window === window.top` / `location.href` metadata so
-// untrusted child frames cannot spoof the parent frame origin.
+// executing frame's `window === window.top` / `location.href` / `window.origin`
+// metadata so untrusted or opaque-origin child frames cannot spoof the parent origin.
 pub fn wrap_linux_bridge_script(source string, token string) string {
 	if token.trim_space() == '' {
 		return source
@@ -351,9 +352,18 @@ pub fn wrap_linux_bridge_script(source string, token string) string {
 	prelude := '(function () {
   "use strict";
   var __tok = ' + tok_json + ';
+  var __str = String;
   var __isTop = (window === window.top);
-  var __frameUrl = String((window.location && window.location.href) || "");
+  var __frameUrl = __str((window.location && window.location.href) || "");
+  var __proto = __str((window.location && window.location.protocol) || "");
+  var __jsOrigin = (typeof window.origin === "string") ? window.origin : "";
+  var __isOpaque = (__jsOrigin === "" || __jsOrigin === "null");
+  var __isLocalTop = (__isTop && (__proto === "file:" || __frameUrl === "about:blank"));
+  if (__isOpaque && !__isLocalTop) {
+    return;
+  }
   var __json = JSON.stringify;
+  var __topStr = __isTop ? "true" : "false";
   var __handlers = window.webkit && window.webkit.messageHandlers;
   var __orig = __handlers && __handlers.vulpi;
   if (__orig && typeof __orig.postMessage === "function") {
@@ -361,7 +371,7 @@ pub fn wrap_linux_bridge_script(source string, token string) string {
     try {
       Object.defineProperty(__orig, "postMessage", {
         value: function (payload) {
-          var wrapped = __json({ __vulpi_t: __tok, __vulpi_top: __isTop, __vulpi_u: __frameUrl, __vulpi_m: String(payload) });
+          var wrapped = "{\\"__vulpi_t\\":" + __json(__str(__tok)) + ",\\"__vulpi_top\\":" + __topStr + ",\\"__vulpi_u\\":" + __json(__str(__frameUrl)) + ",\\"__vulpi_o\\":" + __json(__str(__jsOrigin)) + ",\\"__vulpi_m\\":" + __json(__str(payload)) + "}";
           return __boundPost(wrapped);
         },
         writable: false,
@@ -382,8 +392,9 @@ pub fn wrap_linux_bridge_script(source string, token string) string {
 	return prelude + source
 }
 
-// unwrap_linux_bridge_message validates the per-view `expected_token` on Linux
-// and resolves the real sender origin: top-frame messages use `top_frame_uri`
+// unwrap_linux_bridge_message validates the per-view `expected_token` on Linux,
+// rejects opaque-origin sandboxed frames (`window.origin === "null"`), and
+// resolves the real sender origin: top-frame messages use `top_frame_uri`
 // (read directly from WebKitWebView in C), while opted-in subframe messages use
 // the subframe's origin and reject unless listed in `allow_subframe_origins`.
 pub fn unwrap_linux_bridge_message(raw string, expected_token string, top_frame_uri string, allow_subframe_origins []string) !(string, string) {
@@ -396,15 +407,33 @@ pub fn unwrap_linux_bridge_message(raw string, expected_token string, top_frame_
 	if env.token == '' || env.token != expected_token {
 		return error('webview.origin: invalid or forged frame token')
 	}
+	js_orig := env.js_origin.trim_space().to_lower()
 	if env.is_top {
-		return env.msg, extract_origin(top_frame_uri)
+		resolved_top := extract_origin(top_frame_uri)
+		if resolved_top == '' {
+			return error('webview.origin: top frame has empty/unsafe origin')
+		}
+		if js_orig == '' || js_orig == 'null' {
+			if resolved_top != 'file://' && resolved_top != 'about:blank' {
+				return error('webview.origin: opaque top-frame origin denied')
+			}
+		} else if js_orig != resolved_top {
+			return error('webview.origin: top-frame JS origin "${js_orig}" does not match "${resolved_top}"')
+		}
+		return env.msg, resolved_top
 	}
 	if allow_subframe_origins.len == 0 {
 		return error('webview.origin: subframe bridge call denied')
 	}
+	if js_orig == '' || js_orig == 'null' {
+		return error('webview.origin: opaque subframe origin denied')
+	}
 	sub_origin := extract_origin(env.url)
-	if sub_origin == '' {
+	if sub_origin == '' || sub_origin == 'about:blank' {
 		return error('webview.origin: subframe has empty/unsafe origin')
+	}
+	if js_orig != sub_origin {
+		return error('webview.origin: subframe JS origin "${js_orig}" does not match "${sub_origin}"')
 	}
 	return env.msg, sub_origin
 }

@@ -466,3 +466,21 @@ fn test_json_manifest_signs_and_verifies_platforms_and_requires_top_level_url() 
 	}
 	assert plat_tampered
 }
+
+// test_windows_swap_plan_rejects_control_chars verifies L-4 remediation.
+fn test_windows_swap_plan_rejects_control_chars() {
+	for bad in ['C:\\app\\vulpi.exe\nStart-Process calc', 'C:\\app\\vulpi.exe\rwhoami',
+		'C:\\app\\vulpi\0.exe'] {
+		mut target_denied := false
+		build_windows_swap_plan('C:\\stage\\vulpi.exe', bad, 'C:\\state', 1234, true) or {
+			target_denied = true
+		}
+		assert target_denied, 'expected target_exe rejection for "${bad}"'
+
+		mut staged_denied := false
+		build_windows_swap_plan(bad, 'C:\\app\\vulpi.exe', 'C:\\state', 1234, true) or {
+			staged_denied = true
+		}
+		assert staged_denied, 'expected staged_exe rejection for "${bad}"'
+	}
+}

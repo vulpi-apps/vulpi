@@ -242,24 +242,25 @@ struct PdfExportInput {
 // AdaptersState stores mutable runtime state shared across adapter clones.
 pub struct AdaptersState {
 mut:
-	mu               sync.Mutex
-	localhost_server &localhost.Server = unsafe { nil }
-	oauth_flows      map[string]oauth.OAuthFlow
-	print_manager    printing.PrintManager
-	process_tracker  process_info.Tracker        = process_info.new_tracker()
-	window_host      WindowHost                  = UnboundWindowHost{}
-	desktop_host     DesktopHost                 = UnboundDesktopHost{}
-	grants           &capabilities.GrantRegistry = capabilities.new_grant_registry()
-	asset_host       AssetHost                   = new_default_asset_host()
-	root_config      fs.RootConfig
-	stream_mgr       &http.StreamManager = http.new_stream_manager()
-	binary_store     &ipc.BinaryStore    = unsafe { nil }
-	channel_emit     ChannelEmitFn       = noop_channel_emit
-	opener_dispatch  ?opener.OpenerDispatchFn
-	idle_query       ?idle.IdleQueryFn
-	executable_dir   string
-	app_id           string = 'vulpi'
-	next_bin_seq     u64    = 1
+	mu                       sync.Mutex
+	localhost_server         &localhost.Server = unsafe { nil }
+	oauth_flows              map[string]oauth.OAuthFlow
+	print_manager            printing.PrintManager
+	process_tracker          process_info.Tracker        = process_info.new_tracker()
+	window_host              WindowHost                  = UnboundWindowHost{}
+	desktop_host             DesktopHost                 = UnboundDesktopHost{}
+	grants                   &capabilities.GrantRegistry = capabilities.new_grant_registry()
+	asset_host               AssetHost                   = new_default_asset_host()
+	root_config              fs.RootConfig
+	stream_mgr               &http.StreamManager = http.new_stream_manager()
+	binary_store             &ipc.BinaryStore    = unsafe { nil }
+	channel_emit             ChannelEmitFn       = noop_channel_emit
+	opener_dispatch          ?opener.OpenerDispatchFn
+	opener_allowed_open_with []string
+	idle_query               ?idle.IdleQueryFn
+	executable_dir           string
+	app_id                   string = 'vulpi'
+	next_bin_seq             u64    = 1
 }
 
 // Adapters holds the plugin handles and the capability gate shared by

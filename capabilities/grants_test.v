@@ -65,3 +65,41 @@ fn test_grant_registry_persistence_and_windows_paths() {
 	assert reg2.check('/tmp/persist.txt', .write, '')
 	assert !reg2.check('/tmp/temp.txt', .read, '')
 }
+
+// test_dropped_and_readonly_dialog_dirs_never_escalate_to_write verifies H-5 remediation.
+fn test_dropped_and_readonly_dialog_dirs_never_escalate_to_write() {
+	tmp_dir := os.join_path(os.temp_dir(), 'vulpi_grants_h5_${os.getpid()}')
+	drop_dir := os.join_path(tmp_dir, 'dropped')
+	dialog_ro_dir := os.join_path(tmp_dir, 'dialog_ro')
+	dialog_rw_dir := os.join_path(tmp_dir, 'dialog_rw')
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(drop_dir)!
+	os.mkdir_all(dialog_ro_dir)!
+	os.mkdir_all(dialog_rw_dir)!
+	defer { os.rmdir_all(tmp_dir) or {} }
+
+	mut reg := new_grant_registry()
+
+	// Dropped directory grants read-only dir access (.dir_read), never write/read_write.
+	dropped := reg.grant_dropped_paths([drop_dir], 'wv-1', false)!
+	assert dropped.len == 1
+	assert dropped[0].mode == 'dir_read'
+	assert reg.check(os.join_path(drop_dir, 'note.txt'), .read, 'wv-1')
+	assert !reg.check(os.join_path(drop_dir, 'note.txt'), .write, 'wv-1')
+	assert !reg.check(os.join_path(drop_dir, 'note.txt'), .read_write, 'wv-1')
+
+	// Read-only dialog directory grants .dir_read, never write/read_write.
+	ro := reg.grant_dialog_paths([dialog_ro_dir], .read, 'wv-1', false)!
+	assert ro.len == 1
+	assert ro[0].mode == 'dir_read'
+	assert reg.check(os.join_path(dialog_ro_dir, 'file.md'), .read, 'wv-1')
+	assert !reg.check(os.join_path(dialog_ro_dir, 'file.md'), .write, 'wv-1')
+	assert !reg.check(os.join_path(dialog_ro_dir, 'file.md'), .read_write, 'wv-1')
+
+	// Explicit read_write dialog directory grants .dir_read_write.
+	rw := reg.grant_dialog_paths([dialog_rw_dir], .read_write, 'wv-1', false)!
+	assert rw.len == 1
+	assert rw[0].mode == 'dir_read_write'
+	assert reg.check(os.join_path(dialog_rw_dir, 'out.txt'), .read, 'wv-1')
+	assert reg.check(os.join_path(dialog_rw_dir, 'out.txt'), .write, 'wv-1')
+}

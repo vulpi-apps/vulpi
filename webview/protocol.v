@@ -520,7 +520,16 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 	}
 
 	if has_custom && custom_handler != unsafe { nil } {
-		custom_path := clean_protocol_path(raw_path) or { raw_path }
+		// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
+		// to custom protocol handlers (H-4).
+		custom_path := clean_protocol_path(raw_path) or {
+			return finalize_protocol_response(ProtocolResponse{
+				status:    400
+				reason:    'Bad Request'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'Invalid path'.bytes()
+			}, method, '', cors_origin)
+		}
 		norm_req := ProtocolRequest{
 			uri:     trimmed
 			scheme:  scheme

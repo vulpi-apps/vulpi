@@ -1106,7 +1106,9 @@ struct PermissionHandler final : ICoreWebView2PermissionRequestedEventHandler {
 struct NavigationStartingHandler final : ICoreWebView2NavigationStartingEventHandler {
     std::atomic<long> ref{1};
     VulpiWv2Handle *owner = nullptr;
-    explicit NavigationStartingHandler(VulpiWv2Handle *o) : owner(o) {}
+    bool is_main_frame = true;
+    explicit NavigationStartingHandler(VulpiWv2Handle *o, bool main_frame = true)
+        : owner(o), is_main_frame(main_frame) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
         if (ppv == nullptr) return E_POINTER;
         if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2NavigationStartingEventHandler)) {
@@ -1132,7 +1134,7 @@ struct NavigationStartingHandler final : ICoreWebView2NavigationStartingEventHan
             uri_utf8 = utf16_to_utf8(uri_wide);
             CoTaskMemFree(uri_wide);
         }
-        if (owner->nav_cb(owner->ctx, uri_utf8.c_str(), 0) == 0) {
+        if (owner->nav_cb(owner->ctx, uri_utf8.c_str(), 0, is_main_frame ? 1 : 0) == 0) {
             args->put_Cancel(TRUE);
         }
         return S_OK;
@@ -1169,7 +1171,7 @@ struct NewWindowHandler final : ICoreWebView2NewWindowRequestedEventHandler {
             CoTaskMemFree(uri_wide);
         }
         int allowed = (owner != nullptr && owner->nav_cb != nullptr)
-            ? owner->nav_cb(owner->ctx, uri_utf8.c_str(), 1)
+            ? owner->nav_cb(owner->ctx, uri_utf8.c_str(), 1, 1)
             : 0;
         args->put_Handled(TRUE);
         if (allowed != 0 && owner != nullptr && owner->webview != nullptr && !uri_utf8.empty()) {
@@ -1466,10 +1468,15 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
             perm_handler->Release();
         }
         if (h->nav_cb != nullptr) {
-            auto *nav_handler = new NavigationStartingHandler(h);
+            auto *nav_handler = new NavigationStartingHandler(h, true);
             EventRegistrationToken nav_token{};
             webview->add_NavigationStarting(nav_handler, &nav_token);
             nav_handler->Release();
+
+            auto *frame_nav_handler = new NavigationStartingHandler(h, false);
+            EventRegistrationToken frame_nav_token{};
+            webview->add_FrameNavigationStarting(frame_nav_handler, &frame_nav_token);
+            frame_nav_handler->Release();
 
             auto *win_handler = new NewWindowHandler(h);
             EventRegistrationToken win_token{};

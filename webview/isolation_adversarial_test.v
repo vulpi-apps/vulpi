@@ -20,7 +20,7 @@ fn test_adversarial_nested_iframes_and_forged_bridge_tokens() {
 					'secret-tok', 'vulpi://app/', []) or {
 					assert err.msg().contains('subframe bridge call denied')
 					// Even with opt-in subframe origins, untrusted iframe origin fails origin check.
-					_, sub_origin := unwrap_linux_bridge_message('{"__vulpi_t":"secret-tok","__vulpi_top":false,"__vulpi_u":"https://evil.example/frame.html","__vulpi_m":"{}"}',
+					_, sub_origin := unwrap_linux_bridge_message('{"__vulpi_t":"secret-tok","__vulpi_top":false,"__vulpi_u":"https://evil.example/frame.html","__vulpi_o":"https://evil.example","__vulpi_m":"{}"}',
 						'secret-tok', 'vulpi://app/', ['https://trusted.example'])!
 					assert !is_bridge_origin_allowed(sub_origin, 'vulpi://app', ['https://trusted.example'])
 					return

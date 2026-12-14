@@ -140,8 +140,8 @@ $if windows {
 		}
 	}
 
-	// on_windows_nav_policy enforces navigation allowlists and popup denial.
-	fn on_windows_nav_policy(user_data voidptr, c_url &char, is_popup int) int {
+	// on_windows_nav_policy enforces navigation allowlists (main frame + subframes) and popup denial.
+	fn on_windows_nav_policy(user_data voidptr, c_url &char, is_popup int, is_main_frame int) int {
 		unsafe {
 			if user_data == nil || c_url == nil {
 				return if is_popup != 0 { 0 } else { 1 }
@@ -158,7 +158,7 @@ $if windows {
 			if is_popup != 0 {
 				return if should_allow_popup(target, guard.cfg) { 1 } else { 0 }
 			}
-			return if check_navigation_frame(target, guard.cfg, true) { 1 } else { 0 }
+			return if check_navigation_frame(target, guard.cfg, is_main_frame != 0) { 1 } else { 0 }
 		}
 	}
 
@@ -202,7 +202,12 @@ $if windows {
 			} else {
 				ipc.default_max_message_bytes
 			}
-			token := generate_bridge_frame_token()
+			token := generate_bridge_frame_token() or {
+				mark_window_closed(view_id)
+				return BackendError{
+					message: err.msg()
+				}
+			}
 			bridge_ctx := &BridgeContext{
 				router:                 &ipc.Router{}
 				view_id:                view_id

@@ -206,6 +206,11 @@ pub fn build_windows_swap_plan(staged_exe string, target_exe string, state_dir s
 	if target_exe.trim_space() == '' || staged_exe.trim_space() == '' {
 		return error('updater.install: target_exe and staged_exe must not be empty')
 	}
+	for field in [target_exe, staged_exe, state_dir] {
+		if field.contains('\r') || field.contains('\n') || field.contains('\0') {
+			return error('updater.install: swap paths must not contain CR, LF, or NUL characters')
+		}
+	}
 	backup_exe := '${target_exe}.bak'
 	helper_script := os.join_path(state_dir, 'vulpi-swap.ps1')
 	relaunch_line := if relaunch {
