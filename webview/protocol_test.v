@@ -230,7 +230,7 @@ fn test_custom_scheme_and_vulpi_both_reject_traversal() {
 	calls_ref := &handler_calls
 	reg.register_scheme_handler('dezapp', fn [calls_ref] (req ProtocolRequest) !ProtocolResponse {
 		unsafe {
-			*calls_ref++
+			*calls_ref = *calls_ref + 1
 		}
 		return ProtocolResponse{
 			status:    200
