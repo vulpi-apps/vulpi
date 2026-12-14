@@ -235,14 +235,22 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 	a.mu.lock()
 	defer { a.mu.unlock() }
 	mut buf := a.pending[chunk.id] or {
+		mime := if chunk.mime_type == '' { 'application/octet-stream' } else { chunk.mime_type }
+		// Only a new transfer can finish here. An existing ID must still
+		// pass the metadata checks below, even for a single chunk.
+		if chunk.total_chunks == 1 {
+			if decoded.len > a.max_bytes {
+				return error('ipc: assembled binary payload exceeds max_bytes ${a.max_bytes}')
+			}
+			if decoded.len != chunk.total_bytes {
+				return error('ipc: assembled size ${decoded.len} != declared ${chunk.total_bytes}')
+			}
+			return completed_assembly(chunk.id, mime, decoded)
+		}
 		AssemblyBuffer{
 			total_chunks: chunk.total_chunks
 			total_bytes:  chunk.total_bytes
-			mime_type:    if chunk.mime_type == '' {
-				'application/octet-stream'
-			} else {
-				chunk.mime_type
-			}
+			mime_type:    mime
 		}
 	}
 	if buf.total_chunks != chunk.total_chunks || buf.total_bytes != chunk.total_bytes {
@@ -272,12 +280,16 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 		}
 		assembled << part
 	}
+	return completed_assembly(chunk.id, buf.mime_type, assembled)
+}
+
+fn completed_assembly(id string, mime string, data []u8) AssemblyResult {
 	return AssemblyResult{
 		complete: true
 		payload:  BinaryPayload{
-			id:        chunk.id
-			mime_type: buf.mime_type
-			data:      assembled
+			id:        id
+			mime_type: mime
+			data:      data
 		}
 	}
 }

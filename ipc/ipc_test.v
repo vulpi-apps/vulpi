@@ -316,6 +316,61 @@ fn test_binary_envelope_chunking_and_store() {
 	assert store.total_bytes_used() == 0
 }
 
+fn test_single_chunk_assembly_returns_decoded_bytes_and_mime() {
+	mut assembler := new_binary_assembler(3)
+	result := assembler.add_chunk(BinaryChunk{
+		id:           'one'
+		total_chunks: 1
+		total_bytes:  3
+		mime_type:    'text/plain'
+		data_b64:     'YWJj'
+		is_last:      true
+	})!
+	assert result.complete
+	assert result.payload.id == 'one'
+	assert result.payload.mime_type == 'text/plain'
+	assert result.payload.data == 'abc'.bytes()
+	assert assembler.pending_count() == 0
+}
+
+fn test_empty_chunk_assembly_uses_default_mime() {
+	mut assembler := new_binary_assembler(1)
+	result := assembler.add_chunk(BinaryChunk{ id: 'empty', total_chunks: 1, is_last: true })!
+	assert result.complete
+	assert result.payload.data.len == 0
+	assert result.payload.mime_type == 'application/octet-stream'
+	assert assembler.pending_count() == 0
+}
+
+fn test_single_chunk_rejects_decoded_size_over_limit() {
+	mut assembler := new_binary_assembler(2)
+	mut rejected := false
+	assembler.add_chunk(BinaryChunk{
+		id:           'oversize'
+		total_chunks: 1
+		total_bytes:  2
+		data_b64:     'YWJj'
+	}) or { rejected = err.msg().contains('exceeds max_bytes') }
+	assert rejected
+	assert assembler.pending_count() == 0
+}
+
+fn test_single_chunk_cannot_replace_pending_transfer() {
+	mut assembler := new_binary_assembler(4)
+	payload := BinaryPayload{ id: 'same', data: 'abcd'.bytes() }
+	parts := chunk_binary_payload(payload, 2)!
+	whole := chunk_binary_payload(payload, 4)!
+	assert !assembler.add_chunk(parts[1])!.complete
+	mut rejected := false
+	assembler.add_chunk(whole[0]) or { rejected = err.msg().contains('inconsistent chunk metadata') }
+	assert rejected
+	assert assembler.pending_count() == 1
+	result := assembler.add_chunk(parts[0])!
+	assert result.complete
+	assert result.payload.data == payload.data
+	assert assembler.pending_count() == 0
+}
+
 // test_schema_and_typescript_codegen covers CommandSpec, JSON Schema, and TS generation.
 fn test_schema_and_typescript_codegen() {
 	mut router := new_router()
