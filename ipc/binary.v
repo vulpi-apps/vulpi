@@ -72,13 +72,29 @@ pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	} else {
 		payload.mime_type
 	}
-	env := BinaryEnvelope{
-		id:          payload.id
-		mime_type:   mime
-		total_bytes: payload.data.len
-		data_b64:    base64.encode(payload.data)
+	// Escape caller-supplied metadata with json2. Standard base64 contains
+	// no JSON string escapes, so avoid scanning the encoded payload again.
+	id_json := json2.encode(payload.id)
+	mime_json := json2.encode(mime)
+	prefix := '{"id":${id_json},"mime_type":${mime_json},"total_bytes":${payload.data.len},"data_b64":"'
+	// Reserve four bytes per padded base64 group, two closing characters
+	// and the string terminator. Check the size before narrowing to int.
+	encoded_len := ((i64(payload.data.len) + 2) / 3) * 4
+	size := prefix.len + encoded_len + 3
+	if size > max_int {
+		return error('ipc: binary envelope too large')
 	}
-	return json2.encode(env)
+	// The buffer belongs to the returned string. No intermediate base64
+	// string or second payload-sized allocation is needed.
+	unsafe {
+		mut buf := malloc_noscan(int(size))
+		vmemcpy(buf, prefix.str, prefix.len)
+		base64.encode_in_buffer(payload.data, buf + prefix.len)
+		buf[size - 3] = `"`
+		buf[size - 2] = `}`
+		buf[size - 1] = 0
+		return tos(buf, int(size) - 1)
+	}
 }
 
 // decode_binary_envelope parses a JSON `BinaryEnvelope`, enforcing

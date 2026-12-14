@@ -1,5 +1,6 @@
 module ipc
 
+import encoding.base64
 import json2
 import time
 
@@ -396,4 +397,35 @@ fn test_dispatch_queue_close_from_inside_worker_does_not_deadlock() {
 	}
 	// Second close call from caller thread must also be idempotent and non-blocking.
 	queue.close()
+}
+
+fn test_binary_envelope_matches_json_wire_format() {
+	id := 'blob"\\\n\tα'
+	mime := 'text/plain; charset="utf-8"'
+	for data in [[]u8{}, [u8(255)], [u8(251), 255], [u8(251), 255, 0], []u8{len: 256, init: u8(index)}] {
+		wire := encode_binary_envelope(BinaryPayload{
+			id:        id
+			mime_type: mime
+			data:      data
+		})!
+		assert wire == json2.encode(BinaryEnvelope{
+			id:          id
+			mime_type:   mime
+			total_bytes: data.len
+			data_b64:    base64.encode(data)
+		})
+		decoded := decode_binary_envelope(wire, 1024)!
+		assert decoded.id == id
+		assert decoded.mime_type == mime
+		assert decoded.data == data
+	}
+}
+
+fn test_binary_envelope_blank_mime_defaults_to_octet_stream() {
+	wire := encode_binary_envelope(BinaryPayload{
+		id:        'blob'
+		mime_type: '  '
+		data:      [u8(0)]
+	})!
+	assert wire == '{"id":"blob","mime_type":"application/octet-stream","total_bytes":1,"data_b64":"AA=="}'
 }
