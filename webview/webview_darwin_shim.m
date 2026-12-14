@@ -151,16 +151,17 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 // Include the status byte without allocating a temporary V string. The
 // length is a V string byte count, so embedded NULs survive the conversion.
 static void *vulpi_darwin_reply_string(int ok, const char *bytes, size_t length) {
+	if (length > INT32_MAX || (length && !bytes)) return @"-vulpi: invalid reply length";
 	char small[256];
-	char *data = length < sizeof small ? small : malloc(length + 1);
+	char *data = length < sizeof small ? small : calloc(length + 1, 1);
 	if (data == NULL) return @"-vulpi: reply allocation failed";
 	data[0] = ok ? '+' : '-';
-	if (length) memcpy(data + 1, bytes, length);
+	for (size_t i = 0; i < length; ++i) data[i + 1] = bytes[i];
 	NSString *reply;
 	if (data == small) {
 		reply = [[[NSString alloc] initWithBytes:data length:length + 1 encoding:NSUTF8StringEncoding] autorelease];
 	} else {
-		// Foundation takes ownership of the malloc buffer, never V memory.
+		// Foundation takes ownership of the heap buffer, never V memory.
 		reply = [[[NSString alloc] initWithBytesNoCopy:data length:length + 1
 			encoding:NSUTF8StringEncoding freeWhenDone:YES] autorelease];
 	}
