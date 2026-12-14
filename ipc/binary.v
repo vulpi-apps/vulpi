@@ -19,6 +19,33 @@ pub const default_max_binary_bytes = 16 * 1024 * 1024
 // default_binary_chunk_bytes is the default chunk size for binary splits: 64 KiB.
 pub const default_binary_chunk_bytes = 64 * 1024
 
+const binary_base64_alphabet = make_binary_base64_alphabet()
+
+fn make_binary_base64_alphabet() [256]bool {
+	mut valid := [256]bool{}
+	for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/' {
+		valid[c] = true
+	}
+	return valid
+}
+
+// Complete groups before the final quartet can contain only alphabet bytes.
+// Leave padding and unused-bit checks to the standard library. On any error,
+// retry the whole input with decode_strict to preserve its exact byte offset.
+fn decode_binary_base64(data string) ![]u8 {
+	if data.len < 256 || data.len % 4 != 0 {
+		return base64.decode_strict(data)
+	}
+	last := data.len - 4
+	for i in 0 .. last {
+		if !binary_base64_alphabet[data[i]] {
+			return base64.decode_strict(data)
+		}
+	}
+	base64.decode_strict(data[last..]) or { return base64.decode_strict(data) }
+	return base64.decode(data)
+}
+
 // BinaryPayload represents a typed binary IPC payload.
 pub struct BinaryPayload {
 pub:
@@ -103,7 +130,7 @@ pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
 	if env.total_bytes < 0 || env.total_bytes > limit {
 		return error('ipc: binary payload size ${env.total_bytes} exceeds max_bytes ${limit}')
 	}
-	decoded := base64.decode_strict(env.data_b64) or {
+	decoded := decode_binary_base64(env.data_b64) or {
 		return error('ipc: invalid base64 in binary envelope: ${err.msg()}')
 	}
 	if decoded.len > limit {
@@ -228,7 +255,7 @@ pub fn (mut a BinaryAssembler) add_chunk(chunk BinaryChunk) !AssemblyResult {
 	decoded := if chunk.data_b64 == '' {
 		[]u8{}
 	} else {
-		base64.decode_strict(chunk.data_b64) or {
+		decode_binary_base64(chunk.data_b64) or {
 			return error('ipc: invalid base64 in binary chunk: ${err.msg()}')
 		}
 	}
