@@ -319,6 +319,25 @@ fn test_origin_extraction_and_bridge_origin_verification() {
 	])
 }
 
+fn test_extract_origin_normalizes_scheme_and_limits_authority_to_host() {
+	for suffix in ['/page@home', '?name=a@b', '#user@host'] {
+		assert extract_origin('HtTpS://Example.COM:8443' + suffix) == 'https://example.com:8443'
+	}
+	assert extract_origin('https://user@example.com') == ''
+}
+
+fn test_windows_bridge_compares_distinct_native_urls_by_origin() {
+	raw := '{"__vulpi_t":"token","__vulpi_top":true,"__vulpi_u":"vulpi://app/a","__vulpi_o":"vulpi://app","__vulpi_m":"ping"}'
+	msg, origin := unwrap_windows_bridge_message(raw, 'token', 'vulpi://app/b', 'vulpi://app/a', [])!
+	assert msg == 'ping'
+	assert origin == 'vulpi://app'
+	mut rejected := false
+	unwrap_windows_bridge_message(raw, 'token', 'vulpi://other/b', 'vulpi://app/a', []) or {
+		rejected = err.msg().contains('does not match top origin')
+	}
+	assert rejected
+}
+
 // test_navigation_guard_and_popup_policy checks default-deny navigation.
 fn test_navigation_guard_and_popup_policy() {
 	cfg := Config{

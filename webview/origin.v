@@ -308,7 +308,8 @@ pub fn unwrap_windows_bridge_message(raw string, expected_token string, source_u
 		if resolved_top == '' {
 			return error('webview.origin: top frame has empty/unsafe origin')
 		}
-		if native_src != '' {
+		// An identical native URL already went through extract_origin above.
+		if native_src != '' && native_src != top_target {
 			src_orig := extract_origin(native_src)
 			if src_orig != '' && src_orig != resolved_top {
 				return error('webview.origin: source URL origin "${src_orig}" does not match top origin "${resolved_top}"')
@@ -467,7 +468,7 @@ pub fn extract_origin(raw_url string) string {
 	if has_credentials_in_authority(trimmed) {
 		return ''
 	}
-	scheme := parsed.scheme.to_lower()
+	scheme := parsed.scheme // urllib.parse already lowercases the scheme.
 	host := parsed.host.to_lower()
 	if scheme == '' || host == '' {
 		return ''
@@ -621,15 +622,14 @@ pub fn effective_csp(cfg Config) string {
 // has_credentials_in_authority reports whether `url` embeds `@` in its authority.
 fn has_credentials_in_authority(url string) bool {
 	idx := url.index('://') or { return false }
-	rest := url[idx + 3..]
-	mut end := rest.len
-	for i, ch in rest {
-		if ch == `/` || ch == `?` || ch == `#` {
-			end = i
-			break
+	for i in idx + 3 .. url.len {
+		match url[i] {
+			`@` { return true }
+			`/`, `?`, `#` { return false }
+			else {}
 		}
 	}
-	return rest[..end].contains('@')
+	return false
 }
 
 // strip_origin_port removes `:port` from `host`, preserving IPv6 brackets.
