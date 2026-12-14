@@ -535,3 +535,20 @@ fn test_byte_range_accepts_max_u64_and_clamps_end() {
 	assert start == max_u64 - 1
 	assert end == max_u64 - 1
 }
+
+fn test_byte_range_decimal_boundaries_and_leading_zeroes() {
+	start, end := parse_byte_range('bytes=9999999999999999999-10000000000000000000', max_u64)!
+	assert start == u64(9999999999999999999)
+	assert end == u64(10000000000000000000)
+	padded_start, padded_end := parse_byte_range('bytes=00000000000000000000001-00000000000000000000003', 10)!
+	assert padded_start == 1
+	assert padded_end == 3
+}
+
+fn test_byte_range_rejects_overflow_with_leading_zeroes() {
+	mut rejected := false
+	parse_byte_range('bytes=0-00018446744073709551616', max_u64) or {
+		rejected = err.msg().contains('overflow')
+	}
+	assert rejected
+}

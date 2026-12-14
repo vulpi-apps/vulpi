@@ -853,15 +853,19 @@ pub fn parse_byte_range(header string, total_size u64) !(u64, u64) {
 			return error('webview.protocol: unsupported Range unit in "${header}"')
 		}
 	}
-	first, last := trim_range_bound(raw, 'bytes='.len, raw.len)
-	if first == last || raw.contains(',') {
+	if raw.index_u8(`,`) >= 0 {
 		return error('webview.protocol: invalid or multi-range spec "${header}"')
 	}
-	dash := raw.index('-') or {
+	dash := raw.index_u8(`-`)
+	if dash < 0 {
+		first, last := trim_range_bound(raw, 'bytes='.len, raw.len)
+		if first == last {
+			return error('webview.protocol: invalid or multi-range spec "${header}"')
+		}
 		return error('webview.protocol: malformed Range spec "${header}"')
 	}
-	_, left_end := trim_range_bound(raw, first, dash)
-	right_start, _ := trim_range_bound(raw, dash + 1, last)
+	first, left_end := trim_range_bound(raw, 'bytes='.len, dash)
+	right_start, last := trim_range_bound(raw, dash + 1, raw.len)
 	if first == left_end && right_start == last {
 		return error('webview.protocol: empty Range bounds')
 	}
@@ -908,6 +912,8 @@ fn trim_range_bound(raw string, start int, end int) (int, int) {
 
 // parse_strict_u64 parses a nonempty unsigned decimal interval.
 fn parse_strict_u64(raw string, start int, end int) !u64 {
+	// Every decimal with at most 19 digits fits in u64.
+	check_overflow := end - start > 19
 	mut value := u64(0)
 	for i in start .. end {
 		ch := raw[i]
@@ -915,7 +921,7 @@ fn parse_strict_u64(raw string, start int, end int) !u64 {
 			return error('webview.protocol: invalid digit in "${raw[start..end]}"')
 		}
 		digit := u64(ch - `0`)
-		if value > (max_u64 - digit) / 10 {
+		if check_overflow && value > (max_u64 - digit) / 10 {
 			return error('webview.protocol: range integer overflow')
 		}
 		value = value * 10 + digit
