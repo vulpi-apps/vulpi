@@ -800,6 +800,15 @@ fn test_sidecar_dez_confinement_parity() {
 			-1
 		}
 		assert deny_idx > app_idx && app_idx > 0
+		assert !sb.contains('/bin/bash')
+		sb_sh := build_sidecar_seatbelt_profile(confinement.ConfinementPolicy{
+			exec_paths: ['/bin/sh']
+		})
+		assert sb_sh.contains('process-exec file-read*') && sb_sh.contains('/bin/bash')
+		sb_bin := build_sidecar_seatbelt_profile(confinement.ConfinementPolicy{
+			exec_paths: ['/usr/local/bin/dez-deno']
+		})
+		assert !sb_bin.contains('/bin/bash')
 
 		caps := confinement.capabilities()
 		can_enforce := $if linux {

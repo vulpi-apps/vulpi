@@ -194,6 +194,9 @@ pub fn build_seatbelt_profile(policy ConfinementPolicy) string {
 	for p in policy.exec_paths {
 		escaped := sbpl_escape(if p.starts_with('/') { p } else { os.abs_path(p) })
 		lines << '(allow process-exec file-read* (subpath "${escaped}"))'
+		if p == '/bin/sh' && '/bin/bash' !in policy.exec_paths {
+			lines << '(allow process-exec file-read* (subpath "/bin/bash"))'
+		}
 	}
 	if policy.allow_network {
 		if policy.allowed_tcp_ports.len == 0 {

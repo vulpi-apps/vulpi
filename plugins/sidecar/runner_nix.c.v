@@ -192,6 +192,9 @@ $if linux || macos {
 		}
 		for p in policy.exec_paths {
 			append_seatbelt_path_rule(mut lines, 'process-exec file-read*', p)
+			if p == '/bin/sh' && '/bin/bash' !in policy.exec_paths {
+				append_seatbelt_path_rule(mut lines, 'process-exec file-read*', '/bin/bash')
+			}
 		}
 		if policy.allow_network {
 			if policy.allowed_tcp_ports.len == 0 {

@@ -409,3 +409,17 @@ fn test_strict_seccomp_owned_append_and_rlimit_data() {
 		assert status == 0, 'strict confinement child failed with raw status ${status} (exit=${status >> 8})'
 	}
 }
+
+fn test_seatbelt_sh_allows_bash_variant_without_loosening_binaries() {
+	sb_sh := build_seatbelt_profile(ConfinementPolicy{
+		exec_paths: ['/bin/sh']
+	})
+	assert sb_sh.contains('(allow process-exec file-read* (subpath "/bin/sh"))')
+	assert sb_sh.contains('(allow process-exec file-read* (subpath "/bin/bash"))')
+
+	sb_bin := build_seatbelt_profile(ConfinementPolicy{
+		exec_paths: ['/usr/local/bin/dez-deno']
+	})
+	assert sb_bin.contains('(allow process-exec file-read* (subpath "/usr/local/bin/dez-deno"))')
+	assert !sb_bin.contains('/bin/bash')
+}
