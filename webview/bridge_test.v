@@ -341,21 +341,32 @@ fn test_windows_bridge_origin_and_opaque_subframe_isolation() {
 	assert sub_origin == 'https://widget.example'
 }
 
-// Exercise the actual document-start script and native WebKit transport under Xvfb.
-fn test_linux_bridge_concurrent_replies_and_denial() ! {
-	check_linux_bridge_replies(false)!
+$if darwin {
+	fn C.CFRunLoopRunInMode(mode voidptr, seconds f64, return_after_source bool) int
 }
 
-fn test_linux_bridge_queued_replies_and_denial() ! {
-	check_linux_bridge_replies(true)!
+// Exercise the document-start script and native WebKit transport on a live display.
+fn test_webkit_bridge_concurrent_replies_and_denial() ! {
+	check_webkit_bridge_replies(false)!
 }
 
-fn check_linux_bridge_replies(queued bool) ! {
-	$if linux {
-		if !has_display() {
-			return
+fn test_webkit_bridge_queued_replies_and_denial() ! {
+	check_webkit_bridge_replies(true)!
+}
+
+fn check_webkit_bridge_replies(queued bool) ! {
+	$if linux || darwin {
+		mut view := $if darwin {
+			if C.vulpi_darwin_gui_available() == 0 {
+				return
+			}
+			new_darwin_webview(Config{ visible: false })!
+		} $else {
+			if !has_display() {
+				return
+			}
+			new_linux_webview(Config{ visible: false })!
 		}
-		mut view := new_linux_webview(Config{ visible: false })!
 		defer { view.close() }
 		mut router := ipc.new_router()
 		router.register('echo', bridge_echo_handler)
@@ -399,8 +410,12 @@ fn check_linux_bridge_replies(queued bool) ! {
 </script>')!
 		timer := time.new_stopwatch()
 		for report.len == 0 && timer.elapsed() < 10 * time.second {
-			unsafe { C.g_main_context_iteration(nil, false) }
-			time.sleep(time.millisecond)
+			$if darwin {
+				C.CFRunLoopRunInMode(C.kCFRunLoopDefaultMode, 0.01, true)
+			} $else {
+				unsafe { C.g_main_context_iteration(nil, false) }
+				time.sleep(time.millisecond)
+			}
 		}
 		assert report.len == 1
 		result := <-report

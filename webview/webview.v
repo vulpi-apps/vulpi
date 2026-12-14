@@ -43,7 +43,7 @@
 //     check fails is never dispatched; the bridge itself grants no
 //     capability. Until `LinuxWebView.attach_bridge` supplies a
 //     router, posted messages are dropped by a safe no-op.
-//   - Response: WebKitGTK 2.40+ returns synchronous replies directly to
+//   - Response: WebKitGTK 2.40+ and WKWebView return synchronous replies to
 //     postMessage. Queued work and other backends use bridge_response_script
 //     to settle the same pending invoke promise.
 module webview

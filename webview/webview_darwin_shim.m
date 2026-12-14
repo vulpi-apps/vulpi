@@ -16,8 +16,8 @@
 #include <string.h>
 #include "menu_native.h"
 
-// VulpiDarwinMessageCallback receives one strdup'd bridge message, origin, and isMainFrame flag.
-typedef void (*VulpiDarwinMessageCallback)(void *ctx, const char *text, const char *origin, int is_main_frame);
+// The callback returns an autoreleased NSString or NULL for deferred or ignored messages.
+typedef void *(*VulpiDarwinMessageCallback)(void *ctx, const char *text, const char *origin, int is_main_frame);
 
 // VulpiDarwinSchemeCallback handles a custom URI scheme request synchronously.
 typedef void (*VulpiDarwinSchemeCallback)(void *ctx, void *task_ptr, const char *uri,
@@ -148,35 +148,36 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 }
 @end
 
+// Preserve embedded NULs in replies by using the exact UTF-8 byte count.
+static void *vulpi_darwin_reply_string(const char *bytes, size_t length) {
+	NSString *reply = [[[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] autorelease];
+	// Reserve nil for work without a synchronous result.
+	return reply != nil ? reply : @"-vulpi: invalid UTF-8 reply";
+}
+
 // VulpiDarwinBridgeHandler forwards WKScriptMessage bodies and frame origins to V.
-@interface VulpiDarwinBridgeHandler : NSObject <WKScriptMessageHandler>
+@interface VulpiDarwinBridgeHandler : NSObject <WKScriptMessageHandlerWithReply>
 @property(nonatomic, assign) VulpiDarwinMessageCallback callback;
 @property(nonatomic, assign) void *ctx;
 @property(nonatomic, assign) int maxPayloadBytes;
 @end
 
 @implementation VulpiDarwinBridgeHandler
-- (void)userContentController:(WKUserContentController *)controller
-       didReceiveScriptMessage:(WKScriptMessage *)message {
-	(void)controller;
+- (NSString *)dispatchMessage:(WKScriptMessage *)message {
 	if (![message.body isKindOfClass:[NSString class]]) {
-		return;
+		return nil;
 	}
 	if (self.callback == NULL || self.ctx == NULL) {
-		return;
+		return nil;
 	}
 	NSString *bodyStr = (NSString *)message.body;
 	if (self.maxPayloadBytes > 0 &&
 	    [bodyStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > (NSUInteger)self.maxPayloadBytes) {
-		return;
+		return nil;
 	}
 	const char *utf8 = [bodyStr UTF8String];
 	if (utf8 == NULL) {
-		return;
-	}
-	char *copy = strdup(utf8);
-	if (copy == NULL) {
-		return;
+		return nil;
 	}
 	NSString *originStr = @"";
 	WKFrameInfo *frameInfo = message.frameInfo;
@@ -199,12 +200,17 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 	}
 	int isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
 	const char *originUtf8 = [originStr UTF8String];
-	char *originCopy = strdup(originUtf8 != NULL ? originUtf8 : "");
-	self.callback(self.ctx, copy, originCopy != NULL ? originCopy : "", isMainFrame);
-	free(copy);
-	if (originCopy != NULL) {
-		free(originCopy);
-	}
+	// V clones both borrowed strings before dispatch.
+	return (NSString *)self.callback(self.ctx, utf8, originUtf8 != NULL ? originUtf8 : "", isMainFrame);
+}
+
+- (void)userContentController:(WKUserContentController *)controller
+       didReceiveScriptMessage:(WKScriptMessage *)message
+                  replyHandler:(void (^)(id, NSString *))replyHandler {
+	(void)controller;
+	// A nil reply resolves postMessage with undefined. Queued work settles
+	// the pending invoke separately when its worker finishes.
+	replyHandler([self dispatchMessage:message], nil);
 }
 @end
 
@@ -656,7 +662,7 @@ void *vulpi_darwin_create(const char *title, int width, int height,
 	    ? [NSString stringWithUTF8String:handler_name]
 	    : @"vulpi";
 	handle->handlerName = [name retain];
-	[controller addScriptMessageHandler:handler name:name];
+	[controller addScriptMessageHandlerWithReply:handler contentWorld:[WKContentWorld pageWorld] name:name];
 
 	if (scheme_cb != NULL) {
 		VulpiDarwinSchemeHandler *schemeHandler = [[VulpiDarwinSchemeHandler alloc] init];

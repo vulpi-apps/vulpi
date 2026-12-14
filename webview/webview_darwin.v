@@ -346,18 +346,18 @@ $if darwin {
 	//
 	// Receives the real per-frame `origin` extracted from
 	// `message.frameInfo.securityOrigin`, enforces payload limits and origin
-	// verification, and dispatches through `handle_bridge_context_message`.
-	fn on_darwin_script_message(user_data voidptr, c_text &char, c_origin &char, is_main_frame int) {
+	// verification, and dispatches through `dispatch_bridge_message`.
+	fn on_darwin_script_message(user_data voidptr, c_text &char, c_origin &char, is_main_frame int) voidptr {
 		unsafe {
 			if user_data == nil || c_text == nil {
-				return
+				return nil
 			}
 			ctx := &BridgeContext(user_data)
 			if ctx == nil || !ctx.enabled || ctx.view == nil {
-				return
+				return nil
 			}
 			if is_main_frame == 0 && ctx.allow_subframe_origins.len == 0 {
-				return
+				return nil
 			}
 			raw := c_text.vstring().clone()
 			sender_origin := if c_origin != nil {
@@ -365,11 +365,12 @@ $if darwin {
 			} else {
 				''
 			}
-			script := handle_bridge_context_message(ctx, raw, sender_origin)
-			if script == '' {
-				return
+			outcome := dispatch_bridge_message(ctx, raw, sender_origin)
+			if outcome.id == '' {
+				return nil
 			}
-			C.vulpi_darwin_eval(ctx.view, script.str)
+			text := if outcome.ok { '+' + outcome.result } else { '-' + outcome.error_msg }
+			return C.vulpi_darwin_reply_string(text.str, u64(text.len))
 		}
 	}
 
