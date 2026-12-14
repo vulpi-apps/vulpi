@@ -386,3 +386,6 @@ fn C.vulpi_gtk_connect_dnd(view voidptr, fn_cb voidptr, user_data voidptr)
 
 // vulpi_gtk_disconnect_dnd disconnects GTK3 OS file drag-and-drop hooks on `view`.
 fn C.vulpi_gtk_disconnect_dnd(view voidptr, user_data voidptr)
+
+// vulpi_gtk_decision_is_main_frame reports whether `decision` targets main frame (1/0).
+fn C.vulpi_gtk_decision_is_main_frame(decision voidptr) int

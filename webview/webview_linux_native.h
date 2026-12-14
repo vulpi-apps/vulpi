@@ -694,4 +694,26 @@ static void vulpi_gtk_disconnect_dnd(void *view_ptr, void *user_data) {
     }
 }
 
+static int vulpi_gtk_decision_is_main_frame(void *decision_ptr) {
+    if (decision_ptr == NULL) return 1;
+    WebKitNavigationPolicyDecision *nav_dec = WEBKIT_NAVIGATION_POLICY_DECISION(decision_ptr);
+    const char *frame_name = NULL;
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(nav_dec);
+    if (action != NULL) {
+        frame_name = webkit_navigation_action_get_frame_name(action);
+    }
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    frame_name = webkit_navigation_policy_decision_get_frame_name(nav_dec);
+#pragma GCC diagnostic pop
+#endif
+    if (frame_name != NULL && frame_name[0] != '\0' &&
+        strcmp(frame_name, "_self") != 0 && strcmp(frame_name, "_top") != 0) {
+        return 0;
+    }
+    return 1;
+}
+
 #endif

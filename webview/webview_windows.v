@@ -158,7 +158,7 @@ $if windows {
 			if is_popup != 0 {
 				return if should_allow_popup(target, guard.cfg) { 1 } else { 0 }
 			}
-			return if check_navigation(target, guard.cfg) { 1 } else { 0 }
+			return if check_navigation_frame(target, guard.cfg, true) { 1 } else { 0 }
 		}
 	}
 

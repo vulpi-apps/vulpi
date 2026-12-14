@@ -18,6 +18,8 @@ pub:
 	id string
 	// action_label is an optional action button label (e.g. `Open`).
 	action_label string
+	// app_name optionally overrides the OS notification application name for this call.
+	app_name string
 }
 
 // NotificationActivatedEvent describes a user click/activation of a desktop notification.
@@ -70,6 +72,26 @@ pub fn clear_notification_callbacks() {
 pub fn set_notification_focus_window(window_handle voidptr) {
 	$if linux || darwin || windows {
 		native_notification_set_focus_window(window_handle)
+	}
+}
+
+// set_notification_app_name sets the desktop notification application name
+// reported to the OS notification daemon (defaults to `'Vulpi'`).
+pub fn set_notification_app_name(name string) {
+	trimmed := name.trim_space()
+	if trimmed.contains('\x00') || trimmed.len > 127 {
+		return
+	}
+	$if linux || darwin || windows {
+		native_notification_set_app_name(if trimmed != '' { trimmed } else { 'Vulpi' })
+	}
+}
+
+fn notification_app_name() string {
+	$if linux || darwin || windows {
+		return native_notification_get_app_name()
+	} $else {
+		return 'Vulpi'
 	}
 }
 
@@ -129,7 +151,8 @@ fn (opts NotificationOptions) validate() ! {
 	if opts.title.trim_space() == '' || opts.body.trim_space() == ''
 		|| opts.title.len > 256 || opts.body.len > 4096 || opts.title.contains('\x00')
 		|| opts.body.contains('\x00') || opts.id.contains('\x00') || opts.id.len > 255
-		|| opts.action_label.contains('\x00') || opts.action_label.len > 128 {
+		|| opts.action_label.contains('\x00') || opts.action_label.len > 128
+		|| opts.app_name.contains('\x00') || opts.app_name.len > 127 {
 		return InvalidConfigError{
 			message: 'webview: invalid notification title or body'
 		}

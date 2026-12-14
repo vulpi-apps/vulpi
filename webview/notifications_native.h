@@ -11,6 +11,7 @@ typedef void (*VulpiNotificationActivatedFn)(const char *id, const char *action,
 
 static VulpiNotificationActivatedFn g_vulpi_notif_activated_cb = NULL;
 static void *g_vulpi_notif_focus_window = NULL;
+static char g_vulpi_notif_app_name[128] = "Vulpi";
 
 static void vulpi_notification_set_activated_cb(void *cb) {
     g_vulpi_notif_activated_cb = (VulpiNotificationActivatedFn)cb;
@@ -119,6 +120,20 @@ static void *vulpi_notification_show_ex(const char *id, const char *title,
     return ticket;
 }
 
+static void vulpi_notification_set_app_name(const char *app_name) {
+    const char *val = (app_name != NULL && app_name[0] != '\0') ? app_name : "Vulpi";
+    snprintf(g_vulpi_notif_app_name, sizeof(g_vulpi_notif_app_name), "%s", val);
+}
+static void vulpi_notification_get_app_name(char *buf, int cap) {
+    if (!buf || cap <= 0) return;
+    snprintf(buf, (size_t)cap, "%s",
+        g_vulpi_notif_app_name[0] != '\0' ? g_vulpi_notif_app_name : "Vulpi");
+}
+static void *vulpi_notification_show_with_app(const char *id, const char *title,
+    const char *body, const char *action_label, const char *app_name) {
+    (void)app_name;
+    return vulpi_notification_show_ex(id, title, body, action_label);
+}
 static void *vulpi_notification_show(const char *title, const char *body) {
     return vulpi_notification_show_ex("", title, body, "");
 }
@@ -239,9 +254,31 @@ static GDBusConnection *vulpi_linux_ensure_notif_bus(void) {
     return bus;
 }
 
-static void *vulpi_notification_show_ex(const char *id, const char *title,
-    const char *body, const char *action_label) {
+static void vulpi_notification_set_app_name(const char *app_name) {
+    const char *val = (app_name != NULL && app_name[0] != '\0') ? app_name : "Vulpi";
+    g_mutex_lock(&g_vulpi_notif_mu);
+    snprintf(g_vulpi_notif_app_name, sizeof(g_vulpi_notif_app_name), "%s", val);
+    g_mutex_unlock(&g_vulpi_notif_mu);
+}
+
+static void vulpi_notification_get_app_name(char *buf, int cap) {
+    if (!buf || cap <= 0) return;
+    g_mutex_lock(&g_vulpi_notif_mu);
+    snprintf(buf, (size_t)cap, "%s",
+        g_vulpi_notif_app_name[0] != '\0' ? g_vulpi_notif_app_name : "Vulpi");
+    g_mutex_unlock(&g_vulpi_notif_mu);
+}
+
+static void *vulpi_notification_show_with_app(const char *id, const char *title,
+    const char *body, const char *action_label, const char *app_name) {
     if (!g_utf8_validate(title, -1, NULL) || !g_utf8_validate(body, -1, NULL)) return NULL;
+    char resolved_app[128] = {0};
+    if (app_name != NULL && app_name[0] != '\0') {
+        snprintf(resolved_app, sizeof(resolved_app), "%s", app_name);
+    } else {
+        vulpi_notification_get_app_name(resolved_app, (int)sizeof(resolved_app));
+    }
+    if (!g_utf8_validate(resolved_app, -1, NULL)) return NULL;
     // Allocate the ticket before asking the desktop service to submit.
     int *ticket = (int *)calloc(1, sizeof(int));
     if (!ticket) return NULL;
@@ -253,7 +290,7 @@ static void *vulpi_notification_show_ex(const char *id, const char *title,
     GVariant *reply = g_dbus_connection_call_sync(bus,
         "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
         "org.freedesktop.Notifications", "Notify",
-        g_variant_new("(susss@as@a{sv}i)", "Vulpi", (guint32)0, "", title, escaped,
+        g_variant_new("(susss@as@a{sv}i)", resolved_app, (guint32)0, "", title, escaped,
             g_variant_new_strv(actions, 2),
             g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0), -1),
         G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL);
@@ -278,6 +315,11 @@ static void *vulpi_notification_show_ex(const char *id, const char *title,
     }
     *ticket = 1;
     return ticket;
+}
+
+static void *vulpi_notification_show_ex(const char *id, const char *title,
+    const char *body, const char *action_label) {
+    return vulpi_notification_show_with_app(id, title, body, action_label, NULL);
 }
 
 static void *vulpi_notification_show(const char *title, const char *body) {

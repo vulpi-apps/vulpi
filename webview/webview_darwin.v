@@ -182,11 +182,11 @@ $if darwin {
 		}
 	}
 
-	// on_darwin_nav_policy enforces navigation allowlists and popup denial.
-	fn on_darwin_nav_policy(user_data voidptr, c_url &char, is_popup int) int {
+	// on_darwin_nav_policy enforces navigation allowlists, navigation_filter, and popup denial.
+	fn on_darwin_nav_policy(user_data voidptr, c_url &char, nav_kind int) int {
 		unsafe {
 			if user_data == nil || c_url == nil {
-				return if is_popup != 0 { 0 } else { 1 }
+				return if nav_kind == 1 { 0 } else { 1 }
 			}
 			ctx := &BridgeContext(user_data)
 			target := c_url.vstring().clone()
@@ -194,13 +194,13 @@ $if darwin {
 			reg.mu.lock()
 			guard := reg.guards[ctx.view_id] or {
 				reg.mu.unlock()
-				return if is_popup != 0 { 0 } else { 1 }
+				return if nav_kind == 1 { 0 } else { 1 }
 			}
 			reg.mu.unlock()
-			if is_popup != 0 {
+			if nav_kind == 1 {
 				return if should_allow_popup(target, guard.cfg) { 1 } else { 0 }
 			}
-			return if check_navigation(target, guard.cfg) { 1 } else { 0 }
+			return if check_navigation_frame(target, guard.cfg, nav_kind == 0) { 1 } else { 0 }
 		}
 	}
 

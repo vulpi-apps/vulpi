@@ -258,7 +258,9 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type int
 					}
 				}
 			}
-			if !should_allow_popup(target, guard.cfg) {
+			if (guard.cfg.navigation_filter != unsafe { nil }
+				&& !guard.cfg.navigation_filter(target, false))
+				|| !should_allow_popup(target, guard.cfg) {
 				C.webkit_policy_decision_ignore(decision)
 				return true
 			}
@@ -278,7 +280,8 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type int
 				return false
 			}
 			target := c_uri.vstring().clone()
-			if !check_navigation(target, guard.cfg) {
+			is_main_frame := C.vulpi_gtk_decision_is_main_frame(decision) != 0
+			if !check_navigation_frame(target, guard.cfg, is_main_frame) {
 				C.webkit_policy_decision_ignore(decision)
 				return true
 			}

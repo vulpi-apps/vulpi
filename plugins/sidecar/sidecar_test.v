@@ -859,3 +859,201 @@ fn test_sidecar_dez_confinement_parity() {
 		assert os.is_file(append_existing)
 	}
 }
+
+fn test_sidecar_per_run_confinement_env_override_and_stdin_eof() {
+	$if linux || macos {
+		caps := confinement.capabilities()
+		can_enforce := $if linux {
+			caps.landlock_fs && caps.seccomp_bpf
+		} $else {
+			caps.seatbelt_exec
+		}
+		if !can_enforce {
+			return
+		}
+
+		base := os.join_path(os.temp_dir(), 'vulpi_sidecar_override_${os.getpid()}')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		run1_dir := os.join_path(base, 'work-1')
+		assets_dir := os.join_path(base, 'assets')
+		os.mkdir_all(run1_dir)!
+		os.mkdir_all(assets_dir)!
+
+		helper := build_sidecar_test_helper(base, 'override-probe')!
+
+		mut reg := Registry{}
+		reg.register_profile(SidecarProfile{
+			name:                  'dynamic-tool'
+			executable:            helper
+			allow_dynamic_args:    true
+			clear_env:             true
+			fixed_env:             {
+				'DEZ_TOOL': 'base'
+			}
+			arg_rules:             [
+				ArgRule{
+					kind:           .enum_value
+					allowed_values: ['dez-confinement', 'env-check', 'echo-stdin', 'spawn-grandchild']
+					required:       true
+				},
+				ArgRule{
+					kind:       .regex
+					pattern:    r'^.+$'
+					required:   false
+					repeatable: true
+					max_repeat: 8
+				},
+			]
+			mandatory_confinement: true
+			confinement:           confinement.ConfinementPolicy{
+				mandatory:             true
+				deny_symlinks:         true
+				strict_seccomp:        true
+				allow_network:         false
+				deny_raw_sockets:      true
+				deny_ptrace:           true
+				isolate_process_group: true
+				close_inherited_fds:   true
+			}
+		})!
+
+		mut mgr := new_sidecar_manager(reg)
+		defer { mgr.shutdown() }
+
+		// 1. Per-run confinement_override cannot weaken mandatory or allow_network.
+		mut weak_failed := false
+		mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:                 ['env-check', 'DEZ_TOOL']
+			confinement_override: confinement.ConfinementPolicy{
+				mandatory: false
+			}
+		}, unsafe { nil }) or { weak_failed = true }
+		assert weak_failed
+
+		mut net_failed := false
+		mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:                 ['env-check', 'DEZ_TOOL']
+			confinement_override: confinement.ConfinementPolicy{
+				mandatory:     true
+				allow_network: true
+			}
+		}, unsafe { nil }) or { net_failed = true }
+		assert net_failed
+
+		mut preload_failed := false
+		mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:         ['env-check', 'DEZ_TOOL']
+			env_override: {
+				'LD_PRELOAD': '/tmp/evil.so'
+			}
+		}, unsafe { nil }) or { preload_failed = true }
+		assert preload_failed
+
+		// 2. Dynamic confinement_override enforces Landlock + Seccomp + RLIMIT_DATA.
+		owned_file := os.join_path(run1_dir, 'out.txt')
+		append_new := os.join_path(assets_dir, 'new_asset.txt')
+		append_existing := os.join_path(assets_dir, 'keep.txt')
+		sym_path := os.join_path(run1_dir, 'bad_sym')
+		os.write_file(append_existing, 'keep')!
+
+		ov_policy := confinement.ConfinementPolicy{
+			mandatory:             true
+			owned_write_paths:     [run1_dir]
+			append_create_paths:   [assets_dir]
+			deny_symlinks:         true
+			strict_seccomp:        true
+			allow_network:         false
+			deny_raw_sockets:      true
+			deny_ptrace:           true
+			isolate_process_group: true
+			close_inherited_fds:   true
+			max_data_bytes:        512 * 1024 * 1024
+		}
+		r1 := mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:                 ['dez-confinement', owned_file, append_new, append_existing,
+				sym_path]
+			confinement_override: ov_policy
+			close_stdin_on_spawn: true
+		}, unsafe { nil })!
+		res1 := mgr.wait_run(r1)!
+		assert res1.exit_code == 0, 'confinement_override helper failed with exit_code=${res1.exit_code}'
+		assert os.read_file(owned_file)! == 'ok'
+		assert os.read_file(append_new)! == 'asset'
+		assert os.is_file(append_existing)
+
+		// 3. env_override merges dynamic DENO_DIR/FONTCONFIG_FILE/DEZ_WORK_DIR/TZ onto fixed_env.
+		collector := &StreamCollector{}
+		r2 := mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:                 ['env-check', 'DEZ_TOOL', 'DENO_DIR', 'FONTCONFIG_FILE',
+				'DEZ_WORK_DIR', 'TZ']
+			env_override:         {
+				'DENO_DIR':        '/tmp/deno-1'
+				'FONTCONFIG_FILE': '/tmp/fonts.conf'
+				'DEZ_WORK_DIR':    run1_dir
+				'TZ':              'UTC'
+			}
+			confinement_override: ov_policy
+			close_stdin_on_spawn: true
+		}, fn [collector] (ev SidecarStreamEvent) {
+			if ev.kind == .stdout {
+				mut c := unsafe { collector }
+				c.mu.lock()
+				defer { c.mu.unlock() }
+				c.stdout_buf << ev.chunk
+			}
+		})!
+		res2 := mgr.wait_run(r2)!
+		assert res2.exit_code == 0
+		out2 := collector.stdout_buf.bytestr()
+		assert out2.contains('DEZ_TOOL=base')
+		assert out2.contains('DENO_DIR=/tmp/deno-1')
+		assert out2.contains('FONTCONFIG_FILE=/tmp/fonts.conf')
+		assert out2.contains('DEZ_WORK_DIR=${run1_dir}')
+		assert out2.contains('TZ=UTC')
+
+		// 4. close_stdin_on_spawn delivers immediate EOF to stdin-reading process.
+		r3 := mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:                 ['echo-stdin']
+			confinement_override: ov_policy
+			close_stdin_on_spawn: true
+		}, unsafe { nil })!
+		res3 := mgr.wait_run(r3)!
+		assert res3.exit_code == 0
+
+		// 5. Process-group cancel_run kills child and grandchild cleanly under confinement_override.
+		gc_col := &StreamCollector{}
+		r4 := mgr.spawn_streaming('dynamic-tool', SidecarRunOptions{
+			args:                 ['spawn-grandchild']
+			confinement_override: ov_policy
+			close_stdin_on_spawn: true
+		}, fn [gc_col] (ev SidecarStreamEvent) {
+			if ev.kind == .stdout {
+				mut c := unsafe { gc_col }
+				c.mu.lock()
+				defer { c.mu.unlock() }
+				c.stdout_buf << ev.chunk
+			}
+		})!
+		mut gc_pid := 0
+		for _ in 0 .. 100 {
+			mut c := unsafe { gc_col }
+			c.mu.lock()
+			line := c.stdout_buf.bytestr().trim_space()
+			c.mu.unlock()
+			if line != '' {
+				gc_pid = line.int()
+				if gc_pid > 0 {
+					break
+				}
+			}
+			time.sleep(20 * time.millisecond)
+		}
+		assert gc_pid > 0
+		assert mgr.cancel_run(r4)
+		res4 := mgr.wait_run(r4)!
+		assert res4.cancelled
+		time.sleep(50 * time.millisecond)
+		assert C.kill(i32(gc_pid), 0) != 0
+	}
+}

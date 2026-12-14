@@ -15,8 +15,11 @@ $if linux {
 $if linux || darwin || windows {
 	fn C.vulpi_notification_show(title &char, body &char) voidptr
 	fn C.vulpi_notification_show_ex(id &char, title &char, body &char, action_label &char) voidptr
+	fn C.vulpi_notification_show_with_app(id &char, title &char, body &char, action_label &char, app_name &char) voidptr
 	fn C.vulpi_notification_set_activated_cb(cb voidptr)
 	fn C.vulpi_notification_set_focus_window(win voidptr)
+	fn C.vulpi_notification_set_app_name(app_name &char)
+	fn C.vulpi_notification_get_app_name(buf &char, cap int)
 	fn C.vulpi_notification_state(handle voidptr) int
 	fn C.vulpi_notification_close(handle voidptr)
 
@@ -37,11 +40,24 @@ $if linux || darwin || windows {
 		C.vulpi_notification_set_focus_window(window_handle)
 	}
 
+	fn native_notification_set_app_name(name string) {
+		C.vulpi_notification_set_app_name(name.str)
+	}
+
+	fn native_notification_get_app_name() string {
+		mut buf := []u8{len: 128}
+		unsafe {
+			C.vulpi_notification_get_app_name(&char(buf.data), buf.len)
+			return cstring_to_vstring(&char(buf.data)).clone()
+		}
+	}
+
 	fn native_notification_show(opts NotificationOptions) !NotificationTicket {
 		C.vulpi_notification_set_activated_cb(voidptr(on_native_notification_activated))
 		id := next_notification_id(opts.id)
-		handle := C.vulpi_notification_show_ex(id.str, opts.title.str, opts.body.str,
-			opts.action_label.str)
+		app := opts.app_name.trim_space()
+		handle := C.vulpi_notification_show_with_app(id.str, opts.title.str, opts.body.str,
+			opts.action_label.str, app.str)
 		if handle == unsafe { nil } {
 			return BackendError{
 				message: 'webview: native notification submission failed'

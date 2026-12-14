@@ -492,14 +492,18 @@ fn is_custom_scheme_allowed(scheme string, cfg Config) bool {
 }
 
 // check_navigation reports whether top-level navigation to `target_url`
-// is allowed under `cfg`. Dangerous schemes (`javascript:`, `data:`,
-// `vbscript:`), null bytes, and embedded credentials are always denied.
-// `vulpi://`, registered `cfg.custom_schemes`, and `about:blank` are allowed;
-// `file://` is allowed when `cfg.url` uses `file://` (same origin) or
-// `navigation_allowlist` grants it; `http://`/`https://` is allowed only
-// for `cfg.url`'s own origin or when `cfg.allow_remote_navigation` is true
-// and the URL matches `cfg.navigation_allowlist`.
+// is allowed under `cfg`.
 pub fn check_navigation(target_url string, cfg Config) bool {
+	return check_navigation_frame(target_url, cfg, true)
+}
+
+// check_navigation_frame reports whether navigation to `target_url` in
+// main-frame (`is_main_frame == true`) or subframe (`false`) context is
+// allowed under `cfg`. Dangerous schemes (`javascript:`, `data:`,
+// `vbscript:`), null bytes, embedded credentials, and host `cfg.navigation_filter`
+// rejections are denied before `about:blank`, `vulpi://`, or `cfg.custom_schemes`
+// checks.
+pub fn check_navigation_frame(target_url string, cfg Config, is_main_frame bool) bool {
 	trimmed := target_url.trim_space()
 	if trimmed == '' || trimmed.contains('\0') {
 		return false
@@ -510,6 +514,9 @@ pub fn check_navigation(target_url string, cfg Config) bool {
 		return false
 	}
 	if has_credentials_in_authority(trimmed) {
+		return false
+	}
+	if cfg.navigation_filter != unsafe { nil } && !cfg.navigation_filter(trimmed, is_main_frame) {
 		return false
 	}
 	if lower == 'about:blank' {
@@ -562,7 +569,13 @@ pub fn check_navigation(target_url string, cfg Config) bool {
 // matches `cfg.navigation_allowlist`.
 pub fn should_allow_popup(target_url string, cfg Config) bool {
 	trimmed := target_url.trim_space()
-	if trimmed == '' || !cfg.allow_remote_navigation {
+	if trimmed == '' {
+		return false
+	}
+	if cfg.navigation_filter != unsafe { nil } && !cfg.navigation_filter(trimmed, false) {
+		return false
+	}
+	if !cfg.allow_remote_navigation {
 		return false
 	}
 	return matches_nav_allowlist(trimmed, cfg.navigation_allowlist)

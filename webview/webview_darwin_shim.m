@@ -438,7 +438,8 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	}
 	NSString *url = navigationAction.request.URL.absoluteString;
 	const char *utf8 = url != nil ? [url UTF8String] : "";
-	int allowed = self.navCallback(self.ctx, utf8 != NULL ? utf8 : "", 0);
+	BOOL isMain = (navigationAction.targetFrame != nil && navigationAction.targetFrame.isMainFrame);
+	int allowed = self.navCallback(self.ctx, utf8 != NULL ? utf8 : "", isMain ? 0 : 2);
 	decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 

@@ -559,3 +559,19 @@ fn test_webview_backend_async_workers_marshals_ui_calls_to_main_thread() {
 	assert mock_view.state.menu_count == 1
 	assert wb.window_state(1)!.config.title == 'OffThreadTitle'
 }
+
+fn test_webview_backend_forwards_navigation_filter_and_app_name() ! {
+	defer { webview.set_notification_app_name('Vulpi') }
+	wb := new_webview_backend(WebviewBackendConfig{
+		url:               'vulpi://app/index.html'
+		app_name:          'Dez'
+		custom_schemes:    ['dezapp', 'asset']
+		navigation_filter: fn (target_url string, _is_main bool) bool {
+			return target_url.starts_with('vulpi://app') || target_url.starts_with('dezapp://localhost')
+		}
+	})!
+	wv_cfg := wb.build_webview_config('Dez', 800, 600)
+	assert wv_cfg.navigation_filter != unsafe { nil }
+	assert webview.check_navigation_frame('dezapp://localhost/calc/index.html', wv_cfg, false)
+	assert !webview.check_navigation_frame('asset://localhost/media/file.png', wv_cfg, false)
+}
