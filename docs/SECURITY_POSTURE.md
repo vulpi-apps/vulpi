@@ -1,0 +1,67 @@
+# Vulpi Security Posture
+
+This document describes Vulpi's security architecture, what is **enforced and verified in CI today**, why Vulpi's footprint and performance characteristics do not come at the expense of security boundaries, and the honest status of external security audits.
+
+Every claim below links directly to the enforcing implementation, test suite, or GitHub Actions workflow so security-conscious developers can inspect the evidence directly.
+
+---
+
+## 1. Enforced and CI-Tested Security Controls
+
+### Runtime & Framework Controls (`vulpi-apps/vulpi`)
+
+All unit, adversarial, and fuzz tests below execute on every pull request and push to `main` via [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (in both default and `--prod` modes on Linux, plus cross-platform suites on macOS and Windows) through [`bin/test`](../bin/test).
+
+| Control Area | Enforcement Model | Design Reference | Automated Test Coverage |
+| :--- | :--- | :--- | :--- |
+| **Deny-by-default capabilities** | Per-window/command/origin permission checks; explicit `deny` overrides `allow`; TTL expiry; scoped path checks; dynamic grants scoped per webview | [ADR-0004](adr/0004-capabilities-ipc.md) | [`capabilities/capabilities_test.v`](../capabilities/capabilities_test.v), [`capabilities/grants_test.v`](../capabilities/grants_test.v), [`capabilities/capabilities_fuzz_test.v`](../capabilities/capabilities_fuzz_test.v) |
+| **IPC routing & bridge anti-spoofing** | Unknown commands fail closed; request/response correlation by ID; per-webview bridge token verification rejecting forged tokens and nested iframe spoofing; binary envelope bounds & fuzzing | [ADR-0004](adr/0004-capabilities-ipc.md) | [`ipc/ipc_test.v`](../ipc/ipc_test.v), [`ipc/ipc_fuzz_test.v`](../ipc/ipc_fuzz_test.v), [`webview/isolation_adversarial_test.v`](../webview/isolation_adversarial_test.v) |
+| **WebView navigation, CSP & custom scheme** | Navigation filter blocks unauthorized custom schemes, `blob:`, `data:`, `srcdoc`, subframes, and popups; `vulpi://` scheme fails closed (`503`) until ready; encoded path traversal rejected; Range DoS bounds; WebSocket/WebRTC/DNS-prefetch/content rules tested | [ADR-0002](adr/0002-renderer-strategy.md), [ADR-0003](adr/0003-linux-webview-ffi.md) | [`webview/isolation_adversarial_test.v`](../webview/isolation_adversarial_test.v), [`webview/protocol_test.v`](../webview/protocol_test.v), [`webview/webview_fuzz_test.v`](../webview/webview_fuzz_test.v) |
+| **Scoped filesystem & symlink containment** | Root-scoped filesystem access; rejects empty roots, `..` traversal, and symlink escapes outside allowed roots | [ADR-0004](adr/0004-capabilities-ipc.md) | [`plugins/fs/fs_test.v`](../plugins/fs/fs_test.v), [`plugins/fs/fs_fuzz_test.v`](../plugins/fs/fs_fuzz_test.v) |
+| **HTTP SSRF & allowlist enforcement** | Empty allowlist denies all; HTTPS required outside localhost; rejects embedded credentials and URL fragments; SSRF and DNS-rebinding protection; streaming byte caps; header redaction | [ADR-0004](adr/0004-capabilities-ipc.md) | [`plugins/http/http_test.v`](../plugins/http/http_test.v), [`plugins/http/http_fuzz_test.v`](../plugins/http/http_fuzz_test.v) |
+| **OS-level process confinement & sidecars** | Fail-closed confinement policy using Landlock LSM + seccomp-bpf + process groups + `close_range` + `setrlimit` on Linux, Seatbelt SBPL profiles on macOS, and Win32 Job Objects / restricted tokens on Windows; sidecars require registered absolute paths, reject NUL args, verify SHA-256, and clear inherited env | [ADR-0011](adr/0011-process-confinement.md) | [`plugins/confinement/confinement_test.v`](../plugins/confinement/confinement_test.v), [`plugins/sidecar/sidecar_test.v`](../plugins/sidecar/sidecar_test.v) |
+| **Plugin SDK trust boundary** | `PluginHost` strips undeclared capabilities from `PluginContext`, preserves all `deny` rules, and fails closed on `trusted: false` plugins under default `TrustPolicy.strict_trusted` | [ADR-0010](adr/0010-plugin-sdk-trust-boundary.md) | [`plugins/plugins_test.v`](../plugins/plugins_test.v), [`plugins/adapters/adapters_fuzz_test.v`](../plugins/adapters/adapters_fuzz_test.v) |
+| **Signed updater verification** | Ed25519 manifest signature verification (RFC 8032 known-answer tested), anti-downgrade version check, channel binding, HTTPS-only URLs, SHA-256 artifact digest verification, max-bytes cap, and atomic swap with crash rollback | [ADR-0008](adr/0008-signed-updater.md) | [`updater/updater_test.v`](../updater/updater_test.v) |
+
+### CI, Static Analysis, and Supply-Chain Controls
+
+| Control | Scope | Implementation |
+| :--- | :--- | :--- |
+| **CodeQL SAST** | C/C++ FFI targets (traced via V + GCC), JavaScript/TypeScript, and GitHub Actions | [`.github/workflows/codeql.yml`](../.github/workflows/codeql.yml) (and matching workflow in `vulpi-apps/js`) |
+| **OpenSSF Scorecard** | Continuous supply-chain hygiene scoring with SARIF upload to GitHub Code Scanning | [`.github/workflows/scorecard.yml`](../.github/workflows/scorecard.yml) (and matching workflow in `vulpi-apps/js`) |
+| **Workflow & repo linting (Zizmor + MegaLinter)** | Detects workflow injection, excessive permissions, unpinned actions, and secret/config issues | [`.github/workflows/mega-linter.yml`](../.github/workflows/mega-linter.yml), [`.github/zizmor.yml`](../.github/zizmor.yml) |
+| **40-character Action SHA pinning** | All GitHub Actions are pinned to immutable 40-char commit SHAs and audited across the org | Enforced by `vulpi-apps/conformance` (`check_repo_standards.py`) |
+| **SLSA Build Provenance & CycloneDX SBOM** | Release binaries ship with `SHA256SUMS`, CycloneDX 1.5 SBOM, and GitHub Artifact Attestations (`actions/attest-build-provenance`); `@vulpi-apps/*` npm packages publish via OIDC Trusted Publishing with `--provenance` and are tested under `npm install --ignore-scripts` | [`.github/workflows/release.yml`](../.github/workflows/release.yml) and `vulpi-apps/js` `.github/workflows/release-npm.yml` |
+| **Pinned external binary & compiler hashes** | V compiler commit SHA is pinned in CI and release workflows; Windows WebView2 SDK `.nupkg` is SHA-256 verified before extraction | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`.github/workflows/release.yml`](../.github/workflows/release.yml) |
+| **GitHub Repository Security** | Secret Scanning, Push Protection, Dependabot Alerts, Dependabot Security Updates, and weekly Dependabot version updates | Enabled on `vulpi-apps/vulpi`, `vulpi-apps/js`, and `vulpi-apps/conformance`; [`.github/dependabot.yml`](../.github/dependabot.yml) |
+
+---
+
+## 2. Why Vulpi's Size, Disk, and Speed Optimizations Do NOT Weaken Security
+
+A common and healthy skepticism when evaluating lightweight desktop frameworks is: *"If the binary is ~20–50x smaller than Electron and starts faster, what security checks were removed?"*
+
+Vulpi's size and speed come from **architecture and compilation choices**, not from removing runtime security checks:
+
+1. **OS-native WebViews instead of a bundled Chromium binary:**
+   - Vulpi delegates rendering to the operating system's native WebView (WebKitGTK 4.1 on Linux, WKWebView on macOS, Edge WebView2 on Windows) rather than shipping a ~150+ MB copy of Chromium and Node.js inside every application.
+   - This reduces bundle size and disk footprint dramatically while keeping browser-engine security updates aligned with the host OS security update channel (Linux distro security updates, macOS Software Update, Windows Update) rather than requiring every app to rebuild and redistribute a patched browser engine.
+2. **Ahead-of-time native host code via the V compiler:**
+   - The host process compiles directly to native machine code without a bundled JavaScript server runtime in the host process.
+   - None of Vulpi's security enforcement is compiled out in `--prod` builds: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the full test suite — including capability, IPC, adversarial WebView isolation, filesystem symlink, HTTP SSRF, confinement, and Ed25519 updater tests — in **both** default and `--prod` modes.
+3. **Zero Node.js host exposure & `--ignore-scripts` JS packaging:**
+   - Web content runs inside the WebView with deny-by-default IPC capabilities; it does not have ambient Node.js or OS filesystem access.
+   - In `vulpi-apps/js`, native CLI binaries are staged and SHA-256 verified at build time and verified in CI under `npm/pnpm/yarn/bun` with `--ignore-scripts` so no postinstall scripts execute on developer machines.
+
+---
+
+## 3. Honest Status of External Audits & Known Boundaries
+
+- **Third-party audit status (`v0.16.x`):** Vulpi has **not yet undergone a paid third-party security firm audit**. Current security assurance rests on open-source inspection, the automated unit/adversarial/fuzz test suites listed above, CodeQL, OpenSSF Scorecard, Zizmor, and SLSA OIDC build provenance.
+- **Known boundaries and maturity notes:**
+  - **Updater key custody:** Ed25519 signature verification is implemented and unit-tested (`updater/updater_test.v`), while offline signing key custody and release-time manifest signing remain the responsibility of the consuming application's release pipeline (see [ADR-0008](adr/0008-signed-updater.md)).
+  - **Mobile targets:** Android and iOS targets are currently C-codegen compile-scaffolding only and are not device-verified (see [ADR-0009](adr/0009-mobile-android-ios.md)).
+  - **WebView engine patches:** Because Vulpi uses OS-native WebViews, WebView CVE remediation depends on the end user's OS keeping WebKitGTK / WKWebView / WebView2 up to date.
+- **Independent review & responsible disclosure:**
+  - We welcome independent security reviews, bug reports, and hardening PRs.
+  - Please report security vulnerabilities privately via **GitHub Security Advisories** on the affected repository, following the organization's security policy at [`vulpi-apps/.github/SECURITY.md`](https://github.com/vulpi-apps/.github/blob/main/SECURITY.md).
