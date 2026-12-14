@@ -327,6 +327,9 @@ fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect int, disable
 // vulpi_gtk_feature_enabled queries a WebKitSettings feature toggle (1=on, 0=off, -1=unavailable).
 fn C.vulpi_gtk_feature_enabled(settings voidptr, feature_name &char) int
 
+// vulpi_gtk_dns_prefetch_enabled queries WebKitSettings DNS prefetching (1=on, 0=off, -1=unavailable).
+fn C.vulpi_gtk_dns_prefetch_enabled(settings voidptr) int
+
 // vulpi_gtk_open_devtools enables developer extras and shows the WebKit inspector.
 fn C.vulpi_gtk_open_devtools(view voidptr)
 

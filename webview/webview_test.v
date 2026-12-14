@@ -525,6 +525,7 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 	$if linux {
 		unsafe {
 			assert C.vulpi_gtk_feature_enabled(nil, c'LinkPreconnect') == -1
+			assert C.vulpi_gtk_dns_prefetch_enabled(nil) == -1
 			mut iw := 0
 			mut ih := 0
 			mut ow := 0
@@ -618,6 +619,7 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 			lp := C.vulpi_gtk_feature_enabled(settings, c'LinkPreconnect')
 			lpeh := C.vulpi_gtk_feature_enabled(settings, c'LinkPreconnectEarlyHints')
 			pc := C.vulpi_gtk_feature_enabled(settings, c'PeerConnectionEnabled')
+			dns := C.vulpi_gtk_dns_prefetch_enabled(settings)
 			if lp != -1 {
 				assert lp == 0, 'expected LinkPreconnect disabled, got ${lp}'
 			}
@@ -626,6 +628,9 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 			}
 			if pc != -1 {
 				assert pc == 0, 'expected PeerConnectionEnabled disabled, got ${pc}'
+			}
+			if dns != -1 {
+				assert dns == 0, 'expected dns prefetching disabled, got ${dns}'
 			}
 		}
 	}

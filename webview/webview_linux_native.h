@@ -215,29 +215,50 @@ static void *vulpi_gtk_webkit_dl_handle(void) {
     return self;
 }
 
+static void *vulpi_gtk_find_feature_in_list(void *wk, void *all, const char *identifier) {
+    if (wk == NULL || all == NULL || identifier == NULL || identifier[0] == '\0') return NULL;
+    typedef gsize (*FeatureListGetLengthFn)(void *);
+    typedef void *(*FeatureListGetFn)(void *, gsize);
+    typedef const char *(*FeatureGetIdentifierFn)(void *);
+    FeatureListGetLengthFn list_len = NULL;
+    FeatureListGetFn list_get = NULL;
+    FeatureGetIdentifierFn feat_id = NULL;
+    *(void **)(&list_len) = dlsym(wk, "webkit_feature_list_get_length");
+    *(void **)(&list_get) = dlsym(wk, "webkit_feature_list_get");
+    *(void **)(&feat_id) = dlsym(wk, "webkit_feature_get_identifier");
+    if (list_len == NULL || list_get == NULL || feat_id == NULL) return NULL;
+    gsize n = list_len(all);
+    for (gsize i = 0; i < n; i++) {
+        void *f = list_get(all, i);
+        if (f == NULL) continue;
+        const char *id = feat_id(f);
+        if (id != NULL && strcmp(id, identifier) == 0) {
+            return f;
+        }
+    }
+    return NULL;
+}
+
 static int vulpi_gtk_feature_enabled(void *settings_ptr, const char *feature_name) {
     if (settings_ptr == NULL || feature_name == NULL || feature_name[0] == '\0') return -1;
     typedef void *(*GetAllFeaturesFn)(void);
-    typedef void *(*FeatureListFindFn)(void *, const gchar *);
     typedef void (*FeatureListUnrefFn)(void *);
     typedef gboolean (*GetFeatureEnabledFn)(void *, void *);
     void *wk = vulpi_gtk_webkit_dl_handle();
     if (wk == NULL) return -1;
     GetAllFeaturesFn get_all = NULL;
-    FeatureListFindFn list_find = NULL;
     FeatureListUnrefFn list_unref = NULL;
     GetFeatureEnabledFn get_feat = NULL;
     *(void **)(&get_all) = dlsym(wk, "webkit_settings_get_all_features");
-    *(void **)(&list_find) = dlsym(wk, "webkit_feature_list_find");
     *(void **)(&list_unref) = dlsym(wk, "webkit_feature_list_unref");
     *(void **)(&get_feat) = dlsym(wk, "webkit_settings_get_feature_enabled");
-    if (get_all == NULL || list_find == NULL || list_unref == NULL || get_feat == NULL) {
+    if (get_all == NULL || list_unref == NULL || get_feat == NULL) {
         return -1;
     }
     void *all = get_all();
     if (all == NULL) return -1;
     int res = -1;
-    void *f = list_find(all, feature_name);
+    void *f = vulpi_gtk_find_feature_in_list(wk, all, feature_name);
     if (f != NULL) {
         res = get_feat(settings_ptr, f) ? 1 : 0;
     }
@@ -245,15 +266,36 @@ static int vulpi_gtk_feature_enabled(void *settings_ptr, const char *feature_nam
     return res;
 }
 
+static int vulpi_gtk_dns_prefetch_enabled(void *settings_ptr) {
+    if (settings_ptr == NULL) return -1;
+    typedef gboolean (*GetEnableDnsPrefetchFn)(void *);
+    void *wk = vulpi_gtk_webkit_dl_handle();
+    if (wk == NULL) return -1;
+    GetEnableDnsPrefetchFn get_dns = NULL;
+    *(void **)(&get_dns) = dlsym(wk, "webkit_settings_get_enable_dns_prefetching");
+    if (get_dns == NULL) return -1;
+    return get_dns(settings_ptr) ? 1 : 0;
+}
+
 static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect, int disable_webrtc) {
     if (settings_ptr == NULL) return;
     typedef void (*SetEnableWebrtcFn)(void *, gboolean);
+    typedef void (*SetEnableDnsPrefetchFn)(void *, gboolean);
     typedef void *(*GetAllFeaturesFn)(void);
-    typedef void *(*FeatureListFindFn)(void *, const gchar *);
+    typedef gsize (*FeatureListGetLengthFn)(void *);
+    typedef void *(*FeatureListGetFn)(void *, gsize);
+    typedef const char *(*FeatureGetIdentifierFn)(void *);
     typedef void (*FeatureListUnrefFn)(void *);
     typedef void (*SetFeatureEnabledFn)(void *, void *, gboolean);
     void *wk = vulpi_gtk_webkit_dl_handle();
     if (wk == NULL) return;
+    if (disable_preconnect) {
+        SetEnableDnsPrefetchFn set_dns = NULL;
+        *(void **)(&set_dns) = dlsym(wk, "webkit_settings_set_enable_dns_prefetching");
+        if (set_dns != NULL) {
+            set_dns(settings_ptr, FALSE);
+        }
+    }
     if (disable_webrtc) {
         SetEnableWebrtcFn set_webrtc = NULL;
         *(void **)(&set_webrtc) = dlsym(wk, "webkit_settings_set_enable_webrtc");
@@ -262,27 +304,36 @@ static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect
         }
     }
     GetAllFeaturesFn get_all = NULL;
-    FeatureListFindFn list_find = NULL;
+    FeatureListGetLengthFn list_len = NULL;
+    FeatureListGetFn list_get = NULL;
+    FeatureGetIdentifierFn feat_id = NULL;
     FeatureListUnrefFn list_unref = NULL;
     SetFeatureEnabledFn set_feat = NULL;
     *(void **)(&get_all) = dlsym(wk, "webkit_settings_get_all_features");
-    *(void **)(&list_find) = dlsym(wk, "webkit_feature_list_find");
+    *(void **)(&list_len) = dlsym(wk, "webkit_feature_list_get_length");
+    *(void **)(&list_get) = dlsym(wk, "webkit_feature_list_get");
+    *(void **)(&feat_id) = dlsym(wk, "webkit_feature_get_identifier");
     *(void **)(&list_unref) = dlsym(wk, "webkit_feature_list_unref");
     *(void **)(&set_feat) = dlsym(wk, "webkit_settings_set_feature_enabled");
-    if (get_all != NULL && list_find != NULL && list_unref != NULL && set_feat != NULL) {
+    if (get_all != NULL && list_len != NULL && list_get != NULL &&
+        feat_id != NULL && list_unref != NULL && set_feat != NULL) {
         void *all = get_all();
         if (all != NULL) {
-            if (disable_preconnect) {
-                void *f1 = list_find(all, "LinkPreconnect");
-                if (f1 != NULL) set_feat(settings_ptr, f1, FALSE);
-                void *f2 = list_find(all, "LinkPreconnectEarlyHints");
-                if (f2 != NULL) set_feat(settings_ptr, f2, FALSE);
-                void *f3 = list_find(all, "LinkPreconnectEarlyHintsEnabled");
-                if (f3 != NULL) set_feat(settings_ptr, f3, FALSE);
-            }
-            if (disable_webrtc) {
-                void *fw = list_find(all, "PeerConnectionEnabled");
-                if (fw != NULL) set_feat(settings_ptr, fw, FALSE);
+            gsize n = list_len(all);
+            for (gsize i = 0; i < n; i++) {
+                void *f = list_get(all, i);
+                if (f == NULL) continue;
+                const char *id = feat_id(f);
+                if (id == NULL) continue;
+                if (disable_preconnect &&
+                    (strcmp(id, "LinkPreconnect") == 0 ||
+                     strcmp(id, "LinkPreconnectEarlyHints") == 0 ||
+                     strcmp(id, "LinkPreconnectEarlyHintsEnabled") == 0)) {
+                    set_feat(settings_ptr, f, FALSE);
+                }
+                if (disable_webrtc && strcmp(id, "PeerConnectionEnabled") == 0) {
+                    set_feat(settings_ptr, f, FALSE);
+                }
             }
             list_unref(all);
         }
