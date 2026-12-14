@@ -23,10 +23,15 @@ static gboolean vulpi_gtk_register_bridge(WebKitUserContentManager *manager, con
 // Avoid a V allocation for the status prefix. For small replies GLib can
 // store a copy inline. Transfer larger buffers without a second copy.
 static GBytes *vulpi_gtk_reply_bytes(gboolean ok, const char *text, gsize len) {
+    // V string lengths fit in a signed int. Reserve one more byte for status.
+    if (len > G_MAXINT || (len && !text)) {
+        static const char invalid[] = "-vulpi: invalid reply length";
+        return g_bytes_new_static(invalid, sizeof invalid - 1);
+    }
     char small[64];
     char *data = len < sizeof small ? small : g_malloc(len + 1);
     data[0] = ok ? '+' : '-';
-    if (len) memcpy(data + 1, text, len);
+    for (gsize i = 0; i < len; ++i) data[i + 1] = text[i];
     if (data == small) return g_bytes_new(small, len + 1);
     return g_bytes_new_take(data, len + 1);
 }
