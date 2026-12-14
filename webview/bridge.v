@@ -4,9 +4,8 @@
 // or a native WebKitGTK handle: parsing the JSON wire message posted
 // by `bridge_script_source`, gating it through
 // `vulpi.capabilities.PermissionSet.check`, dispatching it through
-// `vulpi.ipc.Router`, and building the JavaScript response that the
-// Linux backend evaluates back into the page. The Linux signal
-// callback in webview_linux.v is a thin adapter over these functions.
+// `vulpi.ipc.Router`, and preparing the result for either a native
+// reply or a JavaScript callback.
 module webview
 
 import json2
@@ -160,9 +159,14 @@ pub fn handle_bridge_message_with_limits(raw string, router ipc.Router, perms ca
 // and dispatching synchronously or via `ctx.dispatch_queue` (marshaling
 // async results back to the main thread via `dispatch_main`).
 pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_origin string) string {
+	return bridge_response_script(dispatch_bridge_message(ctx, raw, sender_origin))
+}
+
+// An empty id means the message was dropped or queued for later completion.
+fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string) BridgeOutcome {
 	if ctx == unsafe { nil } || !ctx.enabled || ctx.view == unsafe { nil }
 		|| ctx.router == unsafe { nil } {
-		return ''
+		return BridgeOutcome{}
 	}
 	limit := if ctx.max_payload_bytes > 0 {
 		ctx.max_payload_bytes
@@ -170,30 +174,30 @@ pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_orig
 		ipc.default_max_message_bytes
 	}
 	if raw.len > limit {
-		return ''
+		return BridgeOutcome{}
 	}
-	msg := parse_bridge_message_with_limit(raw, limit) or { return '' }
+	msg := parse_bridge_message_with_limit(raw, limit) or { return BridgeOutcome{} }
 	if !is_bridge_origin_allowed(sender_origin, ctx.origin, ctx.allow_subframe_origins) {
-		return bridge_response_script(BridgeOutcome{
+		return BridgeOutcome{
 			id:        msg.id
 			error_msg: 'webview: origin "${sender_origin}" denied for bridge message'
-		})
+		}
 	}
 	if msg.command == ipc.command_ipc_cancel {
 		mut rt := unsafe { ctx.router }
 		cancelled := rt.cancel(msg.payload)
-		return bridge_response_script(BridgeOutcome{
+		return BridgeOutcome{
 			id:     msg.id
 			ok:     true
 			result: if cancelled { 'true' } else { 'false' }
-		})
+		}
 	}
 	effective_origin := if sender_origin != '' { sender_origin } else { ctx.origin }
 	if !ctx.perms.check(msg.command, ctx.window, effective_origin) {
-		return bridge_response_script(BridgeOutcome{
+		return BridgeOutcome{
 			id:        msg.id
 			error_msg: 'webview: capability denied for command "${msg.command}"'
-		})
+		}
 	}
 	if ctx.dispatch_queue != unsafe { nil } && ctx.eval_script_fn != unsafe { nil } {
 		mut q := unsafe { ctx.dispatch_queue }
@@ -224,24 +228,24 @@ pub fn handle_bridge_context_message(ctx &BridgeContext, raw string, sender_orig
 				eval_fn(view_ptr, script)
 			}) or {}
 		}) or {
-			return bridge_response_script(BridgeOutcome{
+			return BridgeOutcome{
 				id:        msg.id
 				error_msg: err.msg()
-			})
+			}
 		}
-		return ''
+		return BridgeOutcome{}
 	}
 	result := ctx.router.dispatch(msg) or {
-		return bridge_response_script(BridgeOutcome{
+		return BridgeOutcome{
 			id:        msg.id
 			error_msg: err.msg()
-		})
+		}
 	}
-	return bridge_response_script(BridgeOutcome{
+	return BridgeOutcome{
 		id:     msg.id
 		ok:     true
 		result: result
-	})
+	}
 }
 
 // escape_js_json_literal escapes `</`, U+2028, and U+2029 in a JSON-encoded

@@ -62,7 +62,7 @@ mut:
 	bridge_ctx &BridgeContext
 	// view_id is the WindowManager / BridgeContext registry id.
 	view_id u64
-	// signal_handler_id is the GLib signal id for script-message-received.
+	// signal_handler_id is the GLib signal id for the bridge callback.
 	signal_handler_id u64
 	// policy_handler_id is the GLib signal id for decide-policy.
 	policy_handler_id u64
@@ -623,23 +623,31 @@ pub fn (mut wv LinuxWebView) on_file_drop(cb FileDropCallback) {
 	wv.bridge_ctx.file_drop_cb = cb
 }
 
-// on_script_message_received is the native callback for the
-// WebKitUserContentManager `script-message-received::vulpi` signal.
-//
-// Validates the per-view sealed frame token envelope via
-// `unwrap_linux_bridge_message`, resolves top-frame vs opted-in subframe
-// origin cleanly so child frames cannot spoof the parent origin, and
-// dispatches through `handle_bridge_context_message`. Main thread only.
+// Older WebKit versions pass a WebKitJavascriptResult instead of a JSCValue.
 fn on_script_message_received(_manager voidptr, js_result voidptr, user_data voidptr) {
+	handle_linux_message(js_result, unsafe { nil }, user_data)
+}
+
+// WebKitGTK 2.40+ binds this reply to the original postMessage promise.
+fn on_script_message_with_reply(_manager voidptr, value voidptr, reply voidptr, user_data voidptr) i32 {
+	handle_linux_message(value, reply, user_data)
+	return 1
+}
+
+fn handle_linux_message(value voidptr, reply voidptr, user_data voidptr) {
 	unsafe {
-		if js_result == nil || user_data == nil {
+		if value == nil || user_data == nil {
 			return
 		}
 		ctx := &BridgeContext(user_data)
 		if ctx == nil || !ctx.enabled || ctx.native_closed || ctx.view == nil {
 			return
 		}
-		js_value := C.webkit_javascript_result_get_js_value(js_result)
+		js_value := if reply == nil {
+			C.webkit_javascript_result_get_js_value(value)
+		} else {
+			value
+		}
 		if js_value == nil || !C.jsc_value_is_string(js_value) {
 			return
 		}
@@ -647,15 +655,13 @@ fn on_script_message_received(_manager voidptr, js_result voidptr, user_data voi
 		if c_text == nil {
 			return
 		}
-		if ctx.max_payload_bytes > 0 {
-			// Guard against oversized payloads before cloning or JSON-decoding (M-4).
-			max_env_bytes := ctx.max_payload_bytes + 4096
-			if vstrlen(c_text) > max_env_bytes {
-				C.g_free(voidptr(c_text))
-				return
-			}
+		// Check the borrowed string before cloning or decoding the envelope.
+		borrowed := c_text.vstring()
+		if ctx.max_payload_bytes > 0 && borrowed.len > ctx.max_payload_bytes + 4096 {
+			C.g_free(voidptr(c_text))
+			return
 		}
-		raw := c_text.vstring().clone()
+		raw := borrowed.clone()
 		C.g_free(voidptr(c_text))
 		mut top_uri := ''
 		c_uri := C.webkit_web_view_get_uri(ctx.view)
@@ -664,16 +670,22 @@ fn on_script_message_received(_manager voidptr, js_result voidptr, user_data voi
 		}
 		inner_raw, sender_origin := unwrap_linux_bridge_message(raw, ctx.frame_token,
 			top_uri, ctx.allow_subframe_origins) or { return }
-		script := handle_bridge_context_message(ctx, inner_raw, sender_origin)
-		if script == '' {
+		outcome := dispatch_bridge_message(ctx, inner_raw, sender_origin)
+		if outcome.id == '' {
+			// WebKit replies with undefined. Queued work settles via dispatch_main.
 			return
 		}
-		C.webkit_web_view_evaluate_javascript(ctx.view, script.str, -1, nil, nil,
-			nil, nil, nil)
+		if reply != nil {
+			// A one-byte status keeps both success and error strings lossless.
+			text := if outcome.ok { '+' + outcome.result } else { '-' + outcome.error_msg }
+			C.vulpi_gtk_reply_string(js_value, reply, text.str, text.len)
+			return
+		}
+		linux_eval_script_raw(ctx.view, bridge_response_script(outcome))
 	}
 }
 
-// install_bridge connects `script-message-received::vulpi`, registers the
+// install_bridge connects the WebKit message signal, registers the
 // handler, and injects `bridge_script_source` (top-frame only by default).
 fn install_bridge(view voidptr, ctx &BridgeContext, cfg Config) !(voidptr, u64) {
 	unsafe {
@@ -683,15 +695,25 @@ fn install_bridge(view voidptr, ctx &BridgeContext, cfg Config) !(voidptr, u64) 
 				message: 'webview: webkit_web_view_get_user_content_manager returned nil'
 			}
 		}
-		signal_name := 'script-message-received::${bridge_handler_name}'
+		with_reply := C.vulpi_gtk_supports_reply()
+		signal_name := if with_reply {
+			'script-message-with-reply-received::${bridge_handler_name}'
+		} else {
+			'script-message-received::${bridge_handler_name}'
+		}
+		callback := if with_reply {
+			voidptr(on_script_message_with_reply)
+		} else {
+			voidptr(on_script_message_received)
+		}
 		handler_id := C.g_signal_connect_data(manager, signal_name.str,
-			voidptr(on_script_message_received), voidptr(ctx), nil, 0)
+			callback, voidptr(ctx), nil, 0)
 		if handler_id == 0 {
 			return BackendError{
 				message: 'webview: failed to connect "${signal_name}" signal'
 			}
 		}
-		if !C.webkit_user_content_manager_register_script_message_handler(manager,
+		if !C.vulpi_gtk_register_bridge(manager,
 			bridge_handler_name.str)
 		{
 			C.g_signal_handler_disconnect(manager, handler_id)

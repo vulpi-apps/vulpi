@@ -34,20 +34,18 @@
 //     correlates a response with its request, `command` names the
 //     native handler, and `payload` is the string payload. This matches
 //     `vulpi.ipc.Message` (`id` / `command` / `payload`).
-//   - Native side: on Linux the backend connects the
-//     WebKitUserContentManager `script-message-received::vulpi`
-//     signal (see webview_linux.v). The callback reads the JSON text
-//     from the signal's WebKitJavascriptResult, then calls
-//     `handle_bridge_message` in bridge.v, which parses it, checks
+//   - Native side: on Linux the WebKitUserContentManager signal
+//     callback validates the frame envelope and passes the message
+//     to `dispatch_bridge_message` in bridge.v. It checks
 //     `vulpi.capabilities.PermissionSet.check` for the message
 //     `command`, window, and origin, and only then calls
 //     `Router.dispatch` in `vulpi.ipc`. A message whose capability
 //     check fails is never dispatched; the bridge itself grants no
 //     capability. Until `LinuxWebView.attach_bridge` supplies a
 //     router, posted messages are dropped by a safe no-op.
-//   - Response: the native side settles the pending `invoke` promise
-//     by evaluating `window.__vulpi__._resolve(id, result)` (or
-//     `_reject(id, message)`) built by `bridge_response_script`.
+//   - Response: WebKitGTK 2.40+ returns synchronous replies directly to
+//     postMessage. Queued work and other backends use bridge_response_script
+//     to settle the same pending invoke promise.
 module webview
 
 import os
@@ -230,7 +228,22 @@ pub const bridge_script_source = '(function () {
       pending[id] = entry;
     });
     try {
-      handler.postMessage(JSON.stringify(message));
+      var reply = handler.postMessage(JSON.stringify(message));
+      if (reply && typeof reply.then === "function") {
+        reply.then(function (value) {
+          // WebKit sends undefined when a worker will reply later.
+          if (value === undefined) return;
+          if (typeof value === "string" && value[0] === "+") {
+            _resolve(id, value.slice(1));
+          } else if (typeof value === "string" && value[0] === "-") {
+            _reject(id, value.slice(1));
+          } else {
+            _reject(id, "vulpi: invalid native reply");
+          }
+        }, function (err) {
+          _reject(id, err && err.message || err);
+        });
+      }
     } catch (err) {
       if (pending[id] && pending[id].timer) {
         clearTimeout(pending[id].timer);

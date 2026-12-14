@@ -100,12 +100,9 @@ pub struct C.WebKitUserScript {
 // not free it.
 fn C.webkit_web_view_get_user_content_manager(web_view voidptr) voidptr
 
-// webkit_user_content_manager_register_script_message_handler
-// registers a script message handler under `name` (UTF-8,
-// NUL-terminated, copied synchronously). After registration, JS posts
-// through `window.webkit.messageHandlers.<name>`. It returns false
-// when the name is already registered.
-fn C.webkit_user_content_manager_register_script_message_handler(manager voidptr, name &char) bool
+fn C.vulpi_gtk_supports_reply() bool
+fn C.vulpi_gtk_register_bridge(manager voidptr, name &char) bool
+fn C.vulpi_gtk_reply_string(value voidptr, reply voidptr, text &char, len int)
 
 // webkit_user_content_manager_add_script adds a user `script` to
 // `manager`; the manager takes its own reference.

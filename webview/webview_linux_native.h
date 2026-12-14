@@ -8,6 +8,29 @@
 #include <string.h>
 #include <webkit2/webkit2.h>
 
+static gboolean vulpi_gtk_supports_reply(void) {
+    return WEBKIT_CHECK_VERSION(2, 40, 0);
+}
+
+static gboolean vulpi_gtk_register_bridge(WebKitUserContentManager *manager, const char *name) {
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    return webkit_user_content_manager_register_script_message_handler_with_reply(manager, name, NULL);
+#else
+    return webkit_user_content_manager_register_script_message_handler(manager, name);
+#endif
+}
+
+static void vulpi_gtk_reply_string(JSCValue *value, void *reply, const char *text, gsize len) {
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+    // Use an explicit length so embedded NULs survive the round trip.
+    GBytes *bytes = g_bytes_new(text, len);
+    JSCValue *result = jsc_value_new_string_from_bytes(jsc_value_get_context(value), bytes);
+    g_bytes_unref(bytes);
+    webkit_script_message_reply_return_value(reply, result);
+    g_object_unref(result);
+#endif
+}
+
 typedef void (*VulpiLinuxFilterReadyFn)(void *user_data, int ok);
 typedef void (*VulpiLinuxGeometryFn)(void *user_data, int is_resize, int a, int b);
 typedef void (*VulpiLinuxDndFn)(void *user_data, int kind, const char * const *paths, int count, double x, double y);

@@ -368,10 +368,11 @@ pub fn wrap_linux_bridge_script(source string, token string) string {
   var __orig = __handlers && __handlers.vulpi;
   if (__orig && typeof __orig.postMessage === "function") {
     var __boundPost = __orig.postMessage.bind(__orig);
+    var __prefix = "{\\"__vulpi_t\\":" + __json(__str(__tok)) + ",\\"__vulpi_top\\":" + __topStr + ",\\"__vulpi_u\\":" + __json(__str(__frameUrl)) + ",\\"__vulpi_o\\":" + __json(__str(__jsOrigin)) + ",\\"__vulpi_m\\":";
     try {
       Object.defineProperty(__orig, "postMessage", {
         value: function (payload) {
-          var wrapped = "{\\"__vulpi_t\\":" + __json(__str(__tok)) + ",\\"__vulpi_top\\":" + __topStr + ",\\"__vulpi_u\\":" + __json(__str(__frameUrl)) + ",\\"__vulpi_o\\":" + __json(__str(__jsOrigin)) + ",\\"__vulpi_m\\":" + __json(__str(payload)) + "}";
+          var wrapped = __prefix + __json(__str(payload)) + "}";
           return __boundPost(wrapped);
         },
         writable: false,

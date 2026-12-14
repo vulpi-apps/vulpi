@@ -1,5 +1,6 @@
 module webview
 
+import time
 import vulpi.capabilities
 import vulpi.ipc
 
@@ -338,4 +339,71 @@ fn test_windows_bridge_origin_and_opaque_subframe_isolation() {
 			'https://widget.example',
 		])!
 	assert sub_origin == 'https://widget.example'
+}
+
+// Exercise the actual document-start script and native WebKit transport under Xvfb.
+fn test_linux_bridge_concurrent_replies_and_denial() ! {
+	check_linux_bridge_replies(false)!
+}
+
+fn test_linux_bridge_queued_replies_and_denial() ! {
+	check_linux_bridge_replies(true)!
+}
+
+fn check_linux_bridge_replies(queued bool) ! {
+	$if linux {
+		if !has_display() {
+			return
+		}
+		mut view := new_linux_webview(Config{ visible: false })!
+		defer { view.close() }
+		mut router := ipc.new_router()
+		router.register('echo', bridge_echo_handler)
+		mut perms := capabilities.new_permission_set()
+		report := chan string{cap: 1}
+		router.register('report', fn [report] (msg ipc.Message) !string {
+			report <- msg.payload
+			return ''
+		})
+		for command in ['echo', 'report'] {
+			perms.grant(capabilities.Capability{
+				window:  'main'
+				command: command
+				scopes:  ['vulpi://app']
+			})
+		}
+		view.attach_bridge(mut router, perms, 'main', 'vulpi://app')
+		if queued {
+			mut queue := ipc.new_dispatch_queue(router, 2, 8)!
+			view.attach_async_queue(mut queue)
+		}
+		defer {
+			if queued {
+				view.bridge_ctx.dispatch_queue.close()
+			}
+		}
+		view.load_html('<!doctype html><script>
+(async function () {
+  const invoke = window.__vulpi__.invoke;
+  try {
+    const payloads = ["", "+first", "-second", "雪" + String.fromCharCode(0) + "tail"];
+    const results = await Promise.all(payloads.map(p => invoke("echo", p)));
+    if (!results.every((r, i) => r === "echo:" + payloads[i])) throw Error("reply mismatch");
+    const denial = await invoke("ungranted", "").then(() => "unexpected success", e => e.message);
+    if (!denial.includes("capability denied")) throw Error(denial);
+    await invoke("report", "ok");
+  } catch (err) {
+    await invoke("report", String(err));
+  }
+})();
+</script>')!
+		timer := time.new_stopwatch()
+		for report.len == 0 && timer.elapsed() < 10 * time.second {
+			unsafe { C.g_main_context_iteration(nil, false) }
+			time.sleep(time.millisecond)
+		}
+		assert report.len == 1
+		result := <-report
+		assert result == 'ok'
+	}
 }
