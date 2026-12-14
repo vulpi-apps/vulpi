@@ -149,7 +149,7 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 		if range_hdr != '' {
 			req_headers['Range'] = range_hdr
 		}
-		resp := resolve_protocol_request(ProtocolRequest{
+		resp := resolve_native_protocol_request(ProtocolRequest{
 			uri:     raw_uri
 			method:  method
 			headers: req_headers

@@ -51,6 +51,9 @@ pub:
 
 // header looks up `name` case-insensitively in `r.headers`.
 pub fn (r ProtocolRequest) header(name string) string {
+	if r.headers.len == 0 {
+		return ''
+	}
 	target := name.to_lower()
 	for k, v in r.headers {
 		if k.to_lower() == target {
@@ -449,6 +452,22 @@ pub fn (mut r ProtocolRegistry) resolve_uri(raw_uri string) !ProtocolResponse {
 // resolve_request resolves `req` (including HTTP `HEAD`, `Range`, CORS/security headers,
 // `SchemeGate` `503` checks, disk-backed assets, `vulpi://`, and custom schemes).
 pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolResponse {
+	return r.resolve_with_body_mode(req, .snapshot)
+}
+
+enum ResponseBodyMode {
+	snapshot
+	native_copy
+}
+
+// Native backends synchronously copy buffered data into their own streams.
+// Keep this path private so public responses remain independent snapshots.
+fn resolve_native_protocol_request(req ProtocolRequest) !ProtocolResponse {
+	mut reg := default_protocol_registry()
+	return reg.resolve_with_body_mode(req, .native_copy)
+}
+
+fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode ResponseBodyMode) !ProtocolResponse {
 	trimmed := req.uri.trim_space()
 	if trimmed == '' || trimmed.contains('\0') {
 		return error('webview.protocol: empty or null URI')
@@ -467,10 +486,10 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 		parsed.host.to_lower()
 	}
 	raw_path := if req.path != '' { req.path } else { parsed.path }
-	method := if req.method.trim_space() != '' {
-		req.method.trim_space().to_upper()
-	} else {
+	method := if req.method == 'GET' || req.method.trim_space() == '' {
 		'GET'
+	} else {
+		req.method.trim_space().to_upper()
 	}
 	range_hdr := req.effective_range()
 
@@ -550,7 +569,7 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 	}
 
 	if host == 'ipc-bin' {
-		return r.resolve_ipc_bin(cleaned, method, range_hdr, cors_origin)
+		return r.resolve_ipc_bin(cleaned, method, range_hdr, cors_origin, mode)
 	}
 	if host != 'app' && host != 'localhost' {
 		return ProtocolResponse{
@@ -619,12 +638,11 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 		headers['Access-Control-Allow-Origin'] = cors_origin
 		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
 	}
-	return build_ranged_bytes_response(entry.data, entry.mime_type, method, range_hdr,
-		headers)
+	return finish_bytes_response(entry.data, entry.mime_type, method, range_hdr, mut headers, mode)
 }
 
 // resolve_ipc_bin serves a binary payload from the attached `ipc.BinaryStore`.
-fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr string, cors_origin string) !ProtocolResponse {
+fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
 	if id == '' || id.contains('/') {
 		return error('webview.protocol: invalid ipc-bin id "${id}"')
 	}
@@ -665,8 +683,7 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr 
 		headers['Access-Control-Allow-Origin'] = cors_origin
 		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
 	}
-	return build_ranged_bytes_response(payload.data, payload.mime_type, method, range_hdr,
-		headers)
+	return finish_bytes_response(payload.data, payload.mime_type, method, range_hdr, mut headers, mode)
 }
 
 // finalize_protocol_response normalizes headers, applies `Range` slicing if a
@@ -726,6 +743,22 @@ pub fn build_ranged_bytes_response(data []u8, mime_type string, method string, r
 	if 'Accept-Ranges' !in headers {
 		headers['Accept-Ranges'] = 'bytes'
 	}
+	return finish_bytes_response(data, mime_type, method, range_hdr, mut headers, .snapshot)
+}
+
+@[inline]
+fn response_body(data []u8, method string, mode ResponseBodyMode) []u8 {
+	if method == 'HEAD' {
+		return []u8{}
+	}
+	if mode == .native_copy {
+		return data
+	}
+	return data.clone()
+}
+
+// All callers supply fresh headers with MIME and range defaults.
+fn finish_bytes_response(data []u8, mime_type string, method string, range_hdr string, mut headers map[string]string, mode ResponseBodyMode) ProtocolResponse {
 	total := u64(data.len)
 	if range_hdr.trim_space() != '' {
 		start, end := parse_byte_range(range_hdr, total) or {
@@ -742,11 +775,7 @@ pub fn build_ranged_bytes_response(data []u8, mime_type string, method string, r
 		slice_len := end - start + 1
 		headers['Content-Range'] = 'bytes ${start}-${end}/${total}'
 		headers['Content-Length'] = '${slice_len}'
-		body := if method == 'HEAD' {
-			[]u8{}
-		} else {
-			data[int(start)..int(end + 1)].clone()
-		}
+		body := response_body(data[int(start)..int(end + 1)], method, mode)
 		return ProtocolResponse{
 			status:      206
 			reason:      'Partial Content'
@@ -764,7 +793,7 @@ pub fn build_ranged_bytes_response(data []u8, mime_type string, method string, r
 		status:     200
 		reason:     'OK'
 		mime_type:  mime_type
-		body:       if method == 'HEAD' { []u8{} } else { data.clone() }
+		body:       response_body(data, method, mode)
 		headers:    headers
 		total_size: total
 	}

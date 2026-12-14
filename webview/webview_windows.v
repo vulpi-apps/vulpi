@@ -119,7 +119,7 @@ $if windows {
 			if range_hdr != '' {
 				req_headers['Range'] = range_hdr
 			}
-			resp := resolve_protocol_request(ProtocolRequest{
+			resp := resolve_native_protocol_request(ProtocolRequest{
 				uri:     raw_uri
 				method:  method
 				headers: req_headers

@@ -2,6 +2,54 @@ module webview
 
 import os
 import time
+import vulpi.ipc
+
+fn test_native_binary_response_reuses_bytes_while_public_response_owns_snapshot() {
+	mut reg := new_protocol_registry()
+	mut store := ipc.new_binary_store(1024)
+	reg.attach_binary_store(&store)
+	data := [u8(11), 22, 33, 44]
+	uri := store.put(ipc.BinaryPayload{
+		id:   'blob'
+		data: data
+	})!
+	req := ProtocolRequest{ uri: uri }
+	native := reg.resolve_with_body_mode(req, .native_copy)!
+	snapshot := reg.resolve_request(req)!
+	assert native.status == 200
+	assert native.body.data == data.data
+	assert snapshot.body.data != data.data
+	assert native.headers == snapshot.headers
+	assert native.headers['Content-Length'] == '4'
+	assert native.headers['Cache-Control'] == 'no-store'
+	assert native.headers['Access-Control-Allow-Origin'] == '*'
+	store.delete('blob')
+	assert native.body == data
+	assert snapshot.body == data
+	assert reg.resolve_with_body_mode(req, .native_copy)!.status == 404
+}
+
+fn test_native_asset_range_matches_public_response() {
+	mut reg := new_protocol_registry()
+	reg.register_asset('data.bin', [u8(1), 2, 3, 4], 'application/octet-stream')!
+	req := ProtocolRequest{
+		uri:   'vulpi://app/data.bin'
+		range: 'bytes=1-2'
+	}
+	partial := reg.resolve_with_body_mode(req, .native_copy)!
+	assert partial.status == 206
+	assert partial.body == [u8(2), 3]
+	assert partial.headers == reg.resolve_request(req)!.headers
+	assert partial.headers['Content-Range'] == 'bytes 1-2/4'
+	head := reg.resolve_with_body_mode(ProtocolRequest{ ...req, method: 'HEAD' }, .native_copy)!
+	assert head.status == 206
+	assert head.headers == partial.headers
+	assert head.body.len == 0
+	invalid := reg.resolve_with_body_mode(ProtocolRequest{ ...req, range: 'bytes=5-' }, .native_copy)!
+	assert invalid.status == 416
+	assert invalid.body.len == 0
+	assert invalid.headers['Content-Range'] == 'bytes */4'
+}
 
 // test_custom_scheme_registry_headers_cors_and_csp tests custom scheme registration,
 // CORS, no-store, X-Content-Type-Options, HEAD requests, and per-route CSP overrides.
