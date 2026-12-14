@@ -4,6 +4,7 @@ module adapters
 
 import json2
 import vulpi.ipc
+import vulpi.plugins.hosts
 import vulpi.plugins.osinfo
 
 // command_window_set_title is the capability and IPC command name for setting window title.
@@ -76,41 +77,13 @@ pub const command_window_gdk_backend = 'window.gdk_backend'
 pub const command_window_close = 'window.close'
 
 // WindowSizePayload is the JSON-serializable dimensions payload (`inner_size` / `outer_size`).
-pub struct WindowSizePayload {
-pub:
-	// width is the width in physical pixels.
-	width int
-	// height is the height in physical pixels.
-	height int
-}
+pub type WindowSizePayload = hosts.WindowSizePayload
 
 // WindowPositionPayload is the JSON-serializable coordinate payload (`outer_position`).
-pub struct WindowPositionPayload {
-pub:
-	// x is the horizontal position in physical pixels.
-	x int
-	// y is the vertical position in physical pixels.
-	y int
-}
+pub type WindowPositionPayload = hosts.WindowPositionPayload
 
 // WindowMonitorPayload is the JSON-serializable monitor metadata payload.
-pub struct WindowMonitorPayload {
-pub:
-	// name is the monitor display or connector name.
-	name string
-	// x is the horizontal monitor origin in pixels.
-	x int
-	// y is the vertical monitor origin in pixels.
-	y int
-	// width is the monitor width in pixels.
-	width int
-	// height is the monitor height in pixels.
-	height int
-	// scale_factor is the monitor DPI scale factor.
-	scale_factor f64 = 1.0
-	// is_primary reports whether this monitor is the primary display.
-	is_primary bool
-}
+pub type WindowMonitorPayload = hosts.WindowMonitorPayload
 
 // WindowIdInput selects an optional target window ID (`0` = primary/current window).
 pub struct WindowIdInput {
@@ -165,55 +138,7 @@ pub:
 
 // WindowHost is implemented by runtime hosts (such as `runtime.WebviewBackend`)
 // to serve `window.*` IPC commands without cyclic imports into `vulpi.webview`.
-pub interface WindowHost {
-mut:
-	// set_window_title sets the native window title.
-	set_window_title(window_id int, title string) !
-	// show_window displays the window.
-	show_window(window_id int) !
-	// hide_window hides the window.
-	hide_window(window_id int) !
-	// focus_window focuses and raises the window.
-	focus_window(window_id int) !
-	// is_window_focused reports whether the window holds focus.
-	is_window_focused(window_id int) !bool
-	// set_window_size resizes the window.
-	set_window_size(window_id int, width int, height int, logical bool) !
-	// set_window_position moves the window.
-	set_window_position(window_id int, x int, y int, logical bool) !
-	// maximize_window maximizes the window.
-	maximize_window(window_id int) !
-	// unmaximize_window restores a maximized window.
-	unmaximize_window(window_id int) !
-	// minimize_window minimizes the window.
-	minimize_window(window_id int) !
-	// is_window_maximized reports whether the window is maximized.
-	is_window_maximized(window_id int) !bool
-	// is_window_minimized reports whether the window is minimized.
-	is_window_minimized(window_id int) !bool
-	// is_window_fullscreen reports whether the window is fullscreen.
-	is_window_fullscreen(window_id int) !bool
-	// set_window_fullscreen toggles fullscreen mode.
-	set_window_fullscreen(window_id int, enabled bool) !
-	// window_inner_size returns the viewport dimensions in physical pixels.
-	window_inner_size(window_id int) !WindowSizePayload
-	// window_outer_size returns the outer window dimensions in physical pixels.
-	window_outer_size(window_id int) !WindowSizePayload
-	// window_outer_position returns the outer window position in physical pixels.
-	window_outer_position(window_id int) !WindowPositionPayload
-	// window_scale_factor returns the window DPI scale factor.
-	window_scale_factor(window_id int) !f64
-	// available_monitors returns all connected monitors.
-	available_monitors(window_id int) ![]WindowMonitorPayload
-	// primary_monitor returns the primary display monitor.
-	primary_monitor(window_id int) !WindowMonitorPayload
-	// open_devtools opens the developer tools inspector.
-	open_devtools(window_id int) !
-	// gdk_backend reports `'x11'`, `'wayland'`, `'macos'`, or `'windows'`.
-	gdk_backend(window_id int) string
-	// close_window closes and destroys the target window.
-	close_window(window_id int) !
-}
+pub type WindowHost = hosts.WindowHost
 
 // UnboundWindowHost is the default WindowHost when no runtime backend is bound.
 struct UnboundWindowHost {}
@@ -274,15 +199,15 @@ fn (mut _h UnboundWindowHost) set_window_fullscreen(_id int, _e bool) ! {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
-fn (mut _h UnboundWindowHost) window_inner_size(_id int) !WindowSizePayload {
+fn (mut _h UnboundWindowHost) window_inner_size(_id int) !hosts.WindowSizePayload {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
-fn (mut _h UnboundWindowHost) window_outer_size(_id int) !WindowSizePayload {
+fn (mut _h UnboundWindowHost) window_outer_size(_id int) !hosts.WindowSizePayload {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
-fn (mut _h UnboundWindowHost) window_outer_position(_id int) !WindowPositionPayload {
+fn (mut _h UnboundWindowHost) window_outer_position(_id int) !hosts.WindowPositionPayload {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
@@ -290,11 +215,11 @@ fn (mut _h UnboundWindowHost) window_scale_factor(_id int) !f64 {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
-fn (mut _h UnboundWindowHost) available_monitors(_id int) ![]WindowMonitorPayload {
+fn (mut _h UnboundWindowHost) available_monitors(_id int) ![]hosts.WindowMonitorPayload {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
-fn (mut _h UnboundWindowHost) primary_monitor(_id int) !WindowMonitorPayload {
+fn (mut _h UnboundWindowHost) primary_monitor(_id int) !hosts.WindowMonitorPayload {
 	return error('vulpi.plugins.adapters: no WindowHost attached')
 }
 
@@ -311,7 +236,7 @@ fn (mut _h UnboundWindowHost) close_window(_id int) ! {
 }
 
 // set_window_host attaches a runtime `WindowHost` to serve `window.*` commands.
-pub fn (a Adapters) set_window_host(host WindowHost) {
+pub fn (a Adapters) set_window_host(host hosts.WindowHost) {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }
@@ -319,7 +244,7 @@ pub fn (a Adapters) set_window_host(host WindowHost) {
 }
 
 // window_host returns a copy of the bound `WindowHost` handle.
-fn (a Adapters) window_host() WindowHost {
+fn (a Adapters) window_host() hosts.WindowHost {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }

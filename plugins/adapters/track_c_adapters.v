@@ -8,6 +8,7 @@ module adapters
 import json2
 import vulpi.capabilities
 import vulpi.ipc
+import vulpi.plugins.hosts
 
 // command_menu_set is the capability and IPC command name for installing an application menu.
 pub const command_menu_set = 'menu.set'
@@ -64,54 +65,16 @@ pub const command_window_bounds_capture = 'window_bounds.capture'
 pub const command_window_bounds_restore = 'window_bounds.restore'
 
 // DesktopAboutOptions configures the native About dialog metadata over IPC.
-pub struct DesktopAboutOptions {
-pub:
-	// app_name is the displayed application name.
-	app_name string
-	// version is the displayed application version.
-	version string
-	// copyright is the displayed copyright notice.
-	copyright string
-	// website is an optional application website URL.
-	website string
-	// icon_path is an optional local icon filesystem path.
-	icon_path string
-}
+pub type DesktopAboutOptions = hosts.DesktopAboutOptions
 
 // DesktopMenuItem is the JSON-serializable menu entry descriptor for `menu.*`.
-pub struct DesktopMenuItem {
-pub:
-	// kind is `action`, `submenu`, or `separator`.
-	kind string = 'action'
-	// id is the unique action identifier.
-	id string
-	// label is the visible UTF-8 item text.
-	label string
-	// enabled controls whether the item can be activated.
-	enabled bool = true
-	// children holds submenu child entries.
-	children []DesktopMenuItem
-	// accelerator is an optional keyboard shortcut (e.g. `CmdOrCtrl+S`).
-	accelerator string
-	// role selects an optional OS predefined role (`about`, `cut`, `quit`, etc.).
-	role string = 'none'
-	// checked marks check item active state.
-	checked bool
-	// is_check selects checkable item presentation.
-	is_check bool
-	// visible controls item visibility.
-	visible bool = true
-	// icon_path specifies an optional item icon path.
-	icon_path string
-	// about_options holds metadata for `role == 'about'`.
-	about_options ?DesktopAboutOptions
-}
+pub type DesktopMenuItem = hosts.DesktopMenuItem
 
 // DesktopMenuItemsInput parses JSON arguments for `menu.set` and `menu.popup`.
 pub struct DesktopMenuItemsInput {
 pub:
 	// items is the menu item hierarchy to install or popup.
-	items []DesktopMenuItem
+	items []hosts.DesktopMenuItem
 }
 
 // DesktopMenuAccelInput parses JSON arguments for `menu.set_accelerator`.
@@ -142,99 +105,25 @@ pub:
 }
 
 // DesktopDialogFilter represents a file extension filter in `dialog.open` / `dialog.save`.
-pub struct DesktopDialogFilter {
-pub:
-	// name is the human-readable filter label.
-	name string
-	// extensions lists allowed extensions without dots.
-	extensions []string
-}
+pub type DesktopDialogFilter = hosts.DesktopDialogFilter
 
 // DesktopDialogInput parses JSON arguments for `dialog.open` and `dialog.save`.
-pub struct DesktopDialogInput {
-pub:
-	// title is an optional dialog caption.
-	title string
-	// directory opens a folder chooser when true (`dialog.open`).
-	directory bool
-	// multiple allows selecting multiple files (`dialog.open`).
-	multiple bool
-	// default_path sets the initial directory or preselected path.
-	default_path string
-	// default_name sets the suggested filename (`dialog.save`).
-	default_name string
-	// filters restricts selectable file extensions.
-	filters []DesktopDialogFilter
-	// confirm_overwrite enables overwrite confirmation (`dialog.save`).
-	confirm_overwrite bool = true
-	// grant automatically issues dynamic `GrantRegistry` grants for chosen paths (default true).
-	grant bool = true
-	// grant_persistent marks issued grants persistent when true.
-	grant_persistent bool
-	// webview_id scopes issued grants to a webview identifier (default `a.window`).
-	webview_id string
-}
+pub type DesktopDialogInput = hosts.DesktopDialogInput
 
 // DesktopDialogPayload is the JSON-serializable response for `dialog.open` and `dialog.save`.
-pub struct DesktopDialogPayload {
-pub:
-	// cancelled is true when the user dismissed the dialog.
-	cancelled bool
-	// path is the primary chosen path, or empty when cancelled.
-	path string
-	// paths lists all chosen paths (for single or multi-select).
-	paths []string
-	// granted_ids lists dynamic grant IDs issued for the chosen paths.
-	granted_ids []string
-}
+pub type DesktopDialogPayload = hosts.DesktopDialogPayload
 
 // DesktopMessageInput parses JSON arguments for `dialog.message`.
-pub struct DesktopMessageInput {
-pub:
-	// kind is `info`, `warning`, `error`, or `confirm`.
-	kind string = 'info'
-	// buttons is `ok`, `ok_cancel`, or `yes_no`.
-	buttons string = 'ok'
-	// title is the dialog heading.
-	title string
-	// message is the dialog body text.
-	message string
-	// ok_label overrides the primary confirm button label.
-	ok_label string
-	// cancel_label overrides the secondary cancel/no button label.
-	cancel_label string
-}
+pub type DesktopMessageInput = hosts.DesktopMessageInput
 
 // DesktopMessagePayload is the JSON-serializable response for `dialog.message`.
-pub struct DesktopMessagePayload {
-pub:
-	// confirmed is true when the user confirmed (OK/Yes).
-	confirmed bool
-	// button is the chosen button label.
-	button string
-}
+pub type DesktopMessagePayload = hosts.DesktopMessagePayload
 
 // DesktopNotificationInput parses JSON arguments for `notification.show`.
-pub struct DesktopNotificationInput {
-pub:
-	// id is an optional notification identifier.
-	id string
-	// title is the visible notification heading.
-	title string
-	// body is the visible notification message.
-	body string
-	// action_label is an optional action button label.
-	action_label string
-}
+pub type DesktopNotificationInput = hosts.DesktopNotificationInput
 
 // DesktopNotificationPayload is the JSON-serializable response for `notification.show`.
-pub struct DesktopNotificationPayload {
-pub:
-	// id is the resolved notification identifier.
-	id string
-	// state is `pending`, `submitted`, or `failed`.
-	state string
-}
+pub type DesktopNotificationPayload = hosts.DesktopNotificationPayload
 
 // DesktopFileDropGrantInput parses JSON arguments for `file_drop.grant_paths`.
 pub struct DesktopFileDropGrantInput {
@@ -248,13 +137,7 @@ pub:
 }
 
 // DesktopClipboardTextPayload is the JSON-serializable output for `clipboard.read_text`.
-pub struct DesktopClipboardTextPayload {
-pub:
-	// has_text reports whether clipboard plain text was available.
-	has_text bool
-	// text is the UTF-8 plain text read from the clipboard.
-	text string
-}
+pub type DesktopClipboardTextPayload = hosts.DesktopClipboardTextPayload
 
 // DesktopClipboardWriteInput parses JSON arguments for `clipboard.write_text`.
 pub struct DesktopClipboardWriteInput {
@@ -273,13 +156,7 @@ pub:
 }
 
 // DesktopSecretValuePayload is the JSON-serializable response for `secure_storage.get`.
-pub struct DesktopSecretValuePayload {
-pub:
-	// found reports whether the credential exists.
-	found bool
-	// value is the UTF-8 credential secret when found.
-	value string
-}
+pub type DesktopSecretValuePayload = hosts.DesktopSecretValuePayload
 
 // DesktopSecretSetInput parses JSON arguments for `secure_storage.set`.
 pub struct DesktopSecretSetInput {
@@ -302,19 +179,7 @@ pub:
 }
 
 // DesktopWindowBoundsPayload is the JSON-serializable response/input for `window_bounds.*`.
-pub struct DesktopWindowBoundsPayload {
-pub:
-	// x is the horizontal window coordinate.
-	x int
-	// y is the vertical window coordinate.
-	y int
-	// width is the window width.
-	width int
-	// height is the window height.
-	height int
-	// has_position reports whether `x` and `y` are valid on the display server.
-	has_position bool
-}
+pub type DesktopWindowBoundsPayload = hosts.DesktopWindowBoundsPayload
 
 // DesktopWindowBoundsRestoreInput parses JSON arguments for `window_bounds.restore`.
 pub struct DesktopWindowBoundsRestoreInput {
@@ -336,53 +201,15 @@ pub:
 // DesktopHost is implemented by runtime hosts (`vulpi.runtime` / native hosts)
 // to serve Track C-1 native capabilities (`menu.*`, `dialog.*`, `notification.*`,
 // `file_drop.*`, `clipboard.*`, `secure_storage.*`, `window_bounds.*`).
-pub interface DesktopHost {
-mut:
-	// menu_set installs or clears the application menu.
-	menu_set(items []DesktopMenuItem) !
-	// menu_popup displays a native popup context menu.
-	menu_popup(items []DesktopMenuItem) !
-	// menu_set_accelerator updates item `id`'s keyboard shortcut.
-	menu_set_accelerator(id string, accelerator string) !
-	// menu_set_checked updates item `id`'s check state.
-	menu_set_checked(id string, checked bool) !
-	// menu_set_enabled updates item `id`'s enabled state.
-	menu_set_enabled(id string, enabled bool) !
-	// dialog_open opens a native open-file or folder picker.
-	dialog_open(inp DesktopDialogInput) !DesktopDialogPayload
-	// dialog_save opens a native save-file picker.
-	dialog_save(inp DesktopDialogInput) !DesktopDialogPayload
-	// dialog_message opens a native message/confirm/error dialog.
-	dialog_message(inp DesktopMessageInput) !DesktopMessagePayload
-	// notification_show submits a native desktop notification.
-	notification_show(inp DesktopNotificationInput) !DesktopNotificationPayload
-	// file_drop_dragged_paths inspects active OS drag pasteboard file paths.
-	file_drop_dragged_paths() []string
-	// file_drop_consume_paths verifies and consumes host-recorded dropped paths for `webview_id`.
-	file_drop_consume_paths(webview_id string, requested []string) ![]string
-	// clipboard_read_text reads UTF-8 plain text from the OS clipboard.
-	clipboard_read_text() !DesktopClipboardTextPayload
-	// clipboard_write_text replaces the OS clipboard with UTF-8 plain text.
-	clipboard_write_text(text string) !
-	// secure_storage_get retrieves an OS keychain/vault credential.
-	secure_storage_get(app_id string, key string) !DesktopSecretValuePayload
-	// secure_storage_set writes an OS keychain/vault credential.
-	secure_storage_set(app_id string, key string, value string) !
-	// secure_storage_delete removes an OS keychain/vault credential.
-	secure_storage_delete(app_id string, key string) !
-	// window_bounds_capture captures normal window geometry.
-	window_bounds_capture(window_id int) !DesktopWindowBoundsPayload
-	// window_bounds_restore restores saved normal window geometry.
-	window_bounds_restore(window_id int, bounds DesktopWindowBoundsPayload) !
-}
+pub type DesktopHost = hosts.DesktopHost
 
 struct UnboundDesktopHost {}
 
-fn (mut _h UnboundDesktopHost) menu_set(_items []DesktopMenuItem) ! {
+fn (mut _h UnboundDesktopHost) menu_set(_items []hosts.DesktopMenuItem) ! {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) menu_popup(_items []DesktopMenuItem) ! {
+fn (mut _h UnboundDesktopHost) menu_popup(_items []hosts.DesktopMenuItem) ! {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
@@ -398,19 +225,19 @@ fn (mut _h UnboundDesktopHost) menu_set_enabled(_id string, _enabled bool) ! {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) dialog_open(_inp DesktopDialogInput) !DesktopDialogPayload {
+fn (mut _h UnboundDesktopHost) dialog_open(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) dialog_save(_inp DesktopDialogInput) !DesktopDialogPayload {
+fn (mut _h UnboundDesktopHost) dialog_save(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) dialog_message(_inp DesktopMessageInput) !DesktopMessagePayload {
+fn (mut _h UnboundDesktopHost) dialog_message(_inp hosts.DesktopMessageInput) !hosts.DesktopMessagePayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) notification_show(_inp DesktopNotificationInput) !DesktopNotificationPayload {
+fn (mut _h UnboundDesktopHost) notification_show(_inp hosts.DesktopNotificationInput) !hosts.DesktopNotificationPayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
@@ -422,7 +249,7 @@ fn (mut _h UnboundDesktopHost) file_drop_consume_paths(_webview_id string, _requ
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) clipboard_read_text() !DesktopClipboardTextPayload {
+fn (mut _h UnboundDesktopHost) clipboard_read_text() !hosts.DesktopClipboardTextPayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
@@ -430,7 +257,7 @@ fn (mut _h UnboundDesktopHost) clipboard_write_text(_text string) ! {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) secure_storage_get(_app_id string, _key string) !DesktopSecretValuePayload {
+fn (mut _h UnboundDesktopHost) secure_storage_get(_app_id string, _key string) !hosts.DesktopSecretValuePayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
@@ -442,23 +269,23 @@ fn (mut _h UnboundDesktopHost) secure_storage_delete(_app_id string, _key string
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) window_bounds_capture(_window_id int) !DesktopWindowBoundsPayload {
+fn (mut _h UnboundDesktopHost) window_bounds_capture(_window_id int) !hosts.DesktopWindowBoundsPayload {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
-fn (mut _h UnboundDesktopHost) window_bounds_restore(_window_id int, _bounds DesktopWindowBoundsPayload) ! {
+fn (mut _h UnboundDesktopHost) window_bounds_restore(_window_id int, _bounds hosts.DesktopWindowBoundsPayload) ! {
 	return error('vulpi.plugins.adapters: no DesktopHost attached')
 }
 
 // set_desktop_host attaches a runtime `DesktopHost` to serve Track C-1 commands.
-pub fn (a Adapters) set_desktop_host(host DesktopHost) {
+pub fn (a Adapters) set_desktop_host(host hosts.DesktopHost) {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.desktop_host = host
 }
 
-fn (a Adapters) desktop_host() DesktopHost {
+fn (a Adapters) desktop_host() hosts.DesktopHost {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }
@@ -525,13 +352,13 @@ pub fn register_track_c(mut router ipc.Router, a Adapters) {
 	})
 }
 
-fn decode_menu_items_payload(raw string) ![]DesktopMenuItem {
+fn decode_menu_items_payload(raw string) ![]hosts.DesktopMenuItem {
 	trimmed := raw.trim_space()
 	if trimmed == '' {
-		return []DesktopMenuItem{}
+		return []hosts.DesktopMenuItem{}
 	}
 	if trimmed.starts_with('[') {
-		return json2.decode[[]DesktopMenuItem](trimmed) or {
+		return json2.decode[[]hosts.DesktopMenuItem](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid menu JSON array: ${err.msg()}')
 		}
 	}
@@ -592,7 +419,7 @@ pub fn (a Adapters) handle_menu_set_enabled(msg ipc.Message) !string {
 	return 'ok'
 }
 
-fn (a Adapters) issue_dialog_grants(res DesktopDialogPayload, inp DesktopDialogInput, mode capabilities.GrantMode) !DesktopDialogPayload {
+fn (a Adapters) issue_dialog_grants(res hosts.DesktopDialogPayload, inp hosts.DesktopDialogInput, mode capabilities.GrantMode) !hosts.DesktopDialogPayload {
 	wv := a.resolve_webview_id(inp.webview_id)!
 	if res.cancelled || !inp.grant {
 		return res
@@ -610,7 +437,7 @@ fn (a Adapters) issue_dialog_grants(res DesktopDialogPayload, inp DesktopDialogI
 	for g in issued {
 		ids << g.id
 	}
-	return DesktopDialogPayload{
+	return hosts.DesktopDialogPayload{
 		cancelled:   res.cancelled
 		path:        res.path
 		paths:       res.paths
@@ -623,9 +450,9 @@ pub fn (a Adapters) handle_dialog_open(msg ipc.Message) !string {
 	a.require_capability(command_dialog_open)!
 	trimmed := msg.payload.trim_space()
 	inp := if trimmed == '' || trimmed == 'null' {
-		DesktopDialogInput{}
+		hosts.DesktopDialogInput{}
 	} else {
-		json2.decode[DesktopDialogInput](trimmed) or {
+		json2.decode[hosts.DesktopDialogInput](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid dialog.open JSON: ${err.msg()}')
 		}
 	}
@@ -642,9 +469,9 @@ pub fn (a Adapters) handle_dialog_save(msg ipc.Message) !string {
 	a.require_capability(command_dialog_save)!
 	trimmed := msg.payload.trim_space()
 	inp := if trimmed == '' || trimmed == 'null' {
-		DesktopDialogInput{}
+		hosts.DesktopDialogInput{}
 	} else {
-		json2.decode[DesktopDialogInput](trimmed) or {
+		json2.decode[hosts.DesktopDialogInput](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid dialog.save JSON: ${err.msg()}')
 		}
 	}
@@ -658,7 +485,7 @@ pub fn (a Adapters) handle_dialog_save(msg ipc.Message) !string {
 // handle_dialog_message handles `dialog.message`.
 pub fn (a Adapters) handle_dialog_message(msg ipc.Message) !string {
 	a.require_capability(command_dialog_message)!
-	inp := json2.decode[DesktopMessageInput](msg.payload.trim_space()) or {
+	inp := json2.decode[hosts.DesktopMessageInput](msg.payload.trim_space()) or {
 		return error('vulpi.plugins.adapters: invalid dialog.message JSON: ${err.msg()}')
 	}
 	mut host := a.desktop_host()
@@ -669,7 +496,7 @@ pub fn (a Adapters) handle_dialog_message(msg ipc.Message) !string {
 // handle_notification_show handles `notification.show`.
 pub fn (a Adapters) handle_notification_show(msg ipc.Message) !string {
 	a.require_capability(command_notification_show)!
-	inp := json2.decode[DesktopNotificationInput](msg.payload.trim_space()) or {
+	inp := json2.decode[hosts.DesktopNotificationInput](msg.payload.trim_space()) or {
 		return error('vulpi.plugins.adapters: invalid notification.show JSON: ${err.msg()}')
 	}
 	mut host := a.desktop_host()
@@ -775,7 +602,7 @@ pub fn (a Adapters) handle_window_bounds_restore(msg ipc.Message) !string {
 		return error('vulpi.plugins.adapters: invalid window_bounds.restore JSON: ${err.msg()}')
 	}
 	mut host := a.desktop_host()
-	host.window_bounds_restore(inp.window_id, DesktopWindowBoundsPayload{
+	host.window_bounds_restore(inp.window_id, hosts.DesktopWindowBoundsPayload{
 		x:            inp.x
 		y:            inp.y
 		width:        inp.width

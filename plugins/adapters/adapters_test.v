@@ -8,6 +8,7 @@ import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.confinement
 import vulpi.plugins.fs
+import vulpi.plugins.hosts
 import vulpi.plugins.http
 import vulpi.plugins.i18n
 import vulpi.plugins.log
@@ -535,25 +536,25 @@ fn (mut m MockWindowHost) set_window_fullscreen(_id int, enabled bool) ! {
 	m.fullscreen = enabled
 }
 
-fn (mut m MockWindowHost) window_inner_size(_id int) !WindowSizePayload {
-	return WindowSizePayload{ width: m.width, height: m.height }
+fn (mut m MockWindowHost) window_inner_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: m.width, height: m.height }
 }
 
-fn (mut m MockWindowHost) window_outer_size(_id int) !WindowSizePayload {
-	return WindowSizePayload{ width: m.width, height: m.height + 32 }
+fn (mut m MockWindowHost) window_outer_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: m.width, height: m.height + 32 }
 }
 
-fn (mut m MockWindowHost) window_outer_position(_id int) !WindowPositionPayload {
-	return WindowPositionPayload{ x: m.x, y: m.y }
+fn (mut m MockWindowHost) window_outer_position(_id int) !hosts.WindowPositionPayload {
+	return hosts.WindowPositionPayload{ x: m.x, y: m.y }
 }
 
 fn (mut m MockWindowHost) window_scale_factor(_id int) !f64 {
 	return m.scale
 }
 
-fn (mut m MockWindowHost) available_monitors(_id int) ![]WindowMonitorPayload {
+fn (mut m MockWindowHost) available_monitors(_id int) ![]hosts.WindowMonitorPayload {
 	return [
-		WindowMonitorPayload{
+		hosts.WindowMonitorPayload{
 			name:         'eDP-1'
 			x:            0
 			y:            0
@@ -565,8 +566,8 @@ fn (mut m MockWindowHost) available_monitors(_id int) ![]WindowMonitorPayload {
 	]
 }
 
-fn (mut m MockWindowHost) primary_monitor(_id int) !WindowMonitorPayload {
-	return WindowMonitorPayload{
+fn (mut m MockWindowHost) primary_monitor(_id int) !hosts.WindowMonitorPayload {
+	return hosts.WindowMonitorPayload{
 		name:         'eDP-1'
 		x:            0
 		y:            0
@@ -914,7 +915,7 @@ mut:
 	clipboard     string
 	secrets       map[string]string
 	dropped_paths map[string][]string
-	bounds        DesktopWindowBoundsPayload = DesktopWindowBoundsPayload{
+	bounds        hosts.DesktopWindowBoundsPayload = hosts.DesktopWindowBoundsPayload{
 		x:            12
 		y:            34
 		width:        1200
@@ -923,11 +924,11 @@ mut:
 	}
 }
 
-fn (mut m MockDesktopHost) menu_set(items []DesktopMenuItem) ! {
+fn (mut m MockDesktopHost) menu_set(items []hosts.DesktopMenuItem) ! {
 	m.calls << 'menu_set:${items.len}'
 }
 
-fn (mut m MockDesktopHost) menu_popup(items []DesktopMenuItem) ! {
+fn (mut m MockDesktopHost) menu_popup(items []hosts.DesktopMenuItem) ! {
 	m.calls << 'menu_popup:${items.len}'
 }
 
@@ -943,29 +944,29 @@ fn (mut m MockDesktopHost) menu_set_enabled(id string, enabled bool) ! {
 	m.calls << 'menu_enabled:${id}:${enabled}'
 }
 
-fn (mut m MockDesktopHost) dialog_open(_inp DesktopDialogInput) !DesktopDialogPayload {
-	return DesktopDialogPayload{
+fn (mut m MockDesktopHost) dialog_open(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
+	return hosts.DesktopDialogPayload{
 		path:  '/tmp/picked.mp3'
 		paths: ['/tmp/picked.mp3', '/tmp/second.wav']
 	}
 }
 
-fn (mut m MockDesktopHost) dialog_save(_inp DesktopDialogInput) !DesktopDialogPayload {
-	return DesktopDialogPayload{
+fn (mut m MockDesktopHost) dialog_save(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
+	return hosts.DesktopDialogPayload{
 		path:  '/tmp/exported.mp4'
 		paths: ['/tmp/exported.mp4']
 	}
 }
 
-fn (mut m MockDesktopHost) dialog_message(inp DesktopMessageInput) !DesktopMessagePayload {
-	return DesktopMessagePayload{
+fn (mut m MockDesktopHost) dialog_message(inp hosts.DesktopMessageInput) !hosts.DesktopMessagePayload {
+	return hosts.DesktopMessagePayload{
 		confirmed: inp.buttons != 'ok'
 		button:    if inp.ok_label != '' { inp.ok_label } else { 'ok' }
 	}
 }
 
-fn (mut m MockDesktopHost) notification_show(inp DesktopNotificationInput) !DesktopNotificationPayload {
-	return DesktopNotificationPayload{
+fn (mut m MockDesktopHost) notification_show(inp hosts.DesktopNotificationInput) !hosts.DesktopNotificationPayload {
+	return hosts.DesktopNotificationPayload{
 		id:    if inp.id != '' { inp.id } else { 'notif-1' }
 		state: 'submitted'
 	}
@@ -998,8 +999,8 @@ fn (mut m MockDesktopHost) file_drop_consume_paths(webview_id string, requested 
 	return out
 }
 
-fn (mut m MockDesktopHost) clipboard_read_text() !DesktopClipboardTextPayload {
-	return DesktopClipboardTextPayload{
+fn (mut m MockDesktopHost) clipboard_read_text() !hosts.DesktopClipboardTextPayload {
+	return hosts.DesktopClipboardTextPayload{
 		has_text: m.clipboard != ''
 		text:     m.clipboard
 	}
@@ -1009,13 +1010,13 @@ fn (mut m MockDesktopHost) clipboard_write_text(text string) ! {
 	m.clipboard = text
 }
 
-fn (mut m MockDesktopHost) secure_storage_get(app_id string, key string) !DesktopSecretValuePayload {
+fn (mut m MockDesktopHost) secure_storage_get(app_id string, key string) !hosts.DesktopSecretValuePayload {
 	val := m.secrets['${app_id}:${key}'] or {
-		return DesktopSecretValuePayload{
+		return hosts.DesktopSecretValuePayload{
 			found: false
 		}
 	}
-	return DesktopSecretValuePayload{
+	return hosts.DesktopSecretValuePayload{
 		found: true
 		value: val
 	}
@@ -1029,11 +1030,11 @@ fn (mut m MockDesktopHost) secure_storage_delete(app_id string, key string) ! {
 	m.secrets.delete('${app_id}:${key}')
 }
 
-fn (mut m MockDesktopHost) window_bounds_capture(_id int) !DesktopWindowBoundsPayload {
+fn (mut m MockDesktopHost) window_bounds_capture(_id int) !hosts.DesktopWindowBoundsPayload {
 	return m.bounds
 }
 
-fn (mut m MockDesktopHost) window_bounds_restore(_id int, b DesktopWindowBoundsPayload) ! {
+fn (mut m MockDesktopHost) window_bounds_restore(_id int, b hosts.DesktopWindowBoundsPayload) ! {
 	m.bounds = b
 }
 
@@ -1079,11 +1080,11 @@ fn test_track_c_adapters_deny_by_default_and_dispatch() {
 
 	// Menu
 	assert router.dispatch(ipc.new_message('m1', command_menu_set, json2.encode([
-		DesktopMenuItem{
+		hosts.DesktopMenuItem{
 			kind:     'submenu'
 			label:    'File'
 			children: [
-				DesktopMenuItem{
+				hosts.DesktopMenuItem{
 					id:          'save'
 					label:       'Save'
 					accelerator: 'CmdOrCtrl+S'
@@ -1092,7 +1093,7 @@ fn test_track_c_adapters_deny_by_default_and_dispatch() {
 		},
 	])))! == 'ok'
 	assert router.dispatch(ipc.new_message('m2', command_menu_popup, json2.encode([
-		DesktopMenuItem{
+		hosts.DesktopMenuItem{
 			id:    'cut'
 			label: 'Cut'
 			role:  'cut'

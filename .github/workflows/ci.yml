@@ -793,7 +793,14 @@ jobs:
           EOF
           printf '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ea580c"/></svg>\n' > "$proj/assets/icon.svg"
 
-          "$RUNNER_TEMP/vulpi-cli" build "$proj"
+          # Include the compiler's native objects and dependency manifests in the
+          # runtime-only fixture budget. Keep the CLI's own cache separate.
+          cache_root="$(mktemp -d "$RUNNER_TEMP/deb-smoke-cache.XXXXXX")"
+          mkdir -p "$cache_root/tmp" "$cache_root/cache"
+          VTMP="$cache_root/tmp" VCACHE="$cache_root/cache" "$RUNNER_TEMP/vulpi-cli" build "$proj"
+          workspace_bytes="$(find "$proj" "$cache_root" -type f -printf '%s\n' | awk '{n += $1} END {print n}')"
+          echo "Runtime-only release workspace uses $workspace_bytes bytes"
+          test "$workspace_bytes" -lt 5242880
           deb_path="$("$RUNNER_TEMP/vulpi-cli" bundle --format deb "$proj" | tail -n 1)"
           test -s "$deb_path"
           dpkg-deb --info "$deb_path"

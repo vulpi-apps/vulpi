@@ -8,8 +8,8 @@ import sync
 import time
 import vulpi.capabilities
 import vulpi.ipc
-import vulpi.plugins.adapters
 import vulpi.plugins.confinement
+import vulpi.plugins.hosts
 import vulpi.webview
 import vulpi.window
 import json2
@@ -141,7 +141,7 @@ mut:
 	binary_store         ipc.BinaryStore
 	grants               &capabilities.GrantRegistry = capabilities.new_grant_registry()
 	asset_registry       &webview.AssetRegistry      = webview.new_asset_registry()
-	bound_adapters       []adapters.Adapters
+	bound_adapters       []hosts.Bindings
 	cleanup_hooks        []CleanupHook
 	notification_tickets []webview.NotificationTicket
 	next_id              int = 1
@@ -860,7 +860,7 @@ pub fn (mut b WebviewBackend) install_content_rules(window_id int, rules_json st
 	})!
 }
 
-// WebviewWindowHost adapts a `WebviewBackend` to `adapters.WindowHost` so
+// WebviewWindowHost adapts a `WebviewBackend` to `hosts.WindowHost` so
 // core `window.*` IPC commands dispatch cleanly to native windows.
 struct WebviewWindowHost {
 mut:
@@ -924,25 +924,25 @@ fn (mut h WebviewWindowHost) set_window_fullscreen(id int, enabled bool) ! {
 	h.backend.set_window_fullscreen(id, enabled)!
 }
 
-fn (mut h WebviewWindowHost) window_inner_size(id int) !adapters.WindowSizePayload {
+fn (mut h WebviewWindowHost) window_inner_size(id int) !hosts.WindowSizePayload {
 	sz := h.backend.window_inner_size(id)!
-	return adapters.WindowSizePayload{
+	return hosts.WindowSizePayload{
 		width:  sz.width
 		height: sz.height
 	}
 }
 
-fn (mut h WebviewWindowHost) window_outer_size(id int) !adapters.WindowSizePayload {
+fn (mut h WebviewWindowHost) window_outer_size(id int) !hosts.WindowSizePayload {
 	sz := h.backend.window_outer_size(id)!
-	return adapters.WindowSizePayload{
+	return hosts.WindowSizePayload{
 		width:  sz.width
 		height: sz.height
 	}
 }
 
-fn (mut h WebviewWindowHost) window_outer_position(id int) !adapters.WindowPositionPayload {
+fn (mut h WebviewWindowHost) window_outer_position(id int) !hosts.WindowPositionPayload {
 	pos := h.backend.window_outer_position(id)!
-	return adapters.WindowPositionPayload{
+	return hosts.WindowPositionPayload{
 		x: pos.x
 		y: pos.y
 	}
@@ -952,11 +952,11 @@ fn (mut h WebviewWindowHost) window_scale_factor(id int) !f64 {
 	return h.backend.window_scale_factor(id)
 }
 
-fn (mut h WebviewWindowHost) available_monitors(id int) ![]adapters.WindowMonitorPayload {
+fn (mut h WebviewWindowHost) available_monitors(id int) ![]hosts.WindowMonitorPayload {
 	mons := h.backend.available_monitors(id)!
-	mut out := []adapters.WindowMonitorPayload{cap: mons.len}
+	mut out := []hosts.WindowMonitorPayload{cap: mons.len}
 	for m in mons {
-		out << adapters.WindowMonitorPayload{
+		out << hosts.WindowMonitorPayload{
 			name:         m.name
 			x:            m.x
 			y:            m.y
@@ -969,9 +969,9 @@ fn (mut h WebviewWindowHost) available_monitors(id int) ![]adapters.WindowMonito
 	return out
 }
 
-fn (mut h WebviewWindowHost) primary_monitor(id int) !adapters.WindowMonitorPayload {
+fn (mut h WebviewWindowHost) primary_monitor(id int) !hosts.WindowMonitorPayload {
 	m := h.backend.primary_monitor(id)!
-	return adapters.WindowMonitorPayload{
+	return hosts.WindowMonitorPayload{
 		name:         m.name
 		x:            m.x
 		y:            m.y
@@ -995,14 +995,14 @@ fn (mut h WebviewWindowHost) close_window(id int) ! {
 	h.backend.destroy_window(target_id)!
 }
 
-// as_window_host returns an `adapters.WindowHost` backed by this `WebviewBackend`.
-pub fn (mut b WebviewBackend) as_window_host() adapters.WindowHost {
+// as_window_host returns a `hosts.WindowHost` backed by this `WebviewBackend`.
+pub fn (mut b WebviewBackend) as_window_host() hosts.WindowHost {
 	return WebviewWindowHost{
 		backend: b
 	}
 }
 
-// WebviewDesktopHost adapts a `WebviewBackend` to `adapters.DesktopHost` so
+// WebviewDesktopHost adapts a `WebviewBackend` to `hosts.DesktopHost` so
 // Track C-1 native capabilities (`menu.*`, `dialog.*`, `notification.*`,
 // `file_drop.*`, `clipboard.*`, `secure_storage.*`, `window_bounds.*`)
 // dispatch directly to the host OS and open windows.
@@ -1029,7 +1029,7 @@ fn desktop_menu_role_from_name(raw string) !webview.MenuItemRole {
 	}
 }
 
-fn desktop_menu_items_to_webview(items []adapters.DesktopMenuItem) ![]webview.MenuItem {
+fn desktop_menu_items_to_webview(items []hosts.DesktopMenuItem) ![]webview.MenuItem {
 	mut out := []webview.MenuItem{cap: items.len}
 	for item in items {
 		kind := match item.kind.trim_space().to_lower() {
@@ -1073,7 +1073,7 @@ fn desktop_menu_items_to_webview(items []adapters.DesktopMenuItem) ![]webview.Me
 	return out
 }
 
-fn desktop_filters_to_webview(filters []adapters.DesktopDialogFilter) []webview.FileFilter {
+fn desktop_filters_to_webview(filters []hosts.DesktopDialogFilter) []webview.FileFilter {
 	mut out := []webview.FileFilter{cap: filters.len}
 	for flt in filters {
 		out << webview.FileFilter{
@@ -1084,7 +1084,7 @@ fn desktop_filters_to_webview(filters []adapters.DesktopDialogFilter) []webview.
 	return out
 }
 
-fn (mut h WebviewDesktopHost) menu_set(items []adapters.DesktopMenuItem) ! {
+fn (mut h WebviewDesktopHost) menu_set(items []hosts.DesktopMenuItem) ! {
 	wv_items := desktop_menu_items_to_webview(items)!
 	_, view := h.backend.get_view(0)!
 	run_on_main_thread(fn [view, wv_items] () ! {
@@ -1092,7 +1092,7 @@ fn (mut h WebviewDesktopHost) menu_set(items []adapters.DesktopMenuItem) ! {
 	})!
 }
 
-fn (mut h WebviewDesktopHost) menu_popup(items []adapters.DesktopMenuItem) ! {
+fn (mut h WebviewDesktopHost) menu_popup(items []hosts.DesktopMenuItem) ! {
 	wv_items := desktop_menu_items_to_webview(items)!
 	_, view := h.backend.get_view(0)!
 	run_on_main_thread(fn [view, wv_items] () ! {
@@ -1121,7 +1121,7 @@ fn (mut h WebviewDesktopHost) menu_set_enabled(id string, enabled bool) ! {
 	})!
 }
 
-fn (mut h WebviewDesktopHost) dialog_open(inp adapters.DesktopDialogInput) !adapters.DesktopDialogPayload {
+fn (mut h WebviewDesktopHost) dialog_open(inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
 	kind := if inp.directory { webview.DialogKind.folder } else { webview.DialogKind.open_file }
 	opts := webview.DialogOptions{
 		kind:         kind
@@ -1133,14 +1133,14 @@ fn (mut h WebviewDesktopHost) dialog_open(inp adapters.DesktopDialogInput) !adap
 	res := call_on_main_thread[webview.DialogResult](fn [opts] () !webview.DialogResult {
 		return webview.pick_path(opts)
 	})!
-	return adapters.DesktopDialogPayload{
+	return hosts.DesktopDialogPayload{
 		cancelled: res.cancelled
 		path:      res.path
 		paths:     res.paths
 	}
 }
 
-fn (mut h WebviewDesktopHost) dialog_save(inp adapters.DesktopDialogInput) !adapters.DesktopDialogPayload {
+fn (mut h WebviewDesktopHost) dialog_save(inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
 	opts := webview.DialogOptions{
 		kind:              .save_file
 		title:             inp.title
@@ -1152,14 +1152,14 @@ fn (mut h WebviewDesktopHost) dialog_save(inp adapters.DesktopDialogInput) !adap
 	res := call_on_main_thread[webview.DialogResult](fn [opts] () !webview.DialogResult {
 		return webview.pick_path(opts)
 	})!
-	return adapters.DesktopDialogPayload{
+	return hosts.DesktopDialogPayload{
 		cancelled: res.cancelled
 		path:      res.path
 		paths:     res.paths
 	}
 }
 
-fn (mut h WebviewDesktopHost) dialog_message(inp adapters.DesktopMessageInput) !adapters.DesktopMessagePayload {
+fn (mut h WebviewDesktopHost) dialog_message(inp hosts.DesktopMessageInput) !hosts.DesktopMessagePayload {
 	kind := match inp.kind.trim_space().to_lower() {
 		'', 'info' { webview.MessageDialogKind.info }
 		'warning' { webview.MessageDialogKind.warning }
@@ -1184,13 +1184,13 @@ fn (mut h WebviewDesktopHost) dialog_message(inp adapters.DesktopMessageInput) !
 	res := call_on_main_thread[webview.MessageDialogResult](fn [opts] () !webview.MessageDialogResult {
 		return webview.show_message_dialog(opts)
 	})!
-	return adapters.DesktopMessagePayload{
+	return hosts.DesktopMessagePayload{
 		confirmed: res.confirmed
 		button:    res.button
 	}
 }
 
-fn (mut h WebviewDesktopHost) notification_show(inp adapters.DesktopNotificationInput) !adapters.DesktopNotificationPayload {
+fn (mut h WebviewDesktopHost) notification_show(inp hosts.DesktopNotificationInput) !hosts.DesktopNotificationPayload {
 	opts := webview.NotificationOptions{
 		id:           inp.id
 		title:        inp.title
@@ -1216,7 +1216,7 @@ fn (mut h WebviewDesktopHost) notification_show(inp adapters.DesktopNotification
 	}
 	h.backend.notification_tickets << ticket
 	h.backend.mu.unlock()
-	return adapters.DesktopNotificationPayload{
+	return hosts.DesktopNotificationPayload{
 		id:    ticket.notification_id()
 		state: state_str
 	}
@@ -1232,11 +1232,11 @@ fn (mut h WebviewDesktopHost) file_drop_consume_paths(webview_id string, request
 	return h.backend.consume_dropped_paths(webview_id, requested)
 }
 
-fn (mut h WebviewDesktopHost) clipboard_read_text() !adapters.DesktopClipboardTextPayload {
+fn (mut h WebviewDesktopHost) clipboard_read_text() !hosts.DesktopClipboardTextPayload {
 	res := call_on_main_thread[webview.ClipboardText](fn () !webview.ClipboardText {
 		return webview.read_clipboard_text()
 	})!
-	return adapters.DesktopClipboardTextPayload{
+	return hosts.DesktopClipboardTextPayload{
 		has_text: res.has_text
 		text:     res.text
 	}
@@ -1257,13 +1257,13 @@ fn (h &WebviewDesktopHost) resolve_app_id(requested string) !string {
 	return host_app_id
 }
 
-fn (mut h WebviewDesktopHost) secure_storage_get(app_id string, key string) !adapters.DesktopSecretValuePayload {
+fn (mut h WebviewDesktopHost) secure_storage_get(app_id string, key string) !hosts.DesktopSecretValuePayload {
 	ns := h.resolve_app_id(app_id)!
 	store := webview.CredentialStore{
 		app_id: ns
 	}
 	res := store.get(key)!
-	return adapters.DesktopSecretValuePayload{
+	return hosts.DesktopSecretValuePayload{
 		found: res.found
 		value: res.value
 	}
@@ -1285,12 +1285,12 @@ fn (mut h WebviewDesktopHost) secure_storage_delete(app_id string, key string) !
 	store.delete(key)!
 }
 
-fn (mut h WebviewDesktopHost) window_bounds_capture(window_id int) !adapters.DesktopWindowBoundsPayload {
+fn (mut h WebviewDesktopHost) window_bounds_capture(window_id int) !hosts.DesktopWindowBoundsPayload {
 	_, view := h.backend.get_view(window_id)!
 	bounds := call_on_main_thread[webview.WindowBounds](fn [view] () !webview.WindowBounds {
 		return webview.capture_window_bounds(view)
 	})!
-	return adapters.DesktopWindowBoundsPayload{
+	return hosts.DesktopWindowBoundsPayload{
 		x:            bounds.x
 		y:            bounds.y
 		width:        bounds.width
@@ -1299,7 +1299,7 @@ fn (mut h WebviewDesktopHost) window_bounds_capture(window_id int) !adapters.Des
 	}
 }
 
-fn (mut h WebviewDesktopHost) window_bounds_restore(window_id int, bounds adapters.DesktopWindowBoundsPayload) ! {
+fn (mut h WebviewDesktopHost) window_bounds_restore(window_id int, bounds hosts.DesktopWindowBoundsPayload) ! {
 	_, view := h.backend.get_view(window_id)!
 	wv_bounds := webview.WindowBounds{
 		x:            bounds.x
@@ -1313,8 +1313,8 @@ fn (mut h WebviewDesktopHost) window_bounds_restore(window_id int, bounds adapte
 	})!
 }
 
-// as_desktop_host returns an `adapters.DesktopHost` backed by this `WebviewBackend`.
-pub fn (mut b WebviewBackend) as_desktop_host() adapters.DesktopHost {
+// as_desktop_host returns a `hosts.DesktopHost` backed by this `WebviewBackend`.
+pub fn (mut b WebviewBackend) as_desktop_host() hosts.DesktopHost {
 	return WebviewDesktopHost{
 		backend: b
 	}
@@ -1362,14 +1362,14 @@ mut:
 	registry &webview.AssetRegistry
 }
 
-fn (mut h WebviewAssetHost) register_scoped_asset(path string, mime_type string, webview_id string, max_age_seconds int) !adapters.AssetRegisterResult {
+fn (mut h WebviewAssetHost) register_scoped_asset(path string, mime_type string, webview_id string, max_age_seconds int) !hosts.AssetRegisterResult {
 	entry := h.registry.register_asset(webview.RegisterAssetOptions{
 		path:            path
 		mime_type:       mime_type
 		webview_id:      webview_id
 		max_age_seconds: max_age_seconds
 	})!
-	return adapters.AssetRegisterResult{
+	return hosts.AssetRegisterResult{
 		url: entry.url
 		id:  entry.id
 	}
@@ -1383,7 +1383,7 @@ fn (mut h WebviewAssetHost) revoke_scoped_asset(target string) bool {
 // (`menu.*`, `dialog.*`, `notification.*`, `file_drop.*`, `clipboard.*`,
 // `secure_storage.*`, `window_bounds.*`), `binary_store`, `channel_emit`,
 // `GrantRegistry`, and `AssetRegistry` are connected cleanly.
-pub fn (mut b WebviewBackend) bind_window_adapters(ads adapters.Adapters) {
+pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 	ads.set_app_id(b.effective_app_id())
 	ads.set_window_host(b.as_window_host())
 	ads.set_desktop_host(b.as_desktop_host())
@@ -1409,7 +1409,7 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads adapters.Adapters) {
 // register_adapters binds `b`'s window/desktop hosts, grants, assets, binary store,
 // channels, and shutdown cleanup into `ads`, and registers all adapter commands and
 // canonical `CommandSpec`s onto `b`'s `ipc.Router` in one call.
-pub fn (mut b WebviewBackend) register_adapters(ads adapters.Adapters) ! {
+pub fn (mut b WebviewBackend) register_adapters(ads hosts.Bindings) ! {
 	b.bind_window_adapters(ads)
 	ads.register_with_specs(mut b.router)!
 }

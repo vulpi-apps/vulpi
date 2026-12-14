@@ -8,6 +8,7 @@ import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.confinement
 import vulpi.plugins.fs
+import vulpi.plugins.hosts
 import vulpi.plugins.http
 import vulpi.plugins.idle
 import vulpi.plugins.opener
@@ -101,23 +102,11 @@ pub const command_paths_temp_dir = 'paths.temp_dir'
 pub type ChannelEmitFn = fn (channel_id string, kind ipc.ChannelEventKind, payload_json string)
 
 // AssetRegisterResult holds the canonical `asset://` URL and ID for a registered file.
-pub struct AssetRegisterResult {
-pub:
-	// url is the canonical `asset://localhost/...` URL.
-	url string
-	// id is the unique registered asset identifier.
-	id string
-}
+pub type AssetRegisterResult = hosts.AssetRegisterResult
 
 // AssetHost decouples `vulpi.plugins.adapters` from `vulpi.webview` native GUI
 // headers so pure-V builds compile without GTK/WebKit/WebView2 dependencies.
-pub interface AssetHost {
-mut:
-	// register_scoped_asset registers `path` scoped to `webview_id`.
-	register_scoped_asset(path string, mime_type string, webview_id string, max_age_seconds int) !AssetRegisterResult
-	// revoke_scoped_asset revokes a registered asset by id, URL, or path.
-	revoke_scoped_asset(target string) bool
-}
+pub type AssetHost = hosts.AssetHost
 
 // DefaultAssetHost provides a pure-V `AssetHost` backed by `GrantRegistry`.
 struct DefaultAssetHost {
@@ -129,11 +118,11 @@ mut:
 	next_id u64 = 1
 }
 
-fn new_default_asset_host() AssetHost {
+fn new_default_asset_host() hosts.AssetHost {
 	return &DefaultAssetHost{}
 }
 
-fn (mut d DefaultAssetHost) register_scoped_asset(path string, _mime_type string, webview_id string, _max_age_seconds int) !AssetRegisterResult {
+fn (mut d DefaultAssetHost) register_scoped_asset(path string, _mime_type string, webview_id string, _max_age_seconds int) !hosts.AssetRegisterResult {
 	cleaned := capabilities.clean_grant_path(path)!
 	if !os.is_file(cleaned) {
 		return error('vulpi.plugins.adapters: asset file does not exist: "${path}"')
@@ -151,7 +140,7 @@ fn (mut d DefaultAssetHost) register_scoped_asset(path string, _mime_type string
 	d.assets[url] = id
 	d.paths[url] = real_fp
 	d.by_id[id] = url
-	return AssetRegisterResult{
+	return hosts.AssetRegisterResult{
 		url: url
 		id:  id
 	}
@@ -239,7 +228,7 @@ pub fn (a Adapters) grants() &capabilities.GrantRegistry {
 }
 
 // set_asset_host attaches a runtime `AssetHost` (for example `webview.AssetRegistry`).
-pub fn (a Adapters) set_asset_host(host AssetHost) {
+pub fn (a Adapters) set_asset_host(host hosts.AssetHost) {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }
@@ -263,7 +252,7 @@ pub fn (a Adapters) set_binary_store(mut bs ipc.BinaryStore) {
 }
 
 // set_channel_emitter attaches a callback delivering `channel:<id>:<kind>` events.
-pub fn (a Adapters) set_channel_emitter(cb ChannelEmitFn) {
+pub fn (a Adapters) set_channel_emitter(cb hosts.ChannelEmitFn) {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }

@@ -21,6 +21,7 @@ import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.connectivity
 import vulpi.plugins.fs
+import vulpi.plugins.hosts
 import vulpi.plugins.http
 import vulpi.plugins.i18n
 import vulpi.plugins.idle
@@ -247,14 +248,14 @@ mut:
 	oauth_flows      map[string]oauth.OAuthFlow
 	print_manager    printing.PrintManager
 	process_tracker  process_info.Tracker        = process_info.new_tracker()
-	window_host      WindowHost                  = UnboundWindowHost{}
-	desktop_host     DesktopHost                 = UnboundDesktopHost{}
+	window_host      hosts.WindowHost            = UnboundWindowHost{}
+	desktop_host     hosts.DesktopHost           = UnboundDesktopHost{}
 	grants           &capabilities.GrantRegistry = capabilities.new_grant_registry()
-	asset_host       AssetHost                   = new_default_asset_host()
+	asset_host       hosts.AssetHost             = new_default_asset_host()
 	root_config      fs.RootConfig
 	stream_mgr       &http.StreamManager = http.new_stream_manager()
 	binary_store     &ipc.BinaryStore    = unsafe { nil }
-	channel_emit     ChannelEmitFn       = noop_channel_emit
+	channel_emit     hosts.ChannelEmitFn = noop_channel_emit
 	opener_dispatch  ?opener.OpenerDispatchFn
 	idle_query       ?idle.IdleQueryFn
 	executable_dir   string
