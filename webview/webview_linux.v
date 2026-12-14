@@ -432,6 +432,16 @@ fn create_backend(cfg Config) !WebView {
 	return new_linux_webview(cfg)!
 }
 
+// Without a GPU, accelerated compositing can load a software GL stack and
+// allocate extra backing buffers even for a static page. Use the actual GDK
+// display and leave explicit WebKit renderer choices alone.
+fn use_software_compositing(window voidptr) bool {
+	backend := unsafe { C.vulpi_gtk_gdk_backend_name(window).vstring() }
+	return backend == 'x11' && !os.exists('/dev/dri') && !os.exists('/dev/nvidiactl')
+		&& os.getenv_opt('WEBKIT_DISABLE_COMPOSITING_MODE') == none
+		&& os.getenv_opt('WEBKIT_DISABLE_DMABUF_RENDERER') == none
+}
+
 // new_linux_webview initialises GTK (check variant) and builds the window.
 fn new_linux_webview(cfg Config) !LinuxWebView {
 	unsafe {
@@ -476,6 +486,10 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		}
 		settings := C.webkit_web_view_get_settings(view)
 		if settings != nil {
+			if use_software_compositing(window) {
+				C.webkit_settings_set_hardware_acceleration_policy(settings,
+					C.WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER)
+			}
 			C.webkit_settings_set_enable_developer_extras(settings, cfg.debug)
 			C.vulpi_gtk_settings_harden(settings, if cfg.disable_link_preconnect {
 				1

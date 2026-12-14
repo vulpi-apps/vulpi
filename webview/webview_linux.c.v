@@ -225,6 +225,15 @@ fn C.webkit_web_view_get_settings(web_view voidptr) voidptr
 // webkit_settings_set_enable_developer_extras toggles WebKitGTK DevTools.
 fn C.webkit_settings_set_enable_developer_extras(settings voidptr, enabled bool)
 
+// Set the compositing policy on this view's borrowed settings before navigation.
+fn C.webkit_settings_set_hardware_acceleration_policy(settings voidptr, policy int)
+
+// Read the current compositing policy for comparison with WebKit's default.
+fn C.webkit_settings_get_hardware_acceleration_policy(settings voidptr) int
+
+// webkit_settings_new returns a new owned settings object.
+fn C.webkit_settings_new() voidptr
+
 // webkit_web_view_get_uri returns the current committed/active URI of `web_view`.
 fn C.webkit_web_view_get_uri(web_view voidptr) &char
 

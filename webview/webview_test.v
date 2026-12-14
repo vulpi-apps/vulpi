@@ -521,6 +521,32 @@ fn test_linux_automation_callbacks_and_controlled_property() ! {
 	}
 }
 
+fn test_linux_software_compositing_on_x11_without_gpu() ! {
+	$if linux {
+		if !has_display() {
+			return
+		}
+		mut wv := new_linux_webview(Config{
+			title:   'Compositing'
+			url:     'about:blank'
+			visible: false
+		})!
+		defer { wv.close() }
+		settings := C.webkit_web_view_get_settings(wv.view)
+		assert settings != unsafe { nil }
+		policy := C.webkit_settings_get_hardware_acceleration_policy(settings)
+		if wv.gdk_backend() == 'x11' && !os.exists('/dev/dri') && !os.exists('/dev/nvidiactl')
+			&& os.getenv_opt('WEBKIT_DISABLE_COMPOSITING_MODE') == none
+			&& os.getenv_opt('WEBKIT_DISABLE_DMABUF_RENDERER') == none {
+			assert policy == C.WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER
+		} else {
+			defaults := C.webkit_settings_new()
+			defer { C.g_object_unref(defaults) }
+			assert policy == C.webkit_settings_get_hardware_acceleration_policy(defaults)
+		}
+	}
+}
+
 fn test_linux_settings_harden_and_hidden_geometry() ! {
 	$if linux {
 		unsafe {

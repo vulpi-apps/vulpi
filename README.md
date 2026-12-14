@@ -50,6 +50,17 @@ observations, not yet exact pins enforced by CI:
 Exact dependency pins will be recorded per module as implementation lands,
 following the standards in [AGENTS.md](AGENTS.md).
 
+### Linux rendering on virtual displays
+
+On X11 hosts without `/dev/dri` or `/dev/nvidiactl`, Vulpi turns off
+accelerated compositing for each WebView. This reduces memory use on
+software-rendered displays such as Xvfb. Graphics-heavy pages may render
+more slowly. Wayland and hosts with either device path keep WebKit's defaults.
+
+To let WebKit choose the policy on a virtual display, launch the app with
+`WEBKIT_DISABLE_COMPOSITING_MODE=0`. Vulpi leaves the policy alone whenever
+`WEBKIT_DISABLE_COMPOSITING_MODE` or `WEBKIT_DISABLE_DMABUF_RENDERER` is set.
+
 ## Installing
 
 ### npm (CLI & JS/TS SDK)
@@ -112,7 +123,7 @@ repository root is a submodule. Each submodule also keeps its own
 ├── examples/
 │   ├── bridge-probe/     # Bridge dispatch probe
 │   ├── minimal/          # Minimal example application
-│   ├── notes/            # Notes example (headless MockBackend, storage-plugin persistence verified headless; live GUI not verified)
+│   ├── notes/            # Storage persistence verified with MockBackend only (live GUI unverified)
 │   └── tray/             # Desktop system tray and background lifecycle
 ├── capabilities/         # vulpi.capabilities — deny-by-default capability model
 ├── ipc/                  # vulpi.ipc — typed IPC between web UI and V
