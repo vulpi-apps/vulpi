@@ -171,6 +171,40 @@ fn test_registered_file_headers_match_memory_across_range_requests() ! {
 	}
 }
 
+fn test_asset_response_headers_are_independent_across_policy_changes() ! {
+	mut reg := new_protocol_registry()
+	reg.register_text_asset('item', 'abc', 'text/plain')!
+	uri := 'vulpi://app/item'
+	first := reg.resolve_request(ProtocolRequest{ uri: uri, range: 'bytes=0-1' })!
+	reg.set_csp("default-src 'none'")
+	reg.set_cors_origin('')
+	second := reg.resolve_uri(uri)!
+	assert 'Content-Range' !in second.headers
+	assert 'Access-Control-Allow-Origin' !in second.headers
+	assert 'Access-Control-Expose-Headers' !in second.headers
+	assert second.headers['Content-Security-Policy'] == "default-src 'none'"
+	assert first.headers['Content-Security-Policy'] == default_csp_header
+	assert first.headers['Access-Control-Allow-Origin'] == '*'
+	assert first.headers['Content-Range'] == 'bytes 0-1/3'
+}
+
+fn test_binary_response_headers_follow_current_origin_without_asset_csp() ! {
+	mut reg := new_protocol_registry()
+	mut store := ipc.new_binary_store(1024)
+	reg.attach_binary_store(&store)
+	uri := store.put(ipc.BinaryPayload{ id: 'blob', mime_type: 'image/png', data: [u8(1)] })!
+	reg.set_cors_origin('https://app.example')
+	first := reg.resolve_uri(uri)!
+	reg.set_cors_origin('')
+	second := reg.resolve_uri(uri)!
+	assert 'Access-Control-Allow-Origin' !in second.headers
+	assert 'Access-Control-Expose-Headers' !in second.headers
+	assert first.headers['Access-Control-Allow-Origin'] == 'https://app.example'
+	assert first.headers['Access-Control-Expose-Headers'] == 'Content-Range, Content-Length, Accept-Ranges'
+	assert first.headers['Content-Type'] == 'image/png'
+	assert 'Content-Security-Policy' !in first.headers
+}
+
 fn test_empty_registered_route_wins_over_spa_fallback() ! {
 	mut reg := new_protocol_registry()
 	reg.register_text_asset('index.html', 'fallback', 'text/html')!

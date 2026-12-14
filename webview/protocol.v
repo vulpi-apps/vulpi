@@ -204,6 +204,41 @@ mut:
 	cors_origin  string = '*'
 }
 
+// Clone the common header maps per request so range and policy changes
+// never affect another response. Only app assets receive the registry CSP.
+const asset_response_headers = response_header_defaults(true, true)
+const asset_headers_without_cors = response_header_defaults(true, false)
+const binary_response_headers = response_header_defaults(false, true)
+const binary_headers_without_cors = response_header_defaults(false, false)
+
+fn response_header_defaults(asset bool, cors bool) map[string]string {
+	mut headers := {
+		'Content-Type': ''
+	}
+	if asset {
+		headers['Content-Security-Policy'] = default_csp_header
+	}
+	headers['X-Content-Type-Options'] = 'nosniff'
+	headers['Cache-Control'] = 'no-store'
+	headers['Accept-Ranges'] = 'bytes'
+	if cors {
+		headers['Access-Control-Allow-Origin'] = '*'
+		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
+	}
+	return headers
+}
+
+fn response_headers_with_origin(defaults map[string]string, without_cors map[string]string, origin string) map[string]string {
+	if origin == '' {
+		return without_cors.clone()
+	}
+	mut headers := defaults.clone()
+	if origin != '*' {
+		headers['Access-Control-Allow-Origin'] = origin
+	}
+	return headers
+}
+
 // g_default_protocol_registry is the shared registry used by native
 // custom URI scheme handlers (`webkit_web_context_register_uri_scheme`,
 // `WKURLSchemeHandler`, and `WebResourceRequested`).
@@ -650,16 +685,10 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 			headers:   headers404
 		}
 	}
-	mut headers := {
-		'Content-Type':            entry.mime_type
-		'Content-Security-Policy': csp
-		'X-Content-Type-Options':  'nosniff'
-		'Cache-Control':           'no-store'
-		'Accept-Ranges':           'bytes'
-	}
-	if cors_origin != '' {
-		headers['Access-Control-Allow-Origin'] = cors_origin
-		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
+	mut headers := response_headers_with_origin(asset_response_headers, asset_headers_without_cors, cors_origin)
+	headers['Content-Type'] = entry.mime_type
+	if csp != default_csp_header {
+		headers['Content-Security-Policy'] = csp
 	}
 	if entry.file_path != '' {
 		return finish_file_response(entry.file_path, entry.mime_type, method == 'HEAD',
@@ -700,16 +729,8 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(id string, method string, range_hdr 
 			}
 		}
 	}
-	mut headers := {
-		'Content-Type':           payload.mime_type
-		'X-Content-Type-Options': 'nosniff'
-		'Cache-Control':          'no-store'
-		'Accept-Ranges':          'bytes'
-	}
-	if cors_origin != '' {
-		headers['Access-Control-Allow-Origin'] = cors_origin
-		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
-	}
+	mut headers := response_headers_with_origin(binary_response_headers, binary_headers_without_cors, cors_origin)
+	headers['Content-Type'] = payload.mime_type
 	return finish_bytes_response(payload.data, payload.mime_type, method, range_hdr, mut headers, mode)
 }
 
