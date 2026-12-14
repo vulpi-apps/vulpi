@@ -211,13 +211,15 @@ pub fn (a App) has_command(name string) bool {
 // returns an error when the command was never registered, has no
 // handler, or the handler itself fails.
 pub fn (mut a App) dispatch_command(name string, arg string) !string {
-	if !(name in a.commands) {
-		return error('vulpi.runtime: unknown command ${name}')
-	}
+	// Binding a handler always registers its command first. Only a miss
+	// needs a second lookup to distinguish the two registration errors.
 	handler := a.command_handlers[name] or {
+		if name !in a.commands {
+			return error('vulpi.runtime: unknown command ${name}')
+		}
 		return error('vulpi.runtime: command ${name} has no handler')
 	}
-	return handler(arg)!
+	return handler(arg)
 }
 
 // on_event registers `handler` for events named `name`. Handlers run

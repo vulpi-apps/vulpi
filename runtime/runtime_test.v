@@ -77,9 +77,6 @@ fn test_register_and_dispatch_command() {
 	app.register_command('greet') or {
 		assert err.msg().contains('already registered')
 	}
-	app.dispatch_command('greet', 'x') or {
-		assert err.msg().contains('has no handler')
-	}
 	app.register_command_handler('greet', fn (arg string) !string {
 		return 'hello ${arg}'
 	})!
@@ -89,6 +86,35 @@ fn test_register_and_dispatch_command() {
 		return
 	}
 	assert false, 'unknown command should fail'
+}
+
+fn test_dispatch_registered_command_without_handler_fails() {
+	mut backend := MockBackend{}
+	mut app := make_app(mut backend)!
+	app.register_command('greet')!
+	app.dispatch_command('greet', 'x') or {
+		assert err.msg().contains('has no handler')
+		return
+	}
+	assert false, 'unbound command should fail'
+}
+
+fn test_dispatch_uses_replacement_handler_and_propagates_its_error() {
+	mut backend := MockBackend{}
+	mut app := make_app(mut backend)!
+	app.register_command_handler('echo', fn (arg string) !string {
+		return arg
+	})!
+	assert app.has_command('echo')
+	assert app.dispatch_command('echo', 'first')! == 'first'
+	app.register_command_handler('echo', fn (arg string) !string {
+		return error('rejected ${arg}')
+	})!
+	app.dispatch_command('echo', 'second') or {
+		assert err.msg() == 'rejected second'
+		return
+	}
+	assert false, 'replacement handler error should propagate'
 }
 
 fn test_on_event_and_emit() {
