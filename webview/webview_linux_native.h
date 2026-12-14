@@ -197,6 +197,54 @@ static int vulpi_gtk_is_controlled_by_automation(void *view_ptr) {
     return webkit_web_view_is_controlled_by_automation(WEBKIT_WEB_VIEW(view_ptr)) ? 1 : 0;
 }
 
+static void *vulpi_gtk_webkit_dl_handle(void) {
+    static void *cached = NULL;
+    if (cached != NULL) return cached;
+    void *self = dlopen(NULL, RTLD_LAZY);
+    if (self != NULL &&
+        (dlsym(self, "webkit_settings_get_all_features") != NULL ||
+         dlsym(self, "webkit_settings_set_enable_webrtc") != NULL)) {
+        cached = self;
+        return cached;
+    }
+    void *lib = dlopen("libwebkit2gtk-4.1.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (lib != NULL) {
+        cached = lib;
+        return cached;
+    }
+    return self;
+}
+
+static int vulpi_gtk_feature_enabled(void *settings_ptr, const char *feature_name) {
+    if (settings_ptr == NULL || feature_name == NULL || feature_name[0] == '\0') return -1;
+    typedef void *(*GetAllFeaturesFn)(void);
+    typedef void *(*FeatureListFindFn)(void *, const gchar *);
+    typedef void (*FeatureListUnrefFn)(void *);
+    typedef gboolean (*GetFeatureEnabledFn)(void *, void *);
+    void *wk = vulpi_gtk_webkit_dl_handle();
+    if (wk == NULL) return -1;
+    GetAllFeaturesFn get_all = NULL;
+    FeatureListFindFn list_find = NULL;
+    FeatureListUnrefFn list_unref = NULL;
+    GetFeatureEnabledFn get_feat = NULL;
+    *(void **)(&get_all) = dlsym(wk, "webkit_settings_get_all_features");
+    *(void **)(&list_find) = dlsym(wk, "webkit_feature_list_find");
+    *(void **)(&list_unref) = dlsym(wk, "webkit_feature_list_unref");
+    *(void **)(&get_feat) = dlsym(wk, "webkit_settings_get_feature_enabled");
+    if (get_all == NULL || list_find == NULL || list_unref == NULL || get_feat == NULL) {
+        return -1;
+    }
+    void *all = get_all();
+    if (all == NULL) return -1;
+    int res = -1;
+    void *f = list_find(all, feature_name);
+    if (f != NULL) {
+        res = get_feat(settings_ptr, f) ? 1 : 0;
+    }
+    list_unref(all);
+    return res;
+}
+
 static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect, int disable_webrtc) {
     if (settings_ptr == NULL) return;
     typedef void (*SetEnableWebrtcFn)(void *, gboolean);
@@ -204,10 +252,7 @@ static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect
     typedef void *(*FeatureListFindFn)(void *, const gchar *);
     typedef void (*FeatureListUnrefFn)(void *);
     typedef void (*SetFeatureEnabledFn)(void *, void *, gboolean);
-    void *wk = dlopen(NULL, RTLD_LAZY);
-    if (wk == NULL) {
-        wk = dlopen("libwebkit2gtk-4.1.so.0", RTLD_LAZY | RTLD_LOCAL);
-    }
+    void *wk = vulpi_gtk_webkit_dl_handle();
     if (wk == NULL) return;
     if (disable_webrtc) {
         SetEnableWebrtcFn set_webrtc = NULL;
@@ -230,8 +275,10 @@ static void vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect
             if (disable_preconnect) {
                 void *f1 = list_find(all, "LinkPreconnect");
                 if (f1 != NULL) set_feat(settings_ptr, f1, FALSE);
-                void *f2 = list_find(all, "LinkPreconnectEarlyHintsEnabled");
+                void *f2 = list_find(all, "LinkPreconnectEarlyHints");
                 if (f2 != NULL) set_feat(settings_ptr, f2, FALSE);
+                void *f3 = list_find(all, "LinkPreconnectEarlyHintsEnabled");
+                if (f3 != NULL) set_feat(settings_ptr, f3, FALSE);
             }
             if (disable_webrtc) {
                 void *fw = list_find(all, "PeerConnectionEnabled");
@@ -423,6 +470,7 @@ static void vulpi_gtk_set_position(void *win_ptr, int x, int y, int logical) {
 
 static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, int *inner_h,
     int *outer_w, int *outer_h, int *outer_x, int *outer_y, double *out_scale) {
+    (void)view_ptr;
     *inner_w = 0;
     *inner_h = 0;
     *outer_w = 0;
@@ -438,14 +486,6 @@ static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, 
     gtk_window_get_size(win, &ow, &oh);
     gtk_window_get_position(win, &ox, &oy);
     int iw = ow, ih = oh;
-    if (view_ptr != NULL) {
-        int aw = gtk_widget_get_allocated_width(GTK_WIDGET(view_ptr));
-        int ah = gtk_widget_get_allocated_height(GTK_WIDGET(view_ptr));
-        if (aw > 0 && ah > 0) {
-            iw = aw;
-            ih = ah;
-        }
-    }
     *inner_w = (int)((double)iw * scale);
     *inner_h = (int)((double)ih * scale);
     *outer_w = (int)((double)ow * scale);
