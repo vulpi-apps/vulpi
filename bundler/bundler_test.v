@@ -1025,8 +1025,8 @@ fn test_media_framework_assets_car_external_bins_and_dmg_layout() {
 
 	appdir := os.join_path(root, 'AppDir')
 	appdir_files := cfg.materialize_appdir(src, appdir)!
-	assert appdir_files.contains('usr/bin/helper-aarch64-apple-darwin')
-	assert os.is_file(os.join_path(appdir, 'usr', 'bin', 'helper-aarch64-apple-darwin'))
+	assert appdir_files.contains('usr/bin/helper')
+	assert os.is_file(os.join_path(appdir, 'usr', 'bin', 'helper'))
 
 	mac_out := os.join_path(root, 'mac')
 	mac_files := cfg.materialize_macos_bundle(src, mac_out)!

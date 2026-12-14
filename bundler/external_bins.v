@@ -5,8 +5,6 @@
 // collisions before writing any bundle files.
 module bundler
 
-import os
-
 // known_target_triple_suffixes lists canonical Rust/Tauri/Vulpi target-triple
 // suffixes stripped when staging external binaries into a bundle.
 pub const known_target_triple_suffixes = [
