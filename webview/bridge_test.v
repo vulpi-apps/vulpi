@@ -76,9 +76,24 @@ fn test_plain_bridge_message_requires_exact_layout() {
 		assert plain_bridge_message(raw[..i]) == none
 	}
 	for other in [raw + ' ', raw.replace('}', ',"extra":1}'), raw.replace('command', 'cmd'),
-		raw.replace('echo', 'e\ncho'), raw.replace('1', '🌍'), raw.replace('echo', r'e\"cho'),
+		raw.replace('echo', 'e\ncho'), raw.replace('echo', r'e\"cho'),
 		raw.replace('1', 'x'.repeat(256))] {
 		assert plain_bridge_message(other) == none
+	}
+}
+
+fn test_plain_bridge_message_accepts_utf8_in_each_field() {
+	raw := '{"id":"№1","command":"écho","payload":"你好 🌍"}'
+	msg := plain_bridge_message(raw) or { panic('expected compact UTF-8 message') }
+	assert msg.id == '№1'
+	assert msg.command == 'écho'
+	assert msg.payload == '你好 🌍'
+}
+
+fn test_plain_bridge_message_defers_invalid_utf8_to_decoder() {
+	raw := '{"id":"1","command":"echo","payload":"hello"}'
+	for field in ['1', 'echo', 'hello'] {
+		assert plain_bridge_message(raw.replace(field, '\xf0\x9f')) == none
 	}
 }
 

@@ -8,6 +8,7 @@
 // reply or a JavaScript callback.
 module webview
 
+import encoding.utf8
 import json2
 import vulpi.capabilities
 import vulpi.ipc
@@ -61,7 +62,7 @@ fn plain_bridge_message(raw string) ?ipc.Message {
 	id_prefix := '{"id":"'
 	command_prefix := '","command":"'
 	payload_prefix := '","payload":"'
-	if raw.len > 256 || !raw.starts_with(id_prefix) {
+	if raw.len > 256 || raw.contains_u8(`\\`) || !raw.starts_with(id_prefix) {
 		return none
 	}
 	id_end := plain_field_end(raw, id_prefix.len, command_prefix)?
@@ -81,15 +82,21 @@ fn plain_bridge_message(raw string) ?ipc.Message {
 }
 
 fn plain_field_end(raw string, start int, delimiter string) ?int {
+	mut non_ascii := false
 	for i in start .. raw.len {
 		c := raw[i]
 		if c == `"` {
-			if raw.substr_unsafe(i, raw.len).starts_with(delimiter) {
-				return i
+			if !raw.substr_unsafe(i, raw.len).starts_with(delimiter) {
+				return none
 			}
-			return none
+			if non_ascii && !utf8.validate_str(raw.substr_unsafe(start, i)) {
+				return none
+			}
+			return i
 		}
-		if c < 0x20 || c > 0x7e || c == `\\` {
+		if c >= 0x80 {
+			non_ascii = true
+		} else if c < 0x20 {
 			return none
 		}
 	}
