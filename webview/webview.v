@@ -253,13 +253,18 @@ pub const bridge_script_source = '(function () {
     }
     return promise;
   }
-  function toBase64(bytes) {
-    var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    var binary = "";
-    for (var i = 0; i < arr.length; i += 1) {
-      binary += String.fromCharCode(arr[i]);
+  function toBase64(arr) {
+    if (typeof Uint8Array.prototype.toBase64 === "function") {
+      return Uint8Array.prototype.toBase64.call(arr);
     }
-    return btoa(binary);
+    // Keep apply calls small. Multiples of three avoid padding between chunks.
+    var chunkSize = 3 * 4096;
+    var chunks = [];
+    for (var i = 0; i < arr.length; i += chunkSize) {
+      var chunk = arr.subarray(i, i + chunkSize);
+      chunks.push(btoa(String.fromCharCode.apply(null, chunk)));
+    }
+    return chunks.join("");
   }
   function invokeBinary(command, bytes, mimeType, options) {
     var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);

@@ -389,6 +389,27 @@ fn check_linux_bridge_replies(queued bool) ! {
     const payloads = ["", "+first", "-second", "雪" + String.fromCharCode(0) + "tail"];
     const results = await Promise.all(payloads.map(p => invoke("echo", p)));
     if (!results.every((r, i) => r === "echo:" + payloads[i])) throw Error("reply mismatch");
+    async function checkBinary(bytes) {
+      const reply = await window.__vulpi__.invokeBinary("echo", bytes);
+      const envelope = JSON.parse(reply.slice("echo:".length));
+      const decoded = atob(envelope.data_b64);
+      if (envelope.total_bytes !== bytes.length || decoded.length !== bytes.length ||
+          btoa(decoded) !== envelope.data_b64 ||
+          !bytes.every((byte, i) => decoded.charCodeAt(i) === byte)) {
+        throw Error("binary reply mismatch");
+      }
+    }
+    const data = Uint8Array.from({length: 24580}, (_, i) => i & 255);
+    await checkBinary(data.subarray(1, 24579));
+    const encoder = Uint8Array.prototype.toBase64;
+    try {
+      if (encoder) Uint8Array.prototype.toBase64 = undefined;
+      for (const length of [0, 12287, 12288, 12289, 24578]) {
+        await checkBinary(data.subarray(1, 1 + length));
+      }
+    } finally {
+      if (encoder) Uint8Array.prototype.toBase64 = encoder;
+    }
     const denial = await invoke("ungranted", "").then(() => "unexpected success", e => e.message);
     if (!denial.includes("capability denied")) throw Error(denial);
     await invoke("report", "ok");
