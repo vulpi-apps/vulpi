@@ -533,21 +533,9 @@ int vulpi_darwin_gui_available(void) {
 	return CGMainDisplayID() != 0 ? 1 : 0;
 }
 
-// vulpi_darwin_scheme_reply completes a WKURLSchemeTask synchronously,
-// forwarding custom headers and streaming `file_path` ranges in O(1) RAM.
-void vulpi_darwin_scheme_reply(void *task_ptr, int status, const char *mime_type,
-    const char *headers_block, const char *file_path,
-    unsigned long long range_start, unsigned long long range_end, int is_partial,
-    const void *body, int body_len) {
-	(void)is_partial;
-	if (task_ptr == NULL) {
-		return;
-	}
-	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	NSURL *url = task.request.URL;
-	if (url == nil) {
-		url = [NSURL URLWithString:@"vulpi://app/"];
-	}
+// Return an autoreleased dictionary for the synchronous scheme reply.
+// A formatted block is supplied only for fields needing Foundation parsing.
+static void *vulpi_darwin_scheme_headers(const char *mime_type, const char *headers_block) {
 	NSString *mimeStr = mime_type != NULL && mime_type[0] != '\0'
 	    ? [NSString stringWithUTF8String:mime_type]
 	    : @"application/octet-stream";
@@ -575,11 +563,37 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, const char *mime_type
 			}
 		}
 	}
+	return headers;
+}
+
+static void vulpi_darwin_add_header(void *headers, const char *name, size_t name_len,
+    const char *value, size_t value_len) {
+	NSString *key = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+	NSString *field = [[NSString alloc] initWithBytes:value length:value_len encoding:NSUTF8StringEncoding];
+	[(NSMutableDictionary *)headers setObject:field forKey:key];
+	[field release];
+	[key release];
+}
+
+// vulpi_darwin_scheme_reply completes a WKURLSchemeTask synchronously,
+// forwarding custom headers and streaming `file_path` ranges in O(1) RAM.
+void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const char *file_path,
+    unsigned long long range_start, unsigned long long range_end, int is_partial,
+    const void *body, int body_len) {
+	(void)is_partial;
+	if (task_ptr == NULL) {
+		return;
+	}
+	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+	NSURL *url = task.request.URL;
+	if (url == nil) {
+		url = [NSURL URLWithString:@"vulpi://app/"];
+	}
 	NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
 	    initWithURL:url
 	     statusCode:status
 	    HTTPVersion:@"HTTP/1.1"
-	   headerFields:headers];
+	   headerFields:(NSDictionary *)headers];
 	[task didReceiveResponse:resp];
 	[resp release];
 

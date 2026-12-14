@@ -151,6 +151,28 @@ $if darwin {
 		}
 	}
 
+	// Copy ordinary fields directly into Foundation. Preserve the block parser's
+	// Unicode whitespace, embedded NUL and first-colon behavior for custom headers.
+	fn darwin_scheme_headers(mime string, fields map[string]string) voidptr {
+		for name, value in fields {
+			if !name.is_pure_ascii() || !value.is_pure_ascii() || name.contains_any(':\0')
+				|| value.contains('\0') {
+				block := format_http_headers_block(fields)
+				return C.vulpi_darwin_scheme_headers(mime.str, block.str)
+			}
+		}
+		headers := C.vulpi_darwin_scheme_headers(mime.str, c'')
+		for k, v in fields {
+			name := clean_header_field(k)
+			if name == '' {
+				continue
+			}
+			value := clean_header_field(v)
+			C.vulpi_darwin_add_header(headers, name.str, u64(name.len), value.str, u64(value.len))
+		}
+		return headers
+	}
+
 	// on_darwin_scheme_request serves `vulpi://` and custom schemes via `ProtocolRegistry`.
 	fn on_darwin_scheme_request(_ctx voidptr, task_ptr voidptr, c_uri &char, c_method &char, c_range &char) {
 		unsafe {
@@ -173,10 +195,9 @@ $if darwin {
 				C.vulpi_darwin_scheme_fail(task_ptr, err.msg().str)
 				return
 			}
-			hdr_block := format_http_headers_block(resp.headers)
+			headers := darwin_scheme_headers(resp.mime_type, resp.headers)
 			body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
-			C.vulpi_darwin_scheme_reply(task_ptr, resp.status, resp.mime_type.str,
-				hdr_block.str, resp.file_path.str, resp.range_start,
+			C.vulpi_darwin_scheme_reply(task_ptr, resp.status, headers, resp.file_path.str, resp.range_start,
 				resp.range_end, if resp.is_partial { 1 } else { 0 }, body_ptr,
 				resp.body.len)
 		}
