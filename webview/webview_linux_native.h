@@ -20,10 +20,21 @@ static gboolean vulpi_gtk_register_bridge(WebKitUserContentManager *manager, con
 #endif
 }
 
-static void vulpi_gtk_reply_string(JSCValue *value, void *reply, const char *text, gsize len) {
+// Avoid a V allocation for the status prefix. For small replies GLib can
+// store a copy inline. Transfer larger buffers without a second copy.
+static GBytes *vulpi_gtk_reply_bytes(gboolean ok, const char *text, gsize len) {
+    char small[64];
+    char *data = len < sizeof small ? small : g_malloc(len + 1);
+    data[0] = ok ? '+' : '-';
+    if (len) memcpy(data + 1, text, len);
+    if (data == small) return g_bytes_new(small, len + 1);
+    return g_bytes_new_take(data, len + 1);
+}
+
+static void vulpi_gtk_reply_string(JSCValue *value, void *reply, gboolean ok, const char *text, gsize len) {
 #if WEBKIT_CHECK_VERSION(2, 40, 0)
     // Use an explicit length so embedded NULs survive the round trip.
-    GBytes *bytes = g_bytes_new(text, len);
+    GBytes *bytes = vulpi_gtk_reply_bytes(ok, text, len);
     JSCValue *result = jsc_value_new_string_from_bytes(jsc_value_get_context(value), bytes);
     g_bytes_unref(bytes);
     webkit_script_message_reply_return_value(reply, result);

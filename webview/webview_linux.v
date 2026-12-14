@@ -677,8 +677,8 @@ fn handle_linux_message(value voidptr, reply voidptr, user_data voidptr) {
 		}
 		if reply != nil {
 			// A one-byte status keeps both success and error strings lossless.
-			text := if outcome.ok { '+' + outcome.result } else { '-' + outcome.error_msg }
-			C.vulpi_gtk_reply_string(js_value, reply, text.str, text.len)
+			text := if outcome.ok { outcome.result } else { outcome.error_msg }
+			C.vulpi_gtk_reply_string(js_value, reply, outcome.ok, text.str, text.len)
 			return
 		}
 		linux_eval_script_raw(ctx.view, bridge_response_script(outcome))
