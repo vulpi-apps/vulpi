@@ -263,3 +263,92 @@ fn test_custom_scheme_and_vulpi_both_reject_traversal() {
 	reg.resolve_uri('vulpi://app/works/..%2f..%2fapp_state.json') or { vulpi_err = true }
 	assert vulpi_err
 }
+
+fn test_protocol_file_slice_short_read_and_independent_storage() ! {
+	path := os.join_path(os.temp_dir(), 'vulpi_short_slice_${os.getpid()}')
+	os.write_file(path, '0123456789')!
+	defer { os.rm(path) or {} }
+	first := read_protocol_file_slice(path, 2, 5)!
+	last := read_protocol_file_slice(path, 8, 262151)!
+	assert last == '89'.bytes()
+	assert last.cap == last.len
+	assert first == '2345'.bytes()
+	assert read_protocol_file_slice(path, 10, 20)!.len == 0
+	assert read_protocol_file_slice(path, 9, 8)!.len == 0
+}
+
+fn test_protocol_file_slice_inclusive_length_overflow() {
+	mut rejected := false
+	read_protocol_file_slice('', 0, max_u64) or {
+		rejected = err.msg().contains('exceeds bounded read limit')
+	}
+	assert rejected
+}
+
+fn test_protocol_file_range_refreshes_metadata() ! {
+	path := os.join_path(os.temp_dir(), 'vulpi_range_resize_${os.getpid()}')
+	os.write_file(path, 'abcd')!
+	defer { os.rm(path) or {} }
+	mut reg := new_protocol_registry()
+	reg.register_file_asset('clip.bin', path, '')!
+	req := ProtocolRequest{
+		uri:    'vulpi://app/clip.bin'
+		method: 'HEAD'
+		range:  'ByTeS=2-'
+	}
+	original := reg.resolve_request(req)!
+	assert original.status == 206
+	assert original.file_path == ''
+	assert original.headers['Content-Range'] == 'bytes 2-3/4'
+	os.write_file(path, 'a')!
+	short := reg.resolve_request(req)!
+	assert short.status == 416
+	assert short.headers['Content-Range'] == 'bytes */1'
+	os.rm(path)!
+	missing := reg.resolve_request(req)!
+	assert missing.status == 404
+	assert missing.body.len == 0
+}
+
+fn test_stream_protocol_file_preserves_caller_headers() ! {
+	extra := {
+		'Cache-Control': 'private'
+	}
+	resp := stream_protocol_file(@FILE, 'text/plain', 'bytes=0-0', extra)!
+	assert resp.status == 206
+	assert resp.headers['Cache-Control'] == 'private'
+	assert extra.len == 1
+	assert 'Content-Range' !in extra
+}
+
+fn test_protocol_rejects_overflowing_range_bounds() ! {
+	for header in ['bytes=18446744073709551616-', 'bytes=0-18446744073709551616',
+		'bytes=-18446744073709551616'] {
+		resp := stream_protocol_file(@FILE, 'text/plain', header, {})!
+		assert resp.status == 416
+	}
+}
+
+fn test_protocol_reusable_slice_buffer() ! {
+	path := os.join_path(os.temp_dir(), 'vulpi_reuse_slice_${os.getpid()}')
+	os.write_file(path, '0123456789')!
+	defer { os.rm(path) or {} }
+	mut buf := []u8{len: 4}
+	assert read_protocol_file_slice_into(path, 1, 4, mut buf)! == 4
+	assert buf == '1234'.bytes()
+	assert read_protocol_file_slice_into(path, 5, 6, mut buf)! == 2
+	assert buf == '5634'.bytes()
+	assert read_protocol_file_slice_into(path, 9, 12, mut buf)! == 1
+	assert buf == '9634'.bytes()
+	assert read_protocol_file_slice_into(path, 10, 13, mut buf)! == 0
+}
+
+fn test_protocol_reusable_slice_rejects_small_buffer() {
+	mut buf := [u8(42)]
+	mut rejected := false
+	read_protocol_file_slice_into(@FILE, 0, 1, mut buf) or {
+		rejected = err.msg().contains('buffer has 1')
+	}
+	assert rejected
+	assert buf == [u8(42)]
+}

@@ -62,8 +62,9 @@ pub fn (r ProtocolRequest) header(name string) string {
 
 // effective_range returns the `Range` header value from `r.range` or `r.headers`.
 pub fn (r ProtocolRequest) effective_range() string {
-	if r.range.trim_space() != '' {
-		return r.range.trim_space()
+	value := r.range.trim_space()
+	if value != '' {
+		return value
 	}
 	return r.header('Range').trim_space()
 }
@@ -604,9 +605,8 @@ pub fn (mut r ProtocolRegistry) resolve_request(req ProtocolRequest) !ProtocolRe
 		if cors_origin != '' {
 			base_hdrs['Access-Control-Allow-Origin'] = cors_origin
 		}
-		file_resp := stream_protocol_file_with_method(entry.file_path, entry.mime_type,
-			method, range_hdr, base_hdrs)!
-		return file_resp
+		return file_response(entry.file_path, entry.mime_type, method == 'HEAD', range_hdr,
+			mut base_hdrs)
 	}
 	mut headers := {
 		'Content-Type':            entry.mime_type
@@ -689,8 +689,7 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 		} else {
 			mime_type_for_path(resp.file_path)
 		}
-		return stream_protocol_file_with_method(resp.file_path, mime, method, range_hdr,
-			headers)
+		return file_response(resp.file_path, mime, method == 'HEAD', range_hdr, mut headers)
 	}
 	if !resp.is_partial && range_hdr != '' && resp.status == 200 && resp.file_path == '' {
 		mime := if resp.mime_type != '' {
@@ -778,8 +777,7 @@ pub fn parse_byte_range(header string, total_size u64) !(u64, u64) {
 		return error('webview.protocol: range requested on empty resource')
 	}
 	trimmed := header.trim_space()
-	lower := trimmed.to_lower()
-	if !lower.starts_with('bytes=') {
+	if !trimmed.starts_with('bytes=') && !trimmed.to_lower().starts_with('bytes=') {
 		return error('webview.protocol: unsupported Range unit in "${header}"')
 	}
 	spec := trimmed['bytes='.len..].trim_space()
@@ -827,12 +825,18 @@ fn parse_strict_u64(raw string) !u64 {
 	if raw == '' {
 		return error('webview.protocol: empty integer')
 	}
+	mut value := u64(0)
 	for ch in raw {
 		if ch < `0` || ch > `9` {
 			return error('webview.protocol: invalid digit in "${raw}"')
 		}
+		digit := u64(ch - `0`)
+		if value > (max_u64 - digit) / 10 {
+			return error('webview.protocol: range integer overflow')
+		}
+		value = value * 10 + digit
 	}
-	return raw.u64()
+	return value
 }
 
 // stream_protocol_file prepares a streaming `ProtocolResponse` (either `200`, `206`,
@@ -842,28 +846,41 @@ pub fn stream_protocol_file(file_path string, mime_type string, range_header str
 		extra_headers)
 }
 
+fn missing_protocol_file(head bool) ProtocolResponse {
+	return ProtocolResponse{
+		status:    404
+		reason:    'Not Found'
+		mime_type: 'text/plain; charset=utf-8'
+		body:      if head { []u8{} } else { 'File not found'.bytes() }
+		headers:   {
+			'X-Content-Type-Options': 'nosniff'
+			'Cache-Control':          'no-store'
+		}
+	}
+}
+
 // stream_protocol_file_with_method prepares a streaming `ProtocolResponse` for
 // `file_path` honoring HTTP `method` (`HEAD` omits body streaming) and `Range`.
 pub fn stream_protocol_file_with_method(file_path string, mime_type string, method string, range_header string, extra_headers map[string]string) !ProtocolResponse {
-	if !os.is_file(file_path) {
-		return ProtocolResponse{
-			status:    404
-			reason:    'Not Found'
-			mime_type: 'text/plain; charset=utf-8'
-			body:      if method.to_upper() == 'HEAD' { []u8{} } else { 'File not found'.bytes() }
-			headers:   {
-				'X-Content-Type-Options': 'nosniff'
-				'Cache-Control':          'no-store'
-			}
-		}
+	mut headers := extra_headers.clone()
+	return file_response(file_path, mime_type, method.trim_space().to_upper() == 'HEAD',
+		range_header, mut headers)
+}
+
+// Internal callers already own a fresh response header map for each request.
+fn file_response(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string) ProtocolResponse {
+	// Read type and size from the same snapshot on every request. A registered
+	// file can be resized, removed or replaced between range requests.
+	info := os.stat(file_path) or { return missing_protocol_file(head) }
+	if info.get_filetype() == .directory {
+		return missing_protocol_file(head)
 	}
-	size := os.file_size(file_path)
+	size := info.size
 	resolved_mime := if mime_type.trim_space() != '' {
 		mime_type.trim_space()
 	} else {
 		mime_type_for_path(file_path)
 	}
-	mut headers := extra_headers.clone()
 	headers['Content-Type'] = resolved_mime
 	if 'X-Content-Type-Options' !in headers {
 		headers['X-Content-Type-Options'] = 'nosniff'
@@ -876,11 +893,6 @@ pub fn stream_protocol_file_with_method(file_path string, mime_type string, meth
 	}
 	if 'Access-Control-Expose-Headers' !in headers && 'Access-Control-Allow-Origin' in headers {
 		headers['Access-Control-Expose-Headers'] = 'Content-Range, Content-Length, Accept-Ranges'
-	}
-	upper_method := if method.trim_space() != '' {
-		method.trim_space().to_upper()
-	} else {
-		'GET'
 	}
 	if range_header.trim_space() != '' {
 		start, end := parse_byte_range(range_header, size) or {
@@ -902,7 +914,7 @@ pub fn stream_protocol_file_with_method(file_path string, mime_type string, meth
 			reason:      'Partial Content'
 			mime_type:   resolved_mime
 			headers:     headers
-			file_path:   if upper_method == 'HEAD' { '' } else { file_path }
+			file_path:   if head { '' } else { file_path }
 			total_size:  size
 			range_start: start
 			range_end:   end
@@ -916,36 +928,75 @@ pub fn stream_protocol_file_with_method(file_path string, mime_type string, meth
 		reason:      'OK'
 		mime_type:   resolved_mime
 		headers:     headers
-		file_path:   if upper_method == 'HEAD' || size == 0 { '' } else { file_path }
+		file_path:   if head || size == 0 { '' } else { file_path }
 		total_size:  size
 		range_start: 0
 		range_end:   end_off
 	}
 }
 
-// read_protocol_file_slice reads `[start..end]` (inclusive) from `file_path`
-// using bounded file seeking (`seek` + `read`) without buffering the entire file.
+// read_protocol_file_slice reads the inclusive range into an independent byte
+// array. A file truncated after resolution returns just the bytes still present.
 pub fn read_protocol_file_slice(file_path string, start u64, end u64) ![]u8 {
-	if end < start {
+	count := protocol_slice_length(start, end)!
+	if count == 0 {
 		return []u8{}
-	}
-	count := end - start + 1
-	if count > protocol_stream_chunk_bytes * 64 {
-		return error('webview.protocol: slice length ${count} exceeds bounded read limit')
 	}
 	mut f := os.open_file(file_path, 'rb')!
 	defer { f.close() }
-	f.seek(i64(start), .start)!
-	mut buf := []u8{len: int(count)}
-	mut total_read := 0
-	for total_read < int(count) {
-		n := f.read(mut buf[total_read..]) or { break }
-		if n <= 0 {
-			break
-		}
-		total_read += n
+	// The file overwrites the buffer, so skip zeroing it. Only the initialized
+	// prefix may escape, including through the returned array's capacity.
+	data := unsafe { malloc_noscan(count) }
+	mut buf := unsafe { data.vbytes(count) }
+	n := read_protocol_bytes(mut f, start, mut buf) or {
+		unsafe { free(data) }
+		return err
 	}
-	return buf[..total_read]
+	return unsafe { data.vbytes(n) }
+}
+
+// read_protocol_file_slice_into reads the inclusive range into a reusable buffer.
+// The buffer must fit the requested range. Only buffer[..n] contains the current
+// slice when the returned byte count n is short due to EOF.
+pub fn read_protocol_file_slice_into(file_path string, start u64, end u64, mut buffer []u8) !int {
+	count := protocol_slice_length(start, end)!
+	if count == 0 {
+		return 0
+	}
+	if count > buffer.len {
+		return error('webview.protocol: slice requires ${count} bytes, buffer has ${buffer.len}')
+	}
+	mut f := os.open_file(file_path, 'rb')!
+	defer { f.close() }
+	return read_protocol_bytes(mut f, start, mut buffer[..count])
+}
+
+fn protocol_slice_length(start u64, end u64) !int {
+	if end < start {
+		return 0
+	}
+	// Check the inclusive length before adding one to avoid u64 wraparound.
+	if end - start >= protocol_stream_chunk_bytes * 64 {
+		return error('webview.protocol: slice exceeds bounded read limit')
+	}
+	if end > u64(max_i64) {
+		return error('webview.protocol: file offset exceeds signed seek limit')
+	}
+	return int(end - start + 1)
+}
+
+fn read_protocol_bytes(mut f os.File, start u64, mut buf []u8) !int {
+	$if linux || macos {
+		return read_protocol_at(f.fd, buf.data, buf.len, start)
+	} $else {
+		f.seek(i64(start), .start)!
+		return f.read(mut buf) or {
+			if err is os.Eof {
+				return 0
+			}
+			return err
+		}
+	}
 }
 
 // format_http_headers_block encodes `headers` as CRLF-delimited `Key: Value` lines
