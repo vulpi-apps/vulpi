@@ -37,18 +37,18 @@ mut view := webview.create(title: 'My app', url: 'https://example.com') or { pan
 webview.run_with_tray(mut view, tooltip: 'My app') or { panic(err) }
 ```
 
-| `webview.create` option | Default | Meaning |
-|---|---|---|
-| title | Vulpi | Initial native window title |
-| url | Empty | Initial URL; use about:blank for an empty page |
-| width | 1024 | Initial width, 1–16384 pixels |
-| height | 768 | Initial height, 1–16384 pixels |
-| debug | false | Developer tools where supported |
+| `webview.create` option | Default | Meaning                                        |
+|-------------------------|---------|------------------------------------------------|
+| title                   | Vulpi   | Initial native window title                    |
+| url                     | Empty   | Initial URL; use about:blank for an empty page |
+| width                   | 1024    | Initial width, 1–16384 pixels                  |
+| height                  | 768     | Initial height, 1–16384 pixels                 |
+| debug                   | false   | Developer tools where supported                |
 
-| `webview.run_with_tray` option | Default | Meaning |
-|---|---|---|
-| icon_name | application-x-executable | Native icon name (not a file path) |
-| tooltip | Vulpi | Native hover text |
+| `webview.run_with_tray` option | Default                  | Meaning                            |
+|--------------------------------|--------------------------|------------------------------------|
+| icon_name                      | application-x-executable | Native icon name (not a file path) |
+| tooltip                        | Vulpi                    | Native hover text                  |
 
 `create()` and `run_with_tray(mut view)` use the default configurations.
 Passing a `webview.Config` or `webview.TrayConfig` value explicitly is
@@ -82,12 +82,12 @@ normally. A missing Wayland session bus is a setup error.
 
 ## Platform support
 
-| Platform | Implementation | Session requirements |
-|---|---|---|
-| Linux X11 | GTK 3 GtkStatusIcon | XEmbed notification area |
-| Linux Wayland | StatusNotifierItem and dbusmenu over GIO D-Bus | Session bus and registered watcher/host |
-| macOS | NSStatusItem and NSMenu | macOS 11+ graphical session |
-| Windows | Shell_NotifyIconW and Win32 popup menu | Explorer notification area, WebView2 runtime and loader |
+| Platform      | Implementation                                 | Session requirements                                    |
+|---------------|------------------------------------------------|---------------------------------------------------------|
+| Linux X11     | GTK 3 GtkStatusIcon                            | XEmbed notification area                                |
+| Linux Wayland | StatusNotifierItem and dbusmenu over GIO D-Bus | Session bus and registered watcher/host                 |
+| macOS         | NSStatusItem and NSMenu                        | macOS 11+ graphical session                             |
+| Windows       | Shell_NotifyIconW and Win32 popup menu         | Explorer notification area, WebView2 runtime and loader |
 
 `platform.supports(.tray)` reports framework platform support, not the
 presence of a working tray host in the current session.

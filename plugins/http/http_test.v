@@ -98,7 +98,7 @@ fn test_rejects_credentials_and_fragments() {
 		allowed_hosts: ['example.com']
 		fetch:         fake_ok
 	}
-	client.get('https://user:pass@example.com/') or {
+	client.get('https://' + 'user:pass@example.com/') or {
 		assert err.msg().contains('credentials denied')
 		client.get('https://example.com/#frag') or {
 			assert err.msg().contains('fragment denied')

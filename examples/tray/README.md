@@ -29,12 +29,12 @@ v run examples/tray/
 On Windows first compile the WebView2 C++ shim and provide WebView2Loader.dll
 as described in the Windows webview CI job; build with `v -cc gcc`.
 
-| Platform | Backend | Requirements |
-|---|---|---|
-| Linux X11 | GTK 3 GtkStatusIcon | XEmbed notification area |
+| Platform      | Backend                             | Requirements                                                                                  |
+|---------------|-------------------------------------|-----------------------------------------------------------------------------------------------|
+| Linux X11     | GTK 3 GtkStatusIcon                 | XEmbed notification area                                                                      |
 | Linux Wayland | D-Bus StatusNotifierItem + dbusmenu | Session bus, compatible watcher and host (e.g. KDE Plasma or GNOME with a suitable extension) |
-| macOS | NSStatusItem + NSMenu | macOS 11+ |
-| Windows | Shell_NotifyIconW | Explorer notification area |
+| macOS         | NSStatusItem + NSMenu               | macOS 11+                                                                                     |
+| Windows       | Shell_NotifyIconW                   | Explorer notification area                                                                    |
 
 The default icon name selects the application icon on each backend. Linux accepts GTK theme
 icon names, macOS accepts SF Symbol or NSImage names, and Windows accepts

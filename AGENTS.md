@@ -35,6 +35,7 @@ native capabilities** and active draft PRs **`vulpi-apps/vulpi#6`**
   drag-and-drop integration.
 
 **Hard Rules:**
+
 - **Never** push commits, edit, rebase, merge without request, or interfere
   with PR `#6` or PR `#8`.
 - **Never** implement competing production V modules or npm packages for any
@@ -68,6 +69,7 @@ native capabilities** and active draft PRs **`vulpi-apps/vulpi#6`**
 ## Local V Resource Rule (Workstation Safety)
 
 On the local Linux workstation:
+
 1. Check for active V processes first: `pgrep -a -x v` (wait if any V process
    is running).
 2. Execute local V commands from `/home/ulisesjcf/.vmodules` (where `vulpi`

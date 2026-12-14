@@ -7,6 +7,7 @@ Canonical specification:
 
 `@medvednikov` holds exclusive native API ownership over **14 reserved
 capabilities** and two active draft PRs:
+
 - **`vulpi-apps/vulpi#6`** (`feat/linux-system-tray`) — cross-platform system
   tray
 - **`vulpi-apps/vulpi#8`** (`feat/native-menus-desktop`) — native application
@@ -48,4 +49,3 @@ ownership scope:
   `DynamicGrant` tokens for paths returned by native Open/Save dialogs.
 - **`notifications` (`webview/notifications*`)**: expose action-button and
   reply callback events back through `window.__vulpi__.emit`.
-

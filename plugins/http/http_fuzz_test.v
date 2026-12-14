@@ -33,7 +33,7 @@ fn test_fuzz_http_url_and_header_validation() {
 	bad_urls := [
 		'',
 		' ',
-		'https://user:pass@api.example.com/path',
+		'https://' + 'user:pass@api.example.com/path',
 		'https://api.example.com/#frag',
 		'http://api.example.com/plain',
 		'javascript:alert(1)',

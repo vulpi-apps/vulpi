@@ -45,18 +45,18 @@ All numbers below are reproducible measurements from the
 [Vulpi Benchmarks](https://vulpi-apps.github.io/benchmarks/) suite and the
 [Dez migration case study](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/):
 
-| Metric | Vulpi | Comparison | Highlight |
-|---|---:|---:|---|
-| Minimal release binary | **0.81 MiB** | — | Tiny native executable, zero bundled browser |
-| Dev workspace footprint | **1.48 MiB** | Tauri (~984 MiB) | **665× smaller** dev workspace |
-| Clean release build time | **16.61 s** | Tauri (~144.5 s) | **8.7× faster** clean release build |
+| Metric                                                                                                |         Vulpi |       Comparison | Highlight                                          |
+|-------------------------------------------------------------------------------------------------------|--------------:|-----------------:|----------------------------------------------------|
+| Minimal release binary                                                                                |  **0.81 MiB** |                — | Tiny native executable, zero bundled browser       |
+| Dev workspace footprint                                                                               |  **1.48 MiB** | Tauri (~984 MiB) | **665× smaller** dev workspace                     |
+| Clean release build time                                                                              |   **16.61 s** | Tauri (~144.5 s) | **8.7× faster** clean release build                |
 | Real-app disk footprint ([Dez](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/)) | **38.92 MiB** | Tauri (6.65 GiB) | **175× less disk** in a real desktop app migration |
 
 ## Quickstart
 
 Pick the path that fits your workflow:
 
-**npm (CLI & TypeScript SDK — zero `postinstall`)**
+### npm (CLI & TypeScript SDK — zero `postinstall`)
 
 ```bash
 npm install --save-dev @vulpi-apps/cli @vulpi-apps/api
@@ -64,7 +64,7 @@ npx vulpi doctor
 npx vulpi dev
 ```
 
-**Scaffold a new app (Create-Node-App or Create-Vlang-App)**
+### Scaffold a new app (Create-Node-App or Create-Vlang-App)
 
 ```bash
 # Vite + TypeScript + Vulpi starter
@@ -74,7 +74,7 @@ npx create-awesome-node-app my-app --template vulpi-vite-starter
 cva my-app --template vulpi-starter
 ```
 
-**Homebrew (macOS / Linux) & AUR (Arch Linux)**
+### Homebrew (macOS / Linux) & AUR (Arch Linux)
 
 ```bash
 # Homebrew
@@ -99,11 +99,11 @@ yay -S vulpi
 
 ## Maturity
 
-| Area | Maturity (1–10 scale in [STATUS.md](STATUS.md)) |
-|---|---|
-| Design | 2 Designed |
-| Implementation | 3 Implemented, 4 Unit tested (Linux) |
-| Release | [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases) (`v.mod` SSOT, cross-platform CLI archives) |
+| Area           | Maturity (1–10 scale in [STATUS.md](STATUS.md))                                                             |
+|----------------|-------------------------------------------------------------------------------------------------------------|
+| Design         | 2 Designed                                                                                                  |
+| Implementation | 3 Implemented, 4 Unit tested (Linux)                                                                        |
+| Release        | [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases) (`v.mod` SSOT, cross-platform CLI archives) |
 
 Vulpi has tagged releases (see [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases),
 [CHANGELOG.md](CHANGELOG.md), and [STATUS.md](STATUS.md) — with cross-platform CLI archives,

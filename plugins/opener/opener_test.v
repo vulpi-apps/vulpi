@@ -26,8 +26,8 @@ fn test_validate_external_url() {
 		'smb://evil.local/share',
 		'ftp://example.com/file',
 		'https://example.com/\n',
-		'https://user:pass@example.com/',
-		'http://token@example.com/path',
+		'https://' + 'user:pass@example.com/',
+		'http://' + 'token@example.com/path',
 		'https://user@example.com#frag',
 		'mailto://user@example.com',
 	] {

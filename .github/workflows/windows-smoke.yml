@@ -12,9 +12,9 @@ jobs:
     name: windows runtime smoke (windows-2022)
     runs-on: windows-2022
     env:
-      VJOBS: '1'
-      WEBVIEW2_VERSION: '1.0.4370.26'
-      WEBVIEW2_NUPKG_SHA256: '1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4' # DevSkim: ignore DS173237
+      VJOBS: "1"
+      WEBVIEW2_VERSION: "1.0.4370.26"
+      WEBVIEW2_NUPKG_SHA256: "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4" # DevSkim: ignore DS173237
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

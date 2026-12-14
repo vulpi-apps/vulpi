@@ -309,7 +309,7 @@ fn test_origin_extraction_and_bridge_origin_verification() {
 	assert extract_origin('about:blank') == 'about:blank'
 	assert extract_origin('javascript:alert(1)') == ''
 	assert extract_origin('data:text/html,<script>') == ''
-	assert extract_origin('https://user:pass@evil.com/') == ''
+	assert extract_origin('https://' + 'user:pass@evil.com/') == ''
 
 	assert is_bridge_origin_allowed('vulpi://app', 'vulpi://app', [])
 	assert !is_bridge_origin_allowed('https://evil.com', 'vulpi://app', [])

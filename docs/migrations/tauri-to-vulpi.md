@@ -15,16 +15,16 @@ and `vulpi.capabilities.json` manifests.
 
 ## API & Architecture Mapping
 
-| Tauri v1/v2 | Vulpi Equivalent |
-|---|---|
-| `convertFileSrc(path)` | `convertFileSrc(path)` + `asset.register` (`asset://`) |
-| `plugin-fs` (`BaseDirectory.*`) | `@vulpi-apps/plugin-fs` (`fs.*` + `root` + grants) |
-| `plugin-http` (`fetch`) | `@vulpi-apps/plugin-http` (`http.request`, `stream`, `download`) |
-| `plugin-opener` | `@vulpi-apps/plugin-opener` (`open_url`, `open_path`, `reveal_in_dir`) |
-| `@tauri-apps/api/path` | `paths.*` (`app_data_dir`, `resolve_resource`, ...) |
-| `src-tauri/capabilities/*.json` | `vulpi.capabilities.json` (deny-by-default per window/origin) |
-| `bundle.externalBin` | `bundle.external_bins` (`Contents/MacOS/` and `usr/bin/`) |
-| `Channel<T>` | `@vulpi-apps/api` `Channel<T>` + `WebviewBackend.emit_channel` |
+| Tauri v1/v2                     | Vulpi Equivalent                                                       |
+|---------------------------------|------------------------------------------------------------------------|
+| `convertFileSrc(path)`          | `convertFileSrc(path)` + `asset.register` (`asset://`)                 |
+| `plugin-fs` (`BaseDirectory.*`) | `@vulpi-apps/plugin-fs` (`fs.*` + `root` + grants)                     |
+| `plugin-http` (`fetch`)         | `@vulpi-apps/plugin-http` (`http.request`, `stream`, `download`)       |
+| `plugin-opener`                 | `@vulpi-apps/plugin-opener` (`open_url`, `open_path`, `reveal_in_dir`) |
+| `@tauri-apps/api/path`          | `paths.*` (`app_data_dir`, `resolve_resource`, ...)                    |
+| `src-tauri/capabilities/*.json` | `vulpi.capabilities.json` (deny-by-default per window/origin)          |
+| `bundle.externalBin`            | `bundle.external_bins` (`Contents/MacOS/` and `usr/bin/`)              |
+| `Channel<T>`                    | `@vulpi-apps/api` `Channel<T>` + `WebviewBackend.emit_channel`         |
 
 ## Security Model Differences
 

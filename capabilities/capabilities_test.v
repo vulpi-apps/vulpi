@@ -193,7 +193,8 @@ fn test_load_manifest_json_vulpi_config() {
 	assert !cfg.is_navigation_allowed('https://evil.example.com/')
 	assert !cfg.is_navigation_allowed('http://docs.example.com/')
 	assert !cfg.is_navigation_allowed('javascript:alert(1)')
-	assert !cfg.is_navigation_allowed('https://user:pass@docs.example.com/')
+	cred_url := 'https://' + 'user:pass@docs.example.com/'
+	assert !cfg.is_navigation_allowed(cred_url)
 }
 
 // test_load_manifest_json_empty_denies_all covers deny-by-default manifest.

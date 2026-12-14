@@ -3,12 +3,12 @@
 Vulpi publishes versioned **Draft 2020-12** JSON Schemas for every
 configuration and release manifest parsed by `vulpi` and `cmd/vulpi`:
 
-| Manifest | Canonical `$id` (v1) | Alias |
-| --- | --- | --- |
-| `vulpi.config.json` | `https://vulpi-apps.github.io/schemas/v1/vulpi.config.schema.json` | `schemas/vulpi.config.schema.json` |
-| `vulpi.capabilities.json`, `capabilities/*.json` | `https://vulpi-apps.github.io/schemas/v1/capabilities.schema.json` | `schemas/capabilities.schema.json` |
-| `latest.json` (updater) | `https://vulpi-apps.github.io/schemas/v1/updater.schema.json` | `schemas/updater.schema.json` |
-| `manifest.json` (resource integrity) | `https://vulpi-apps.github.io/schemas/v1/resource-manifest.schema.json` | `schemas/resource-manifest.schema.json` |
+| Manifest                                         | Canonical `$id` (v1)                                                    | Alias                                   |
+|--------------------------------------------------|-------------------------------------------------------------------------|-----------------------------------------|
+| `vulpi.config.json`                              | `https://vulpi-apps.github.io/schemas/v1/vulpi.config.schema.json`      | `schemas/vulpi.config.schema.json`      |
+| `vulpi.capabilities.json`, `capabilities/*.json` | `https://vulpi-apps.github.io/schemas/v1/capabilities.schema.json`      | `schemas/capabilities.schema.json`      |
+| `latest.json` (updater)                          | `https://vulpi-apps.github.io/schemas/v1/updater.schema.json`           | `schemas/updater.schema.json`           |
+| `manifest.json` (resource integrity)             | `https://vulpi-apps.github.io/schemas/v1/resource-manifest.schema.json` | `schemas/resource-manifest.schema.json` |
 
 All Vulpi JSON parsers explicitly accept (and preserve across signing) the
 standard `"$schema"` key. Generated files from `vulpi migrate`,

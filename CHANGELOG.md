@@ -5,12 +5,14 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 ## [0.16.10] - 2026-12-14
 
 ### Added
+
 - `webview`: added opt-in `CustomSchemeOptions{ allow_raw_uri: bool }` and
   `register_scheme_handler_with_options(...)` for self-validating custom scheme handlers to
   inspect `req.uri` while keeping `req.path` safe and preserving strict `400 'Invalid path'` on
   built-in `vulpi://` and default `register_scheme_handler(...)` calls (`#124`).
 
 ### Performance
+
 - **CLI Release Builds**: tuned Linux release optimization flags to `-O1` (`#70`) and enabled
   ThinLTO for native macOS release builds (`#81`).
 - **Native WebView Bridges & Synchronous Replies**: added synchronous native IPC replies via
@@ -28,6 +30,7 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   `#94`, `#95`, `#105`, `#106`, `#114`, `#121`), and compact channel event encoding (`#104`).
 
 ### Changed
+
 - Updated `actions/attest-build-provenance` GitHub Action dependency (`#65`).
 
 ## [0.16.9] - 2026-12-14

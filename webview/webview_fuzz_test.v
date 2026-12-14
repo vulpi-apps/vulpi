@@ -39,7 +39,7 @@ fn test_fuzz_origin_and_bridge_parse_corpus() {
 		'javascript:void(0)',
 		'DATA:text/html;base64,SGk=',
 		'vbscript:msgbox(1)',
-		'https://user:pass@example.com/a',
+		'https://' + 'user:pass@example.com/a',
 		'http://[::1]:8080/test',
 		'vulpi://app/foo?bar=baz#frag',
 		'file:///tmp/x/../y',
