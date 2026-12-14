@@ -266,10 +266,31 @@ pub const bridge_script_source = '(function () {
     if (typeof Uint8Array.prototype.toBase64 === "function") {
       return Uint8Array.prototype.toBase64.call(arr);
     }
-    // Keep apply calls small. Multiples of three avoid padding between chunks.
-    var chunkSize = 3 * 4096;
     var chunks = [];
-    for (var i = 0; i < arr.length; i += chunkSize) {
+    var i = 0;
+    // Encode full triples directly into at most 64 KiB of ASCII scratch space.
+    // Keep the final one or two bytes for btoa so only the tail gets padding.
+    if (arr.length >= 1024 && typeof TextDecoder === "function") {
+      var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      var decoder = new TextDecoder();
+      var full = arr.length - arr.length % 3;
+      var output = new Uint8Array(Math.min(full / 3, 16384) * 4);
+      while (i < full) {
+        var end = Math.min(full, i + 3 * 16384);
+        var pos = 0;
+        while (i < end) {
+          var bits = (arr[i++] << 16) | (arr[i++] << 8) | arr[i++];
+          output[pos++] = alphabet.charCodeAt(bits >>> 18);
+          output[pos++] = alphabet.charCodeAt((bits >>> 12) & 63);
+          output[pos++] = alphabet.charCodeAt((bits >>> 6) & 63);
+          output[pos++] = alphabet.charCodeAt(bits & 63);
+        }
+        chunks.push(decoder.decode(output.subarray(0, pos)));
+      }
+    }
+    // Keep apply calls small on older engines without TextDecoder.
+    var chunkSize = 3 * 4096;
+    for (; i < arr.length; i += chunkSize) {
       var chunk = arr.subarray(i, i + chunkSize);
       chunks.push(btoa(String.fromCharCode.apply(null, chunk)));
     }

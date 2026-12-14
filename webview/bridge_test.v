@@ -499,13 +499,20 @@ fn check_webkit_bridge_replies(queued bool) ! {
         throw Error("binary reply mismatch");
       }
     }
-    const data = Uint8Array.from({length: 24580}, (_, i) => i & 255);
+    const data = Uint8Array.from({length: 98310}, (_, i) => i & 255);
     await checkBinary(data.subarray(1, 24579));
     const encoder = Uint8Array.prototype.toBase64;
     try {
       if (encoder) Uint8Array.prototype.toBase64 = undefined;
-      for (const length of [0, 12287, 12288, 12289, 24578]) {
+      for (const length of [0, 1023, 1024, 1025, 12287, 12288, 12289, 24578, 49151, 49152, 49153, 98309]) {
         await checkBinary(data.subarray(1, 1 + length));
+      }
+      const decoder = window.TextDecoder;
+      try {
+        window.TextDecoder = undefined;
+        await checkBinary(data.subarray(1, 24579));
+      } finally {
+        window.TextDecoder = decoder;
       }
     } finally {
       if (encoder) Uint8Array.prototype.toBase64 = encoder;
