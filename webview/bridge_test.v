@@ -305,6 +305,31 @@ fn test_windows_bridge_serializes_frame_metadata_once_per_document() {
 	assert post.contains('__prefix + __json(__str(payload))')
 }
 
+fn test_windows_envelope_results_outlive_shim_buffers() {
+	for is_top in [true, false] {
+		expected_origin := if is_top { 'vulpi://app' } else { 'https://child.example' }
+		payload := if is_top { r'{\"id\":\"1\"}' } else { 'ping' }
+		mut envelope := ('{"__vulpi_t":"token","__vulpi_top":${is_top},"__vulpi_o":"${expected_origin}","__vulpi_m":"${payload}"}').bytes()
+		mut source := '${expected_origin}/frame.html'.bytes()
+		mut top := 'vulpi://app/index.html'.bytes()
+		envelope << u8(0)
+		source << u8(0)
+		top << u8(0)
+		raw := unsafe { (&u8(envelope.data)).vstring_literal() }
+		source_url := unsafe { (&u8(source.data)).vstring_literal() }
+		top_url := unsafe { (&u8(top.data)).vstring_literal() }
+		msg, origin := unwrap_windows_bridge_message(raw, 'token', source_url, top_url,
+			['https://child.example'])!
+		unsafe {
+			envelope.reset()
+			source.reset()
+			top.reset()
+		}
+		assert msg == if is_top { '{"id":"1"}' } else { 'ping' }
+		assert origin == expected_origin
+	}
+}
+
 // test_windows_bridge_origin_and_opaque_subframe_isolation verifies WebView2
 // rejects sandboxed opaque-origin subframes (`<iframe sandbox="allow-scripts" src="vulpi://app/...">`)
 // and unsealed direct `window.chrome.webview.postMessage(...)` calls.

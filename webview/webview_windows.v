@@ -324,9 +324,11 @@ $if windows {
 			if ctx == nil || !ctx.enabled || ctx.view == nil {
 				return
 			}
-			raw := c_text.vstring().clone()
-			source_url := if c_source_url != nil { c_source_url.vstring().clone() } else { '' }
-			top_url := if c_top_url != nil { c_top_url.vstring().clone() } else { '' }
+			// WebMessageHandler::Invoke owns all three strings until we return.
+			// Only the decoded message and normalized origin can reach dispatch.
+			raw := c_text.vstring_literal()
+			source_url := if c_source_url != nil { c_source_url.vstring_literal() } else { '' }
+			top_url := if c_top_url != nil { c_top_url.vstring_literal() } else { '' }
 			inner_raw, sender_origin := unwrap_windows_bridge_message(raw, ctx.frame_token,
 				source_url, top_url, ctx.allow_subframe_origins) or { return }
 			script := handle_bridge_context_message(ctx, inner_raw, sender_origin)
