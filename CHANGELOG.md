@@ -2,6 +2,12 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.16.6] - 2026-12-14
+
+- Add configurable desktop notification `app_name` (`webview.set_notification_app_name`, `NotificationOptions.app_name`, and `WebviewBackendConfig.app_name`), replacing the hardcoded `"Vulpi"` in Linux `org.freedesktop.Notifications` calls ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
+- Extend `SidecarRunOptions` in `plugins/sidecar/manager.v` with `confinement_override`, `env_override`, and `close_stdin_on_spawn` so callers can bind per-run dynamic work/asset confinement and clean env vars while enforcing profile mandatory/network guarantees ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
+- Add host `NavigationFilterFn` (`navigation_filter`) on `webview.Config` and `runtime.WebviewBackendConfig`, enforced in `check_navigation_frame` / `should_allow_popup` / Linux, Darwin, and Windows policy handlers before permissive `about:blank` / `custom_schemes` checks ([#55](https://github.com/vulpi-apps/vulpi/pull/55)).
+
 ## [0.16.5] - 2026-12-13
 
 - Fix Linux WebKitGTK 4.1 `WebKitWebDriver` automation session binding: construct `WebKitWebView` with `"is-controlled-by-automation"` and `"web-context"`, wire `"automation-started"` on `WebKitWebContext` and `"create-web-view"` on `WebKitAutomationSession`, and clean up the registered view on `"destroy"` ([#53](https://github.com/vulpi-apps/vulpi/pull/53)).
