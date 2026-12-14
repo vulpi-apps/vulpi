@@ -14,7 +14,7 @@ A cozy, lightweight cross-platform desktop framework — built in V, no bundled 
   <a href="https://github.com/vulpi-apps/vulpi/actions/workflows/codeql.yml"><img src="https://img.shields.io/github/actions/workflow/status/vulpi-apps/vulpi/codeql.yml?branch=main&style=flat-square&label=CodeQL" alt="CodeQL" /></a>
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/vulpi-apps/vulpi"><img src="https://img.shields.io/ossf-scorecard/github.com/vulpi-apps/vulpi?style=flat-square&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard" /></a>
   <a href="https://github.com/vulpi-apps/vulpi/releases/latest"><img src="https://img.shields.io/github/v/release/vulpi-apps/vulpi?style=flat-square&color=E67E22" alt="Latest Release" /></a>
-  <a href="https://www.npmjs.com/package/@vulpi-apps/cli"><img src="https://img.shields.io/npm/v/@vulpi-apps/cli?style=flat-square&label=npm%20%40vulpi-apps%2Fcli&color=CB3837" alt="npm @vulpi-apps/cli" /></a>
+  <a href="https://github.com/vulpi-apps/js/tree/main/packages/cli"><img src="https://img.shields.io/npm/v/@vulpi-apps/cli?style=flat-square&label=npm%20%40vulpi-apps%2Fcli&color=CB3837" alt="npm @vulpi-apps/cli" /></a>
   <a href="https://aur.archlinux.org/packages/vulpi"><img src="https://img.shields.io/aur/version/vulpi?style=flat-square&label=AUR&color=1793D1" alt="AUR vulpi" /></a>
   <a href="https://vlang.io"><img src="https://img.shields.io/badge/V-0.5.3%2B-5D87BF?style=flat-square" alt="V 0.5.3+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2EA44F?style=flat-square" alt="License MIT" /></a>
