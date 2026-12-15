@@ -84,6 +84,27 @@ brew install vulpi-apps/tap/vulpi
 yay -S vulpi
 ```
 
+### AI Agent Skills
+
+Give your AI coding agent (Claude Code, Cursor, Antigravity, OpenCode, Codex,
+Windsurf, or `agent-toolkit`) official Vulpi playbooks in one command:
+
+```bash
+npx skills add vulpi-apps/vulpi
+```
+
+- [`vulpi-migrate`](skills/vulpi-migrate/SKILL.md) — Step-by-step migration
+  playbook from Tauri, Electron, Wails, Neutralinojs, and other desktop
+  frameworks to Vulpi.
+- [`vulpi-build`](skills/vulpi-build/SKILL.md) — Idiomatic patterns for building,
+  testing (`MockBackend`), bundling, and shipping Ed25519-signed Vulpi apps.
+- [`vulpi-security`](skills/vulpi-security/SKILL.md) — Security audit checklist
+  for capabilities, IPC origins, CSP, symlink-safe FS, sidecar confinement, and
+  updaters.
+
+See the [AI Agent Skills guide](https://vulpi-apps.github.io/migrate/#ai-agent-skills)
+for manual installation and ready-to-paste migration prompts.
+
 ## Design Principles
 
 - **System webview by default** — no bundled browser engine.
