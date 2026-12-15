@@ -50,7 +50,8 @@ Vulpi.
 
 ## 4. Proposed Audit Scope
 
-Priority 1 (security-critical, owned by code owners; see [`.github/CODEOWNERS`](../.github/CODEOWNERS)):
+Priority 1 (security-critical, owned by code owners, see
+[`.github/CODEOWNERS`](../.github/CODEOWNERS)):
 
 - `webview/`: bridge scripts and token handling, navigation filter, custom scheme handler,
   platform shims (`*_shim.*`, native headers).
