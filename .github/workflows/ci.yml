@@ -123,6 +123,12 @@ jobs:
           cd ~/.vmodules
           xvfb-run -a dbus-run-session -- v -no-parallel -cc gcc vulpi/webview/bridge_test.v
 
+      - name: Exercise WebKitGTK sub-frame navigation classification
+        if: matrix.mode == 'default'
+        run: |
+          cd ~/.vmodules
+          xvfb-run -a dbus-run-session -- v -no-parallel -cc gcc vulpi/webview/subframe_test.v
+
       - name: Headless X11 and Wayland WebKitGTK probe
         if: matrix.mode == 'default'
         run: |

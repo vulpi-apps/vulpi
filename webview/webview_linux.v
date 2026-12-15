@@ -280,8 +280,27 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type int
 				return false
 			}
 			target := c_uri.vstring().clone()
-			is_main_frame := C.vulpi_gtk_decision_is_main_frame(decision) != 0
-			if !check_navigation_frame(target, guard.cfg, is_main_frame) {
+			kind := match C.vulpi_gtk_decision_frame_kind(decision) {
+				1 { NavFrameKind.main_frame }
+				0 { NavFrameKind.sub_frame }
+				else { NavFrameKind.unknown }
+			}
+			// WebKitGTK does not report the target frame of an action, so
+			// `.unknown` navigations that the host policy treats differently
+			// per frame kind (`.defer`) are enforced in the response phase.
+			if navigation_frame_decision(target, guard.cfg, kind) == .deny {
+				C.webkit_policy_decision_ignore(decision)
+				return true
+			}
+		}
+		// 2 = WEBKIT_POLICY_DECISION_TYPE_RESPONSE: WebKit reports reliably
+		// whether the resource belongs to the main frame. Re-check it with
+		// the real frame kind; fail closed when it cannot be determined.
+		if decision_type == 2 {
+			mut c_uri := &char(nil)
+			is_main := C.vulpi_gtk_response_frame_info(decision, &c_uri)
+			if is_main < 0 || c_uri == nil
+				|| !check_navigation_frame(c_uri.vstring().clone(), guard.cfg, is_main == 1) {
 				C.webkit_policy_decision_ignore(decision)
 				return true
 			}

@@ -543,6 +543,66 @@ pub fn check_navigation(target_url string, cfg Config) bool {
 	return check_navigation_frame(target_url, cfg, true)
 }
 
+// NavFrameKind is what a backend can prove about the frame targeted by a
+// navigation action.
+pub enum NavFrameKind {
+	// unknown means the backend cannot tell the main frame from a sub-frame
+	// (for example WebKitGTK, which only reports a frame name for navigations
+	// that target a named frame).
+	unknown
+	main_frame
+	sub_frame
+}
+
+// NavVerdict is the outcome of `navigation_frame_decision`.
+pub enum NavVerdict {
+	allow
+	deny
+	// defer lets the navigation proceed but requires the backend to re-check
+	// the resource in the response phase, where the frame kind is reliable.
+	defer
+}
+
+// navigation_frame_decision resolves `target_url` against `cfg` for a frame
+// of kind `kind`. It never guesses: when the frame kind is unknown the URL is
+// evaluated as both a main-frame and a sub-frame navigation. It is allowed or
+// denied only if both evaluations agree. If they differ the verdict is
+// `defer` (the backend must enforce `check_navigation_frame` once the frame
+// kind is known), except for `about:` URLs, which have no response phase and
+// are denied.
+pub fn navigation_frame_decision(target_url string, cfg Config, kind NavFrameKind) NavVerdict {
+	match kind {
+		.main_frame {
+			return if check_navigation_frame(target_url, cfg, true) {
+				NavVerdict.allow
+			} else {
+				NavVerdict.deny
+			}
+		}
+		.sub_frame {
+			return if check_navigation_frame(target_url, cfg, false) {
+				NavVerdict.allow
+			} else {
+				NavVerdict.deny
+			}
+		}
+		.unknown {
+			as_main := check_navigation_frame(target_url, cfg, true)
+			as_sub := check_navigation_frame(target_url, cfg, false)
+			if as_main && as_sub {
+				return .allow
+			}
+			if !as_main && !as_sub {
+				return .deny
+			}
+			if target_url.trim_space().to_lower().starts_with('about:') {
+				return .deny
+			}
+			return .defer
+		}
+	}
+}
+
 // check_navigation_frame reports whether navigation to `target_url` in
 // main-frame (`is_main_frame == true`) or subframe (`false`) context is
 // allowed under `cfg`. Dangerous schemes (`javascript:`, `data:`,

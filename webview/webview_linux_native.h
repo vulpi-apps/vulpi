@@ -828,8 +828,24 @@ static void vulpi_gtk_disconnect_dnd(void *view_ptr, void *user_data) {
     }
 }
 
-static int vulpi_gtk_decision_is_main_frame(void *decision_ptr) {
-    if (decision_ptr == NULL) return 1;
+/*
+ * WebKitGTK 4.1 does not expose the target frame of a navigation action to the
+ * UI process. `frame-name` is only filled for navigations that target a named
+ * frame, so an empty name is NOT evidence of the main frame: plain
+ * <iframe src> loads and script-driven sub-frame navigations also carry an
+ * empty name. This helper therefore only reports what it can prove:
+ *
+ *    1  main frame     (the action targets "_top")
+ *    0  sub-frame      (the action targets a named frame other than "_top",
+ *                       including "_blank"-style names, treated fail-closed)
+ *   -1  unknown        (empty, "_self" or "_parent": could be either frame)
+ *
+ * Unknown actions are resolved on the V side (`navigation_frame_decision`) and,
+ * when the host policy differs between frame kinds, finally enforced in the
+ * response phase where WebKit does report `is_main_frame_main_resource`.
+ */
+static int vulpi_gtk_decision_frame_kind(void *decision_ptr) {
+    if (decision_ptr == NULL) return -1;
     WebKitNavigationPolicyDecision *nav_dec = WEBKIT_NAVIGATION_POLICY_DECISION(decision_ptr);
     const char *frame_name = NULL;
 #if WEBKIT_CHECK_VERSION(2, 40, 0)
@@ -843,11 +859,27 @@ static int vulpi_gtk_decision_is_main_frame(void *decision_ptr) {
     frame_name = webkit_navigation_policy_decision_get_frame_name(nav_dec);
 #pragma GCC diagnostic pop
 #endif
-    if (frame_name != NULL && frame_name[0] != '\0' &&
-        strcmp(frame_name, "_self") != 0 && strcmp(frame_name, "_top") != 0) {
-        return 0;
+    if (frame_name == NULL || frame_name[0] == '\0' ||
+        strcmp(frame_name, "_self") == 0 || strcmp(frame_name, "_parent") == 0) {
+        return -1;
     }
-    return 1;
+    if (strcmp(frame_name, "_top") == 0) return 1;
+    return 0;
+}
+
+/* Reports 1 when a response policy decision belongs to the main frame's main
+ * resource, 0 for sub-frame resources. Writes the request URI (borrowed) to
+ * *uri_out. Returns -1 when the decision is not a usable response decision. */
+static int vulpi_gtk_response_frame_info(void *decision_ptr, const char **uri_out) {
+    if (uri_out != NULL) *uri_out = NULL;
+    if (decision_ptr == NULL || !WEBKIT_IS_RESPONSE_POLICY_DECISION(decision_ptr)) return -1;
+    WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(decision_ptr);
+    WebKitURIRequest *req = webkit_response_policy_decision_get_request(rd);
+    if (req == NULL) return -1;
+    const char *uri = webkit_uri_request_get_uri(req);
+    if (uri == NULL) return -1;
+    if (uri_out != NULL) *uri_out = uri;
+    return webkit_response_policy_decision_is_main_frame_main_resource(rd) ? 1 : 0;
 }
 
 #endif

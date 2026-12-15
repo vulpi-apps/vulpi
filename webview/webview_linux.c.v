@@ -411,5 +411,11 @@ fn C.vulpi_gtk_connect_dnd(view voidptr, fn_cb voidptr, user_data voidptr)
 // vulpi_gtk_disconnect_dnd disconnects GTK3 OS file drag-and-drop hooks on `view`.
 fn C.vulpi_gtk_disconnect_dnd(view voidptr, user_data voidptr)
 
-// vulpi_gtk_decision_is_main_frame reports whether `decision` targets main frame (1/0).
-fn C.vulpi_gtk_decision_is_main_frame(decision voidptr) int
+// vulpi_gtk_decision_frame_kind classifies a navigation action decision:
+// 1 = provably the main frame, 0 = provably a sub-frame, -1 = unknown.
+fn C.vulpi_gtk_decision_frame_kind(decision voidptr) int
+
+// vulpi_gtk_response_frame_info reports 1 for the main frame's main resource,
+// 0 for a sub-frame resource and -1 when unusable. `uri_out` receives the
+// borrowed request URI.
+fn C.vulpi_gtk_response_frame_info(decision voidptr, uri_out &&char) int

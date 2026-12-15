@@ -26,6 +26,12 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   apps that load an `https://` or loopback `http://` origin (for example a local server) also get
   the effective CSP (injected as a meta policy at document start) and, when `content_rules_json`
   is empty, `default_child_frame_block_rules_json()`.
+- `webview` (Linux): fixed sub-frame navigations (`<iframe src>`, script-driven frame loads) being
+  reported to `navigation_filter` as `is_main_frame == true`. WebKitGTK only reports a frame name
+  for navigations that target a named frame, so an empty name is no longer treated as proof of the
+  main frame. Unproven navigations are evaluated as both frame kinds and any difference is enforced
+  in the response phase, which WebKit reports reliably. Added `navigation_frame_decision`, unit
+  tests and a live WebKitGTK sub-frame test (`webview/subframe_test.v`).
 
 ## [0.17.0] - 2026-12-15
 
