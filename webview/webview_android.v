@@ -298,15 +298,37 @@ $if android {
 		}
 	}
 
-	// eval_result evaluates `js` on the Android WebView and invokes `cb`.
+	// on_android_eval_ready forwards `vulpi_android_eval_result` to the EvalTask registry.
+	fn on_android_eval_ready(eval_id u64, c_result &char, c_err &char) {
+		unsafe {
+			res := if c_result != nil { c_result.vstring().clone() } else { '' }
+			err_msg := if c_err != nil { c_err.vstring().clone() } else { '' }
+			complete_eval_task(eval_id, res, err_msg)
+		}
+	}
+
+	// eval_result evaluates `js` on the Android WebView and delivers the result or error to `cb`.
 	pub fn (wv AndroidWebView) eval_result(js string, cb EvalCallback) ! {
+		if js.len == 0 {
+			return InvalidConfigError{
+				message: 'webview: eval_result requires a non-empty script'
+			}
+		}
 		if cb == unsafe { nil } {
 			return InvalidConfigError{
 				message: 'webview: eval_result requires a non-nil callback'
 			}
 		}
-		wv.eval(js)!
-		cb('', '')
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: eval_result called on a closed webview'
+			}
+		}
+		eval_id := enqueue_eval_task(cb)
+		unsafe {
+			C.vulpi_android_eval_result(wv.handle, eval_id, js.str, voidptr(on_android_eval_ready))
+		}
 	}
 
 	// emit pushes a native-to-JS event via `window.__vulpi__.emit`.

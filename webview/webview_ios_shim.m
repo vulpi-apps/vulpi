@@ -5,8 +5,8 @@
 // ARC disabled, matching webview_darwin_shim.m).
 //
 // Plain-C ABI (`vulpi_ios_*`) for V; UIKit/WebKit objects stay inside this
-// file. Strings passed from V are UTF-8 NUL-terminated and copied
-// synchronously via NSString creation.
+// file. Callback parameter types match V 0.5.3's emitted C types (`int64_t`,
+// `uint64_t`, `char *`) 1:1 to satisfy `-Wincompatible-function-pointer-types`.
 
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
@@ -20,18 +20,38 @@
 #include <string.h>
 #include <unistd.h>
 
-typedef void *(*VulpiIosMessageCallback)(void *ctx, const char *text, size_t text_len,
-    const char *origin, int is_main_frame);
-typedef void (*VulpiIosSchemeCallback)(void *ctx, void *task_ptr, const char *uri,
-    const char *method, const char *range_hdr);
-typedef int (*VulpiIosNavCallback)(void *ctx, const char *url, int is_main_frame);
-typedef void (*VulpiIosEvalCallback)(unsigned long long eval_id, const char *result,
-    const char *err_msg);
+// V's iOS builtin logger (`@VEXEROOT/thirdparty/ios/ios.m`).
+void WrappedNSLog(const char *const_format, ...);
+
+void vulpi_ios_close(void *handle_ptr);
+void vulpi_ios_destroy(void *handle_ptr);
+
+typedef void *(*VulpiIosMessageCallback)(void *ctx, char *text, uint64_t text_len,
+    char *origin, int64_t is_main_frame);
+typedef void (*VulpiIosSchemeCallback)(void *ctx, void *task_ptr, char *uri,
+    char *method, char *range_hdr);
+typedef int64_t (*VulpiIosNavCallback)(void *ctx, char *url, int64_t is_main_frame);
+typedef void (*VulpiIosEvalCallback)(uint64_t eval_id, char *result, char *err_msg);
 typedef void (*VulpiIosDispatchFn)(void *data);
-typedef void (*VulpiIosFilterReadyCallback)(void *user_data, int ok);
-typedef void (*VulpiIosLifecycleCallback)(void *ctx, int event_code);
+typedef void (*VulpiIosFilterReadyCallback)(void *user_data, int64_t ok);
+typedef void (*VulpiIosLifecycleCallback)(void *ctx, int64_t event_code);
 
 typedef struct VulpiIosHandle VulpiIosHandle;
+
+@interface VulpiIosPendingRule : NSObject
+@property(nonatomic, copy) NSString *identifier;
+@property(nonatomic, copy) NSString *rulesJson;
+@property(nonatomic, assign) VulpiIosFilterReadyCallback cb;
+@property(nonatomic, assign) void *userData;
+@end
+
+@implementation VulpiIosPendingRule
+- (void)dealloc {
+	[_identifier release];
+	[_rulesJson release];
+	[super dealloc];
+}
+@end
 
 @interface VulpiIosBridgeHandler : NSObject <WKScriptMessageHandlerWithReply>
 @property(nonatomic, assign) VulpiIosMessageCallback callback;
@@ -42,10 +62,6 @@ typedef struct VulpiIosHandle VulpiIosHandle;
 @interface VulpiIosSchemeHandler : NSObject <WKURLSchemeHandler>
 @property(nonatomic, assign) VulpiIosSchemeCallback schemeCallback;
 @property(nonatomic, assign) void *ctx;
-@property(nonatomic, retain) NSLock *activeLock;
-@property(nonatomic, retain) NSHashTable *activeTasks;
-- (BOOL)isTaskActive:(id<WKURLSchemeTask>)task;
-- (void)finishTask:(id<WKURLSchemeTask>)task;
 @end
 
 @interface VulpiIosNavDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
@@ -74,7 +90,7 @@ struct VulpiIosHandle {
 	NSString *customSchemesCsv;
 	NSString *pendingUrl;
 	NSString *pendingHtml;
-	NSMutableArray<NSString *> *pendingRules;
+	NSMutableArray<VulpiIosPendingRule *> *pendingRules;
 	VulpiIosMessageCallback msgCallback;
 	VulpiIosSchemeCallback schemeCallback;
 	VulpiIosNavCallback navCallback;
@@ -92,6 +108,42 @@ static VulpiIosHandle *g_ios_primary_handle = NULL;
 static int g_ios_launched = 0;
 static VulpiIosLifecycleCallback g_ios_lifecycle_cb = NULL;
 static void *g_ios_lifecycle_ctx = NULL;
+static NSLock *g_ios_active_tasks_lock = nil;
+static NSHashTable *g_ios_active_tasks = nil;
+
+static void vulpi_ios_ensure_task_tracker(void) {
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		g_ios_active_tasks_lock = [[NSLock alloc] init];
+		g_ios_active_tasks = [[NSHashTable hashTableWithOptions:
+		    NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality] retain];
+	});
+}
+
+static void vulpi_ios_track_task(id<WKURLSchemeTask> task) {
+	if (task == nil) return;
+	vulpi_ios_ensure_task_tracker();
+	[g_ios_active_tasks_lock lock];
+	[g_ios_active_tasks addObject:task];
+	[g_ios_active_tasks_lock unlock];
+}
+
+static BOOL vulpi_ios_is_task_active(id<WKURLSchemeTask> task) {
+	if (task == nil) return NO;
+	vulpi_ios_ensure_task_tracker();
+	[g_ios_active_tasks_lock lock];
+	BOOL active = [g_ios_active_tasks containsObject:task];
+	[g_ios_active_tasks_lock unlock];
+	return active;
+}
+
+static void vulpi_ios_finish_task(id<WKURLSchemeTask> task) {
+	if (task == nil) return;
+	vulpi_ios_ensure_task_tracker();
+	[g_ios_active_tasks_lock lock];
+	[g_ios_active_tasks removeObject:task];
+	[g_ios_active_tasks_lock unlock];
+}
 
 static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow *win);
 
@@ -106,34 +158,34 @@ void vulpi_ios_set_lifecycle_callback(VulpiIosLifecycleCallback cb, void *ctx) {
 	g_ios_lifecycle_ctx = ctx;
 }
 
-static void vulpi_ios_emit_lifecycle(int code) {
+static void vulpi_ios_emit_lifecycle(int64_t code) {
 	if (g_ios_lifecycle_cb != NULL) {
 		g_ios_lifecycle_cb(g_ios_lifecycle_ctx, code);
 	}
 }
 
 // Include status byte '+' / '-' synchronously without retaining V memory.
-void *vulpi_ios_reply_string(int ok, const char *bytes, size_t length) {
+void *vulpi_ios_reply_string(int ok, const char *bytes, uint64_t length) {
 	if (length > INT32_MAX || (length && !bytes)) {
 		return @"-vulpi: invalid reply length";
 	}
 	char small[256];
-	char *data = length < sizeof(small) ? small : (char *)calloc(length + 1, 1);
+	char *data = length < sizeof(small) ? small : (char *)calloc((size_t)length + 1, 1);
 	if (data == NULL) {
 		return @"-vulpi: reply allocation failed";
 	}
 	data[0] = ok ? '+' : '-';
-	for (size_t i = 0; i < length; ++i) {
+	for (uint64_t i = 0; i < length; ++i) {
 		data[i + 1] = bytes[i];
 	}
 	NSString *reply = nil;
 	if (data == small) {
 		reply = [[[NSString alloc] initWithBytes:data
-		                                  length:length + 1
+		                                  length:(NSUInteger)(length + 1)
 		                                encoding:NSUTF8StringEncoding] autorelease];
 	} else {
 		reply = [[[NSString alloc] initWithBytesNoCopy:data
-		                                        length:length + 1
+		                                        length:(NSUInteger)(length + 1)
 		                                      encoding:NSUTF8StringEncoding
 		                                  freeWhenDone:YES] autorelease];
 	}
@@ -176,10 +228,10 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, size_t length) {
 			originStr = [NSString stringWithFormat:@"%@://", proto];
 		}
 	}
-	int isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
+	int64_t isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
 	const char *originUtf8 = [originStr UTF8String];
-	return (NSString *)self.callback(self.ctx, utf8, byteCount,
-	    originUtf8 != NULL ? originUtf8 : "", isMainFrame);
+	return (NSString *)self.callback(self.ctx, (char *)utf8, (uint64_t)byteCount,
+	    (char *)(originUtf8 != NULL ? originUtf8 : ""), isMainFrame);
 }
 
 - (void)userContentController:(WKUserContentController *)controller
@@ -191,35 +243,6 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, size_t length) {
 @end
 
 @implementation VulpiIosSchemeHandler
-- (instancetype)init {
-	self = [super init];
-	if (self) {
-		_activeLock = [[NSLock alloc] init];
-		_activeTasks = [[NSHashTable hashTableWithOptions:
-		    NSPointerFunctionsOpaqueMemory | NSPointerFunctionsObjectPointerPersonality] retain];
-	}
-	return self;
-}
-
-- (void)dealloc {
-	[_activeTasks release];
-	[_activeLock release];
-	[super dealloc];
-}
-
-- (BOOL)isTaskActive:(id<WKURLSchemeTask>)task {
-	[self.activeLock lock];
-	BOOL active = [self.activeTasks containsObject:task];
-	[self.activeLock unlock];
-	return active;
-}
-
-- (void)finishTask:(id<WKURLSchemeTask>)task {
-	[self.activeLock lock];
-	[self.activeTasks removeObject:task];
-	[self.activeLock unlock];
-}
-
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
 	(void)webView;
 	if (self.schemeCallback == NULL) {
@@ -229,9 +252,7 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, size_t length) {
 		[urlSchemeTask didFailWithError:err];
 		return;
 	}
-	[self.activeLock lock];
-	[self.activeTasks addObject:urlSchemeTask];
-	[self.activeLock unlock];
+	vulpi_ios_track_task(urlSchemeTask);
 	NSString *uri = urlSchemeTask.request.URL.absoluteString;
 	NSString *method = urlSchemeTask.request.HTTPMethod != nil
 	    ? urlSchemeTask.request.HTTPMethod
@@ -241,20 +262,20 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, size_t length) {
 	const char *methodUtf8 = [method UTF8String];
 	const char *rangeUtf8 = rangeHdr != nil ? [rangeHdr UTF8String] : "";
 	self.schemeCallback(self.ctx, (void *)urlSchemeTask,
-	    uriUtf8 != NULL ? uriUtf8 : "",
-	    methodUtf8 != NULL ? methodUtf8 : "GET",
-	    rangeUtf8 != NULL ? rangeUtf8 : "");
-	[self finishTask:urlSchemeTask];
+	    (char *)(uriUtf8 != NULL ? uriUtf8 : ""),
+	    (char *)(methodUtf8 != NULL ? methodUtf8 : "GET"),
+	    (char *)(rangeUtf8 != NULL ? rangeUtf8 : ""));
+	vulpi_ios_finish_task(urlSchemeTask);
 }
 
 - (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
 	(void)webView;
-	[self finishTask:urlSchemeTask];
+	vulpi_ios_finish_task(urlSchemeTask);
 }
 @end
 
 static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
-    unsigned long long start, unsigned long long end) {
+    uint64_t start, uint64_t end) {
 	if (end < start || end > INT64_MAX) {
 		return EINVAL;
 	}
@@ -264,6 +285,10 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	}
 	int error = 0;
 	while (start <= end) {
+		if (!vulpi_ios_is_task_active(task)) {
+			error = ECANCELED;
+			break;
+		}
 		@autoreleasepool {
 			const size_t count = (size_t)MIN(end - start + 1, 262144ULL);
 			void *bytes = calloc(count, 1);
@@ -280,9 +305,14 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 				free(bytes);
 				break;
 			}
+			if (!vulpi_ios_is_task_active(task)) {
+				free(bytes);
+				error = ECANCELED;
+				break;
+			}
 			NSData *chunk = [NSData dataWithBytesNoCopy:bytes length:(NSUInteger)n freeWhenDone:YES];
 			[task didReceiveData:chunk];
-			start += (unsigned long long)n;
+			start += (uint64_t)n;
 		}
 	}
 	close(fd);
@@ -301,7 +331,8 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	NSString *url = navigationAction.request.URL.absoluteString;
 	const char *utf8 = url != nil ? [url UTF8String] : "";
 	BOOL isMain = (navigationAction.targetFrame != nil && navigationAction.targetFrame.isMainFrame);
-	int allowed = self.navCallback(self.ctx, utf8 != NULL ? utf8 : "", isMain ? 1 : 0);
+	int64_t allowed = self.navCallback(self.ctx, (char *)(utf8 != NULL ? utf8 : ""),
+	    isMain ? 1 : 0);
 	decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
@@ -314,7 +345,7 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	if (self.navCallback != NULL) {
 		NSString *url = navigationAction.request.URL.absoluteString;
 		const char *utf8 = url != nil ? [url UTF8String] : "";
-		int allowed = self.navCallback(self.ctx, utf8 != NULL ? utf8 : "", 0);
+		int64_t allowed = self.navCallback(self.ctx, (char *)(utf8 != NULL ? utf8 : ""), 0);
 		if (allowed && navigationAction.request != nil) {
 			[webView loadRequest:navigationAction.request];
 		}
@@ -377,7 +408,7 @@ static void vulpi_ios_compile_rule_on_webview(WKWebView *webView, NSString *iden
 	                 encodedContentRuleList:rulesJson
 	                      completionHandler:^(WKContentRuleList *ruleList, NSError *error) {
 		dispatch_async(dispatch_get_main_queue(), ^{
-			int ok = 0;
+			int64_t ok = 0;
 			if (error == nil && ruleList != nil && webView != nil) {
 				[webView.configuration.userContentController addContentRuleList:ruleList];
 				ok = 1;
@@ -479,9 +510,15 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 
 	if (handle->pendingRules != nil && [handle->pendingRules count] > 0) {
 		NSUInteger idx = 0;
-		for (NSString *rulesJson in handle->pendingRules) {
-			NSString *ident = [NSString stringWithFormat:@"vulpi-ios-rule-%lu", (unsigned long)idx++];
-			vulpi_ios_compile_rule_on_webview(webView, ident, rulesJson, NULL, NULL);
+		for (VulpiIosPendingRule *rule in handle->pendingRules) {
+			NSString *ident = (rule.identifier != nil && [rule.identifier length] > 0)
+			    ? rule.identifier
+			    : [NSString stringWithFormat:@"vulpi-ios-rule-%lu", (unsigned long)idx];
+			idx++;
+			vulpi_ios_compile_rule_on_webview(webView, ident, rule.rulesJson,
+			    rule.cb, rule.userData);
+			rule.cb = NULL;
+			rule.userData = NULL;
 		}
 	}
 	if (handle->pendingUrl != nil && [handle->pendingUrl length] > 0) {
@@ -516,7 +553,7 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 	[win release];
 	vulpi_ios_emit_lifecycle(0);
 
-	const char *headless_ms_env = getenv("VULPI_IOS_HEADLESS_EXIT_MS");
+	const char *headless_ms_env = getenv("VULPI_IOS_HEADLESS_EXIT_MS"); // DevSkim: ignore DS154189
 	if (headless_ms_env != NULL && headless_ms_env[0] != '\0') {
 		long ms = strtol(headless_ms_env, NULL, 10);
 		if (ms > 0) {
@@ -577,6 +614,9 @@ void *vulpi_ios_scheme_headers(const char *mime_type, const char *headers_block)
 	NSString *mimeStr = (mime_type != NULL && mime_type[0] != '\0')
 	    ? [NSString stringWithUTF8String:mime_type]
 	    : @"application/octet-stream";
+	if (mimeStr == nil) {
+		mimeStr = @"application/octet-stream";
+	}
 	NSMutableDictionary *headers = [NSMutableDictionary dictionary];
 	headers[@"Content-Type"] = mimeStr;
 	headers[@"X-Content-Type-Options"] = @"nosniff";
@@ -604,30 +644,38 @@ void *vulpi_ios_scheme_headers(const char *mime_type, const char *headers_block)
 	return headers;
 }
 
-void vulpi_ios_add_header(void *headers, const char *name, size_t name_len,
-    const char *value, size_t value_len) {
-	NSString *key = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
-	NSString *field = [[NSString alloc] initWithBytes:value length:value_len encoding:NSUTF8StringEncoding];
-	[(NSMutableDictionary *)headers setObject:field forKey:key];
+void vulpi_ios_add_header(void *headers, const char *name, uint64_t name_len,
+    const char *value, uint64_t value_len) {
+	if (headers == NULL || name == NULL || value == NULL) {
+		return;
+	}
+	NSString *key = [[NSString alloc] initWithBytes:name length:(NSUInteger)name_len encoding:NSUTF8StringEncoding];
+	NSString *field = [[NSString alloc] initWithBytes:value length:(NSUInteger)value_len encoding:NSUTF8StringEncoding];
+	if (key != nil && field != nil) {
+		[(NSMutableDictionary *)headers setObject:field forKey:key];
+	}
 	[field release];
 	[key release];
 }
 
-void vulpi_ios_scheme_reply(void *task_ptr, int status, void *headers, const char *file_path,
-    unsigned long long range_start, unsigned long long range_end, int is_partial,
-    const void *body, int body_len) {
+void vulpi_ios_scheme_reply(void *task_ptr, int64_t status, void *headers, const char *file_path,
+    uint64_t range_start, uint64_t range_end, int64_t is_partial,
+    const void *body, int64_t body_len) {
 	(void)is_partial;
 	if (task_ptr == NULL) {
 		return;
 	}
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+	if (!vulpi_ios_is_task_active(task)) {
+		return;
+	}
 	NSURL *url = task.request.URL;
 	if (url == nil) {
 		url = [NSURL URLWithString:@"vulpi://app/"];
 	}
 	NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
 	    initWithURL:url
-	     statusCode:status
+	     statusCode:(NSInteger)status
 	    HTTPVersion:@"HTTP/1.1"
 	   headerFields:(NSDictionary *)headers];
 	[task didReceiveResponse:resp];
@@ -636,16 +684,23 @@ void vulpi_ios_scheme_reply(void *task_ptr, int status, void *headers, const cha
 	if (file_path != NULL && file_path[0] != '\0') {
 		int error = vulpi_ios_stream_range(task, file_path, range_start, range_end);
 		if (error != 0) {
-			[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
+			if (error != ECANCELED && vulpi_ios_is_task_active(task)) {
+				[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
+			}
 			return;
 		}
 	} else {
+		if (!vulpi_ios_is_task_active(task)) {
+			return;
+		}
 		NSData *data = (body != NULL && body_len > 0)
 		    ? [NSData dataWithBytes:body length:(NSUInteger)body_len]
 		    : [NSData data];
 		[task didReceiveData:data];
 	}
-	[task didFinish];
+	if (vulpi_ios_is_task_active(task)) {
+		[task didFinish];
+	}
 }
 
 void vulpi_ios_scheme_fail(void *task_ptr, const char *err_msg) {
@@ -653,7 +708,13 @@ void vulpi_ios_scheme_fail(void *task_ptr, const char *err_msg) {
 		return;
 	}
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	NSString *msg = err_msg != NULL ? [NSString stringWithUTF8String:err_msg] : @"protocol error";
+	if (!vulpi_ios_is_task_active(task)) {
+		return;
+	}
+	NSString *msg = err_msg != NULL ? [NSString stringWithUTF8String:err_msg] : nil;
+	if (msg == nil) {
+		msg = @"protocol error";
+	}
 	NSError *err = [NSError errorWithDomain:@"vulpi.protocol"
 	                                   code:400
 	                               userInfo:@{NSLocalizedDescriptionKey: msg}];
@@ -666,8 +727,8 @@ void vulpi_ios_scheme_fail(void *task_ptr, const char *err_msg) {
 
 void *vulpi_ios_create(const char *title, const char *bridge_script,
     const char *handler_name, const char *custom_schemes_csv,
-    int debug, int allow_subframes, int automation,
-    int disable_preconnect, int disable_webrtc, int max_payload_bytes,
+    int64_t debug, int64_t allow_subframes, int64_t automation,
+    int64_t disable_preconnect, int64_t disable_webrtc, int64_t max_payload_bytes,
     VulpiIosMessageCallback callback, VulpiIosSchemeCallback scheme_cb,
     VulpiIosNavCallback nav_cb, void *ctx) {
 	VulpiIosHandle *handle = (VulpiIosHandle *)calloc(1, sizeof(VulpiIosHandle));
@@ -683,12 +744,12 @@ void *vulpi_ios_create(const char *title, const char *bridge_script,
 	handle->schemeCallback = scheme_cb;
 	handle->navCallback = nav_cb;
 	handle->ctx = ctx;
-	handle->debug = debug;
-	handle->allowSubframes = allow_subframes;
-	handle->automation = automation;
-	handle->disablePreconnect = disable_preconnect;
-	handle->disableWebrtc = disable_webrtc;
-	handle->maxPayloadBytes = max_payload_bytes;
+	handle->debug = (int)debug;
+	handle->allowSubframes = (int)allow_subframes;
+	handle->automation = (int)automation;
+	handle->disablePreconnect = (int)disable_preconnect;
+	handle->disableWebrtc = (int)disable_webrtc;
+	handle->maxPayloadBytes = (int)max_payload_bytes;
 	handle->closed = 0;
 
 	g_ios_primary_handle = handle;
@@ -741,14 +802,15 @@ void vulpi_ios_add_content_rule(void *handle_ptr, const char *rules_json) {
 	if (handle == NULL || rules_json == NULL) return;
 	NSString *nsRules = [NSString stringWithUTF8String:rules_json];
 	if (nsRules == nil) return;
+	VulpiIosPendingRule *entry = [[VulpiIosPendingRule alloc] init];
+	entry.identifier = [NSString stringWithFormat:@"vulpi-ios-rule-%lu",
+	    (unsigned long)[handle->pendingRules count]];
+	entry.rulesJson = nsRules;
+	[handle->pendingRules addObject:entry];
 	if (handle->webView != nil) {
-		NSString *ident = [NSString stringWithFormat:@"vulpi-ios-rule-%lu",
-		    (unsigned long)[handle->pendingRules count]];
-		[handle->pendingRules addObject:nsRules];
-		vulpi_ios_compile_rule_on_webview(handle->webView, ident, nsRules, NULL, NULL);
-	} else {
-		[handle->pendingRules addObject:nsRules];
+		vulpi_ios_compile_rule_on_webview(handle->webView, entry.identifier, nsRules, NULL, NULL);
 	}
+	[entry release];
 }
 
 void vulpi_ios_clear_content_rules(void *handle_ptr) {
@@ -773,12 +835,19 @@ void vulpi_ios_install_content_rules(void *handle_ptr, const char *identifier,
 		if (cb != NULL) cb(user_data, 0);
 		return;
 	}
-	[handle->pendingRules addObject:nsRules];
+	VulpiIosPendingRule *entry = [[VulpiIosPendingRule alloc] init];
+	entry.identifier = nsIdent;
+	entry.rulesJson = nsRules;
 	if (handle->webView != nil) {
+		[handle->pendingRules addObject:entry];
+		[entry release];
 		vulpi_ios_compile_rule_on_webview(handle->webView, nsIdent, nsRules, cb, user_data);
 	} else {
-		// Rules will compile when UIApplicationMain launches and creates WKWebView.
-		if (cb != NULL) cb(user_data, 1);
+		// Defer cb until UIApplicationMain launches and compilation finishes.
+		entry.cb = cb;
+		entry.userData = user_data;
+		[handle->pendingRules addObject:entry];
+		[entry release];
 	}
 }
 
@@ -819,37 +888,37 @@ void vulpi_ios_eval(void *handle_ptr, const char *script) {
 	if (handle == NULL || handle->closed || handle->webView == nil || script == NULL) return;
 	NSString *source = [NSString stringWithUTF8String:script];
 	if (source == nil) return;
-	[handle->webView evaluateJavaScript:source completionHandler:nil];
+	[handle->webView evaluateJavaScript:source completionHandler:nil]; // DevSkim: ignore DS165746
 }
 
 void vulpi_ios_eval_result(void *handle_ptr, const char *script,
-    VulpiIosEvalCallback cb, unsigned long long eval_id) {
+    VulpiIosEvalCallback cb, uint64_t eval_id) {
 	VulpiIosHandle *handle = (VulpiIosHandle *)handle_ptr;
 	if (handle == NULL || handle->closed || handle->webView == nil || script == NULL || cb == NULL) {
-		if (cb != NULL) cb(eval_id, "", "webview: ios webview not active");
+		if (cb != NULL) cb(eval_id, (char *)"", (char *)"webview: ios webview not active");
 		return;
 	}
 	NSString *source = [NSString stringWithUTF8String:script];
 	if (source == nil) {
-		cb(eval_id, "", "webview: invalid UTF-8 script");
+		cb(eval_id, (char *)"", (char *)"webview: invalid UTF-8 script");
 		return;
 	}
-	[handle->webView evaluateJavaScript:source
+	[handle->webView evaluateJavaScript:source // DevSkim: ignore DS165746
 	                  completionHandler:^(id result, NSError *error) {
 		if (error != nil) {
 			const char *errUtf8 = [error.localizedDescription UTF8String];
-			cb(eval_id, "", errUtf8 != NULL ? errUtf8 : "eval failed");
+			cb(eval_id, (char *)"", (char *)(errUtf8 != NULL ? errUtf8 : "eval failed"));
 			return;
 		}
 		if (result == nil || result == [NSNull null]) {
-			cb(eval_id, "", "");
+			cb(eval_id, (char *)"", (char *)"");
 			return;
 		}
 		NSString *str = [result isKindOfClass:[NSString class]]
 		    ? (NSString *)result
 		    : [result description];
 		const char *resUtf8 = [str UTF8String];
-		cb(eval_id, resUtf8 != NULL ? resUtf8 : "", "");
+		cb(eval_id, (char *)(resUtf8 != NULL ? resUtf8 : ""), (char *)"");
 	}];
 }
 
@@ -874,7 +943,7 @@ double vulpi_ios_scale_factor(void *handle_ptr) {
 	return main != nil ? (double)main.scale : 1.0;
 }
 
-void vulpi_ios_get_geometry(void *handle_ptr, int *inner_w, int *inner_h) {
+void vulpi_ios_get_geometry(void *handle_ptr, int64_t *inner_w, int64_t *inner_h) {
 	*inner_w = 0;
 	*inner_h = 0;
 	VulpiIosHandle *handle = (VulpiIosHandle *)handle_ptr;
@@ -883,11 +952,11 @@ void vulpi_ios_get_geometry(void *handle_ptr, int *inner_w, int *inner_h) {
 	CGRect b = handle->webView != nil
 	    ? handle->webView.bounds
 	    : [[UIScreen mainScreen] bounds];
-	*inner_w = (int)(b.size.width * sf);
-	*inner_h = (int)(b.size.height * sf);
+	*inner_w = (int64_t)(b.size.width * sf);
+	*inner_h = (int64_t)(b.size.height * sf);
 }
 
-int vulpi_ios_is_closed(void *handle_ptr) {
+int64_t vulpi_ios_is_closed(void *handle_ptr) {
 	VulpiIosHandle *handle = (VulpiIosHandle *)handle_ptr;
 	if (handle == NULL) return 1;
 	return handle->closed ? 1 : 0;

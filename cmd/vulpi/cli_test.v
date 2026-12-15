@@ -1034,6 +1034,18 @@ fn test_mobile_cli_args_build_bundle_doctor_and_completions() {
 		}
 	}
 
+	// `vulpi doctor --target android` marks desktop GUI checks optional so headless CI passes
+	and_doc := run_doctor_for_target('android')
+	for chk in and_doc {
+		if chk.name in ['pkg_config_gtk_3_0', 'pkg_config_webkit2gtk_4_1', 'display'] {
+			assert chk.optional
+		}
+	}
+	assert parse_args(['doctor', '--target', 'desktop', '--json'])!.target_os == 'desktop'
+	mut bad_desktop_build := false
+	parse_args(['build', '--target', 'desktop']) or { bad_desktop_build = true }
+	assert bad_desktop_build
+
 	// Completion scripts expose mobile targets and formats in all 4 shells
 	for sh in completion_shells() {
 		script := completion_script(sh)!

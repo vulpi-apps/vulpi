@@ -516,26 +516,29 @@ fn bch_format_bits(ecc QrErrorLevel, mask_id int) int {
 
 fn place_format_info(size int, ecc QrErrorLevel, mask_id int, mut grid []bool) {
 	bits := bch_format_bits(ecc, mask_id)
-	// Top-left copy
+	// Top-left copy: bit 0 (LSB) at (0, 8) -> bit 14 (MSB) at (8, 0)
 	for i in 0 .. 15 {
 		dark := ((bits >> i) & 1) != 0
 		if i < 6 {
-			grid[8 * size + i] = dark
-		} else if i < 8 {
-			grid[8 * size + (i + 1)] = dark
-		} else if i == 8 {
+			grid[i * size + 8] = dark
+		} else if i == 6 {
 			grid[7 * size + 8] = dark
+		} else if i == 7 {
+			grid[8 * size + 8] = dark
+		} else if i == 8 {
+			grid[8 * size + 7] = dark
 		} else {
-			grid[(14 - i) * size + 8] = dark
+			grid[8 * size + (14 - i)] = dark
 		}
 	}
-	// Bottom-left & top-right copy
+	// Bottom-left & top-right split copy: bit 0..7 at (8, size-1..size-8),
+	// bit 8..14 at (size-7..size-1, 8)
 	for i in 0 .. 15 {
 		dark := ((bits >> i) & 1) != 0
-		if i < 7 {
-			grid[(size - 1 - i) * size + 8] = dark
+		if i < 8 {
+			grid[8 * size + (size - 1 - i)] = dark
 		} else {
-			grid[8 * size + (size - 15 + i)] = dark
+			grid[(size - 15 + i) * size + 8] = dark
 		}
 	}
 }

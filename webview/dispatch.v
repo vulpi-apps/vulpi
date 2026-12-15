@@ -248,6 +248,9 @@ pub fn wrap_android_bridge_script(source string, token string, allow_subframes b
 	allow_flag := if allow_subframes { 'true' } else { 'false' }
 	prelude := '(function () {
   "use strict";
+  if (window.__vulpi__) {
+    return;
+  }
   var __tok = ' + tok_json + ';
   var __allowSub = ' + allow_flag + ';
   var __isTop = (window === window.top);

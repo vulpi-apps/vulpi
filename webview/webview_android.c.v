@@ -25,6 +25,10 @@ $if android {
 	// vulpi_android_eval evaluates `js` on the Android WebView UI thread.
 	fn C.vulpi_android_eval(handle voidptr, js &char)
 
+	// vulpi_android_eval_result evaluates `js` on the Android WebView UI thread
+	// and delivers the result or error asynchronously to `cb(eval_id, res, err)`.
+	fn C.vulpi_android_eval_result(handle voidptr, eval_id u64, js &char, cb voidptr)
+
 	// vulpi_android_set_title updates the Android Activity title.
 	fn C.vulpi_android_set_title(handle voidptr, title &char)
 

@@ -953,7 +953,7 @@ jobs:
           set -euo pipefail
           cd ~/.vmodules
           v -no-parallel -cc gcc -o "$RUNNER_TEMP/vulpi-cli" vulpi/cmd/vulpi/
-          doc_json="$("$RUNNER_TEMP/vulpi-cli" doctor --json)"
+          doc_json="$("$RUNNER_TEMP/vulpi-cli" doctor --target android --json)"
           echo "$doc_json"
           python3 - "$doc_json" <<'PY'
           import json
@@ -1058,7 +1058,7 @@ jobs:
           set -euo pipefail
           cd ~/.vmodules
           v -no-parallel -cc clang -o "$RUNNER_TEMP/vulpi-cli" vulpi/cmd/vulpi/
-          doc_json="$("$RUNNER_TEMP/vulpi-cli" doctor --json)"
+          doc_json="$("$RUNNER_TEMP/vulpi-cli" doctor --target ios-sim --json)"
           echo "$doc_json"
           python3 - "$doc_json" <<'PY'
           import json
@@ -1155,19 +1155,22 @@ jobs:
           SIMCTL_CHILD_VULPI_IOS_HEADLESS_EXIT_MS=4000 \
             xcrun simctl launch --stdout="$stdout_log" --stderr="$stderr_log" "$udid" dev.vulpi.mobileprobe
 
-          data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data)"
-          probe_json="$data_dir/tmp/vulpi-mobile-probe.json"
           for _ in $(seq 1 40); do
             if grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
               break
             fi
             sleep 0.5
           done
+          data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data 2>/dev/null || true)"
+          probe_json=""
+          if [[ -n "$data_dir" ]]; then
+            probe_json="$data_dir/tmp/vulpi-mobile-probe.json"
+          fi
           echo "=== iOS Simulator stdout ==="
           cat "$stdout_log" || true
           echo "=== iOS Simulator stderr ==="
           cat "$stderr_log" || true
-          if [[ -s "$probe_json" ]]; then
+          if [[ -n "$probe_json" && -s "$probe_json" ]]; then
             echo "=== Container probe JSON ==="
             cat "$probe_json"
           fi
@@ -1175,7 +1178,7 @@ jobs:
             echo "MOBILE_PROBE_BRIDGE_OK marker not observed in iOS Simulator output" >&2
             exit 1
           fi
-          if [[ -s "$probe_json" ]]; then
+          if [[ -n "$probe_json" && -s "$probe_json" ]]; then
             python3 - "$probe_json" <<'PY'
           import json
           import sys

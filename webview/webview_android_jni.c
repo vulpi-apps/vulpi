@@ -4,13 +4,14 @@
 // C output (`-Dmain=vulpi_v_main -llog -landroid`).
 //
 // Thread & GC safety:
-//   - JavaBridge.postMessage, WebViewClient.shouldInterceptRequest, and
-//     shouldOverrideUrlLoading can run on Chromium/WebView binder threads that
-//     were not created via GC_pthread_create. Every JNI entry point copies
-//     Java strings synchronously in pure C first, registers the thread with
-//     Boehm GC when needed via GC_register_my_thread, calls V, and unregisters
-//     before returning to the JVM.
-//   - Calls from V into Java use GetEnv / AttachCurrentThread safely.
+//   - JavaBridge.postMessage, WebViewClient.shouldInterceptRequest,
+//     shouldOverrideUrlLoading, and nativeEvalResult can run on Chromium/WebView
+//     or UI threads not created via GC_pthread_create. Every JNI entry point
+//     copies Java strings synchronously in pure C first, registers the thread
+//     with Boehm GC when needed via GC_register_my_thread, calls V, and
+//     unregisters before returning to the JVM.
+//   - Callback parameter types match V 0.5.3's emitted C types (`int64_t`,
+//     `uint64_t`, `char *`) 1:1.
 
 #include <jni.h>
 #include <pthread.h>
@@ -23,7 +24,7 @@
 #include <android/log.h>
 #define VULPI_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "VulpiJNI", __VA_ARGS__)
 #else
-#define VULPI_LOGE(...) fprintf(stderr, "VulpiJNI: " __VA_ARGS__)
+#define VULPI_LOGE(...) fprintf(stderr, "VulpiJNI: " __VA_ARGS__) // DevSkim: ignore DS154189
 #endif
 
 #ifndef GC_THREADS
@@ -54,13 +55,14 @@ extern int GC_unregister_my_thread(void) __attribute__((weak));
 // V's entry point when compiled with `-Dmain=vulpi_v_main`.
 extern int vulpi_v_main(int argc, char **argv) __attribute__((weak));
 
-typedef void (*VulpiAndroidMessageCallback)(void *ctx, const char *raw, size_t raw_len,
-    const char *origin, int is_main_frame);
-typedef void (*VulpiAndroidSchemeCallback)(void *ctx, void *resp_ctx, const char *uri,
-    const char *method, const char *range_hdr);
-typedef int (*VulpiAndroidNavCallback)(void *ctx, const char *url, int is_main_frame);
+typedef void (*VulpiAndroidMessageCallback)(void *ctx, char *raw, uint64_t raw_len,
+    char *origin, int64_t is_main_frame);
+typedef void (*VulpiAndroidSchemeCallback)(void *ctx, void *resp_ctx, char *uri,
+    char *method, char *range_hdr);
+typedef int64_t (*VulpiAndroidNavCallback)(void *ctx, char *url, int64_t is_main_frame);
 typedef void (*VulpiAndroidDispatchFn)(void *data);
-typedef void (*VulpiAndroidLifecycleCallback)(void *ctx, int event_code);
+typedef void (*VulpiAndroidLifecycleCallback)(void *ctx, int64_t event_code);
+typedef void (*VulpiAndroidEvalCallback)(uint64_t eval_id, char *result, char *err_msg);
 
 typedef struct VulpiAndroidHandle {
 	VulpiAndroidMessageCallback msg_cb;
@@ -101,6 +103,7 @@ static int g_v_main_started = 0;
 static jmethodID g_m_create_webview = NULL;
 static jmethodID g_m_navigate = NULL;
 static jmethodID g_m_eval_js = NULL;
+static jmethodID g_m_eval_js_with_result = NULL;
 static jmethodID g_m_set_title = NULL;
 static jmethodID g_m_destroy = NULL;
 static jmethodID g_m_dispatch_main = NULL;
@@ -111,6 +114,7 @@ static VulpiAndroidHandle *g_handles_head = NULL;
 static VulpiAndroidDispatchFn g_dispatch_fn = NULL;
 static VulpiAndroidLifecycleCallback g_lifecycle_cb = NULL;
 static void *g_lifecycle_ctx = NULL;
+static VulpiAndroidEvalCallback g_eval_cb = NULL;
 
 static VulpiGcGuard vulpi_gc_enter(void) {
 	VulpiGcGuard guard = {0};
@@ -218,6 +222,9 @@ static char *vulpi_dup_jstring(JNIEnv *env, jstring jstr, size_t *out_len) {
 	}
 	const char *utf = (*env)->GetStringUTFChars(env, jstr, NULL);
 	if (utf == NULL) {
+		if ((*env)->ExceptionCheck(env)) {
+			(*env)->ExceptionClear(env);
+		}
 		return vulpi_strdup_c("");
 	}
 	size_t len = strlen(utf);
@@ -253,6 +260,14 @@ static int vulpi_handle_is_valid_locked(VulpiAndroidHandle *h) {
 	return 0;
 }
 
+static int vulpi_clear_jni_exception(JNIEnv *env) {
+	if (env != NULL && (*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+		return 1;
+	}
+	return 0;
+}
+
 static void vulpi_android_invoke_create_java(VulpiAndroidHandle *h) {
 	if (h == NULL || h->closed) {
 		return;
@@ -270,27 +285,26 @@ static void vulpi_android_invoke_create_java(VulpiAndroidHandle *h) {
 
 	if (cls != NULL && m_script != NULL && h->bridge_script != NULL) {
 		jstring jscript = (*env)->NewStringUTF(env, h->bridge_script);
+		vulpi_clear_jni_exception(env);
 		if (jscript != NULL) {
 			(*env)->CallStaticVoidMethod(env, cls, m_script, (jlong)(uintptr_t)h, jscript);
+			vulpi_clear_jni_exception(env);
 			(*env)->DeleteLocalRef(env, jscript);
-			if ((*env)->ExceptionCheck(env)) {
-				(*env)->ExceptionClear(env);
-			}
 		}
 	}
 	if (cls != NULL && m_create != NULL) {
 		jstring jtitle = (*env)->NewStringUTF(env, h->title != NULL ? h->title : "Vulpi");
+		vulpi_clear_jni_exception(env);
 		jstring jurl = (*env)->NewStringUTF(env, h->last_url != NULL ? h->last_url : "");
+		vulpi_clear_jni_exception(env);
 		(*env)->CallStaticVoidMethod(env, cls, m_create, (jlong)(uintptr_t)h,
 		    jtitle, jurl, h->debug ? JNI_TRUE : JNI_FALSE);
+		vulpi_clear_jni_exception(env);
 		if (jtitle != NULL) {
 			(*env)->DeleteLocalRef(env, jtitle);
 		}
 		if (jurl != NULL) {
 			(*env)->DeleteLocalRef(env, jurl);
-		}
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
 		}
 	}
 	vulpi_detach_env(did_attach);
@@ -300,9 +314,9 @@ static void vulpi_android_invoke_create_java(VulpiAndroidHandle *h) {
 // Pure-C API exported to V (`webview_android.c.v`)
 // ---------------------------------------------------------------------------
 
-int vulpi_android_has_attached_activity(void) {
+int64_t vulpi_android_has_attached_activity(void) {
 	pthread_mutex_lock(&g_jni_mu);
-	int ok = (g_jvm != NULL && g_activity != NULL && g_bridge_cls != NULL) ? 1 : 0;
+	int64_t ok = (g_jvm != NULL && g_activity != NULL && g_bridge_cls != NULL) ? 1 : 0;
 	pthread_mutex_unlock(&g_jni_mu);
 	return ok;
 }
@@ -315,7 +329,7 @@ void vulpi_android_set_lifecycle_callback(VulpiAndroidLifecycleCallback cb, void
 }
 
 void *vulpi_android_create(const char *title, const char *url, const char *bridge_script,
-    int debug, int allow_subframes, int max_payload_bytes,
+    int64_t debug, int64_t allow_subframes, int64_t max_payload_bytes,
     VulpiAndroidMessageCallback msg_cb, VulpiAndroidSchemeCallback scheme_cb,
     VulpiAndroidNavCallback nav_cb, void *ctx) {
 	if (!vulpi_android_has_attached_activity()) {
@@ -332,9 +346,9 @@ void *vulpi_android_create(const char *title, const char *url, const char *bridg
 	h->title = vulpi_strdup_c(title != NULL ? title : "Vulpi");
 	h->last_url = vulpi_strdup_c(url != NULL ? url : "");
 	h->bridge_script = vulpi_strdup_c(bridge_script != NULL ? bridge_script : "");
-	h->debug = debug;
-	h->allow_subframes = allow_subframes;
-	h->max_payload_bytes = max_payload_bytes;
+	h->debug = (int)debug;
+	h->allow_subframes = (int)allow_subframes;
+	h->max_payload_bytes = (int)max_payload_bytes;
 	h->closed = 0;
 
 	pthread_mutex_lock(&g_jni_mu);
@@ -371,12 +385,11 @@ void vulpi_android_navigate(void *handle_ptr, const char *url) {
 		return;
 	}
 	jstring jurl = (*env)->NewStringUTF(env, url);
+	vulpi_clear_jni_exception(env);
 	if (jurl != NULL) {
 		(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h, jurl);
+		vulpi_clear_jni_exception(env);
 		(*env)->DeleteLocalRef(env, jurl);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
-		}
 	}
 	vulpi_detach_env(did_attach);
 }
@@ -404,12 +417,11 @@ void vulpi_android_load_html(void *handle_ptr, const char *html) {
 		return;
 	}
 	jstring jhtml = (*env)->NewStringUTF(env, html);
+	vulpi_clear_jni_exception(env);
 	if (jhtml != NULL) {
 		(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h, jhtml);
+		vulpi_clear_jni_exception(env);
 		(*env)->DeleteLocalRef(env, jhtml);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
-		}
 	}
 	vulpi_detach_env(did_attach);
 }
@@ -437,13 +449,63 @@ void vulpi_android_eval(void *handle_ptr, const char *js) {
 		return;
 	}
 	jstring jjs = (*env)->NewStringUTF(env, js);
+	vulpi_clear_jni_exception(env);
 	if (jjs != NULL) {
 		(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h, jjs);
+		vulpi_clear_jni_exception(env);
 		(*env)->DeleteLocalRef(env, jjs);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
-		}
 	}
+	vulpi_detach_env(did_attach);
+}
+
+void vulpi_android_eval_result(void *handle_ptr, uint64_t eval_id, const char *js,
+    VulpiAndroidEvalCallback cb) {
+	VulpiAndroidHandle *h = (VulpiAndroidHandle *)handle_ptr;
+	if (h == NULL || js == NULL || cb == NULL) {
+		if (cb != NULL) {
+			cb(eval_id, (char *)"", (char *)"webview: invalid eval_result args");
+		}
+		return;
+	}
+	pthread_mutex_lock(&g_jni_mu);
+	if (!vulpi_handle_is_valid_locked(h)) {
+		pthread_mutex_unlock(&g_jni_mu);
+		cb(eval_id, (char *)"", (char *)"webview: eval_result called on a closed webview");
+		return;
+	}
+	g_eval_cb = cb;
+	jclass cls = g_bridge_cls;
+	jmethodID mid = g_m_eval_js_with_result;
+	jmethodID fallback_mid = g_m_eval_js;
+	pthread_mutex_unlock(&g_jni_mu);
+
+	if (cls == NULL) {
+		cb(eval_id, (char *)"", (char *)"webview: Android bridge not initialized");
+		return;
+	}
+	int did_attach = 0;
+	JNIEnv *env = vulpi_attach_env(&did_attach);
+	if (env == NULL) {
+		cb(eval_id, (char *)"", (char *)"webview: failed to attach JNI thread");
+		return;
+	}
+	jstring jjs = (*env)->NewStringUTF(env, js);
+	vulpi_clear_jni_exception(env);
+	if (jjs == NULL) {
+		vulpi_detach_env(did_attach);
+		cb(eval_id, (char *)"", (char *)"webview: failed to allocate JS string");
+		return;
+	}
+	if (mid != NULL) {
+		(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h,
+		    (jlong)eval_id, jjs);
+		vulpi_clear_jni_exception(env);
+	} else if (fallback_mid != NULL) {
+		(*env)->CallStaticVoidMethod(env, cls, fallback_mid, (jlong)(uintptr_t)h, jjs);
+		vulpi_clear_jni_exception(env);
+		cb(eval_id, (char *)"", (char *)"");
+	}
+	(*env)->DeleteLocalRef(env, jjs);
 	vulpi_detach_env(did_attach);
 }
 
@@ -472,12 +534,11 @@ void vulpi_android_set_title(void *handle_ptr, const char *title) {
 		return;
 	}
 	jstring jtitle = (*env)->NewStringUTF(env, title);
+	vulpi_clear_jni_exception(env);
 	if (jtitle != NULL) {
 		(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h, jtitle);
+		vulpi_clear_jni_exception(env);
 		(*env)->DeleteLocalRef(env, jtitle);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
-		}
 	}
 	vulpi_detach_env(did_attach);
 }
@@ -512,9 +573,7 @@ void vulpi_android_close(void *handle_ptr) {
 		JNIEnv *env = vulpi_attach_env(&did_attach);
 		if (env != NULL) {
 			(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h);
-			if ((*env)->ExceptionCheck(env)) {
-				(*env)->ExceptionClear(env);
-			}
+			vulpi_clear_jni_exception(env);
 			vulpi_detach_env(did_attach);
 		}
 	}
@@ -567,19 +626,17 @@ void vulpi_android_dispatch_main(VulpiAndroidDispatchFn fn, void *data) {
 		return;
 	}
 	(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)data);
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-	}
+	vulpi_clear_jni_exception(env);
 	vulpi_detach_env(did_attach);
 }
 
-void vulpi_android_scheme_reply(void *resp_ctx, int status, const char *reason,
-    const char *mime_type, const char *headers_block, const void *body, int body_len) {
+void vulpi_android_scheme_reply(void *resp_ctx, int64_t status, const char *reason,
+    const char *mime_type, const char *headers_block, const void *body, int64_t body_len) {
 	VulpiAndroidSchemeResult *res = (VulpiAndroidSchemeResult *)resp_ctx;
 	if (res == NULL) {
 		return;
 	}
-	res->status = status;
+	res->status = (int)status;
 	res->reason = vulpi_strdup_c(reason != NULL ? reason : "OK");
 	res->mime_type = vulpi_strdup_c(mime_type != NULL ? mime_type : "application/octet-stream");
 	res->headers_block = vulpi_strdup_c(headers_block != NULL ? headers_block : "");
@@ -587,7 +644,7 @@ void vulpi_android_scheme_reply(void *resp_ctx, int status, const char *reason,
 		res->body = malloc((size_t)body_len);
 		if (res->body != NULL) {
 			memcpy(res->body, body, (size_t)body_len);
-			res->body_len = body_len;
+			res->body_len = (int)body_len;
 		} else {
 			res->body_len = 0;
 		}
@@ -630,51 +687,32 @@ JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeInit(
 	}
 	g_bridge_cls = (jclass)(*env)->NewGlobalRef(env, clazz);
 
-	g_m_create_webview = (*env)->GetStaticMethodID(env, clazz, "createWebView",
+	g_m_create_webview = vulpi_find_optional_static_method(env, clazz, "createWebView",
 	    "(JLjava/lang/String;Ljava/lang/String;Z)V");
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		g_m_create_webview = NULL;
-	}
-	g_m_navigate = (*env)->GetStaticMethodID(env, clazz, "navigate",
+	g_m_navigate = vulpi_find_optional_static_method(env, clazz, "navigate",
 	    "(JLjava/lang/String;)V");
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		g_m_navigate = NULL;
-	}
-	g_m_eval_js = (*env)->GetStaticMethodID(env, clazz, "evalJs",
+	g_m_eval_js = vulpi_find_optional_static_method(env, clazz, "evalJs",
 	    "(JLjava/lang/String;)V");
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		g_m_eval_js = NULL;
-	}
-	g_m_set_title = (*env)->GetStaticMethodID(env, clazz, "setTitle",
+	g_m_eval_js_with_result = vulpi_find_optional_static_method(env, clazz,
+	    "evalJsWithResult", "(JJLjava/lang/String;)V");
+	g_m_set_title = vulpi_find_optional_static_method(env, clazz, "setTitle",
 	    "(JLjava/lang/String;)V");
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		g_m_set_title = NULL;
-	}
-	g_m_destroy = (*env)->GetStaticMethodID(env, clazz, "destroy", "(J)V");
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		g_m_destroy = NULL;
-	}
-	g_m_dispatch_main = (*env)->GetStaticMethodID(env, clazz, "dispatchMain", "(J)V");
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		g_m_dispatch_main = NULL;
-	}
+	g_m_destroy = vulpi_find_optional_static_method(env, clazz, "destroy", "(J)V");
+	g_m_dispatch_main = vulpi_find_optional_static_method(env, clazz,
+	    "dispatchMain", "(J)V");
 	g_m_set_bridge_script = vulpi_find_optional_static_method(env, clazz,
 	    "setBridgeScript", "(JLjava/lang/String;)V");
 	g_m_load_html = vulpi_find_optional_static_method(env, clazz,
 	    "loadHtml", "(JLjava/lang/String;)V");
 
 	int should_start = 0;
-	if (!g_v_main_started) {
+	VulpiAndroidHandle *reattach = NULL;
+	if (!g_v_main_started || g_handles_head == NULL) {
 		g_v_main_started = 1;
 		should_start = 1;
+	} else {
+		reattach = g_handles_head;
 	}
-	VulpiAndroidHandle *reattach = should_start ? NULL : g_handles_head;
 	pthread_mutex_unlock(&g_jni_mu);
 
 	if (should_start) {
@@ -717,7 +755,7 @@ JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativePostMessage(
 	}
 
 	VulpiGcGuard gc = vulpi_gc_enter();
-	cb(ctx, raw_copy, raw_len, origin_copy, is_main_frame ? 1 : 0);
+	cb(ctx, raw_copy, (uint64_t)raw_len, origin_copy, is_main_frame ? 1 : 0);
 	vulpi_gc_leave(gc);
 
 	free(raw_copy);
@@ -765,9 +803,26 @@ JNIEXPORT jobjectArray JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeSchemeRe
 	}
 
 	jclass obj_cls = (*env)->FindClass(env, "java/lang/Object");
+	if (vulpi_clear_jni_exception(env) || obj_cls == NULL) {
+		free(res.reason);
+		free(res.mime_type);
+		free(res.headers_block);
+		free(res.body);
+		return NULL;
+	}
 	jclass int_cls = (*env)->FindClass(env, "java/lang/Integer");
-	jmethodID int_init = int_cls != NULL ? (*env)->GetMethodID(env, int_cls, "<init>", "(I)V") : NULL;
-	if (obj_cls == NULL || int_cls == NULL || int_init == NULL) {
+	if (vulpi_clear_jni_exception(env) || int_cls == NULL) {
+		(*env)->DeleteLocalRef(env, obj_cls);
+		free(res.reason);
+		free(res.mime_type);
+		free(res.headers_block);
+		free(res.body);
+		return NULL;
+	}
+	jmethodID int_init = (*env)->GetMethodID(env, int_cls, "<init>", "(I)V");
+	if (vulpi_clear_jni_exception(env) || int_init == NULL) {
+		(*env)->DeleteLocalRef(env, obj_cls);
+		(*env)->DeleteLocalRef(env, int_cls);
 		free(res.reason);
 		free(res.mime_type);
 		free(res.headers_block);
@@ -776,26 +831,51 @@ JNIEXPORT jobjectArray JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeSchemeRe
 	}
 
 	jobjectArray arr = (*env)->NewObjectArray(env, 5, obj_cls, NULL);
-	if (arr != NULL) {
-		jobject jstatus = (*env)->NewObject(env, int_cls, int_init, (jint)res.status);
-		jstring jreason = (*env)->NewStringUTF(env, res.reason != NULL ? res.reason : "OK");
-		jstring jmime = (*env)->NewStringUTF(env, res.mime_type != NULL ? res.mime_type : "application/octet-stream");
-		jstring jhdrs = (*env)->NewStringUTF(env, res.headers_block != NULL ? res.headers_block : "");
-		jbyteArray jbody = (*env)->NewByteArray(env, (jsize)res.body_len);
-		if (jbody != NULL && res.body != NULL && res.body_len > 0) {
-			(*env)->SetByteArrayRegion(env, jbody, 0, (jsize)res.body_len, (const jbyte *)res.body);
-		}
-		(*env)->SetObjectArrayElement(env, arr, 0, jstatus);
-		(*env)->SetObjectArrayElement(env, arr, 1, jreason);
-		(*env)->SetObjectArrayElement(env, arr, 2, jmime);
-		(*env)->SetObjectArrayElement(env, arr, 3, jhdrs);
-		(*env)->SetObjectArrayElement(env, arr, 4, jbody);
-		if (jstatus) (*env)->DeleteLocalRef(env, jstatus);
-		if (jreason) (*env)->DeleteLocalRef(env, jreason);
-		if (jmime) (*env)->DeleteLocalRef(env, jmime);
-		if (jhdrs) (*env)->DeleteLocalRef(env, jhdrs);
-		if (jbody) (*env)->DeleteLocalRef(env, jbody);
+	if (vulpi_clear_jni_exception(env) || arr == NULL) {
+		(*env)->DeleteLocalRef(env, obj_cls);
+		(*env)->DeleteLocalRef(env, int_cls);
+		free(res.reason);
+		free(res.mime_type);
+		free(res.headers_block);
+		free(res.body);
+		return NULL;
 	}
+
+	jobject jstatus = (*env)->NewObject(env, int_cls, int_init, (jint)res.status);
+	jstring jreason = (*env)->NewStringUTF(env, res.reason != NULL ? res.reason : "OK");
+	jstring jmime = (*env)->NewStringUTF(env, res.mime_type != NULL ? res.mime_type : "application/octet-stream");
+	jstring jhdrs = (*env)->NewStringUTF(env, res.headers_block != NULL ? res.headers_block : "");
+	jbyteArray jbody = (*env)->NewByteArray(env, (jsize)res.body_len);
+	if (!vulpi_clear_jni_exception(env)) {
+		if (jbody != NULL && res.body != NULL && res.body_len > 0) {
+			(*env)->SetByteArrayRegion(env, jbody, 0, (jsize)res.body_len,
+			    (const jbyte *)res.body);
+		}
+		if (!vulpi_clear_jni_exception(env)) {
+			(*env)->SetObjectArrayElement(env, arr, 0, jstatus);
+			(*env)->SetObjectArrayElement(env, arr, 1, jreason);
+			(*env)->SetObjectArrayElement(env, arr, 2, jmime);
+			(*env)->SetObjectArrayElement(env, arr, 3, jhdrs);
+			(*env)->SetObjectArrayElement(env, arr, 4, jbody);
+			if (vulpi_clear_jni_exception(env)) {
+				(*env)->DeleteLocalRef(env, arr);
+				arr = NULL;
+			}
+		} else {
+			(*env)->DeleteLocalRef(env, arr);
+			arr = NULL;
+		}
+	} else {
+		(*env)->DeleteLocalRef(env, arr);
+		arr = NULL;
+	}
+	if (jstatus) (*env)->DeleteLocalRef(env, jstatus);
+	if (jreason) (*env)->DeleteLocalRef(env, jreason);
+	if (jmime) (*env)->DeleteLocalRef(env, jmime);
+	if (jhdrs) (*env)->DeleteLocalRef(env, jhdrs);
+	if (jbody) (*env)->DeleteLocalRef(env, jbody);
+	(*env)->DeleteLocalRef(env, obj_cls);
+	(*env)->DeleteLocalRef(env, int_cls);
 
 	free(res.reason);
 	free(res.mime_type);
@@ -822,7 +902,7 @@ JNIEXPORT jboolean JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeShouldOverri
 
 	char *url_copy = vulpi_dup_jstring(env, url, NULL);
 	VulpiGcGuard gc = vulpi_gc_enter();
-	int allowed = cb(ctx, url_copy, is_main_frame ? 1 : 0);
+	int64_t allowed = cb(ctx, url_copy, is_main_frame ? 1 : 0);
 	vulpi_gc_leave(gc);
 	free(url_copy);
 	return allowed ? JNI_FALSE : JNI_TRUE;
@@ -840,7 +920,7 @@ JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnLifecycle(
 		return;
 	}
 	VulpiGcGuard gc = vulpi_gc_enter();
-	cb(ctx, (int)event_code);
+	cb(ctx, (int64_t)event_code);
 	vulpi_gc_leave(gc);
 }
 
@@ -857,4 +937,28 @@ JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeDispatchMain(
 	VulpiGcGuard gc = vulpi_gc_enter();
 	fn((void *)(uintptr_t)fn_id);
 	vulpi_gc_leave(gc);
+}
+
+JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeEvalResult(
+    JNIEnv *env, jclass clazz, jlong eval_id, jstring result, jstring err) {
+	(void)clazz;
+	if (env == NULL) {
+		return;
+	}
+	pthread_mutex_lock(&g_jni_mu);
+	VulpiAndroidEvalCallback cb = g_eval_cb;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (cb == NULL) {
+		return;
+	}
+
+	char *res_copy = vulpi_dup_jstring(env, result, NULL);
+	char *err_copy = vulpi_dup_jstring(env, err, NULL);
+
+	VulpiGcGuard gc = vulpi_gc_enter();
+	cb((uint64_t)eval_id, res_copy, err_copy);
+	vulpi_gc_leave(gc);
+
+	free(res_copy);
+	free(err_copy);
 }

@@ -381,6 +381,10 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 		}
 	}
 	c_text := os.read_file(c_out) or { '' }
+	if c_text.contains('#include <mach/mach_vm.h>') {
+		patched_c := c_text.replace('#include <mach/mach_vm.h>', '#if !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)\n#include <mach/mach_vm.h>\n#endif')
+		os.write_file(c_out, patched_c)!
+	}
 	needs_mbedtls := c_text.contains('mbedtls_')
 
 	// 2. Determine target arch & min-version flag.
@@ -512,13 +516,22 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 	}
 	// Copy binary into source_dir-independent staging root for materialize_ios_bundle
 	os.cp(bin_out, os.join_path(stage_dir, os.base(bin_out))) or {}
-	// Copy configured icon/resources from source_dir if present
+	// Copy configured icon/merge plist/resources from source_dir if present
 	if c.icon != '' {
 		if resolved := resolve_bundle_source(source_dir, 'icon', c.icon) {
 			os.cp(resolved, os.join_path(stage_dir, base_name(c.icon))) or {}
 			stage_cfg = PackageConfig{
 				...stage_cfg
 				icon: base_name(c.icon)
+			}
+		}
+	}
+	if c.info_plist_merge != '' {
+		if resolved_merge := resolve_bundle_source(source_dir, 'info_plist_merge', c.info_plist_merge) {
+			os.cp(resolved_merge, os.join_path(stage_dir, base_name(c.info_plist_merge))) or {}
+			stage_cfg = PackageConfig{
+				...stage_cfg
+				info_plist_merge: base_name(c.info_plist_merge)
 			}
 		}
 	}

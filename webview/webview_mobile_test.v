@@ -10,6 +10,10 @@ fn test_android_bridge_envelope_unwrapping_and_opaque_origin() {
 	wrapped := wrap_android_bridge_script(bridge_script(), tok, false)
 	assert wrapped.contains(tok)
 	assert wrapped.contains('window.vulpiAndroid')
+	guard_idx := wrapped.index('if (window.__vulpi__)') or { -1 }
+	define_idx := wrapped.index('Object.defineProperty(window, "vulpiAndroid"') or { -1 }
+	assert guard_idx >= 0
+	assert define_idx > guard_idx
 
 	// Valid top-level vulpi://app/ message where Android WebView reports window.origin === "null".
 	raw_ok := '{"__vulpi_t":"tok-android-1234","__vulpi_top":true,"__vulpi_u":"vulpi://app/index.html","__vulpi_o":"null","__vulpi_m":"{\\"id\\":\\"1\\",\\"command\\":\\"os.info\\",\\"payload\\":\\"{}\\"}"}'

@@ -217,9 +217,9 @@ older NDK API levels). On iOS, **split the compiler mode**:
   `DisplayBackendHost` (`'android'`).
 - `webview/webview_android.c.v`: Declares `fn C.vulpi_android_*` and
   `#flag android -llog -landroid`, including `webview_android_jni.c`.
-- `webview/webview_android_jni.c`: JNI exports (`VulpiActivity_nativeInit`,
-  `VulpiBridge_nativePostMessage`, `VulpiWebViewClient_nativeInterceptRequest`,
-  `VulpiWebViewClient_nativeShouldAllowNav`, lifecycle hooks) and C-to-Java UI marshaling
+- `webview/webview_android_jni.c`: JNI exports under `Java_dev_vulpi_runtime_VulpiBridge_`
+  (`nativeInit`, `nativePostMessage`, `nativeSchemeRequest`, `nativeShouldOverrideUrl`,
+  `nativeOnLifecycle`, `nativeDispatchMain`) and C-to-Java UI marshaling
   (`vulpi_android_eval`, `vulpi_android_navigate`, `vulpi_android_dispatch_main`).
 - Generated Java shell (`bundler/android.v`): `VulpiActivity.java` + `VulpiBridge.java`.
 
@@ -230,8 +230,12 @@ Per ADR-0009 and `platform/mobile.v` (`AndroidJniContract`), `VulpiBridge.java` 
 
 ```java
 @JavascriptInterface
-public void postMessage(String payload) {
-    nativePostMessage(handlePtr, payload, currentTopOrigin);
+public void postMessage(String raw) {
+    if (raw == null || raw.isEmpty()) {
+        return;
+    }
+    final String origin = this.currentOrigin;
+    nativePostMessage(this.nativeHandle, raw, origin, true);
 }
 ```
 

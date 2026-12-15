@@ -111,7 +111,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 		}
 		if arg.starts_with('--target=') {
 			target_os = arg['--target='.len..]
-			if target_os !in ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
+			if target_os !in ['desktop', 'linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
 				return error('unknown target: ${target_os} (want linux, macos, windows, android, ios, or ios-sim)')
 			}
 			continue
@@ -215,7 +215,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 				}
 				target_os = args[i]
 				i++
-				if target_os !in ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
+				if target_os !in ['desktop', 'linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
 					return error('unknown target: ${target_os} (want linux, macos, windows, android, ios, or ios-sim)')
 				}
 			}
@@ -366,6 +366,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 	}
 	if format != '' && command !in ['bundle', 'package'] {
 		return error('--format is only valid with bundle or package')
+	}
+	if target_os == 'desktop' && command != 'doctor' {
+		return error('unknown target: desktop (want linux, macos, windows, android, ios, or ios-sim)')
 	}
 	if command == 'completion' && shell == '' {
 		return error('completion requires a shell (bash, zsh, fish, or pwsh: vulpi completion bash or vulpi completion zsh)')
@@ -681,7 +684,7 @@ pub fn run_cli(argv []string) int {
 			return handle_schema(parsed)
 		}
 		'doctor' {
-			checks := run_doctor()
+			checks := run_doctor_for_target(parsed.target_os)
 			if parsed.json {
 				println(doctor_json(checks))
 			} else {

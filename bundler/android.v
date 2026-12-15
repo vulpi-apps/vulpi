@@ -253,6 +253,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -399,6 +400,30 @@ public class VulpiBridge {
         });
     }
 
+    public static void evalJsWithResult(final long handle, final long evalId, final String js) {
+        final VulpiBridge target = resolveInstance(handle);
+        if (target == null || js == null) {
+            nativeEvalResult(evalId, null, "webview unavailable");
+            return;
+        }
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                WebView wv = target.webView;
+                if (wv == null) {
+                    nativeEvalResult(evalId, null, "webview unavailable");
+                    return;
+                }
+                wv.evaluateJavascript(js, new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        nativeEvalResult(evalId, value, null);
+                    }
+                });
+            }
+        });
+    }
+
     public static void setTitle(final long handle, final String title) {
         if (title == null) return;
         final VulpiBridge target = resolveInstance(handle);
@@ -541,6 +566,7 @@ public class VulpiBridge {
     public static native boolean nativeShouldOverrideUrl(long handle, String url, boolean isMainFrame);
     public static native void nativeOnLifecycle(int eventCode);
     public static native void nativeDispatchMain(long fnId);
+    public static native void nativeEvalResult(long evalId, String result, String err);
 }
 '
 }

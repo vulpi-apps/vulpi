@@ -133,8 +133,19 @@ pub fn linux_display_check_from_env(session_type string, gdk_backend string, way
 	}
 }
 
-// run_doctor runs every doctor check and returns the results in order.
+// run_doctor runs every doctor check for the default desktop target and
+// returns the results in order.
 pub fn run_doctor() []Check {
+	return run_doctor_for_target('')
+}
+
+// run_doctor_for_target runs doctor checks tailored to `target` (`''`,
+// `'desktop'`, `'linux'`, `'macos'`, `'windows'`, `'android'`, `'ios'`, or
+// `'ios-sim'`). When targeting mobile (`android`, `ios`, `ios-sim`), desktop
+// GUI checks (`gtk+-3.0`, `webkit2gtk-4.1`, `display`) are marked `optional: true`
+// so headless mobile CI runners pass cleanly.
+pub fn run_doctor_for_target(target string) []Check {
+	is_mobile := target in ['android', 'ios', 'ios-sim']
 	mut checks := []Check{}
 	v_ok, v_detail := run_command(['v', 'version'])
 	checks << Check{
@@ -145,30 +156,38 @@ pub fn run_doctor() []Check {
 	$if linux {
 		gtk_ok, gtk_detail := run_command(['pkg-config', '--modversion', 'gtk+-3.0'])
 		checks << Check{
-			name:   'pkg_config_gtk_3_0'
-			ok:     gtk_ok
-			detail: if gtk_ok {
+			name:     'pkg_config_gtk_3_0'
+			ok:       gtk_ok
+			detail:   if gtk_ok {
 				'gtk+-3.0 ${gtk_detail}'
 			} else {
 				'gtk+-3.0 not found by pkg-config'
 			}
+			optional: is_mobile
 		}
 		webkit_ok, webkit_detail := run_command(['pkg-config', '--modversion', 'webkit2gtk-4.1'])
 		checks << Check{
-			name:   'pkg_config_webkit2gtk_4_1'
-			ok:     webkit_ok
-			detail: if webkit_ok {
+			name:     'pkg_config_webkit2gtk_4_1'
+			ok:       webkit_ok
+			detail:   if webkit_ok {
 				'webkit2gtk-4.1 ${webkit_detail}'
 			} else {
 				'webkit2gtk-4.1 not found by pkg-config'
 			}
+			optional: is_mobile
 		}
 		session_type := os.getenv('XDG_SESSION_TYPE').trim_space().to_lower()
 		gdk_backend := os.getenv('GDK_BACKEND').trim_space().to_lower()
 		wayland_display := os.getenv('WAYLAND_DISPLAY').trim_space()
 		display := os.getenv('DISPLAY').trim_space()
-		checks << linux_display_check_from_env(session_type, gdk_backend, wayland_display,
+		disp_chk := linux_display_check_from_env(session_type, gdk_backend, wayland_display,
 			display)
+		checks << Check{
+			name:     disp_chk.name
+			ok:       disp_chk.ok
+			detail:   disp_chk.detail
+			optional: is_mobile
+		}
 		checks << Check{
 			name:     'session_env'
 			ok:       true
@@ -179,12 +198,12 @@ pub fn run_doctor() []Check {
 		checks << check_tool('rpmbuild', 'rpmbuild', ['--version'], true)
 		checks << check_tool('appimagetool', 'appimagetool', ['--version'], true)
 	} $else $if darwin {
-		checks << check_tool('xcodebuild', 'xcodebuild', ['-version'], false)
+		checks << check_tool('xcodebuild', 'xcodebuild', ['-version'], target == 'android')
 		checks << check_tool('codesign', 'codesign', ['--help'], true)
 		checks << check_tool('hdiutil', 'hdiutil', ['info'], true)
 		checks << check_tool('pkgbuild', 'pkgbuild', ['--version'], true)
 	} $else $if windows {
-		checks << check_tool('gxx', 'g++', ['--version'], false)
+		checks << check_tool('gxx', 'g++', ['--version'], is_mobile)
 		vulpi_root := find_vulpi_module_root(os.getwd())
 		wv2 := inspect_webview2_cache(webview2_cache_dir(), vulpi_root)
 		has_header := os.is_file(os.join_path(wv2.include_dir, 'WebView2.h'))

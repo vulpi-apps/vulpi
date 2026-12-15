@@ -488,8 +488,10 @@ fn render_mobile_install_html(st MobileDevState) string {
 // `xcrun simctl`, starts the LAN `MobileDevServer`, renders the terminal QR
 // code (unless `no_qr`), and watches source files for live rebuilds.
 pub fn run_mobile_dev_loop(plan MobileDevPlan, explicit_host string, explicit_port int) int {
-	mbuild := make_mobile_build_plan(plan.project_dir, plan.project_name, '.', 'dev',
-		plan.target) or {
+	cfg := load_project_config(plan.project_dir) or { VulpiProjectConfig{} }
+	entry_arg := if cfg.entry != '' { cfg.entry } else { '.' }
+	mbuild := make_mobile_build_plan_with_version(plan.project_dir, plan.project_name,
+		entry_arg, 'dev', plan.target, plan.version) or {
 		eprintln('error: ${err.msg()}')
 		return 1
 	}
@@ -571,6 +573,14 @@ pub fn run_mobile_dev_loop(plan MobileDevPlan, explicit_host string, explicit_po
 				}
 			} else if plan.target == 'ios-sim' {
 				maybe_simctl_launch(artifact_path, plan.app_id)
+				if os.is_dir(artifact_path) {
+					ipa_tmp := os.join_path(os.dir(artifact_path), '${plan.project_name}-${plan.version}-sim.ipa')
+					if built_ipa := bundler.package_ios_ipa(artifact_path, ipa_tmp) {
+						if bytes := os.read_bytes(built_ipa) {
+							srv.update_artifact(bytes, os.base(built_ipa))
+						}
+					}
+				}
 			} else if os.is_file(artifact_path) {
 				if bytes := os.read_bytes(artifact_path) {
 					srv.update_artifact(bytes, os.base(artifact_path))
