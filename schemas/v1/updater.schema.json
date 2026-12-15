@@ -53,7 +53,35 @@
     },
     "signature": {
       "type": "string",
-      "description": "Base64-encoded Ed25519 signature over `canonical_payload(manifest)`."
+      "description": "Base64-encoded Ed25519 signature over `canonical_payload(manifest)` (v1) or `canonical_payload_v2(manifest)` (v2)."
+    },
+    "format_version": {
+      "type": "integer",
+      "enum": [1, 2],
+      "default": 1,
+      "description": "Signed payload layout. 1 (or absent) is the legacy payload over version, sha256 and channel. 2 also signs url, platform, arch, issued_at and expires_at. Verifiers reject v1 unless legacy support is explicitly enabled."
+    },
+    "platform": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "Target OS of this artifact (`linux`, `darwin`, `windows`). Required and signed when format_version is 2.",
+      "examples": ["linux", "darwin", "windows"]
+    },
+    "arch": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+$",
+      "description": "Target CPU architecture of this artifact (`x86_64`, `aarch64`). Required and signed when format_version is 2.",
+      "examples": ["x86_64", "aarch64"]
+    },
+    "issued_at": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Signing time in Unix seconds (UTC). Required and signed when format_version is 2."
+    },
+    "expires_at": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Unix seconds (UTC) after which verifiers reject the manifest, bounding freeze and replay attacks. Must be greater than issued_at. Required and signed when format_version is 2."
     },
     "platforms": {
       "type": "object",
@@ -93,6 +121,26 @@
         "channel": {
           "type": "string",
           "minLength": 1
+        },
+        "platform": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "Informational in v2: the signed platform is derived from the `<platform>-<arch>` map key."
+        },
+        "arch": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "Informational in v2: the signed arch is derived from the `<platform>-<arch>` map key."
+        },
+        "issued_at": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional per-entry override of the top-level issued_at (v2)."
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Optional per-entry override of the top-level expires_at (v2)."
         },
         "size": {
           "type": "integer",

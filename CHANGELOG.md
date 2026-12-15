@@ -10,6 +10,14 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   `payload_manifest_sha256`) verified at registration and before every spawn.
 - `paths`/`sidecar`: in release builds `VULPI_RESOURCES_DIR` is only honored when it resolves
   inside the executable's installation root; debug builds keep the unrestricted override.
+- `updater`: added signed manifest format v2 (`format_version: 2`) whose Ed25519 payload also
+  covers `url`, `platform`, `arch`, `issued_at` and `expires_at`, closing cross-target replay and
+  freeze/replay of stale manifests. New `verify_signed_with`/`VerifyPolicy`,
+  `verify_manifest_json_with`, `sign_manifest_json_with`, `current_platform`/`current_arch`.
+  v1 manifests keep working through the existing functions; `verify_signed_with` rejects them
+  unless `allow_legacy` is set. `vulpi update sign` gained `--manifest-format 2 --ttl`, and
+  `vulpi update verify` gained `--platform`, `--arch`, `--max-validity` and `--require-v2`.
+  ADR 0008 now documents key custody (HSM/KMS or CI OIDC signing).
 
 ## [0.17.0] - 2026-12-15
 

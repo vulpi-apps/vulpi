@@ -39,7 +39,7 @@ vulpi package [path] [flags]        Build OS packages + SHA256SUMS + CycloneDX/S
 vulpi inspect [path] [--json]       Print project metadata, granted capabilities, bundle plan, and platform backend
 vulpi plugin <action>               Manage official non-reserved plugins (list, search, add, remove, update)
 vulpi permissions <action>          Validate, inspect, or scaffold vulpi.capabilities.json
-vulpi update <action>               Ed25519 keygen, sign, verify, and check (ADR 0008; production keys kept external)
+vulpi update <action>               Ed25519 keygen, sign, verify, and check (ADR 0008; v2 manifests bind url/platform/arch/expiry; production keys kept external)
 vulpi migrate [path] [flags]        Analyze Tauri/Electron/Wails/Neutralino projects and generate Vulpi config
 vulpi benchmark [path] [--json]     Report binary/source metrics or delegate to bench.py
 vulpi clean [path] [--json]         Remove target/, .vulpi/, and generated asset files

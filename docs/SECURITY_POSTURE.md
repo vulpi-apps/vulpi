@@ -134,7 +134,10 @@ is tracked in a public issue and is being addressed; entries are removed as the 
   - **Updater key custody:** Ed25519 signature verification is implemented and unit-tested
     (`updater/updater_test.v`), while offline signing key custody and release-time manifest
     signing remain the responsibility of the consuming application's release pipeline (see
-    [ADR-0008](adr/0008-signed-updater.md)).
+    [ADR-0008](adr/0008-signed-updater.md)). Manifest format v2 additionally signs `url`,
+    `platform`, `arch`, `issued_at` and `expires_at` and is verified with `verify_signed_with`
+    (rejects expired, future-dated and wrong-target manifests; legacy v1 only when
+    `allow_legacy` is set); see the ADR amendment for key custody guidance (HSM/KMS or CI OIDC).
   - **Mobile targets:** Android and iOS targets are currently C-codegen compile-scaffolding
     only and are not device-verified (see [ADR-0009](adr/0009-mobile-android-ios.md)).
   - **WebView engine patches:** Because Vulpi uses OS-native WebViews, WebView CVE remediation

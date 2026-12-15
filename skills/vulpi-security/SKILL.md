@@ -75,8 +75,11 @@ For any bundled executable launched through `vulpi.plugins.sidecar`:
 ## 6. Ed25519 Auto-Updater & Supply Chain
 
 - **Signature verification**: confirm updates are validated with
-  `updater.verify_manifest_json` using pinned Ed25519 public keys and an explicit
-  `expected_channel`.
+  `updater.verify_signed_with` / `updater.verify_manifest_json_with` using pinned
+  Ed25519 public keys and a `VerifyPolicy` (channel, `current_platform()`,
+  `current_arch()`, optional `max_validity_sec`), on v2 manifests that sign the
+  url, platform, arch and expiry. Flag `allow_legacy: true` and the unbound v1
+  `verify_manifest_json` path as findings.
 - **HTTPS-only endpoints**: reject plaintext HTTP update feeds and verify
   manifest JSON against
   `https://vulpi-apps.github.io/schemas/v1/updater.schema.json`.

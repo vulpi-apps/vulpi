@@ -484,3 +484,380 @@ fn test_windows_swap_plan_rejects_control_chars() {
 		assert staged_denied, 'expected staged_exe rejection for "${bad}"'
 	}
 }
+
+// v2 (bound manifest) tests. A fixed clock keeps them deterministic.
+const v2_now = i64(1_800_000_000)
+
+fn v2_manifest(version string) UpdateManifest {
+	return UpdateManifest{
+		format_version: manifest_format_v2
+		version:        version
+		url:            'https://example.com/vulpi-${version}-linux-x86_64.tar.gz'
+		sha256:         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+		channel:        'stable'
+		platform:       'linux'
+		arch:           'x86_64'
+		issued_at:      v2_now - 60
+		expires_at:     v2_now + 86400
+	}
+}
+
+fn v2_signed(version string) UpdateManifest {
+	return sign_manifest(v2_manifest(version), test_seed_hex) or { panic(err) }
+}
+
+fn v2_policy() VerifyPolicy {
+	return VerifyPolicy{
+		channel:  'stable'
+		platform: 'linux'
+		arch:     'x86_64'
+		now:      v2_now
+	}
+}
+
+// expect_v2_error asserts that verifying `m` under `policy` fails with a
+// message containing `needle`.
+fn expect_v2_error(m UpdateManifest, policy VerifyPolicy, needle string) {
+	verify_signed_with('1.2.3', m, trusted_map(), policy) or {
+		assert err.msg().contains(needle), 'want "${needle}" in "${err.msg()}"'
+		return
+	}
+	assert false, 'expected error containing "${needle}"'
+}
+
+// test_canonical_payload_v2_exact pins the v2 byte string.
+fn test_canonical_payload_v2_exact() {
+	m := UpdateManifest{
+		format_version: 2
+		version:        '1.2.4'
+		url:            'https://example.com/x.tar.gz'
+		sha256:         'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
+		channel:        'stable'
+		platform:       'darwin'
+		arch:           'aarch64'
+		issued_at:      100
+		expires_at:     200
+	}
+	assert canonical_payload(m) == 'vulpi-update-manifest-v2\nversion=1.2.4\nsha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nchannel=stable\nplatform=darwin\narch=aarch64\nurl=https://example.com/x.tar.gz\nissued_at=100\nexpires_at=200\n'
+}
+
+// test_v1_payload_unchanged guards backward compatibility of v1 bytes.
+fn test_v1_payload_unchanged() {
+	for fv in [0, 1] {
+		m := UpdateManifest{
+			format_version: fv
+			version:        '1.2.4'
+			url:            'https://example.com/x.zip'
+			sha256:         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+			channel:        'stable'
+		}
+		assert canonical_payload(m) == 'vulpi-update-manifest-v1\nversion=1.2.4\nsha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nchannel=stable\n'
+	}
+}
+
+// test_v2_sign_then_verify_round_trip covers the v2 happy path.
+fn test_v2_sign_then_verify_round_trip() {
+	signed := v2_signed('1.2.4')
+	assert signed.key_id == test_key_id
+	assert verify_signed_with('1.2.3', signed, trusted_map(), v2_policy())!
+	assert !verify_signed_with('1.2.4', signed, trusted_map(), v2_policy())!
+}
+
+// test_v2_rejects_tampered_url proves the URL is now signed.
+fn test_v2_rejects_tampered_url() {
+	s := v2_signed('1.2.4')
+	m := UpdateManifest{
+		...s
+		url: 'https://evil.example.com/vulpi-1.2.4-linux-x86_64.tar.gz'
+	}
+	expect_v2_error(m, v2_policy(), 'signature verification failed')
+}
+
+// test_v2_rejects_tampered_bound_fields mutates every signed v2 field.
+fn test_v2_rejects_tampered_bound_fields() {
+	s := v2_signed('1.2.4')
+	expect_v2_error(UpdateManifest{ ...s, sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' },
+		v2_policy(), 'signature verification failed')
+	expect_v2_error(UpdateManifest{ ...s, version: '9.9.9' }, v2_policy(), 'signature verification failed')
+	expect_v2_error(UpdateManifest{ ...s, expires_at: s.expires_at + 1_000_000 }, v2_policy(),
+		'signature verification failed')
+	expect_v2_error(UpdateManifest{ ...s, issued_at: s.issued_at - 1 }, v2_policy(),
+		'signature verification failed')
+}
+
+// test_v2_rejects_platform_mismatch covers a manifest for another OS, both
+// as a policy mismatch and as a re-labelled signed manifest.
+fn test_v2_rejects_platform_mismatch() {
+	expect_v2_error(v2_signed('1.2.4'), VerifyPolicy{
+		...v2_policy()
+		platform: 'windows'
+	}, 'platform')
+	relabelled := UpdateManifest{
+		...v2_signed('1.2.4')
+		platform: 'windows'
+	}
+	expect_v2_error(relabelled, VerifyPolicy{
+		...v2_policy()
+		platform: 'windows'
+	}, 'signature verification failed')
+}
+
+// test_v2_rejects_arch_mismatch covers a manifest for another CPU.
+fn test_v2_rejects_arch_mismatch() {
+	expect_v2_error(v2_signed('1.2.4'), VerifyPolicy{
+		...v2_policy()
+		arch: 'aarch64'
+	}, 'arch')
+	relabelled := UpdateManifest{
+		...v2_signed('1.2.4')
+		arch: 'aarch64'
+	}
+	expect_v2_error(relabelled, VerifyPolicy{
+		...v2_policy()
+		arch: 'aarch64'
+	}, 'signature verification failed')
+}
+
+// test_v2_rejects_expired covers freeze/replay of a stale manifest.
+fn test_v2_rejects_expired() {
+	s := v2_signed('1.2.4')
+	expect_v2_error(s, VerifyPolicy{ ...v2_policy(), now: s.expires_at }, 'expired')
+	expect_v2_error(s, VerifyPolicy{ ...v2_policy(), now: s.expires_at + 3600 }, 'expired')
+	// One second before expiry is still valid.
+	assert verify_signed_with('1.2.3', s, trusted_map(), VerifyPolicy{ ...v2_policy(), now: s.expires_at - 1 })!
+}
+
+// test_v2_rejects_issued_in_future covers a future-dated manifest, and
+// tolerates small clock skew.
+fn test_v2_rejects_issued_in_future() {
+	m := UpdateManifest{
+		...v2_manifest('1.2.4')
+		issued_at:  v2_now + 3600
+		expires_at: v2_now + 7200
+	}
+	signed := sign_manifest(m, test_seed_hex)!
+	expect_v2_error(signed, v2_policy(), 'in the future')
+	skewed := sign_manifest(UpdateManifest{ ...m, issued_at: v2_now + 100 }, test_seed_hex)!
+	assert verify_signed_with('1.2.3', skewed, trusted_map(), v2_policy())!
+}
+
+// test_v2_rejects_excessive_validity covers the optional validity cap.
+fn test_v2_rejects_excessive_validity() {
+	long := sign_manifest(UpdateManifest{
+		...v2_manifest('1.2.4')
+		expires_at: v2_now + 10 * 365 * 86400
+	}, test_seed_hex)!
+	expect_v2_error(long, VerifyPolicy{ ...v2_policy(), max_validity_sec: 30 * 86400 },
+		'validity window')
+	assert verify_signed_with('1.2.3', long, trusted_map(), v2_policy())!
+}
+
+// test_v2_rejects_legacy_by_default covers v1 downgrade protection.
+fn test_v2_rejects_legacy_by_default() {
+	legacy := signed_manifest('1.2.4')
+	expect_v2_error(legacy, v2_policy(), 'legacy v1')
+	assert verify_signed_with('1.2.3', legacy, trusted_map(), VerifyPolicy{
+		...v2_policy()
+		allow_legacy: true
+	})!
+	// A v2 manifest stripped down to look like v1 must not verify either.
+	s := v2_signed('1.2.4')
+	stripped := UpdateManifest{
+		...s
+		format_version: 0
+	}
+	expect_v2_error(stripped, v2_policy(), 'legacy v1')
+	expect_v2_error(stripped, VerifyPolicy{ ...v2_policy(), allow_legacy: true },
+		'signature verification failed')
+}
+
+// test_verify_signed_rejects_v2_manifest keeps the legacy entry point from
+// silently skipping platform and freshness checks.
+fn test_verify_signed_rejects_v2_manifest() {
+	verify_signed('1.2.3', v2_signed('1.2.4'), trusted_map(), 'stable') or {
+		assert err.msg().contains('verify_signed_with')
+		return
+	}
+	assert false, 'expected verify_signed to refuse a v2 manifest'
+}
+
+// test_v2_rejects_unknown_format_version covers future format numbers.
+fn test_v2_rejects_unknown_format_version() {
+	m := UpdateManifest{
+		...v2_signed('1.2.4')
+		format_version: 3
+	}
+	expect_v2_error(m, v2_policy(), 'format_version')
+	expect_v2_error(UpdateManifest{ ...m, format_version: -1 }, v2_policy(), 'format_version')
+}
+
+// test_v2_rejects_wrong_channel, unknown key and bad signature still apply.
+fn test_v2_rejects_wrong_channel_unknown_key_and_unsigned() {
+	expect_v2_error(v2_signed('1.2.4'), VerifyPolicy{ ...v2_policy(), channel: 'beta' }, 'channel')
+	s := v2_signed('1.2.4')
+	expect_v2_error(UpdateManifest{ ...s, key_id: '0000000000000000' }, v2_policy(), 'unknown key_id')
+	expect_v2_error(UpdateManifest{ ...s, signature: '' }, v2_policy(), 'signature must not be empty')
+	expect_v2_error(UpdateManifest{ ...s, key_id: '' }, v2_policy(), 'key_id must not be empty')
+	expect_v2_error(UpdateManifest{ ...s, signature: '!!!not-base64' }, v2_policy(), 'base64')
+}
+
+// test_v2_rejects_downgrade keeps anti-rollback in force.
+fn test_v2_rejects_downgrade() {
+	expect_v2_error(v2_signed('1.2.2'), v2_policy(), 'downgrade')
+}
+
+// test_v2_policy_requires_platform_and_arch fails closed on an empty policy.
+fn test_v2_policy_requires_platform_and_arch() {
+	expect_v2_error(v2_signed('1.2.4'), VerifyPolicy{ channel: 'stable', now: v2_now },
+		'platform and arch')
+}
+
+// test_v2_validate_rejects_malformed_fields covers sign-time validation.
+fn test_v2_validate_rejects_malformed_fields() {
+	base := v2_manifest('1.2.4')
+	cases := {
+		'empty platform':       UpdateManifest{ ...base, platform: '' }
+		'empty arch':           UpdateManifest{ ...base, arch: '' }
+		'newline in platform':  UpdateManifest{ ...base, platform: 'linux\narch=evil' }
+		'space in arch':        UpdateManifest{ ...base, arch: 'x86 64' }
+		'newline in channel':   UpdateManifest{ ...base, channel: 'stable\nurl=x' }
+		'newline in url':       UpdateManifest{ ...base, url: 'https://example.com/a\nb' }
+		'space in url':         UpdateManifest{ ...base, url: 'https://example.com/a b' }
+		'zero issued_at':       UpdateManifest{ ...base, issued_at: 0 }
+		'zero expires_at':      UpdateManifest{ ...base, expires_at: 0 }
+		'expires before issue': UpdateManifest{ ...base, expires_at: base.issued_at }
+	}
+	for name, m in cases {
+		sign_manifest(m, test_seed_hex) or { continue }
+		assert false, 'expected sign_manifest to reject: ${name}'
+	}
+}
+
+// test_current_platform_and_arch_are_manifest_tokens sanity-checks helpers.
+fn test_current_platform_and_arch_are_manifest_tokens() {
+	assert is_token(current_platform())
+	assert is_token(current_arch())
+	$if linux {
+		assert current_platform() == 'linux'
+	}
+}
+
+// v2 JSON helpers.
+
+fn v2_json_manifest() string {
+	return '{"version":"2.2.0","url":"https://example.com/app-linux-x86_64.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","channel":"stable","platform":"linux","arch":"x86_64","platforms":{"darwin-aarch64":{"url":"https://example.com/app-darwin-aarch64.tar.gz","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}'
+}
+
+// test_v2_json_sign_verify_round_trip drives the CLI-level helpers.
+fn test_v2_json_sign_verify_round_trip() {
+	kp := generate_keypair()!
+	trusted := trusted_keys_from_json('{"${kp.key_id}":"${kp.public_key_hex}"}')!
+	signed := sign_manifest_json_with(v2_json_manifest(), kp.seed_hex, SignOptions{
+		format_version: 2
+		now:            v2_now
+		ttl_sec:        86400
+	})!
+	assert signed.contains('"format_version": 2')
+	assert signed.contains('"expires_at": ${v2_now + 86400}')
+	linux := VerifyPolicy{
+		channel:  'stable'
+		platform: 'linux'
+		arch:     'x86_64'
+		now:      v2_now
+	}
+	assert verify_manifest_json_with('2.1.0', signed, trusted, linux)!
+	// The darwin entry is selected for a darwin client and verifies.
+	mac := VerifyPolicy{
+		...linux
+		platform: 'darwin'
+		arch:     'aarch64'
+	}
+	assert verify_manifest_json_with('2.1.0', signed, trusted, mac)!
+	// Legacy verify_manifest_json must not accept v2.
+	verify_manifest_json('2.1.0', signed, trusted, 'stable') or {
+		assert err.msg().contains('verify_manifest_json_with')
+		return
+	}
+	assert false, 'verify_manifest_json accepted a v2 manifest'
+}
+
+// test_v2_json_rejection_paths covers expiry, platform, tampering, legacy.
+fn test_v2_json_rejection_paths() {
+	kp := generate_keypair()!
+	trusted := trusted_keys_from_json('{"${kp.key_id}":"${kp.public_key_hex}"}')!
+	signed := sign_manifest_json_with(v2_json_manifest(), kp.seed_hex, SignOptions{
+		format_version: 2
+		now:            v2_now
+		ttl_sec:        86400
+	})!
+	linux := VerifyPolicy{
+		channel:  'stable'
+		platform: 'linux'
+		arch:     'x86_64'
+		now:      v2_now
+	}
+	// Expired.
+	verify_manifest_json_with('2.1.0', signed, trusted, VerifyPolicy{ ...linux, now: v2_now + 90000 }) or {
+		assert err.msg().contains('expired')
+		// No artifact for this platform/arch.
+		verify_manifest_json_with('2.1.0', signed, trusted, VerifyPolicy{ ...linux, platform: 'windows' }) or {
+			assert err.msg().contains('no artifact')
+			// Tampered URL in top-level manifest.
+			bad := signed.replace('https://example.com/app-linux-x86_64.tar.gz', 'https://evil.example.com/a.tar.gz')
+			verify_manifest_json_with('2.1.0', bad, trusted, linux) or {
+				assert err.msg().contains('signature verification failed')
+				// Tampered URL in a platform entry.
+				bad_entry := signed.replace('https://example.com/app-darwin-aarch64.tar.gz',
+					'https://evil.example.com/b.tar.gz')
+				verify_manifest_json_with('2.1.0', bad_entry, trusted, VerifyPolicy{
+					...linux
+					platform: 'darwin'
+					arch:     'aarch64'
+				}) or {
+					assert err.msg().contains('platform "darwin-aarch64"')
+					return
+				}
+				assert false, 'tampered platform entry accepted'
+			}
+			assert false, 'tampered url accepted'
+		}
+		assert false, 'missing platform accepted'
+	}
+	assert false, 'expired manifest accepted'
+}
+
+// test_v2_json_requires_target_and_window covers sign-time requirements.
+fn test_v2_json_requires_target_and_window() {
+	kp := generate_keypair()!
+	no_platform := '{"version":"2.2.0","url":"https://example.com/a.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","channel":"stable"}'
+	sign_manifest_json_with(no_platform, kp.seed_hex, SignOptions{ format_version: 2, ttl_sec: 60 }) or {
+		assert err.msg().contains('platform')
+		// No expiry source (no ttl, no expires_at).
+		sign_manifest_json_with(v2_json_manifest(), kp.seed_hex, SignOptions{ format_version: 2 }) or {
+			assert err.msg().contains('expires_at')
+			return
+		}
+		assert false, 'missing expiry accepted'
+	}
+	assert false, 'missing platform accepted'
+}
+
+// test_v1_json_unaffected_by_v2_changes keeps the legacy JSON path intact and
+// shows it is rejected once legacy support is turned off.
+fn test_v1_json_unaffected_by_v2_changes() {
+	kp := generate_keypair()!
+	trusted := trusted_keys_from_json('{"${kp.key_id}":"${kp.public_key_hex}"}')!
+	raw := '{"version":"2.0.0","url":"https://example.com/app.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","channel":"stable"}'
+	signed := sign_manifest_json(raw, kp.seed_hex)!
+	assert !signed.contains('format_version')
+	assert verify_manifest_json('1.9.0', signed, trusted, 'stable')!
+	verify_manifest_json_with('1.9.0', signed, trusted, VerifyPolicy{
+		channel:  'stable'
+		platform: 'linux'
+		arch:     'x86_64'
+	}) or {
+		assert err.msg().contains('legacy v1')
+		return
+	}
+	assert false, 'legacy manifest accepted without allow_legacy'
+}

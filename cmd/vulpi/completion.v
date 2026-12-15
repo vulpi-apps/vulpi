@@ -81,7 +81,7 @@ pub fn bash_completion_script() string {
 		'    completion) COMPREPLY=( $(compgen -W "${shells}" -- "\${cur}") ) ;;\n' +
 		'    plugin) COMPREPLY=( $(compgen -W "list search add remove update --json" -- "\${cur}") ) ;;\n' +
 		'    permissions) COMPREPLY=( $(compgen -W "validate inspect scaffold --json" -- "\${cur}") ) ;;\n' +
-		'    update) COMPREPLY=( $(compgen -W "keygen sign verify check --manifest --key --pub --current --channel --out --json" -- "\${cur}") ) ;;\n' +
+		'    update) COMPREPLY=( $(compgen -W "keygen sign verify check --manifest --key --pub --current --channel --platform --arch --manifest-format --ttl --max-validity --require-v2 --out --json" -- "\${cur}") ) ;;\n' +
 		'    schema) COMPREPLY=( $(compgen -W "config capabilities updater resource-manifest --out --json" -- "\${cur}") ) ;;\n' +
 		'    *) COMPREPLY=( $(compgen -W "${flags}" -- "\${cur}") ) ;;\n' +
 		'  esac\n' +

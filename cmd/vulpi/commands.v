@@ -700,7 +700,19 @@ pub fn handle_update(parsed ParsedArgs) int {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
-			signed := updater.sign_manifest_json(raw_manifest, priv_hex) or {
+			if parsed.manifest_format != 0 && parsed.manifest_format != updater.manifest_format_v1
+				&& parsed.manifest_format != updater.manifest_format_v2 {
+				eprintln('error: --manifest-format must be 1 or 2')
+				return 2
+			}
+			signed := updater.sign_manifest_json_with(raw_manifest, priv_hex, updater.SignOptions{
+				format_version: if parsed.manifest_format == updater.manifest_format_v1 {
+					0
+				} else {
+					parsed.manifest_format
+				}
+				ttl_sec:        parsed.ttl_sec
+			}) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
@@ -732,7 +744,22 @@ pub fn handle_update(parsed ParsedArgs) int {
 			}
 			cur := if parsed.current_ver != '' { parsed.current_ver } else { '0.0.0' }
 			ch := if parsed.channel != '' { parsed.channel } else { 'stable' }
-			newer := updater.verify_manifest_json(cur, raw_manifest, trusted, ch) or {
+			policy := updater.VerifyPolicy{
+				channel:          ch
+				platform:         if parsed.platform != '' {
+					parsed.platform
+				} else {
+					updater.current_platform()
+				}
+				arch:             if parsed.arch != '' {
+					parsed.arch
+				} else {
+					updater.current_arch()
+				}
+				max_validity_sec: parsed.max_validity_sec
+				allow_legacy:     !parsed.require_v2
+			}
+			newer := updater.verify_manifest_json_with(cur, raw_manifest, trusted, policy) or {
 				if parsed.json {
 					println('{"command":"update","action":"verify","ok":false,"error":"${json_escape(err.msg())}"}')
 				} else {
@@ -741,7 +768,7 @@ pub fn handle_update(parsed ParsedArgs) int {
 				return 1
 			}
 			if parsed.json {
-				println('{"command":"update","action":"verify","ok":true,"update_available":${newer},"current":"${json_escape(cur)}","channel":"${json_escape(ch)}"}')
+				println('{"command":"update","action":"verify","ok":true,"update_available":${newer},"current":"${json_escape(cur)}","channel":"${json_escape(ch)}","platform":"${json_escape(policy.platform)}","arch":"${json_escape(policy.arch)}"}')
 			} else {
 				println('verified=true update_available=${newer} current=${cur} channel=${ch}')
 			}

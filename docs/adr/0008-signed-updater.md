@@ -163,3 +163,114 @@ rejects a channel the build does not expect.
   no real manifest is signed until that external step lands.
 - The legacy unsigned `check()` still exists for compatibility; only
   `check_signed`/`verify_signed` fail closed on missing signatures.
+
+## Amendment: manifest format v2 (bound url, target and expiry)
+
+Status: implemented in `updater/` (unit tested).
+
+### Problem
+
+The v1 payload signs only `version`, `sha256` and `channel`. The
+"URL is a location, not content" argument above holds only while the
+digest is the sole trust anchor. It leaves three gaps:
+
+- `platform` and `arch` are not signed, so a genuine signed manifest
+  for one target can be served to another (a cross-target swap).
+- There is no freshness field, so a captured genuine manifest can be
+  replayed or frozen indefinitely: an attacker who controls the feed
+  can pin clients to a stale, vulnerable but validly signed version
+  (a freeze attack), as long as that version is not older than the
+  running one.
+- The `url` is unbound, so a feed operator can redirect clients to a
+  different host that serves the same bytes with different headers or
+  availability.
+
+### Decision
+
+Add an explicit `format_version` to the manifest. `0` or absent means
+v1 and keeps its exact payload; `2` selects the bound payload:
+
+```text
+vulpi-update-manifest-v2
+version=<version>
+sha256=<lowercase hex sha256>
+channel=<channel>
+platform=<platform>
+arch=<arch>
+url=<url>
+issued_at=<unix seconds>
+expires_at=<unix seconds>
+```
+
+The domain-separation line differs, so a v1 signature never verifies
+as v2 and a v2 signature never verifies as v1, even if `format_version`
+is stripped. `channel`, `platform` and `arch` must be non-empty tokens
+of letters, digits, `.`, `_` and `-`, and `url` must not contain
+whitespace or control characters, so no field can inject another line
+of the payload. `expires_at` must be after `issued_at`.
+
+`verify_signed_with(current, manifest, trusted, VerifyPolicy{...})` is
+the policy-driven entry point. For a v2 manifest it fails closed, in
+this order: well formed, key_id and signature present, channel, then
+platform, then arch (all compared with values from the running build,
+see `current_platform()` and `current_arch()`), trusted key and
+signature, `now < expires_at`, `issued_at <= now + max_clock_skew_sec`
+(default 300 s), an optional `max_validity_sec` cap on the signed
+window, and finally anti-rollback. Freshness is evaluated only after
+the signature so unsigned timestamps are never trusted.
+
+### Backward compatibility
+
+- v1 manifests and `verify_signed` / `check_signed` /
+  `verify_manifest_json` keep working unchanged for v1. They reject v2
+  manifests outright rather than silently skipping the new checks.
+- `verify_signed_with` rejects v1 unless `VerifyPolicy.allow_legacy`
+  is set, so applications that adopt the new entry point cannot be
+  downgraded to the unbound format by an attacker who strips the v2
+  fields. Set `allow_legacy` only for the transition period, then drop
+  it once every published manifest is v2.
+- `vulpi update verify` still accepts v1 unless `--require-v2` is
+  passed. `vulpi update sign --manifest-format 2 --ttl <seconds>`
+  produces v2, stamping `issued_at` now and `expires_at` after the TTL
+  when the manifest does not already carry them.
+- For a multi-target `platforms` table, each `<platform>-<arch>` entry
+  is signed as its own artifact (platform and arch come from the key).
+  A v2 verifier selects the entry for the running target, or the
+  top-level artifact when it matches, and rejects the manifest when
+  neither exists.
+
+### Choosing the validity window
+
+Pick a window long enough to survive a missed release cycle but short
+enough to bound a freeze: days to a few weeks, re-signed on every
+release and by a scheduled job so the live feed never lapses. Clients
+should pass `max_validity_sec` so a leaked key cannot mint
+manifests that stay valid for years. A client whose clock is badly
+wrong will reject manifests (expired or "in the future"); surface that
+as an actionable error rather than disabling the check.
+
+### Signing key custody
+
+The signing key is the root of update trust, so avoid long-lived
+private key files on developer laptops or in CI secrets.
+
+- Prefer a hardware-backed key: an HSM, a cloud KMS key that supports
+  Ed25519, or a hardware token, with the signing operation performed
+  inside the device and named custodians for the quorum that can use
+  it. `vulpi update sign` accepts a key file today; for an HSM or KMS,
+  compute `canonical_payload_v2` bytes, sign them with the device, and
+  attach `key_id` and the base64 signature.
+- If signing runs in CI, use short-lived workload identity (OIDC
+  federation to the cloud KMS or secret manager) instead of a stored
+  key: the release workflow gets a token scoped to one repository,
+  branch or protected environment, and the key never leaves the KMS.
+  Require a protected environment with manual approval for the signing
+  job and keep the signing job separate from jobs that run untrusted
+  build steps.
+- Keep the private key out of the repository, build logs and artifact
+  stores, and rotate as described above. A leaked key is an incident:
+  ship a new trusted key set out of band rather than trusting an
+  update signed by the compromised key.
+- Re-signing on a schedule (to refresh `expires_at`) needs the same
+  access as releasing, so the scheduled job must use the same
+  protections.

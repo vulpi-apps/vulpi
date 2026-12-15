@@ -2,6 +2,7 @@ module main
 
 import os
 import vulpi.bundler
+import vulpi.updater
 
 fn test_parse_args_defaults_to_help() {
 	parsed := parse_args([]string{})!
@@ -1053,4 +1054,78 @@ fn test_mobile_cli_args_build_bundle_doctor_and_completions() {
 			assert script.contains(tok), 'shell ${sh} completion missing ${tok}'
 		}
 	}
+}
+
+// test_update_v2_flags_parse covers the manifest v2 flags of `update sign/verify`.
+fn test_update_v2_flags_parse() {
+	p := parse_args(['update', 'sign', '--manifest', 'm.json', '--key', 'k', '--manifest-format',
+		'2', '--ttl', '86400'])!
+	assert p.manifest_format == 2
+	assert p.ttl_sec == 86400
+	v := parse_args(['update', 'verify', '--manifest=m.json', '--pub=p', '--platform=linux',
+		'--arch=x86_64', '--max-validity=2592000', '--require-v2'])!
+	assert v.platform == 'linux'
+	assert v.arch == 'x86_64'
+	assert v.max_validity_sec == 2592000
+	assert v.require_v2
+	assert !parse_args(['update', 'verify'])!.require_v2
+}
+
+// test_update_v2_flags_reject_bad_numbers covers fail-closed flag parsing.
+fn test_update_v2_flags_reject_bad_numbers() {
+	for bad in ['-5', 'abc', '', '1.5', '99999999999999999999'] {
+		parse_args(['update', 'sign', '--ttl', bad]) or { continue }
+		assert false, 'expected --ttl ${bad} to be rejected'
+	}
+	parse_args(['update', 'sign', '--ttl']) or { return }
+	assert false, 'expected missing --ttl value to be rejected'
+}
+
+// test_update_sign_and_verify_v2_end_to_end runs the real handlers on a v2 manifest.
+fn test_update_sign_and_verify_v2_end_to_end() {
+	dir := os.join_path(os.temp_dir(), 'vulpi-update-v2-cli-${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	kp := updater.generate_keypair()!
+	manifest := os.join_path(dir, 'latest.json')
+	signed := os.join_path(dir, 'latest.signed.json')
+	trusted := os.join_path(dir, 'trusted.json')
+	key := os.join_path(dir, 'update.key')
+	os.write_file(manifest, '{"version":"2.0.0","url":"https://example.com/app.tar.gz","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","channel":"stable","platform":"linux","arch":"x86_64"}')!
+	os.write_file(trusted, '{"${kp.key_id}":"${kp.public_key_hex}"}')!
+	os.write_file(key, kp.seed_hex)!
+
+	// Without a validity window a v2 sign is refused.
+	assert handle_update(ParsedArgs{
+		command:         'update'
+		subcommand:      'sign'
+		manifest_path:   manifest
+		key_input:       key
+		manifest_format: 2
+	}) == 1
+	assert handle_update(ParsedArgs{
+		command:         'update'
+		subcommand:      'sign'
+		manifest_path:   manifest
+		key_input:       key
+		manifest_format: 2
+		ttl_sec:         3600
+		out_path:        signed
+	}) == 0
+	verify := ParsedArgs{
+		command:       'update'
+		subcommand:    'verify'
+		manifest_path: signed
+		pub_input:     trusted
+		current_ver:   '1.0.0'
+		platform:      'linux'
+		arch:          'x86_64'
+		require_v2:    true
+	}
+	assert handle_update(verify) == 0
+	// Wrong platform and wrong arch are rejected.
+	assert handle_update(ParsedArgs{ ...verify, platform: 'windows' }) == 1
+	assert handle_update(ParsedArgs{ ...verify, arch: 'aarch64' }) == 1
 }

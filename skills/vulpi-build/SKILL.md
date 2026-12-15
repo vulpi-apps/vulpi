@@ -162,7 +162,9 @@ npx vulpi bundle .
 When shipping auto-updates:
 
 - Use `vulpi.updater` and verify release manifests with
-  `updater.verify_manifest_json(current, manifest_json, trusted_keys, channel)`.
+  `updater.verify_manifest_json_with(current, manifest_json, trusted_keys, policy)`
+  with a `VerifyPolicy` (`channel`, `current_platform()`, `current_arch()`) on
+  v2 manifests (`vulpi update sign --manifest-format 2 --ttl <seconds>`).
 - Embed only the Ed25519 public key(s) in the application binary; keep signing
   keys in CI hardware/OIDC-protected secrets.
 - Validate update manifest JSON against

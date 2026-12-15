@@ -56,6 +56,23 @@ pub:
 	current_ver string
 	// channel specifies the expected release channel for `update verify`.
 	channel string
+	// platform is the platform (`linux`, `darwin`, `windows`) `update verify`
+	// expects; it defaults to the running OS.
+	platform string
+	// arch is the CPU architecture (`x86_64`, `aarch64`) `update verify`
+	// expects; it defaults to the running CPU.
+	arch string
+	// manifest_format selects the signed manifest format for `update sign`
+	// (`2` signs url, platform, arch and expiry; empty keeps the manifest's own).
+	manifest_format int
+	// ttl_sec is the validity window in seconds `update sign` stamps into a v2
+	// manifest that has no `expires_at`.
+	ttl_sec i64
+	// max_validity_sec caps the accepted validity window in `update verify`.
+	max_validity_sec i64
+	// require_v2 makes `update verify` reject legacy v1 manifests (which do not
+	// bind url, platform, arch or expiry).
+	require_v2 bool
 }
 
 // parse_args parses arguments after the program name into a ParsedArgs.
@@ -87,6 +104,12 @@ pub fn parse_args(args []string) !ParsedArgs {
 	mut pub_input := ''
 	mut current_ver := ''
 	mut channel := ''
+	mut platform := ''
+	mut arch := ''
+	mut manifest_format := 0
+	mut ttl_sec := i64(0)
+	mut max_validity_sec := i64(0)
+	mut require_v2 := false
 
 	mut i := 0
 	for i < args.len {
@@ -158,6 +181,26 @@ pub fn parse_args(args []string) !ParsedArgs {
 		}
 		if arg.starts_with('--channel=') {
 			channel = arg['--channel='.len..]
+			continue
+		}
+		if arg.starts_with('--platform=') {
+			platform = arg['--platform='.len..]
+			continue
+		}
+		if arg.starts_with('--arch=') {
+			arch = arg['--arch='.len..]
+			continue
+		}
+		if arg.starts_with('--manifest-format=') {
+			manifest_format = parse_update_int('--manifest-format', arg['--manifest-format='.len..])!
+			continue
+		}
+		if arg.starts_with('--ttl=') {
+			ttl_sec = parse_update_int('--ttl', arg['--ttl='.len..])!
+			continue
+		}
+		if arg.starts_with('--max-validity=') {
+			max_validity_sec = parse_update_int('--max-validity', arg['--max-validity='.len..])!
 			continue
 		}
 
@@ -296,6 +339,44 @@ pub fn parse_args(args []string) !ParsedArgs {
 				channel = args[i]
 				i++
 			}
+			'--platform' {
+				if i >= args.len {
+					return error('--platform requires a platform name')
+				}
+				platform = args[i]
+				i++
+			}
+			'--arch' {
+				if i >= args.len {
+					return error('--arch requires an architecture name')
+				}
+				arch = args[i]
+				i++
+			}
+			'--manifest-format' {
+				if i >= args.len {
+					return error('--manifest-format requires a format number')
+				}
+				manifest_format = parse_update_int('--manifest-format', args[i])!
+				i++
+			}
+			'--ttl' {
+				if i >= args.len {
+					return error('--ttl requires a number of seconds')
+				}
+				ttl_sec = parse_update_int('--ttl', args[i])!
+				i++
+			}
+			'--max-validity' {
+				if i >= args.len {
+					return error('--max-validity requires a number of seconds')
+				}
+				max_validity_sec = parse_update_int('--max-validity', args[i])!
+				i++
+			}
+			'--require-v2' {
+				require_v2 = true
+			}
 			'--version', '-V', '-v' {
 				if command != '' {
 					return error('unexpected argument: ${arg}')
@@ -374,33 +455,47 @@ pub fn parse_args(args []string) !ParsedArgs {
 		return error('completion requires a shell (bash, zsh, fish, or pwsh: vulpi completion bash or vulpi completion zsh)')
 	}
 	return ParsedArgs{
-		command:        command
-		subcommand:     subcommand
-		json:           json
-		path:           path
-		format:         format
-		shell:          shell
-		profile:        profile
-		target:         target
-		target_os:      target_os
-		host:           host
-		port:           port
-		no_qr:          no_qr
-		devtools:       devtools
-		codegen_dts:    codegen_dts
-		codegen_schema: codegen_schema
-		out_path:       out_path
-		from_framework: from_framework
-		write_files:    write_files
-		runner:         runner
-		template:       template
-		dry_run:        dry_run
-		manifest_path:  manifest_path
-		key_input:      key_input
-		pub_input:      pub_input
-		current_ver:    current_ver
-		channel:        channel
+		command:          command
+		subcommand:       subcommand
+		json:             json
+		path:             path
+		format:           format
+		shell:            shell
+		profile:          profile
+		target:           target
+		target_os:        target_os
+		host:             host
+		port:             port
+		no_qr:            no_qr
+		devtools:         devtools
+		codegen_dts:      codegen_dts
+		codegen_schema:   codegen_schema
+		out_path:         out_path
+		from_framework:   from_framework
+		write_files:      write_files
+		runner:           runner
+		template:         template
+		dry_run:          dry_run
+		manifest_path:    manifest_path
+		key_input:        key_input
+		pub_input:        pub_input
+		current_ver:      current_ver
+		channel:          channel
+		platform:         platform
+		arch:             arch
+		manifest_format:  manifest_format
+		ttl_sec:          ttl_sec
+		max_validity_sec: max_validity_sec
+		require_v2:       require_v2
 	}
+}
+
+// parse_update_int parses a non-negative integer value of an `update` flag.
+fn parse_update_int(flag string, raw string) !i64 {
+	if raw == '' || !raw.bytes().all(it >= `0` && it <= `9`) || raw.len > 18 {
+		return error('${flag} requires a non-negative integer, got "${raw}"')
+	}
+	return raw.i64()
 }
 
 // help_text returns the usage text for the vulpi command.
@@ -425,7 +520,7 @@ pub fn help_text() string {
 		'  inspect [path]            Print project metadata, granted capabilities, bundle plan, and backend\n' +
 		'  plugin <action>           Manage non-reserved official plugins (list, search, add, remove, update)\n' +
 		'  permissions <action>      Validate, inspect, or scaffold capability manifests\n' +
-		'  update <action>           Signed updater keygen, sign, verify, and check (ADR 0008)\n' +
+		'  update <action>           Signed updater keygen, sign, verify, and check (ADR 0008; `sign --manifest-format 2 --ttl <sec>` binds url, platform, arch and expiry)\n' +
 		'  migrate [path]            Analyze Tauri/Electron/Wails/Neutralino projects and generate Vulpi config\n' +
 		'  benchmark [path]          Run or report project/binary benchmark metrics\n' +
 		'  clean [path]              Remove target/, .vulpi/, and generated asset files\n' +
