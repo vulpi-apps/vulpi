@@ -8,6 +8,7 @@ import os
 import regex
 import vulpi.capabilities
 import vulpi.plugins.confinement
+import vulpi.plugins.paths
 
 // max_sidecar_args caps the maximum number of dynamic + fixed arguments.
 pub const max_sidecar_args = 128
@@ -76,6 +77,19 @@ pub:
 	// expected_sha256 optionally enforces lowercase 64-hex SHA-256 verification
 	// of the executable before registration and before every spawn.
 	expected_sha256 string
+	// payload_dir optionally names the directory holding the whole sidecar
+	// payload (scripts, libraries, runtime files). When set together with
+	// `payload_manifest_sha256`, every file under it is verified against the
+	// manifest before registration and before every spawn. The executable
+	// must live inside this directory.
+	payload_dir string
+	// payload_manifest is the path of the payload manifest file (one
+	// `<sha256-hex>  <relative/path>` entry per line). Required with `payload_dir`.
+	payload_manifest string
+	// payload_manifest_sha256 pins the manifest file itself (64-hex SHA-256),
+	// typically compiled into the host. Required with `payload_dir` so the
+	// manifest cannot be swapped together with the payload.
+	payload_manifest_sha256 string
 	// fixed_args lists literal arguments always prepended before dynamic args.
 	fixed_args []string
 	// arg_rules defines the fail-closed schema for `dynamic_args`.
@@ -127,6 +141,8 @@ pub:
 	clear_env bool
 	// sha256_pinned reports whether the executable has a pinned SHA-256 digest.
 	sha256_pinned bool
+	// payload_verified reports whether the whole payload is covered by a pinned manifest.
+	payload_verified bool
 }
 
 // ArgValidationOptions supplies runtime context for dynamic argument checks.
@@ -163,7 +179,9 @@ pub fn host_target_triple() string {
 // installed macOS `.app`, Linux `.deb`/AppImage/portable, and Windows bundles)
 // and falls back to target-triple-suffixed names for local development builds.
 pub fn resolve_bundled_binary(name string) !string {
-	return resolve_bundled_binary_from(os.executable(), name, os.getenv('VULPI_RESOURCES_DIR'))
+	exe := os.executable()
+	override := paths.trusted_resource_override(exe, os.getenv('VULPI_RESOURCES_DIR'))
+	return resolve_bundled_binary_from(exe, name, override)
 }
 
 // resolve_bundled_binary_from locates a bundled external/sidecar executable

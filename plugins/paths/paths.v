@@ -17,14 +17,71 @@ pub mut:
 	executable_dir string
 }
 
+// debug_build reports whether the binary was compiled with debug info (`-g`).
+fn debug_build() bool {
+	$if debug {
+		return true
+	}
+	return false
+}
+
+// is_within reports whether `child` is `root` or located beneath it. Both
+// paths must already be absolute and symlink-resolved.
+fn is_within(root string, child string) bool {
+	if root == '' || child == '' {
+		return false
+	}
+	sep := os.path_separator
+	norm_root := if root.ends_with(sep) { root } else { root + sep }
+	return child == root || child.starts_with(norm_root)
+}
+
+// trusted_resource_override filters an environment-supplied resource
+// directory override (`VULPI_RESOURCES_DIR`). Debug builds accept any
+// override so tests and local development keep working. Release builds only
+// honor an override that resolves inside the installation root of the
+// running executable (the parent of the directory holding `exe_path`), so
+// that an attacker-controlled environment cannot redirect bundled payloads
+// to an arbitrary location. It returns an empty string when the override is
+// not trusted.
+pub fn trusted_resource_override(exe_path string, env_override string) string {
+	return trusted_resource_override_with(exe_path, env_override, debug_build())
+}
+
+// trusted_resource_override_with is `trusted_resource_override` with an
+// explicit `allow_any` switch, exported for deterministic testing.
+pub fn trusted_resource_override_with(exe_path string, env_override string, allow_any bool) string {
+	trimmed := env_override.trim_space()
+	if trimmed == '' || trimmed.contains('\0') {
+		return ''
+	}
+	if allow_any {
+		return trimmed
+	}
+	if exe_path == '' || !os.is_dir(trimmed) {
+		return ''
+	}
+	install_root := os.real_path(os.dir(os.dir(exe_path)))
+	if install_root == '' || install_root == os.path_separator {
+		return ''
+	}
+	real_override := os.real_path(trimmed)
+	if is_within(install_root, real_override) {
+		return trimmed
+	}
+	return ''
+}
+
 // discover_resource_dir resolves the application's bundled resource directory
 // from `exe_path`, `app_id`, and an optional `env_override` (such as
 // `VULPI_RESOURCES_DIR`). It checks platform-native bundle layouts first
 // (macOS `Contents/Resources`, Linux `../lib/<app>/resources`, portable
 // `../resources`, adjacent `resources/`, and legacy `../share/<app>/dist`)
-// before falling back to `os.dir(exe_path)`.
+// before falling back to `os.dir(exe_path)`. In release builds the override is
+// only honored when it lies inside the executable's installation root (see
+// `trusted_resource_override`).
 pub fn discover_resource_dir(exe_path string, app_id string, env_override string) string {
-	trimmed_env := env_override.trim_space()
+	trimmed_env := trusted_resource_override(exe_path, env_override)
 	if trimmed_env != '' && os.is_dir(trimmed_env) {
 		return trimmed_env
 	}

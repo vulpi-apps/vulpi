@@ -71,3 +71,26 @@ fn test_discover_resource_dir_layouts() {
 	os.mkdir_all(port_res_dir)!
 	assert discover_resource_dir(os.join_path(port_bin_dir, 'dez'), 'dez', '') == port_res_dir
 }
+
+fn test_trusted_resource_override_is_restricted_in_release() {
+	base := os.join_path(os.temp_dir(), 'vulpi_paths_override_${os.getpid()}')
+	os.rmdir_all(base) or {}
+	defer { os.rmdir_all(base) or {} }
+	inside := os.join_path(base, 'app', 'lib', 'resources')
+	outside := os.join_path(base, 'elsewhere')
+	os.mkdir_all(inside) or { panic(err) }
+	os.mkdir_all(os.join_path(base, 'app', 'bin')) or { panic(err) }
+	os.mkdir_all(outside) or { panic(err) }
+	exe := os.join_path(base, 'app', 'bin', 'my-app')
+
+	// Release: only overrides inside the install root are honored.
+	assert trusted_resource_override_with(exe, inside, false) == inside
+	assert trusted_resource_override_with(exe, outside, false) == ''
+	assert trusted_resource_override_with(exe, os.join_path(inside, '..', '..', '..', '..',
+		'elsewhere'), false) == ''
+	assert trusted_resource_override_with(exe, '', false) == ''
+	assert trusted_resource_override_with(exe, os.join_path(base, 'missing'), false) == ''
+	// Debug: any non-empty override is accepted.
+	assert trusted_resource_override_with(exe, outside, true) == outside
+	assert trusted_resource_override_with(exe, '  ', true) == ''
+}

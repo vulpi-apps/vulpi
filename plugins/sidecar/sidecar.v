@@ -28,8 +28,8 @@ fn validate_command_name(name string) ! {
 		return error('sidecar: invalid or duplicate command name')
 	}
 	for ch in name {
-		if !((ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || (ch >= `0` && ch <= `9`)
-			|| ch == `_` || ch == `-`) {
+		if !((ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+			|| (ch >= `0` && ch <= `9`) || ch == `_` || ch == `-`) {
 			return error('sidecar: invalid command name')
 		}
 	}
@@ -41,7 +41,8 @@ pub fn (mut r Registry) register(cmd Command) ! {
 		return error('sidecar: invalid or duplicate command name')
 	}
 	for ch in cmd.name {
-		if !((ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) || (ch >= `0` && ch <= `9`) || ch == `_` || ch == `-`) {
+		if !((ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+			|| (ch >= `0` && ch <= `9`) || ch == `_` || ch == `-`) {
 			return error('sidecar: invalid command name')
 		}
 	}
@@ -103,6 +104,12 @@ pub fn (mut r Registry) register_profile(profile SidecarProfile) ! {
 	if profile.expected_sha256.trim_space() != '' {
 		verify_file_sha256(real_exe, profile.expected_sha256)!
 	}
+	mut clean_payload_dir := ''
+	if profile.payload_dir.trim_space() != '' || profile.payload_manifest.trim_space() != ''
+		|| profile.payload_manifest_sha256.trim_space() != '' {
+		clean_payload_dir = check_payload_config(profile, real_exe)!
+		verify_payload(profile, clean_payload_dir)!
+	}
 	if profile.fixed_args.len > max_sidecar_args {
 		return error('sidecar: too many arguments')
 	}
@@ -133,6 +140,7 @@ pub fn (mut r Registry) register_profile(profile SidecarProfile) ! {
 	stored := SidecarProfile{
 		...profile
 		executable:            real_exe
+		payload_dir:           clean_payload_dir
 		working_dir:           clean_wd
 		confinement:           eff_confinement
 		mandatory_confinement: profile.mandatory_confinement || eff_confinement.mandatory
@@ -200,6 +208,7 @@ pub fn (r Registry) list_profiles() []SidecarProfileSummary {
 			mandatory_confinement: p.mandatory_confinement
 			clear_env:             p.clear_env
 			sha256_pinned:         p.expected_sha256.trim_space() != ''
+			payload_verified:      p.payload_dir != ''
 		}
 	}
 	return out

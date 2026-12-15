@@ -279,6 +279,9 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	if prof.expected_sha256.trim_space() != '' {
 		verify_file_sha256(prof.executable, prof.expected_sha256)!
 	}
+	if prof.payload_dir != '' {
+		verify_payload(prof, prof.payload_dir)!
+	}
 
 	argv := validate_dynamic_args(prof, opts.args, ArgValidationOptions{
 		grants:    opts.grants

@@ -2,6 +2,15 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- `sidecar`: added optional whole-payload integrity manifests (`payload_dir`, `payload_manifest`,
+  `payload_manifest_sha256`) verified at registration and before every spawn.
+- `paths`/`sidecar`: in release builds `VULPI_RESOURCES_DIR` is only honored when it resolves
+  inside the executable's installation root; debug builds keep the unrestricted override.
+
 ## [0.17.0] - 2026-12-15
 
 ### Added
