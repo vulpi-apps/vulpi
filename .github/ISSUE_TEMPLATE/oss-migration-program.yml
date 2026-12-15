@@ -1,0 +1,135 @@
+name: "OSS Migration Program Application"
+description: >-
+  Apply for hands-on Vulpi migration help, a starter or full migration PR,
+  post-migration support, and prioritized issue requests for your open-source
+  desktop app.
+title: "[OSS Migration]: <project-name>"
+labels: ["oss-migration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Welcome to the Vulpi Open-Source Migration Program
+
+        Thank you for considering **Vulpi** for your open-source desktop
+        application! Selected open-source projects receive:
+
+        - **Starter or Full Migration PR** — a clean reference/PoC PR for your
+          team to build on, or a complete production migration PR ready to
+          review and merge.
+        - **Post-Migration Support Window** — dedicated follow-up help to iron
+          out platform quirks, packaging, or edge cases after you switch.
+        - **Prioritized Framework Requests** — real-world Vulpi features or
+          fixes your app depends on get prioritized on our roadmap.
+
+        *Applications are reviewed and selected based on team capacity,
+        technical fit, and active maintainer collaboration. Learn more at
+        [vulpi-apps.github.io/oss-program](https://vulpi-apps.github.io/oss-program/).*
+
+  - type: input
+    id: project_name
+    attributes:
+      label: "Project Name & GitHub Repository URL"
+      description: "Share the project name and link to the public repository."
+      placeholder: "e.g. MyApp — https://github.com/org/myapp"
+    validations:
+      required: true
+
+  - type: input
+    id: license
+    attributes:
+      label: "Open-Source License"
+      description: "OSI-approved open-source license used by the project."
+      placeholder: "e.g. MIT, Apache-2.0, GPL-3.0, AGPL-3.0, BSD-3-Clause, MPL-2.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: current_framework
+    attributes:
+      label: "Current Desktop Framework"
+      description: "Which desktop framework is your app currently built with?"
+      options:
+        - "Electron"
+        - "Tauri (v1 / v2)"
+        - "Wails"
+        - "Neutralinojs"
+        - "Electrobun"
+        - "NW.js"
+        - "Qt"
+        - "Flutter Desktop"
+        - "Avalonia"
+        - "Capacitor"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: stack_and_platforms
+    attributes:
+      label: "Frontend Stack, Backend Language & Target Platforms"
+      description: >-
+        List your frontend framework (React, Vue, Svelte, Solid, Astro, etc.),
+        current backend language, and target operating systems (Linux, macOS,
+        Windows).
+      placeholder: >-
+        Frontend: React 19 + Vite + TypeScript
+        Backend: Rust / Node.js / Go
+        Target OSes: Linux (AppImage / .deb), macOS (.dmg), Windows (NSIS / MSI)
+    validations:
+      required: true
+
+  - type: textarea
+    id: native_capabilities
+    attributes:
+      label: "Native Capabilities, Sidecars & Packaging Needs"
+      description: >-
+        Describe the native desktop features your app relies on (filesystem,
+        tray, notifications, dialogs, sidecars, media streaming, auto-updater,
+        custom plugins, code signing, etc.).
+      placeholder: >-
+        - System tray + global shortcuts
+        - Bundled CLI sidecar (e.g. ffmpeg / yt-dlp)
+        - Local file access & Range media streaming
+        - Auto-updates via GitHub Releases
+    validations:
+      required: true
+
+  - type: textarea
+    id: pain_points
+    attributes:
+      label: "Current Pain Points (Optional)"
+      description: >-
+        What motivates you to explore Vulpi? (e.g. disk usage, installer size,
+        CI/local build times, RAM footprint, toolchain maintenance, security
+        capabilities).
+      placeholder: >-
+        - Slow CI builds and large target/ caches
+        - Heavy installer size or bundled Chromium overhead
+    validations:
+      required: false
+
+  - type: dropdown
+    id: collaboration_mode
+    attributes:
+      label: "Preferred Collaboration Mode"
+      description: "How would you prefer us to deliver the migration work?"
+      options:
+        - "Full migration PR ready for review/merge"
+        - "Reference / PoC migration PR to use as a starting point"
+        - "Either — happy to discuss"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: maintainer_consent
+    attributes:
+      label: "Maintainer Confirmation"
+      description: >-
+        We only work on migrations collaboratively with project maintainers —
+        we never open unsolicited migration PRs.
+      options:
+        - label: >-
+            I am a maintainer (or authorized representative) of this open-source
+            repository and am open to collaborative technical review.
+          required: true
