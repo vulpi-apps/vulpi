@@ -827,6 +827,414 @@ jobs:
           test ! -e /usr/bin/vulpi_deb_smoke
           test ! -e /usr/share/applications/vulpi_deb_smoke.desktop
 
+  mobile-android:
+    name: mobile android (ubuntu-24.04)
+    needs: changes
+    if: needs.changes.outputs.run_code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Vulpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: vulpi
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 4446856e74ef128041009d756a0edbf8967a7130
+
+      - name: Link Vulpi into V modules
+        run: |
+          mkdir -p ~/.vmodules
+          ln -sfn "$PWD/vulpi" ~/.vmodules/vulpi
+
+      - name: Ensure Android SDK, NDK, and JDK 17
+        run: |
+          set -euo pipefail
+          if ! command -v javac >/dev/null 2>&1 || ! command -v keytool >/dev/null 2>&1; then
+            if [[ -n "${JAVA_HOME_17_X64:-}" && -x "${JAVA_HOME_17_X64}/bin/javac" ]]; then
+              echo "${JAVA_HOME_17_X64}/bin" >> "$GITHUB_PATH"
+              export PATH="${JAVA_HOME_17_X64}/bin:$PATH"
+            else
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+              sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --quiet -y --no-install-recommends \
+                openjdk-17-jdk-headless unzip
+            fi
+          fi
+          if ! command -v unzip >/dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --quiet -y --no-install-recommends unzip
+          fi
+
+          sdk_root=""
+          for cand in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" "/usr/local/lib/android/sdk" "/opt/android-sdk"; do
+            if [[ -n "$cand" && -d "$cand" ]]; then
+              sdk_root="$cand"
+              break
+            fi
+          done
+          if [[ -z "$sdk_root" ]]; then
+            echo "Android SDK root not found on runner" >&2
+            exit 1
+          fi
+
+          sdkmanager=""
+          for sm in \
+            "$sdk_root/cmdline-tools/latest/bin/sdkmanager" \
+            "$sdk_root/tools/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [[ -n "$sm" && -x "$sm" ]]; then
+              sdkmanager="$sm"
+              break
+            fi
+          done
+          if [[ -z "$sdkmanager" ]]; then
+            sm_found="$(find "$sdk_root/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$sm_found" && -x "$sm_found" ]]; then
+              sdkmanager="$sm_found"
+            fi
+          fi
+
+          need_pkgs=()
+          if [[ ! -f "$sdk_root/platforms/android-34/android.jar" ]]; then
+            need_pkgs+=("platforms;android-34")
+          fi
+          has_bt=0
+          if [[ -d "$sdk_root/build-tools" ]]; then
+            while IFS= read -r -d '' bt_dir; do
+              if [[ -x "$bt_dir/aapt2" && -x "$bt_dir/d8" && -x "$bt_dir/zipalign" && -x "$bt_dir/apksigner" ]]; then
+                has_bt=1
+                break
+              fi
+            done < <(find "$sdk_root/build-tools" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null)
+          fi
+          if [[ "$has_bt" -eq 0 ]]; then
+            need_pkgs+=("build-tools;34.0.0")
+          fi
+
+          ndk_root=""
+          if [[ -d "$sdk_root/ndk" ]]; then
+            while IFS= read -r -d '' nd_dir; do
+              if [[ -d "$nd_dir/toolchains/llvm/prebuilt" ]]; then
+                ndk_root="$nd_dir"
+              fi
+            done < <(find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null | sort -z)
+          fi
+          if [[ -z "$ndk_root" ]]; then
+            need_pkgs+=("ndk;27.2.12479018")
+          fi
+
+          if [[ ${#need_pkgs[@]} -gt 0 ]]; then
+            if [[ -z "$sdkmanager" ]]; then
+              echo "sdkmanager unavailable to install: ${need_pkgs[*]}" >&2
+              exit 1
+            fi
+            set +o pipefail
+            yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+            "$sdkmanager" --sdk_root="$sdk_root" "${need_pkgs[@]}"
+            if [[ -z "$ndk_root" && -d "$sdk_root/ndk" ]]; then
+              ndk_root="$(find "$sdk_root/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -n 1 || true)"
+            fi
+          fi
+
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          if [[ -n "$ndk_root" && -d "$ndk_root" ]]; then
+            echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
+          fi
+          javac -version
+          keytool -help >/dev/null
+
+      - name: Compile vulpi CLI and check doctor
+        run: |
+          set -euo pipefail
+          cd ~/.vmodules
+          v -no-parallel -cc gcc -o "$RUNNER_TEMP/vulpi-cli" vulpi/cmd/vulpi/
+          doc_json="$("$RUNNER_TEMP/vulpi-cli" doctor --json)"
+          echo "$doc_json"
+          python3 - "$doc_json" <<'PY'
+          import json
+          import sys
+
+          doc = json.loads(sys.argv[1])
+          assert doc["command"] == "doctor", doc
+          assert doc["ok"] is True, doc
+          checks = {c["name"]: c for c in doc["checks"]}
+          for req in ("android_sdk", "android_ndk", "aapt2", "apksigner", "javac"):
+              assert req in checks and checks[req]["ok"] is True, f"{req} check failed: {checks.get(req)}"
+          print("DOCTOR_ANDROID_OK")
+          PY
+
+      - name: Build and verify mobile-probe Android APK and QR dev plan
+        run: |
+          set -euo pipefail
+          cd ~/.vmodules
+          proj="$RUNNER_TEMP/mobile-probe"
+          rm -rf "$proj"
+          mkdir -p "$proj"
+          cp -R vulpi/examples/mobile-probe/* "$proj/"
+          v_ver="$(python3 -c "import re, pathlib; m = re.search(r\"^\\s*version\\s*:\\s*'([^']+)'\", pathlib.Path('vulpi/v.mod').read_text(encoding='utf-8'), re.M); assert m, 'version not found in vulpi/v.mod'; print(m.group(1))")"
+          cat > "$proj/v.mod" <<EOF
+          Module {
+          	name: 'mobile_probe'
+          	version: '${v_ver}'
+          	description: 'Vulpi mobile WebviewBackend bridge probe'
+          	dependencies: []
+          }
+          EOF
+
+          "$RUNNER_TEMP/vulpi-cli" build --target android "$proj"
+          apk_path="$proj/target/mobile/android/mobile_probe-release.apk"
+          test -s "$apk_path"
+
+          bt_dir="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
+          "$bt_dir/aapt2" dump badging "$apk_path" | tee "$RUNNER_TEMP/aapt2_badging.txt"
+          grep -q "package: name='dev.vulpi.mobileprobe'" "$RUNNER_TEMP/aapt2_badging.txt"
+          "$bt_dir/apksigner" verify --verbose "$apk_path"
+
+          unzip -l "$apk_path" | tee "$RUNNER_TEMP/apk_contents.txt"
+          grep -q "AndroidManifest.xml" "$RUNNER_TEMP/apk_contents.txt"
+          grep -q "classes.dex" "$RUNNER_TEMP/apk_contents.txt"
+          grep -qE "lib/(arm64-v8a|armeabi-v7a|x86_64)/libvulpi_app\.so" "$RUNNER_TEMP/apk_contents.txt"
+
+          dev_json="$("$RUNNER_TEMP/vulpi-cli" dev --target android --json "$proj")"
+          echo "$dev_json"
+          python3 - "$dev_json" <<'PY'
+          import json
+          import sys
+
+          plan = json.loads(sys.argv[1])
+          assert plan["command"] == "dev", plan
+          assert plan["target"] == "android", plan
+          assert plan["plan_only"] is True, plan
+          assert "/install?token=" in plan["install_url"], plan
+          assert plan["qr_payload"] == plan["install_url"], plan
+          assert "##" in plan["qr_ascii"], plan
+          print("MOBILE_DEV_ANDROID_JSON_OK")
+          PY
+
+      - name: Run mobile dev server E2E tests
+        run: |
+          set -euo pipefail
+          cd ~/.vmodules
+          v -no-parallel -cc gcc test vulpi/cmd/vulpi/dev_mobile_test.v
+
+      - name: Upload Android probe APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-android-probe-apk
+          path: ${{ runner.temp }}/mobile-probe/target/mobile/android/mobile_probe-release.apk
+          if-no-files-found: error
+
+  mobile-ios:
+    name: mobile ios (macos-15)
+    needs: changes
+    if: needs.changes.outputs.run_code == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Vulpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: vulpi
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 4446856e74ef128041009d756a0edbf8967a7130
+
+      - name: Link Vulpi into V modules
+        run: |
+          mkdir -p ~/.vmodules
+          ln -sfn "$PWD/vulpi" ~/.vmodules/vulpi
+
+      - name: Compile vulpi CLI and check doctor
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ~/.vmodules
+          v -no-parallel -cc clang -o "$RUNNER_TEMP/vulpi-cli" vulpi/cmd/vulpi/
+          doc_json="$("$RUNNER_TEMP/vulpi-cli" doctor --json)"
+          echo "$doc_json"
+          python3 - "$doc_json" <<'PY'
+          import json
+          import sys
+
+          doc = json.loads(sys.argv[1])
+          assert doc["command"] == "doctor", doc
+          assert doc["ok"] is True, doc
+          checks = {c["name"]: c for c in doc["checks"]}
+          for req in ("ios_sdk", "ios_sim_sdk", "simctl"):
+              assert req in checks and checks[req]["ok"] is True, f"{req} check failed: {checks.get(req)}"
+          print("DOCTOR_IOS_OK")
+          PY
+
+      - name: Build, verify, and launch iOS Simulator mobile-probe .app
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ~/.vmodules
+          proj="$RUNNER_TEMP/mobile-probe"
+          rm -rf "$proj"
+          mkdir -p "$proj"
+          cp -R vulpi/examples/mobile-probe/* "$proj/"
+          v_ver="$(python3 -c "import re, pathlib; m = re.search(r\"^\\s*version\\s*:\\s*'([^']+)'\", pathlib.Path('vulpi/v.mod').read_text(encoding='utf-8'), re.M); assert m, 'version not found in vulpi/v.mod'; print(m.group(1))")"
+          cat > "$proj/v.mod" <<EOF
+          Module {
+          	name: 'mobile_probe'
+          	version: '${v_ver}'
+          	description: 'Vulpi mobile WebviewBackend bridge probe'
+          	dependencies: []
+          }
+          EOF
+
+          "$RUNNER_TEMP/vulpi-cli" build --target ios-sim "$proj"
+          app_dir="$proj/target/mobile/ios-sim/Mobile_probe.app"
+          test -d "$app_dir"
+          test -f "$app_dir/Info.plist"
+          plutil -lint "$app_dir/Info.plist"
+          bin_path="$app_dir/mobile_probe"
+          test -x "$bin_path"
+          file "$bin_path"
+          otool -L "$bin_path" | tee "$RUNNER_TEMP/ios_sim_otool.txt"
+          grep -q "UIKit.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+          grep -q "WebKit.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+
+          udid="$(python3 - <<'PY'
+          import json
+          import subprocess
+
+          runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "-j", "runtimes"], text=True))["runtimes"]
+          ios_rts = [
+              r for r in runtimes
+              if r.get("isAvailable") and ("iOS" in r.get("name", "") or "iOS-" in r.get("identifier", ""))
+          ]
+          def ver_key(rt):
+              parts = []
+              for seg in str(rt.get("version", "0")).split("."):
+                  try:
+                      parts.append(int(seg))
+                  except ValueError:
+                      parts.append(0)
+              return tuple(parts)
+          ios_rts.sort(key=ver_key, reverse=True)
+          devices_map = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "-j", "devices", "available"], text=True))["devices"]
+
+          chosen = None
+          for rt in ios_rts:
+              devs = [d for d in devices_map.get(rt["identifier"], []) if d.get("isAvailable")]
+              iphones = [d for d in devs if "iPhone" in d.get("name", "")]
+              pool = iphones or devs
+              if pool:
+                  booted = [d for d in pool if d.get("state") == "Booted"]
+                  chosen = (booted[0] if booted else pool[0])["udid"]
+                  break
+          if not chosen:
+              for _, devs in devices_map.items():
+                  avail = [d for d in devs if d.get("isAvailable")]
+                  if avail:
+                      chosen = avail[0]["udid"]
+                      break
+          assert chosen, "No available iOS Simulator device found"
+          print(chosen)
+          PY
+          )"
+          echo "Selected simulator UDID: $udid"
+          trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true' EXIT
+          xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$app_dir"
+
+          stdout_log="$RUNNER_TEMP/ios_sim_stdout.log"
+          stderr_log="$RUNNER_TEMP/ios_sim_stderr.log"
+          rm -f "$stdout_log" "$stderr_log"
+          SIMCTL_CHILD_VULPI_IOS_HEADLESS_EXIT_MS=4000 \
+            xcrun simctl launch --stdout="$stdout_log" --stderr="$stderr_log" "$udid" dev.vulpi.mobileprobe
+
+          data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data)"
+          probe_json="$data_dir/tmp/vulpi-mobile-probe.json"
+          for _ in $(seq 1 40); do
+            if grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          echo "=== iOS Simulator stdout ==="
+          cat "$stdout_log" || true
+          echo "=== iOS Simulator stderr ==="
+          cat "$stderr_log" || true
+          if [[ -s "$probe_json" ]]; then
+            echo "=== Container probe JSON ==="
+            cat "$probe_json"
+          fi
+          if ! grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
+            echo "MOBILE_PROBE_BRIDGE_OK marker not observed in iOS Simulator output" >&2
+            exit 1
+          fi
+          if [[ -s "$probe_json" ]]; then
+            python3 - "$probe_json" <<'PY'
+          import json
+          import sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert report.get("granted") and not str(report["granted"]).startswith("ERROR:"), report
+          assert str(report.get("denied", "")).startswith("DENIED:"), report
+          print("IOS_SIM_PROBE_REPORT_OK")
+          PY
+          fi
+
+      - name: Build and verify iOS device .ipa and QR dev plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ~/.vmodules
+          proj="$RUNNER_TEMP/mobile-probe"
+          v_ver="$(python3 -c "import re, pathlib; m = re.search(r\"^\\s*version\\s*:\\s*'([^']+)'\", pathlib.Path('vulpi/v.mod').read_text(encoding='utf-8'), re.M); assert m, 'version not found in vulpi/v.mod'; print(m.group(1))")"
+
+          "$RUNNER_TEMP/vulpi-cli" build --target ios "$proj"
+          "$RUNNER_TEMP/vulpi-cli" bundle --format ipa "$proj"
+          ipa_path="$proj/target/mobile/ios/mobile_probe-${v_ver}.ipa"
+          test -s "$ipa_path"
+          unzip -t "$ipa_path"
+          unzip -l "$ipa_path" | tee "$RUNNER_TEMP/ipa_contents.txt"
+          grep -q "Payload/Mobile_probe.app/Info.plist" "$RUNNER_TEMP/ipa_contents.txt"
+          grep -q "Payload/Mobile_probe.app/mobile_probe" "$RUNNER_TEMP/ipa_contents.txt"
+
+          rm -rf "$RUNNER_TEMP/ipa-check"
+          unzip -q "$ipa_path" "Payload/Mobile_probe.app/mobile_probe" -d "$RUNNER_TEMP/ipa-check"
+          file "$RUNNER_TEMP/ipa-check/Payload/Mobile_probe.app/mobile_probe" | tee "$RUNNER_TEMP/ipa_file.txt"
+          grep -q "Mach-O.*arm64" "$RUNNER_TEMP/ipa_file.txt"
+          otool -L "$RUNNER_TEMP/ipa-check/Payload/Mobile_probe.app/mobile_probe" | grep -q "UIKit.framework"
+
+          dev_json="$("$RUNNER_TEMP/vulpi-cli" dev --target ios-sim --json "$proj")"
+          echo "$dev_json"
+          python3 - "$dev_json" <<'PY'
+          import json
+          import sys
+
+          plan = json.loads(sys.argv[1])
+          assert plan["command"] == "dev", plan
+          assert plan["target"] == "ios-sim", plan
+          assert plan["plan_only"] is True, plan
+          assert "/install?token=" in plan["install_url"], plan
+          assert plan["qr_payload"] == plan["install_url"], plan
+          assert "##" in plan["qr_ascii"], plan
+          print("MOBILE_DEV_IOS_SIM_JSON_OK")
+          PY
+
+      - name: Upload iOS Simulator .app and device .ipa
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-ios-probe-artifacts
+          path: |
+            ${{ runner.temp }}/mobile-probe/target/mobile/ios-sim/Mobile_probe.app
+            ${{ runner.temp }}/mobile-probe/target/mobile/ios/*.ipa
+          if-no-files-found: error
+
   ci-gate:
     name: CI Gate
     needs:
@@ -836,6 +1244,8 @@ jobs:
       - windows-webview
       - compile
       - deb-smoke
+      - mobile-android
+      - mobile-ios
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -848,6 +1258,8 @@ jobs:
           WINDOWS_RES: ${{ needs.windows-webview.result }}
           COMPILE_RES: ${{ needs.compile.result }}
           DEB_SMOKE_RES: ${{ needs.deb-smoke.result }}
+          MOBILE_ANDROID_RES: ${{ needs.mobile-android.result }}
+          MOBILE_IOS_RES: ${{ needs.mobile-ios.result }}
         run: |
           echo "changes=$CHANGES_RES"
           echo "linux=$LINUX_RES"
@@ -855,7 +1267,9 @@ jobs:
           echo "windows=$WINDOWS_RES"
           echo "compile=$COMPILE_RES"
           echo "deb-smoke=$DEB_SMOKE_RES"
-          for r in "$CHANGES_RES" "$LINUX_RES" "$DARWIN_RES" "$WINDOWS_RES" "$COMPILE_RES" "$DEB_SMOKE_RES"; do
+          echo "mobile-android=$MOBILE_ANDROID_RES"
+          echo "mobile-ios=$MOBILE_IOS_RES"
+          for r in "$CHANGES_RES" "$LINUX_RES" "$DARWIN_RES" "$WINDOWS_RES" "$COMPILE_RES" "$DEB_SMOKE_RES" "$MOBILE_ANDROID_RES" "$MOBILE_IOS_RES"; do
             case "$r" in
               success|skipped) ;;
               *) echo "Upstream job failed or was cancelled: $r"; exit 1 ;;

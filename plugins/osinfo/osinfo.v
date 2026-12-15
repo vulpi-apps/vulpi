@@ -78,7 +78,7 @@ pub:
 pub struct Info {
 pub:
 	// os_name is the compile-time operating system: `linux`, `macos`,
-	// `windows`, or `unknown` for any other target.
+	// `windows`, `android`, `ios`, or `unknown` for any other target.
 	os_name string
 	// arch is the compile-time CPU architecture: `amd64`, `arm64`,
 	// `x86`, `arm`, or `unknown` for any other target.
@@ -124,7 +124,7 @@ pub fn info() Info {
 }
 
 // os_name returns the operating system selected at compile time via
-// `$if linux`, `$if macos`, or `$if windows`.
+// `$if linux`, `$if macos`, `$if windows`, `$if android`, or `$if ios`.
 pub fn os_name() string {
 	$if linux {
 		return 'linux'
@@ -132,6 +132,10 @@ pub fn os_name() string {
 		return 'macos'
 	} $else $if windows {
 		return 'windows'
+	} $else $if android {
+		return 'android'
+	} $else $if ios {
+		return 'ios'
 	} $else {
 		return 'unknown'
 	}
@@ -163,7 +167,7 @@ pub fn cpu_cores() int {
 			nr = os.getenv('NUMBER_OF_PROCESSORS').int()
 		}
 		return if nr > 0 { nr } else { 1 }
-	} $else $if linux || macos {
+	} $else $if linux || macos || android || ios {
 		cores := int(C.sysconf(C._SC_NPROCESSORS_ONLN))
 		return if cores > 0 { cores } else { 1 }
 	} $else {
@@ -211,7 +215,7 @@ fn parse_meminfo_kb_line(line string) u64 {
 
 // memory_stats queries host physical memory statistics using OS-safe APIs.
 pub fn memory_stats() MemoryStats {
-	$if linux {
+	$if linux || android {
 		if content := os.read_file('/proc/meminfo') {
 			parsed := parse_linux_meminfo(content)
 			if parsed.total_bytes > 0 {
@@ -243,7 +247,7 @@ pub fn memory_stats() MemoryStats {
 			total_bytes:     u64(ms.dwTotalPhys)
 			available_bytes: u64(ms.dwAvailPhys)
 		}
-	} $else $if macos {
+	} $else $if macos || ios {
 		page_size := C.sysconf(C._SC_PAGESIZE)
 		phys_pages := C.sysconf(C._SC_PHYS_PAGES)
 		total := if page_size > 0 && phys_pages > 0 {
@@ -266,7 +270,7 @@ pub fn standard_dirs() StandardDirs {
 }
 
 // standard_dirs_for resolves OS-standard directories for `os_kind` (`linux`,
-// `macos`, `windows`) given `home`, `temp`, and environment lookup `env_fn`.
+// `macos`, `windows`, `android`, `ios`) given `home`, `temp`, and environment lookup `env_fn`.
 pub fn standard_dirs_for(os_kind string, home string, temp string, env_fn EnvLookupFn) StandardDirs {
 	match os_kind {
 		'linux' {
@@ -295,7 +299,7 @@ pub fn standard_dirs_for(os_kind string, home string, temp string, env_fn EnvLoo
 				}
 			}
 		}
-		'macos' {
+		'macos', 'ios' {
 			app_support := join_unix_or_os(home, 'Library/Application Support')
 			caches := join_unix_or_os(home, 'Library/Caches')
 			return StandardDirs{
@@ -305,6 +309,18 @@ pub fn standard_dirs_for(os_kind string, home string, temp string, env_fn EnvLoo
 				data_dir:   app_support
 				cache_dir:  caches
 				state_dir:  app_support
+			}
+		}
+		'android' {
+			files_dir := join_unix_or_os(home, 'files')
+			cache_dir := if temp != '' { temp } else { join_unix_or_os(home, 'cache') }
+			return StandardDirs{
+				home_dir:   home
+				temp_dir:   temp
+				config_dir: join_unix_or_os(files_dir, 'config')
+				data_dir:   files_dir
+				cache_dir:  cache_dir
+				state_dir:  join_unix_or_os(files_dir, 'state')
 			}
 		}
 		'windows' {
@@ -371,6 +387,16 @@ pub fn is_windows() bool {
 	return os_name() == 'windows'
 }
 
+// is_android reports whether the binary was compiled for Android.
+pub fn is_android() bool {
+	return os_name() == 'android'
+}
+
+// is_ios reports whether the binary was compiled for iOS.
+pub fn is_ios() bool {
+	return os_name() == 'ios'
+}
+
 // env returns the value of the environment variable `name`, or an
 // empty string when the variable is not set.
 pub fn env(name string) string {
@@ -414,6 +440,12 @@ pub fn gdk_backend_for(os_kind string, env_fn EnvLookupFn) string {
 		}
 		'windows' {
 			return 'windows'
+		}
+		'android' {
+			return 'android'
+		}
+		'ios' {
+			return 'ios'
 		}
 		else {
 			return 'unknown'

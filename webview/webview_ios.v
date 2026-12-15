@@ -1,0 +1,483 @@
+// iOS backend for vulpi.webview using UIKit and WKWebView.
+//
+// Shares the WKUserContentController / WKURLSchemeHandler / WKNavigationDelegate
+// architecture from Darwin while replacing AppKit/NSWindow with
+// UIApplicationMain / UIWindow / UIViewController.
+module webview
+
+import os
+import sync
+import time
+import vulpi.capabilities
+import vulpi.ipc
+
+$if ios {
+	@[heap]
+	struct IosNavGuard {
+		cfg Config
+	}
+
+	@[heap]
+	struct IosGuardRegistry {
+	mut:
+		mu     &sync.Mutex = sync.new_mutex()
+		guards map[u64]&IosNavGuard
+	}
+
+	const g_ios_registry = &IosGuardRegistry{
+		mu: sync.new_mutex()
+	}
+
+	@[heap]
+	struct IosFilterCtx {
+	mut:
+		done    bool
+		ok      bool
+		schemes []string
+	}
+
+	@[heap]
+	struct IosFilterRegistry {
+	mut:
+		mu      &sync.Mutex = sync.new_mutex()
+		pending map[u64]&IosFilterCtx
+	}
+
+	const g_ios_filters = &IosFilterRegistry{
+		mu: sync.new_mutex()
+	}
+
+	// IosWebView is the iOS WebView backend (UIKit + WKWebView).
+	// Its native handle is owned by the Objective-C shim and released only
+	// by `close`; do not copy this struct after creation.
+	pub struct IosWebView {
+	mut:
+		// handle is the opaque Objective-C shim handle pointer.
+		handle voidptr
+		// cfg is the validated configuration used at creation.
+		cfg Config
+		// bridge_ctx is the heap bridge state kept as callback ctx.
+		bridge_ctx &BridgeContext
+		// view_id is the WindowManager / BridgeContext registry id.
+		view_id u64
+		// closed records whether `close` has released the handle.
+		closed bool
+	}
+
+	fn ios_eval_script_raw(handle voidptr, script string) {
+		if handle == unsafe { nil } || script == '' {
+			return
+		}
+		unsafe {
+			C.vulpi_ios_eval(handle, script.str)
+		}
+	}
+
+	// on_ios_main_dispatch invokes a queued `dispatch_main` task on GCD main queue.
+	fn on_ios_main_dispatch(data voidptr) {
+		task_id := u64(data)
+		run_dispatched_task(task_id)
+	}
+
+	fn on_ios_lifecycle(_ctx voidptr, event_code int) {
+		dispatch_mobile_lifecycle_code(event_code)
+	}
+
+	fn on_ios_filter_ready(user_data voidptr, ok int) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		key := u64(user_data)
+		mut freg := unsafe { g_ios_filters }
+		freg.mu.lock()
+		mut fctx := freg.pending[key] or { &IosFilterCtx(user_data) }
+		freg.pending.delete(key)
+		freg.mu.unlock()
+		fctx.ok = ok != 0
+		fctx.done = true
+		if fctx.ok {
+			mut p_reg := default_protocol_registry()
+			for s in fctx.schemes {
+				p_reg.mark_scheme_ready(s)
+			}
+		}
+	}
+
+	fn ios_scheme_headers(mime string, fields map[string]string) voidptr {
+		for name, value in fields {
+			if !name.is_pure_ascii() || !value.is_pure_ascii() || name.contains_any(':\0')
+				|| value.contains('\0') {
+				block := format_http_headers_block(fields)
+				return C.vulpi_ios_scheme_headers(mime.str, block.str)
+			}
+		}
+		headers := C.vulpi_ios_scheme_headers(mime.str, c'')
+		for k, v in fields {
+			name := clean_header_field(k)
+			if name == '' {
+				continue
+			}
+			value := clean_header_field(v)
+			C.vulpi_ios_add_header(headers, name.str, u64(name.len), value.str, u64(value.len))
+		}
+		return headers
+	}
+
+	fn on_ios_scheme_request(_ctx voidptr, task_ptr voidptr, c_uri &char, c_method &char, c_range &char) {
+		unsafe {
+			if task_ptr == nil || c_uri == nil {
+				return
+			}
+			raw_uri := c_uri.vstring().clone()
+			method := if c_method != nil { c_method.vstring().clone() } else { 'GET' }
+			range_hdr := if c_range != nil { c_range.vstring().clone() } else { '' }
+			mut req_headers := map[string]string{}
+			if range_hdr != '' {
+				req_headers['Range'] = range_hdr
+			}
+			resp := resolve_native_protocol_request(ProtocolRequest{
+				uri:     raw_uri
+				method:  method
+				headers: req_headers
+				range:   range_hdr
+			}) or {
+				C.vulpi_ios_scheme_fail(task_ptr, err.msg().str)
+				return
+			}
+			headers := ios_scheme_headers(resp.mime_type, resp.headers)
+			body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
+			C.vulpi_ios_scheme_reply(task_ptr, resp.status, headers, resp.file_path.str,
+				resp.range_start, resp.range_end, if resp.is_partial { 1 } else { 0 },
+				body_ptr, resp.body.len)
+		}
+	}
+
+	fn on_ios_nav_policy(user_data voidptr, c_url &char, is_main_frame int) int {
+		unsafe {
+			if user_data == nil || c_url == nil {
+				return 1
+			}
+			ctx := &BridgeContext(user_data)
+			target := c_url.vstring().clone()
+			mut reg := g_ios_registry
+			reg.mu.lock()
+			guard := reg.guards[ctx.view_id] or {
+				reg.mu.unlock()
+				return 1
+			}
+			reg.mu.unlock()
+			return if check_navigation_frame(target, guard.cfg, is_main_frame != 0) {
+				1
+			} else {
+				0
+			}
+		}
+	}
+
+	fn on_ios_script_message(user_data voidptr, c_text &char, text_len u64, c_origin &char, is_main_frame int) voidptr {
+		unsafe {
+			if user_data == nil || c_text == nil || text_len > u64(max_int) {
+				return nil
+			}
+			ctx := &BridgeContext(user_data)
+			if ctx == nil || !ctx.enabled || ctx.view == nil {
+				return nil
+			}
+			if is_main_frame == 0 && ctx.allow_subframe_origins.len == 0 {
+				return nil
+			}
+			raw := c_text.vstring_literal_with_len(int(text_len))
+			sender_origin := if c_origin != nil {
+				c_origin.vstring_literal()
+			} else {
+				''
+			}
+			outcome := dispatch_bridge_message(ctx, raw, sender_origin)
+			if outcome.id == '' {
+				return nil
+			}
+			text := if outcome.ok { outcome.result } else { outcome.error_msg }
+			return C.vulpi_ios_reply_string(outcome.ok, text.str, u64(text.len))
+		}
+	}
+
+	fn install_ios_content_rules_wait(handle voidptr, rules_json string, schemes []string) {
+		if handle == unsafe { nil } || rules_json.trim_space() == '' {
+			return
+		}
+		mut p_reg := default_protocol_registry()
+		for s in schemes {
+			p_reg.set_scheme_gate(s, true)
+		}
+		mut fctx := &IosFilterCtx{
+			schemes: schemes.clone()
+		}
+		key := u64(voidptr(fctx))
+		mut freg := unsafe { g_ios_filters }
+		freg.mu.lock()
+		freg.pending[key] = fctx
+		freg.mu.unlock()
+		ident := 'vulpi-ios-rules-${os.getpid()}-${key}-${time.now().unix_milli()}'
+		unsafe {
+			C.vulpi_ios_install_content_rules(handle, ident.str, rules_json.str,
+				voidptr(on_ios_filter_ready), voidptr(fctx))
+		}
+	}
+
+	// create_backend creates an IosWebView or returns a typed error.
+	fn create_backend(cfg Config) !WebView {
+		return new_ios_webview(cfg)!
+	}
+
+	fn new_ios_webview(cfg Config) !IosWebView {
+		unsafe {
+			C.vulpi_ios_set_lifecycle_callback(voidptr(on_ios_lifecycle), nil)
+			view_id := register_window(cfg.exit_on_last_window_closed)
+			limit := if cfg.max_payload_bytes > 0 {
+				cfg.max_payload_bytes
+			} else {
+				ipc.default_max_message_bytes
+			}
+			bridge_ctx := &BridgeContext{
+				router:                 &ipc.Router{}
+				view_id:                view_id
+				max_payload_bytes:      limit
+				allow_subframe_origins: cfg.allow_subframe_origins.clone()
+				eval_script_fn:         ios_eval_script_raw
+			}
+			retain_bridge_context(view_id, bridge_ctx)
+			mut reg := g_ios_registry
+			reg.mu.lock()
+			reg.guards[view_id] = &IosNavGuard{
+				cfg: cfg
+			}
+			reg.mu.unlock()
+			schemes := merge_custom_schemes(cfg)
+			schemes_csv := schemes.join(',')
+			debug_flag := if cfg.debug { 1 } else { 0 }
+			subframes_flag := if cfg.allow_subframe_origins.len > 0 { 1 } else { 0 }
+			auto_flag := if automation_enabled(cfg) { 1 } else { 0 }
+			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
+			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
+			mut source := bridge_script()
+			if cfg.allow_subframe_origins.len > 0 {
+				source = 'window.__vulpi_allow_subframe__=true;\n' + source
+			}
+			handle := C.vulpi_ios_create(cfg.title.str, source.str, bridge_handler_name.str,
+				schemes_csv.str, debug_flag, subframes_flag, auto_flag, preconnect_flag,
+				webrtc_flag, limit, voidptr(on_ios_script_message), voidptr(on_ios_scheme_request),
+				voidptr(on_ios_nav_policy), voidptr(bridge_ctx))
+			if handle == nil {
+				reg.mu.lock()
+				reg.guards.delete(view_id)
+				reg.mu.unlock()
+				release_bridge_context(view_id)
+				mark_window_closed(view_id)
+				return BackendError{
+					message: 'webview: vulpi_ios_create returned nil'
+				}
+			}
+			bridge_ctx.view = handle
+			if cfg.content_rules_json.trim_space() != '' {
+				install_ios_content_rules_wait(handle, cfg.content_rules_json, schemes)
+			}
+			mut wv := IosWebView{
+				handle:     handle
+				cfg:        cfg
+				bridge_ctx: bridge_ctx
+				view_id:    view_id
+			}
+			if cfg.url != '' {
+				wv.navigate(cfg.url) or {
+					wv.close()
+					return err
+				}
+			}
+			return wv
+		}
+	}
+
+	// attach_bridge supplies the IPC router and capability set used to
+	// dispatch bridge messages from this view.
+	pub fn (mut wv IosWebView) attach_bridge(mut router ipc.Router, perms capabilities.PermissionSet, window string, origin string) {
+		if wv.bridge_ctx == unsafe { nil } {
+			return
+		}
+		wv.bridge_ctx.router = &router
+		wv.bridge_ctx.perms = perms
+		wv.bridge_ctx.window = window
+		wv.bridge_ctx.origin = origin
+		wv.bridge_ctx.enabled = true
+	}
+
+	// attach_async_queue configures a bounded worker pool for non-blocking IPC.
+	pub fn (mut wv IosWebView) attach_async_queue(mut queue ipc.DispatchQueue) {
+		if wv.bridge_ctx == unsafe { nil } {
+			return
+		}
+		wv.bridge_ctx.dispatch_queue = &queue
+	}
+
+	// navigate loads `url` in the WKWebView.
+	pub fn (wv IosWebView) navigate(url string) ! {
+		validate_url_with_schemes(url, wv.cfg.custom_schemes)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: navigate called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_ios_navigate(wv.handle, url.str)
+		}
+	}
+
+	// load_html loads raw UTF-8 HTML with `vulpi://app/` base URL.
+	pub fn (wv IosWebView) load_html(html string) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: load_html called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_ios_load_html(wv.handle, html.str)
+		}
+	}
+
+	// eval evaluates `js` in the current page.
+	pub fn (wv IosWebView) eval(js string) ! {
+		if js.len == 0 {
+			return InvalidConfigError{
+				message: 'webview: eval requires a non-empty script'
+			}
+		}
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: eval called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_ios_eval(wv.handle, js.str)
+		}
+	}
+
+	fn on_ios_eval_ready(eval_id u64, c_result &char, c_err &char) {
+		unsafe {
+			res := if c_result != nil { c_result.vstring().clone() } else { '' }
+			err_msg := if c_err != nil { c_err.vstring().clone() } else { '' }
+			complete_eval_task(eval_id, res, err_msg)
+		}
+	}
+
+	// eval_result evaluates `js` and delivers the result or error to `cb`.
+	pub fn (wv IosWebView) eval_result(js string, cb EvalCallback) ! {
+		if js.len == 0 {
+			return InvalidConfigError{
+				message: 'webview: eval_result requires a non-empty script'
+			}
+		}
+		if cb == unsafe { nil } {
+			return InvalidConfigError{
+				message: 'webview: eval_result requires a non-nil callback'
+			}
+		}
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: eval_result called on a closed webview'
+			}
+		}
+		eval_id := enqueue_eval_task(cb)
+		unsafe {
+			C.vulpi_ios_eval_result(wv.handle, js.str, voidptr(on_ios_eval_ready),
+				eval_id)
+		}
+	}
+
+	// emit pushes a native-to-JS event via `window.__vulpi__.emit`.
+	pub fn (wv IosWebView) emit(event string, payload_json string) ! {
+		wv.eval(bridge_emit_script(event, payload_json))!
+	}
+
+	// set_title sets the UIViewController title.
+	pub fn (wv IosWebView) set_title(title string) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: set_title called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_ios_set_title(wv.handle, title.str)
+		}
+	}
+
+	// set_menu is unsupported on iOS mobile views.
+	pub fn (wv IosWebView) set_menu(_items []MenuItem) ! {
+		_ = wv
+		return unsupported_error('ios application menu')
+	}
+
+	// show_context_menu is unsupported on iOS mobile views.
+	pub fn (wv IosWebView) show_context_menu(_items []MenuItem) ! {
+		_ = wv
+		return unsupported_error('ios context menu')
+	}
+
+	// gdk_backend reports `'ios'`.
+	pub fn (wv IosWebView) gdk_backend() string {
+		_ = wv
+		return 'ios'
+	}
+
+	// install_content_rules compiles and installs a WKContentRuleList on the webview.
+	pub fn (wv IosWebView) install_content_rules(rules_json string) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: install_content_rules called on a closed webview'
+			}
+		}
+		parse_content_rules(rules_json)!
+		install_ios_content_rules_wait(wv.handle, rules_json, merge_custom_schemes(wv.cfg))
+	}
+
+	// close removes the script message handler, clears delegates, and releases the handle.
+	pub fn (mut wv IosWebView) close() {
+		if wv.closed {
+			return
+		}
+		wv.closed = true
+		if wv.bridge_ctx != unsafe { nil } {
+			wv.bridge_ctx.native_closed = true
+			wv.bridge_ctx.enabled = false
+		}
+		mut reg := unsafe { g_ios_registry }
+		reg.mu.lock()
+		reg.guards.delete(wv.view_id)
+		reg.mu.unlock()
+		release_bridge_context(wv.view_id)
+		unsafe {
+			if wv.handle != nil {
+				C.vulpi_ios_destroy(wv.handle)
+			}
+		}
+		wv.handle = unsafe { nil }
+		mark_window_closed(wv.view_id)
+	}
+
+	// run invokes `UIApplicationMain` on the main thread.
+	pub fn (wv &IosWebView) run() {
+		if wv.closed || wv.handle == unsafe { nil } {
+			return
+		}
+		unsafe {
+			if C.vulpi_ios_is_closed(wv.handle) != 0 {
+				return
+			}
+			C.vulpi_ios_run(wv.handle)
+		}
+	}
+}

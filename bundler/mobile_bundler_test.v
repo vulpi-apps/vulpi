@@ -1,0 +1,239 @@
+module bundler
+
+import compress.szip
+import os
+
+fn test_mobile_package_config_validation() {
+	mut cfg := PackageConfig{
+		name:                   'mobile-app'
+		version:                '1.2.3'
+		binary:                 'target/release/mobile-app'
+		bundle_id:              'dev.vulpi.mobileapp'
+		mobile_min_sdk:         24
+		mobile_target_sdk:      34
+		mobile_orientation:     'portrait'
+		mobile_abis:            ['arm64-v8a', 'x86_64']
+		mobile_permissions:     ['android.permission.CAMERA']
+		android_application_id: 'dev.vulpi.mobileapp.android'
+		ios_bundle_id:          'dev.vulpi.mobileapp.ios'
+		ios_deployment_target:  '15.0'
+	}
+	cfg.validate()!
+
+	// Reject min_sdk < 21
+	PackageConfig{
+		name:           'app'
+		version:        '1.0.0'
+		binary:         'app'
+		mobile_min_sdk: 19
+	}.validate() or {
+		assert err.msg().contains('mobile_min_sdk')
+		return
+	}
+	assert false, 'expected mobile_min_sdk < 21 to fail'
+}
+
+fn test_mobile_package_config_rejects_bad_orientation_and_abi() {
+	PackageConfig{
+		name:               'app'
+		version:            '1.0.0'
+		binary:             'app'
+		mobile_orientation: 'upside_down'
+	}.validate() or {
+		assert err.msg().contains('mobile_orientation')
+		PackageConfig{
+			name:        'app'
+			version:     '1.0.0'
+			binary:      'app'
+			mobile_abis: ['mips64']
+		}.validate() or {
+			assert err.msg().contains('mobile_abi')
+			return
+		}
+		assert false, 'expected bad mobile_abi to fail'
+	}
+	assert false, 'expected bad mobile_orientation to fail'
+}
+
+fn test_android_manifest_and_java_security_invariants() {
+	cfg := PackageConfig{
+		name:                   'vulpi-probe'
+		version:                '0.17.0'
+		binary:                 'vulpi-probe'
+		bundle_id:              'dev.vulpi.probe'
+		mobile_min_sdk:         24
+		mobile_target_sdk:      34
+		mobile_orientation:     'portrait'
+		mobile_permissions:     ['android.permission.ACCESS_NETWORK_STATE',
+			'android.permission.INTERNET']
+		android_application_id: 'dev.vulpi.probe.android'
+	}
+	manifest := cfg.android_manifest_xml()!
+	assert manifest.contains('package="dev.vulpi.probe.android"')
+	assert manifest.contains('android:versionCode="1700"')
+	assert manifest.contains('android:minSdkVersion="24"')
+	assert manifest.contains('android:targetSdkVersion="34"')
+	assert manifest.contains('android:screenOrientation="portrait"')
+	assert manifest.contains('android:usesCleartextTraffic="false"')
+	assert manifest.contains('android:name="dev.vulpi.runtime.VulpiActivity"')
+	assert manifest.contains('android.permission.ACCESS_NETWORK_STATE')
+	assert manifest.count('android.permission.INTERNET') == 1
+
+	dev_cfg := PackageConfig{
+		...cfg
+		dev_cleartext_traffic: true
+	}
+	assert dev_cfg.android_manifest_xml()!.contains('android:usesCleartextTraffic="true"')
+
+	activity_java := vulpi_activity_java()
+	assert activity_java.contains('package dev.vulpi.runtime;')
+	assert activity_java.contains('System.loadLibrary("vulpi_app");')
+	assert activity_java.contains('VulpiBridge.nativeInit(this, this.bridge);')
+	assert activity_java.contains('VulpiBridge.nativeOnLifecycle(0);')
+
+	bridge_java := vulpi_bridge_java()
+	assert bridge_java.contains('package dev.vulpi.runtime;')
+	assert bridge_java.count('@JavascriptInterface') == 1
+	assert bridge_java.contains('public void postMessage(String raw)')
+	assert bridge_java.contains('private volatile String currentUrl')
+	assert bridge_java.contains('private volatile String currentOrigin')
+	assert !bridge_java.contains('webView.getUrl()')
+	assert !bridge_java.contains('wv.getUrl()')
+	assert !bridge_java.contains('view.getUrl()')
+	assert bridge_java.contains('onPageStarted(')
+	assert bridge_java.contains('doUpdateVisitedHistory(')
+	assert bridge_java.contains('shouldOverrideUrlLoading(')
+	assert bridge_java.contains('shouldInterceptRequest(')
+	assert bridge_java.contains('evaluateJavascript(')
+	assert bridge_java.contains('nativeInit(')
+	assert bridge_java.contains('nativePostMessage(')
+	assert bridge_java.contains('nativeSchemeRequest(')
+	assert bridge_java.contains('nativeShouldOverrideUrl(')
+	assert bridge_java.contains('nativeOnLifecycle(')
+	assert bridge_java.contains('nativeDispatchMain(')
+	assert bridge_java.contains('public static void createWebView(')
+	assert bridge_java.contains('public static void navigate(')
+	assert bridge_java.contains('public static void evalJs(')
+	assert bridge_java.contains('public static void setTitle(')
+	assert bridge_java.contains('public static void destroy(')
+	assert bridge_java.contains('public static void dispatchMain(')
+	assert bridge_java.contains('public static void setBridgeScript(')
+	assert bridge_java.contains('public static void loadHtml(')
+	assert bridge_java.contains("frame-ancestors 'none'")
+}
+
+fn test_materialize_android_project_and_fail_closed_aab() {
+	root := os.join_path(os.temp_dir(), 'vulpi-android-mat-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'src')
+	stage := os.join_path(root, 'stage')
+	os.mkdir_all(os.join_path(src, 'assets'))!
+	os.mkdir_all(os.join_path(src, 'dist'))!
+	os.write_file(os.join_path(src, 'assets', 'icon.png'), 'PNG-DATA')!
+	os.write_file(os.join_path(src, 'dist', 'index.html'), '<h1>Hello</h1>')!
+
+	cfg := PackageConfig{
+		name:          'demo'
+		version:       '0.17.0'
+		binary:        'demo'
+		icon:          'assets/icon.png'
+		resources_dir: 'dist'
+		bundle_id:     'dev.vulpi.demo'
+	}
+	written := cfg.materialize_android_project(src, stage)!
+	assert 'AndroidManifest.xml' in written
+	assert 'res/values/strings.xml' in written
+	assert 'res/mipmap-xxxhdpi/ic_launcher.png' in written
+	assert 'java/dev/vulpi/runtime/VulpiActivity.java' in written
+	assert 'java/dev/vulpi/runtime/VulpiBridge.java' in written
+	assert 'assets/dist/index.html' in written
+	assert os.is_file(os.join_path(stage, 'java', 'dev', 'vulpi', 'runtime', 'VulpiBridge.java'))
+
+	// With missing SDK/bundletool, AAB fails closed with AndroidBuildError
+	old_sdk := os.getenv('ANDROID_SDK_ROOT')
+	old_home := os.getenv('ANDROID_HOME')
+	old_path := os.getenv('PATH')
+	defer {
+		os.setenv('ANDROID_SDK_ROOT', old_sdk, true)
+		os.setenv('ANDROID_HOME', old_home, true)
+		os.setenv('PATH', old_path, true)
+	}
+	os.setenv('ANDROID_SDK_ROOT', os.join_path(root, 'no-sdk'), true)
+	os.setenv('ANDROID_HOME', os.join_path(root, 'no-sdk'), true)
+	os.setenv('PATH', root, true)
+	mut got_err := false
+	cfg.build_android_aab(src, '.', os.join_path(root, 'out'), false) or {
+		got_err = err is AndroidBuildError
+	}
+	assert got_err, 'expected AndroidBuildError when Android SDK is missing'
+}
+
+fn test_ios_info_plist_materialize_and_ipa_zip_layout() {
+	root := os.join_path(os.temp_dir(), 'vulpi-ios-mat-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'src')
+	out := os.join_path(root, 'out')
+	os.mkdir_all(os.join_path(src, 'dist'))!
+	os.write_file(os.join_path(src, 'demo'), 'MACHO-STUB')!
+	os.write_file(os.join_path(src, 'dist', 'index.html'), '<h1>iOS</h1>')!
+
+	cfg := PackageConfig{
+		name:                  'demo'
+		version:               '0.17.0'
+		binary:                'demo'
+		bundle_id:             'dev.vulpi.demo'
+		resources_dir:         'dist'
+		ios_deployment_target: '16.0'
+		mobile_orientation:    'portrait'
+	}
+
+	sim_plist := cfg.ios_info_plist(true)!
+	assert sim_plist.contains('<string>iPhoneSimulator</string>')
+	assert sim_plist.contains('<string>16.0</string>')
+	assert sim_plist.contains('<string>dev.vulpi.demo</string>')
+	assert sim_plist.contains('<string>UIInterfaceOrientationPortrait</string>')
+
+	dev_plist := cfg.ios_info_plist(false)!
+	assert dev_plist.contains('<string>iPhoneOS</string>')
+
+	ota := ios_ota_manifest_plist('https://example.com/app.ipa', 'dev.vulpi.demo', '0.17.0', 'Demo')
+	assert ota.contains('<string>software-package</string>')
+	assert ota.contains('<string>https://example.com/app.ipa</string>')
+
+	assert cfg.ios_bundle_plan(false)! == ['Demo.app/demo', 'Demo.app/Info.plist']
+	assert cfg.ios_bundle_plan(true)! == ['Payload/Demo.app/demo', 'Payload/Demo.app/Info.plist']
+
+	written := cfg.materialize_ios_bundle(src, out, true)!
+	assert 'Demo.app/demo' in written
+	assert 'Demo.app/Info.plist' in written
+	assert 'Demo.app/dist/index.html' in written
+
+	ipa_path := os.join_path(out, cfg.ios_ipa_file_name()!)
+	package_ios_ipa(os.join_path(out, 'Demo.app'), ipa_path)!
+	assert os.is_file(ipa_path) && os.file_size(ipa_path) > 0
+
+	mut z := szip.open(ipa_path, .no_compression, .read_only)!
+	defer { z.close() }
+	mut names := []string{}
+	total := z.total()!
+	for i in 0 .. total {
+		z.open_entry_by_index(i)!
+		names << z.name()
+		z.close_entry()
+	}
+	assert 'Payload/Demo.app/demo' in names
+	assert 'Payload/Demo.app/Info.plist' in names
+	assert 'Payload/Demo.app/dist/index.html' in names
+
+	$if !macos {
+		mut ios_err := false
+		cfg.build_ios_app(src, '.', out, true, false, false) or { ios_err = err is IosBuildError }
+		assert ios_err, 'expected IosBuildError on non-macOS host'
+	}
+}

@@ -7,7 +7,8 @@
 <h1>Vulpi</h1>
 
 <p><strong>Web technologies. Native power. Built with V.</strong><br />
-A cozy, lightweight cross-platform desktop framework — built in V, no bundled Chromium.</p>
+A cozy, lightweight cross-platform desktop &amp; mobile framework —<br />
+built in V, no bundled Chromium.</p>
 
 <p>
   <a href="https://github.com/vulpi-apps/vulpi/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/vulpi-apps/vulpi/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
@@ -33,11 +34,11 @@ A cozy, lightweight cross-platform desktop framework — built in V, no bundled 
 
 ---
 
-Vulpi lets you build crisp native desktop applications using web technologies for
+Vulpi lets you build crisp native desktop and mobile applications using web technologies for
 the UI and [V](https://vlang.io) for native logic — **built in V, no bundled Chromium**,
 and without a Rust or Go core. Your app renders through the operating system's native
-webview (WebKitGTK 4.1 on Linux, WKWebView on macOS, WebView2 on Windows) behind a
-deny-by-default capability boundary and typed IPC.
+webview (WebKitGTK 4.1 on Linux, WKWebView on macOS/iOS, WebView2 on Windows,
+`android.webkit.WebView` on Android) behind a deny-by-default capability boundary and typed IPC.
 
 ## Real Measured Highlights
 
@@ -136,6 +137,8 @@ for manual installation and ready-to-paste migration prompts.
   - Linux: WebKitGTK 4.1
   - macOS: WKWebView
   - Windows: WebView2
+  - Android: `android.webkit.WebView` (JNI + NDK APK/AAB packager)
+  - iOS: `UIKit` + `WKWebView` (Simulator `.app` + `.ipa` packager)
 - **Deny-by-default capabilities** — an application receives no native
   capability unless it explicitly declares and is granted one.
 - **Typed IPC** — communication between the web interface and native V
@@ -157,7 +160,10 @@ Vulpi has tagged releases (see [GitHub Releases](https://github.com/vulpi-apps/v
 guarantee yet. Core modules (`capabilities`, `ipc`, `platform`, `window`, `runtime`, Linux
 WebKitGTK webview) and the `vulpi` CLI are implemented with unit tests on Linux. The macOS
 WKWebView and Windows WebView2 backends are platform-verified in CI and manual smokes per
-[STATUS.md](STATUS.md); physical Windows hardware is not yet verified.
+[STATUS.md](STATUS.md); physical Windows hardware is not yet verified. Android and iOS
+webview backends, APK/Simulator `.app`/`.ipa` bundlers, and QR-code mobile `vulpi dev`
+workflows are unit-tested and wired into CI (`mobile-android` and `mobile-ios`); physical
+mobile devices and store signing remain external.
 
 ## Installing from Source / V Module (VPM)
 
@@ -180,9 +186,9 @@ ln -s /path/to/vulpi ~/.vmodules/vulpi
 > directory inside the checkout must be re-pointed at the repository root, or replaced
 > by `v install --git` above.
 
-CLI commands: `doctor`, `info`, `capabilities`, `build`, `dev`, `check`, and
-`bundle [path]` (bundles a built project into `target/bundle/`; run `build` first,
-`--json` prints the plan only).
+CLI commands: `doctor`, `info`, `capabilities`, `build` (incl. `--target android|ios|ios-sim`),
+`dev` (incl. `--target android|ios|ios-sim` with terminal QR code install server), `check`, and
+`bundle [path]` (bundles a project into `target/bundle/` or `target/mobile/`; `--json` plans).
 
 ## Local Environment (Reference)
 
@@ -224,6 +230,7 @@ in the webview `.c.v` files), with a `name` matching its import path.
 ├── examples/
 │   ├── bridge-probe/     # Bridge dispatch probe
 │   ├── minimal/          # Minimal example application
+│   ├── mobile-probe/     # Mobile WebviewBackend bridge probe (Android, iOS, desktop)
 │   ├── notes/            # Storage persistence verified with MockBackend only (live GUI unverified)
 │   └── tray/             # Desktop system tray and background lifecycle
 ├── capabilities/         # vulpi.capabilities — deny-by-default capability model

@@ -278,3 +278,57 @@ fn test_bundler_resources_and_macos_parity_config_and_schema() {
 	assert map_cfg.bundle.resources[0].src == 'assets/a.txt'
 	assert map_cfg.bundle.resources[0].dst == 'a.txt'
 }
+
+fn test_mobile_schema_and_config_parsing() {
+	raw := '{
+  "name": "mobile-demo",
+  "version": "0.17.0",
+  "app_id": "dev.vulpi.mobiledemo",
+  "build": {
+    "target": "android"
+  },
+  "bundle": {
+    "formats": ["apk", "aab", "ios-app", "ipa"],
+    "resources": [
+      {
+        "src": "assets/data.json",
+        "os": ["android", "ios"]
+      }
+    ]
+  },
+  "mobile": {
+    "bundle_id": "dev.vulpi.mobiledemo",
+    "orientation": "portrait",
+    "ios": {
+      "team_id": "ABC123DEF",
+      "deployment_target": "16.0",
+      "bundle_id": "dev.vulpi.mobiledemo.ios"
+    },
+    "android": {
+      "min_sdk": 24,
+      "target_sdk": 34,
+      "application_id": "dev.vulpi.mobiledemo.android",
+      "abis": ["arm64-v8a", "x86_64"],
+      "permissions": ["android.permission.CAMERA"]
+    }
+  }
+}'
+	issues := validate_json_against_schema(raw, 'config', 'vulpi.config.json')
+	assert issues.len == 0, 'unexpected mobile schema issues: ${issues}'
+	cfg := parse_vulpi_config_json(raw, '', [])!
+	assert cfg.mobile.bundle_id == 'dev.vulpi.mobiledemo'
+	assert cfg.mobile.orientation == 'portrait'
+	assert cfg.mobile.ios.team_id == 'ABC123DEF'
+	assert cfg.mobile.ios.deployment_target == '16.0'
+	assert cfg.mobile.ios.bundle_id == 'dev.vulpi.mobiledemo.ios'
+	assert cfg.mobile.android.min_sdk == 24
+	assert cfg.mobile.android.target_sdk == 34
+	assert cfg.mobile.android.application_id == 'dev.vulpi.mobiledemo.android'
+	assert cfg.mobile.android.abis == ['arm64-v8a', 'x86_64']
+	assert cfg.mobile.android.permissions == ['android.permission.CAMERA']
+
+	// Reject unknown Android ABI
+	bad_abi := '{"name":"mobile-demo","version":"0.17.0","mobile":{"android":{"abis":["mips64"]}}}'
+	bad_issues := validate_json_against_schema(bad_abi, 'config', 'vulpi.config.json')
+	assert bad_issues.len > 0
+}

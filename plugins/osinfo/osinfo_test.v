@@ -76,6 +76,15 @@ fn test_standard_dirs_cross_platform() {
 	win_custom := standard_dirs_for('windows', 'C:\\Users\\Alice', 'C:\\Temp', win_env)
 	assert win_custom.data_dir == 'D:\\Roaming'
 	assert win_custom.cache_dir == 'D:\\Local'
+
+	android_dirs := standard_dirs_for('android', '/data/user/0/dev.vulpi.app', '/data/user/0/dev.vulpi.app/cache', empty_env)
+	assert android_dirs.data_dir == '/data/user/0/dev.vulpi.app/files'
+	assert android_dirs.config_dir == '/data/user/0/dev.vulpi.app/files/config'
+	assert android_dirs.cache_dir == '/data/user/0/dev.vulpi.app/cache'
+
+	ios_dirs := standard_dirs_for('ios', '/var/mobile/Containers/Data/Application/UUID', '/tmp', empty_env)
+	assert ios_dirs.data_dir == '/var/mobile/Containers/Data/Application/UUID/Library/Application Support'
+	assert ios_dirs.cache_dir == '/var/mobile/Containers/Data/Application/UUID/Library/Caches'
 }
 
 // test_env covers environment lookup for set and unset variables.
@@ -106,5 +115,7 @@ fn test_gdk_backend_detection() {
 	assert gdk_backend_for('linux', x11_env) == 'x11'
 	assert gdk_backend_for('macos', wl_env) == 'macos'
 	assert gdk_backend_for('windows', wl_env) == 'windows'
+	assert gdk_backend_for('android', wl_env) == 'android'
+	assert gdk_backend_for('ios', wl_env) == 'ios'
 	assert gdk_backend() != ''
 }

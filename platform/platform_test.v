@@ -44,13 +44,18 @@ fn test_webview_engine_for_each_os() {
 	assert false, 'webview_engine_for should have failed'
 }
 
-fn test_mobile_os_fails_closed_for_capabilities() {
+fn test_mobile_os_webview_supported_and_desktop_caps_fail_closed() {
 	for os in [OS.android, OS.ios] {
-		assert !supports_on(os, .webview)
+		assert supports_on(os, .webview)
+		require_on(os, .webview)!
 		assert !supports_on(os, .multi_window)
+		assert !supports_on(os, .tray)
+		assert !supports_on(os, .notifications)
+		assert !supports_on(os, .clipboard)
 		assert !supports_on(os, .filesystem)
+		assert !supports_on(os, .shell)
 		mut failed := false
-		require_on(os, .webview) or {
+		require_on(os, .tray) or {
 			assert err.msg().contains('unsupported capability')
 			failed = true
 		}
@@ -89,9 +94,15 @@ fn test_renderer_capabilities_discovery() {
 
 	android_caps := renderer_capabilities_for(.android, .system_webview)
 	assert android_caps.engine_name == 'Android WebView'
-	assert !android_caps.available
+	assert android_caps.available
+	assert android_caps.supports_custom_protocol
+	assert android_caps.supports_per_frame_origin
+	assert android_caps.supports_devtools
 
 	ios_caps := renderer_capabilities_for(.ios, .system_webview)
 	assert ios_caps.engine_name == 'WKWebView'
-	assert !ios_caps.available
+	assert ios_caps.available
+	assert ios_caps.supports_custom_protocol
+	assert ios_caps.supports_per_frame_origin
+	assert ios_caps.supports_devtools
 }

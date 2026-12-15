@@ -66,6 +66,45 @@ pub:
 	adhoc_sign bool
 }
 
+// VulpiMobileIosConfig holds iOS-specific mobile configuration from `vulpi.config.json`.
+pub struct VulpiMobileIosConfig {
+pub:
+	// team_id is the optional Apple Developer team identifier.
+	team_id string
+	// deployment_target is the minimum iOS version (default `15.0`).
+	deployment_target string = '15.0'
+	// bundle_id overrides the iOS CFBundleIdentifier.
+	bundle_id string
+}
+
+// VulpiMobileAndroidConfig holds Android-specific mobile configuration from `vulpi.config.json`.
+pub struct VulpiMobileAndroidConfig {
+pub:
+	// min_sdk is the Android minSdkVersion (default 24).
+	min_sdk int = 24
+	// target_sdk is the Android targetSdkVersion (default 34).
+	target_sdk int = 34
+	// application_id overrides the Android package/applicationId.
+	application_id string
+	// abis lists Android ABIs to compile into `lib/<abi>/libvulpi_app.so`.
+	abis []string
+	// permissions lists additional Android `<uses-permission>` names.
+	permissions []string
+}
+
+// VulpiMobileConfig holds optional mobile build/packaging metadata from `vulpi.config.json`.
+pub struct VulpiMobileConfig {
+pub:
+	// bundle_id is the shared reverse-DNS mobile application identifier.
+	bundle_id string
+	// orientation is `portrait`, `landscape`, or `unspecified`.
+	orientation string = 'unspecified'
+	// ios holds iOS-specific overrides.
+	ios VulpiMobileIosConfig
+	// android holds Android-specific overrides.
+	android VulpiMobileAndroidConfig
+}
+
 // VulpiProjectConfig holds parsed `vulpi.config.json` and `v.mod` fields.
 pub struct VulpiProjectConfig {
 pub:
@@ -93,6 +132,8 @@ pub:
 	plugins []string
 	// bundle holds optional bundler settings.
 	bundle VulpiBundleConfig
+	// mobile holds optional Android and iOS mobile packaging settings.
+	mobile VulpiMobileConfig
 }
 
 // load_project_config loads optional `vulpi.config.json` and `v.mod` from
@@ -272,6 +313,63 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		adhoc_sign:             cfg_bool(b_map, 'adhoc_sign')
 	}
 
+	mut m_map := map[string]json2.Any{}
+	if m_any := root['mobile'] {
+		m_map = m_any.as_map()
+	}
+	mut m_ios_map := map[string]json2.Any{}
+	if mi_any := m_map['ios'] {
+		m_ios_map = mi_any.as_map()
+	}
+	mut m_and_map := map[string]json2.Any{}
+	if ma_any := m_map['android'] {
+		m_and_map = ma_any.as_map()
+	}
+	mut mobile_bundle_id := cfg_str(m_map, 'bundle_id')
+	if mobile_bundle_id == '' {
+		mobile_bundle_id = bundle_id
+	}
+	mut mobile_orientation := cfg_str(m_map, 'orientation')
+	if mobile_orientation == '' {
+		mobile_orientation = 'unspecified'
+	}
+	mut ios_deploy := cfg_str(m_ios_map, 'deployment_target')
+	if ios_deploy == '' {
+		ios_deploy = '15.0'
+	}
+	mut ios_bid := cfg_str(m_ios_map, 'bundle_id')
+	if ios_bid == '' {
+		ios_bid = mobile_bundle_id
+	}
+	mut and_min_sdk := cfg_int(m_and_map, 'min_sdk', 24)
+	if and_min_sdk <= 0 {
+		and_min_sdk = 24
+	}
+	mut and_target_sdk := cfg_int(m_and_map, 'target_sdk', 34)
+	if and_target_sdk <= 0 {
+		and_target_sdk = 34
+	}
+	mut and_app_id := cfg_str(m_and_map, 'application_id')
+	if and_app_id == '' {
+		and_app_id = mobile_bundle_id
+	}
+	mobile_cfg := VulpiMobileConfig{
+		bundle_id:   mobile_bundle_id
+		orientation: mobile_orientation
+		ios:         VulpiMobileIosConfig{
+			team_id:           cfg_str(m_ios_map, 'team_id')
+			deployment_target: ios_deploy
+			bundle_id:         ios_bid
+		}
+		android:     VulpiMobileAndroidConfig{
+			min_sdk:        and_min_sdk
+			target_sdk:     and_target_sdk
+			application_id: and_app_id
+			abis:           cfg_str_list(m_and_map, 'abis')
+			permissions:    cfg_str_list(m_and_map, 'permissions')
+		}
+	}
+
 	return VulpiProjectConfig{
 		has_config_file: true
 		entry:           entry
@@ -285,6 +383,7 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		capabilities:    caps
 		plugins:         plugins
 		bundle:          bundle_cfg
+		mobile:          mobile_cfg
 	}
 }
 
@@ -314,6 +413,16 @@ fn cfg_str(m map[string]json2.Any, key string) string {
 	return match v {
 		string { v }
 		else { '' }
+	}
+}
+
+fn cfg_int(m map[string]json2.Any, key string, fallback int) int {
+	v := m[key] or { return fallback }
+	return match v {
+		int { v }
+		i64 { int(v) }
+		f64 { int(v) }
+		else { fallback }
 	}
 }
 

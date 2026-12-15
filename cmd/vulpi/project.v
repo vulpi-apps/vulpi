@@ -2,6 +2,7 @@ module main
 
 import os
 import time
+import vulpi.bundler
 
 // BuildPlan is the pure, testable plan for the build command.
 pub struct BuildPlan {
@@ -16,7 +17,7 @@ pub:
 	entry string = '.'
 	// profile is `'release'` or `'dev'`.
 	profile string = 'release'
-	// target is the optional cross-compile OS (`linux`, `macos`, `windows`).
+	// target is the optional cross-compile OS (`linux`, `macos`, `windows`, `android`, `ios`, `ios-sim`).
 	target string
 	// output is the binary path relative to project_dir.
 	output string
@@ -177,10 +178,14 @@ pub fn v_compile_target(resolved_entry string) string {
 	return trimmed
 }
 
-// make_build_plan_with_cc constructs a `BuildPlan` with explicit `entry`,
-// `profile` (`''`, `'dev'`, `'release'`), `target`, `is_windows`, and
-// optional C compiler override `cc` (e.g. `'gcc'` for MinGW on Windows).
-pub fn make_build_plan_with_cc(project_dir string, project_name string, entry string, profile string, target string, is_windows bool, cc string) !BuildPlan {
+// make_mobile_build_plan constructs a `BuildPlan` for `android`, `ios`, or `ios-sim`.
+pub fn make_mobile_build_plan(project_dir string, project_name string, entry string, profile string, target string) !BuildPlan {
+	return make_mobile_build_plan_with_version(project_dir, project_name, entry, profile,
+		target, '0.1.0')
+}
+
+// make_mobile_build_plan_with_version constructs a mobile `BuildPlan` with an explicit `version`.
+pub fn make_mobile_build_plan_with_version(project_dir string, project_name string, entry string, profile string, target string, version string) !BuildPlan {
 	norm_profile := if profile == '' {
 		'release'
 	} else if profile in ['dev', 'debug'] {
@@ -190,8 +195,71 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 	} else {
 		return error('unknown build profile: ${profile} (want dev or release)')
 	}
-	if target != '' && target !in ['linux', 'macos', 'windows'] {
-		return error('unknown target OS: ${target} (want linux, macos, or windows)')
+	if target !in ['android', 'ios', 'ios-sim'] {
+		return error('unknown mobile target: ${target} (want android, ios, or ios-sim)')
+	}
+	resolved_entry := if entry.trim_space() == '' || entry.trim_space() == 'main.v' {
+		'.'
+	} else {
+		entry.trim_space()
+	}
+	v_target := v_compile_target(resolved_entry)
+	lower_name := project_name.to_lower()
+	ver := if version.trim_space() != '' { version.trim_space() } else { '0.1.0' }
+	display_name := if lower_name.len > 0 {
+		lower_name[..1].to_upper() + lower_name[1..]
+	} else {
+		'App'
+	}
+	output := match target {
+		'android' { 'target/mobile/android/${lower_name}-${norm_profile}.apk' }
+		'ios-sim' { 'target/mobile/ios-sim/${display_name}.app' }
+		else { 'target/mobile/ios/${lower_name}-${ver}.ipa' }
+	}
+	v_os := if target == 'android' { 'android' } else { 'ios' }
+	stage_c := match target {
+		'android' { 'target/mobile/android/stage/vulpi_android.c' }
+		'ios-sim' { 'target/mobile/ios-sim/stage/vulpi_ios.c' }
+		else { 'target/mobile/ios/stage/vulpi_ios.c' }
+	}
+	mut cmd := ['v', '-no-parallel']
+	if norm_profile == 'release' {
+		cmd << '-prod'
+	}
+	cmd << '-os'
+	cmd << v_os
+	cmd << '-o'
+	cmd << stage_c
+	cmd << v_target
+	return BuildPlan{
+		project_dir:  project_dir
+		project_name: project_name
+		entry:        resolved_entry
+		profile:      norm_profile
+		target:       target
+		output:       output
+		build_cmd:    cmd
+	}
+}
+
+// make_build_plan_with_cc constructs a `BuildPlan` with explicit `entry`,
+// `profile` (`''`, `'dev'`, `'release'`), `target`, `is_windows`, and
+// optional C compiler override `cc` (e.g. `'gcc'` for MinGW on Windows).
+pub fn make_build_plan_with_cc(project_dir string, project_name string, entry string, profile string, target string, is_windows bool, cc string) !BuildPlan {
+	if target in ['android', 'ios', 'ios-sim'] {
+		return make_mobile_build_plan(project_dir, project_name, entry, profile, target)
+	}
+	norm_profile := if profile == '' {
+		'release'
+	} else if profile in ['dev', 'debug'] {
+		'dev'
+	} else if profile == 'release' {
+		'release'
+	} else {
+		return error('unknown build profile: ${profile} (want dev or release)')
+	}
+	if target != '' && target !in ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
+		return error('unknown target OS: ${target} (want linux, macos, windows, android, ios, or ios-sim)')
 	}
 	eff_target := if target != '' {
 		target
@@ -401,6 +469,11 @@ pub fn build_plan(dir string) !BuildPlan {
 pub fn build_plan_with_options(dir string, profile string, target string) !BuildPlan {
 	abs_dir, name, cfg, entry_file := resolve_project_details(dir)!
 	entry_arg := if cfg.entry != '' { entry_file } else { '.' }
+	if target in ['android', 'ios', 'ios-sim'] {
+		ver := if cfg.version != '' { cfg.version } else { '0.1.0' }
+		return make_mobile_build_plan_with_version(abs_dir, name, entry_arg, profile,
+			target, ver)
+	}
 	if profile == '' && target == '' && entry_arg == '.' {
 		return make_build_plan(abs_dir, name)
 	}
@@ -542,13 +615,23 @@ pub fn run_build_plan(plan BuildPlan) int {
 			return 1
 		}
 	}
-	mut extra_env := map[string]string{}
-	vmodules_override := prepare_windows_build(plan.project_dir, plan.output) or {
-		eprintln('error: Windows WebView2 setup failed: ${err.msg()}')
-		return 1
+	if plan.target in ['android', 'ios', 'ios-sim'] {
+		artifact := build_mobile_artifact(plan) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+		_ = artifact
+		return 0
 	}
-	if vmodules_override != '' {
-		extra_env['VMODULES'] = vmodules_override
+	mut extra_env := map[string]string{}
+	if plan.target in ['', 'windows'] {
+		vmodules_override := prepare_windows_build(plan.project_dir, plan.output) or {
+			eprintln('error: Windows WebView2 setup failed: ${err.msg()}')
+			return 1
+		}
+		if vmodules_override != '' {
+			extra_env['VMODULES'] = vmodules_override
+		}
 	}
 	rc := run_exec_in_with_env(plan.project_dir, plan.build_cmd, extra_env)
 	if rc != 0 {
@@ -715,4 +798,88 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 		}
 	}
 	return 0
+}
+
+// mobile_package_config_for_project builds a `bundler.PackageConfig` populated
+// with mobile metadata from `VulpiProjectConfig` and `v.mod`.
+pub fn mobile_package_config_for_project(project_dir string, project_name string, cfg VulpiProjectConfig, dev_cleartext bool) bundler.PackageConfig {
+	vmod := os.read_file(os.join_path(project_dir, 'v.mod')) or { '' }
+	ver := if cfg.version != '' {
+		cfg.version
+	} else {
+		pv := parse_vmod_field(vmod, 'version')
+		if pv != '' { pv } else { '0.1.0' }
+	}
+	desc := if cfg.description != '' {
+		cfg.description
+	} else {
+		parse_vmod_field(vmod, 'description')
+	}
+	icon := if cfg.bundle.icon != '' {
+		cfg.bundle.icon
+	} else {
+		find_bundle_icon(project_dir, project_name)
+	}
+	dist_rel := resolve_dist_dir(project_dir, cfg)
+	bid := if cfg.mobile.bundle_id != '' {
+		cfg.mobile.bundle_id
+	} else if cfg.bundle.bundle_id != '' {
+		cfg.bundle.bundle_id
+	} else {
+		cfg.app_id
+	}
+	return bundler.PackageConfig{
+		name:                   project_name.to_lower()
+		version:                ver
+		binary:                 platform_binary_output(project_name, 'release', false)
+		icon:                   icon
+		description:            desc
+		bundle_id:              bid
+		architecture:           cfg.bundle.architecture
+		codesign_identity:      cfg.bundle.codesign_identity
+		entitlements:           cfg.bundle.entitlements
+		resources_dir:          dist_rel
+		resources:              cfg.bundle.resources
+		info_plist_merge:       cfg.bundle.info_plist_merge
+		info_plist_extra:       cfg.bundle.info_plist_extra
+		copyright:              cfg.bundle.copyright
+		adhoc_sign:             cfg.bundle.adhoc_sign
+		mobile_min_sdk:         cfg.mobile.android.min_sdk
+		mobile_target_sdk:      cfg.mobile.android.target_sdk
+		mobile_orientation:     cfg.mobile.orientation
+		mobile_abis:            cfg.mobile.android.abis
+		mobile_permissions:     cfg.mobile.android.permissions
+		android_application_id: cfg.mobile.android.application_id
+		ios_bundle_id:          cfg.mobile.ios.bundle_id
+		ios_deployment_target:  cfg.mobile.ios.deployment_target
+		ios_team_id:            cfg.mobile.ios.team_id
+		dev_cleartext_traffic:  dev_cleartext
+	}
+}
+
+// build_mobile_artifact executes the Android APK or iOS `.app`/`.ipa` build
+// for a mobile `BuildPlan` and returns the created artifact path.
+pub fn build_mobile_artifact(plan BuildPlan) !string {
+	cfg := load_project_config(plan.project_dir) or { VulpiProjectConfig{} }
+	is_release := plan.profile == 'release'
+	pkg_cfg := mobile_package_config_for_project(plan.project_dir, plan.project_name, cfg,
+		!is_release)
+	v_target := v_compile_target(plan.entry)
+	return match plan.target {
+		'android' {
+			out_dir := os.join_path(plan.project_dir, 'target', 'mobile', 'android')
+			pkg_cfg.build_android_apk(plan.project_dir, v_target, out_dir, is_release)!
+		}
+		'ios-sim' {
+			out_dir := os.join_path(plan.project_dir, 'target', 'mobile', 'ios-sim')
+			pkg_cfg.build_ios_app(plan.project_dir, v_target, out_dir, true, false, is_release)!
+		}
+		'ios' {
+			out_dir := os.join_path(plan.project_dir, 'target', 'mobile', 'ios')
+			pkg_cfg.build_ios_app(plan.project_dir, v_target, out_dir, false, true, is_release)!
+		}
+		else {
+			return error('unsupported mobile target: ${plan.target}')
+		}
+	}
 }

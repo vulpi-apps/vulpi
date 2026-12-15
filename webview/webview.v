@@ -159,7 +159,9 @@ pub const bridge_script_source = '(function () {
   var __orig = typeof window.origin === "string" ? window.origin : "";
   var __proto = window.location && window.location.protocol ? window.location.protocol : "";
   var __href = window.location && window.location.href ? window.location.href : "";
-  if ((__orig === "" || __orig === "null") && (window !== window.top || (__proto !== "file:" && __href !== "about:blank"))) {
+  var __hasAndroid = !!(window.vulpiAndroid && typeof window.vulpiAndroid.postMessage === "function");
+  var __isAndroidCustomTop = __hasAndroid && window === window.top && (__proto === "vulpi:" || (__proto !== "" && __proto !== "http:" && __proto !== "https:" && __proto !== "data:" && __proto !== "javascript:" && __proto !== "vbscript:" && __proto !== "blob:"));
+  if ((__orig === "" || __orig === "null") && (window !== window.top || (__proto !== "file:" && __href !== "about:blank" && !__isAndroidCustomTop))) {
     return;
   }
   var nextId = 0;
@@ -179,10 +181,20 @@ pub const bridge_script_source = '(function () {
     }
     return entry;
   }
-  function postRaw(message) {
+  function resolveBridgeHandler() {
     var handlers = window.webkit && window.webkit.messageHandlers;
     var handler = handlers && handlers.vulpi;
-    if (!handler || typeof handler.postMessage !== "function") {
+    if (handler && typeof handler.postMessage === "function") {
+      return handler;
+    }
+    if (window.vulpiAndroid && typeof window.vulpiAndroid.postMessage === "function") {
+      return window.vulpiAndroid;
+    }
+    return null;
+  }
+  function postRaw(message) {
+    var handler = resolveBridgeHandler();
+    if (!handler) {
       throw new Error("vulpi: vulpi message handler is not available");
     }
     handler.postMessage(JSON.stringify(message));
@@ -215,9 +227,8 @@ pub const bridge_script_source = '(function () {
     var id = "vulpi-" + Date.now().toString(36) + "-" + nextId.toString(36);
     var payload = typeof args === "string" ? args : JSON.stringify(args === undefined ? null : args);
     var message = { id: id, command: command, payload: payload };
-    var handlers = window.webkit && window.webkit.messageHandlers;
-    var handler = handlers && handlers.vulpi;
-    if (!handler || typeof handler.postMessage !== "function") {
+    var handler = resolveBridgeHandler();
+    if (!handler) {
       throw new Error("vulpi: vulpi message handler is not available");
     }
     var promise = new Promise(function (resolve, reject) {
@@ -828,6 +839,16 @@ pub fn attach_view_bridge(mut view WebView, mut router ipc.Router, perms capabil
 			view.attach_bridge(mut router, perms, window, origin)
 			return
 		}
+	} $else $if android {
+		if mut view is AndroidWebView {
+			view.attach_bridge(mut router, perms, window, origin)
+			return
+		}
+	} $else $if ios {
+		if mut view is IosWebView {
+			view.attach_bridge(mut router, perms, window, origin)
+			return
+		}
 	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement BridgeHost'
@@ -851,6 +872,16 @@ pub fn run_view(view WebView) ! {
 			view.run()
 			return
 		}
+	} $else $if android {
+		if view is AndroidWebView {
+			view.run()
+			return
+		}
+	} $else $if ios {
+		if view is IosWebView {
+			view.run()
+			return
+		}
 	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement RunnableWebView'
@@ -871,6 +902,16 @@ pub fn close_view(mut view WebView) ! {
 		}
 	} $else $if windows {
 		if mut view is WindowsWebView {
+			view.close()
+			return
+		}
+	} $else $if android {
+		if mut view is AndroidWebView {
+			view.close()
+			return
+		}
+	} $else $if ios {
+		if mut view is IosWebView {
 			view.close()
 			return
 		}
@@ -901,6 +942,16 @@ pub fn load_html(view WebView, html string) ! {
 			view.load_html(html)!
 			return
 		}
+	} $else $if android {
+		if view is AndroidWebView {
+			view.load_html(html)!
+			return
+		}
+	} $else $if ios {
+		if view is IosWebView {
+			view.load_html(html)!
+			return
+		}
 	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement HtmlLoader'
@@ -921,6 +972,16 @@ pub fn eval_result(view WebView, js string, cb EvalCallback) ! {
 		}
 	} $else $if windows {
 		if view is WindowsWebView {
+			view.eval_result(js, cb)!
+			return
+		}
+	} $else $if android {
+		if view is AndroidWebView {
+			view.eval_result(js, cb)!
+			return
+		}
+	} $else $if ios {
+		if view is IosWebView {
 			view.eval_result(js, cb)!
 			return
 		}
@@ -1191,6 +1252,10 @@ pub fn platform_gdk_backend() string {
 		return 'macos'
 	} $else $if windows {
 		return 'windows'
+	} $else $if android {
+		return 'android'
+	} $else $if ios {
+		return 'ios'
 	} $else {
 		return 'unknown'
 	}

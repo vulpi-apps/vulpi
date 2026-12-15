@@ -8,6 +8,7 @@ import sync
 import time
 import vulpi.capabilities
 import vulpi.ipc
+import vulpi.platform
 import vulpi.plugins.confinement
 import vulpi.plugins.hosts
 import vulpi.webview
@@ -149,6 +150,8 @@ mut:
 	views                map[int]webview.WebView
 	windows              map[int]window.Window
 	dropped_paths        map[string][]string
+	lifecycle_app        &App = unsafe { nil }
+	mobile_paused        bool
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -442,6 +445,24 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 				view.attach_async_queue(mut b.queue)
 			}
 		}
+	} $else $if android {
+		if b.queue != unsafe { nil } {
+			if mut view is webview.AndroidWebView {
+				view.attach_async_queue(mut b.queue)
+			}
+		}
+		webview.set_mobile_lifecycle_handler(fn [mut b_ref] (ev platform.MobileLifecycleEvent) {
+			b_ref.on_mobile_lifecycle_event(ev)
+		})
+	} $else $if ios {
+		if b.queue != unsafe { nil } {
+			if mut view is webview.IosWebView {
+				view.attach_async_queue(mut b.queue)
+			}
+		}
+		webview.set_mobile_lifecycle_handler(fn [mut b_ref] (ev platform.MobileLifecycleEvent) {
+			b_ref.on_mobile_lifecycle_event(ev)
+		})
 	}
 	b.mu.lock()
 	b.views[id] = view
@@ -1518,6 +1539,58 @@ pub fn (mut b WebviewBackend) register_asset(path string, data []u8, mime_type s
 // put_binary stores a binary payload in the `vulpi://ipc-bin/` store.
 pub fn (mut b WebviewBackend) put_binary(payload ipc.BinaryPayload) !string {
 	return b.binary_store.put(payload)
+}
+
+// attach_lifecycle_app binds `app` so mobile lifecycle transitions (`on_pause`,
+// `on_resume`, `on_low_memory`, `on_destroy`) emit `runtime.App` events and
+// trigger `App.shutdown` without introducing extra `LifecycleState` variants.
+pub fn (mut b WebviewBackend) attach_lifecycle_app(mut app App) {
+	b.mu.lock()
+	b.lifecycle_app = unsafe { &app }
+	b.mu.unlock()
+}
+
+// is_mobile_paused reports whether the backend is currently in a mobile
+// background/paused state from `on_mobile_lifecycle_event`.
+pub fn (mut b WebviewBackend) is_mobile_paused() bool {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	return b.mobile_paused
+}
+
+// on_mobile_lifecycle_event maps Android Activity and iOS UIApplication
+// lifecycle transitions onto `App.emit` (`mobile:pause`, `mobile:resume`,
+// `mobile:low_memory`, etc.) and `App.shutdown` on `.on_destroy`.
+pub fn (mut b WebviewBackend) on_mobile_lifecycle_event(event platform.MobileLifecycleEvent) {
+	b.mu.lock()
+	match event {
+		.on_pause, .on_stop { b.mobile_paused = true }
+		.on_resume, .on_start { b.mobile_paused = false }
+		else {}
+	}
+	mut app := unsafe { b.lifecycle_app }
+	has_views := b.views.len > 0
+	b.mu.unlock()
+
+	event_name := platform.mobile_lifecycle_event_name(event)
+	if has_views {
+		b.emit_all(event_name, '{"event":"${event}"}') or {}
+	}
+	if app != unsafe { nil } {
+		app.emit(event_name, '${event}') or {}
+		if platform.mobile_lifecycle_should_shutdown(event) && app.is_running() {
+			app.shutdown() or {}
+		}
+		return
+	}
+	if platform.mobile_lifecycle_should_shutdown(event) {
+		b.mu.lock()
+		ids := b.views.keys()
+		b.mu.unlock()
+		for id in ids {
+			b.destroy_window(id) or {}
+		}
+	}
 }
 
 // run enters the native GUI event loop on the first open window and blocks

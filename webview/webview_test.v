@@ -179,7 +179,9 @@ fn test_bridge_script_posts_via_message_handlers() {
 	assert script.contains('window.webkit.messageHandlers')
 	assert script.contains('messageHandlers')
 	assert script.contains('handlers.vulpi')
+	assert script.contains('window.vulpiAndroid')
 	assert script.contains('postMessage(JSON.stringify(message))')
+	assert !script.contains('?.')
 }
 
 // test_bridge_script_message_shape checks the JSON wire format fields.

@@ -1,11 +1,54 @@
 // Mobile transport contracts for Android (JNI single-method
-// JavascriptInterface) and iOS (WKUserContentController Darwin shim reuse)
-// per ADR-0009.
-//
-// Compile-scaffolding only: these types freeze the native transport ABI
-// and security invariants before NDK/Xcode device backends are built.
-// No APK/AAB/IPA or device verification is claimed.
+// JavascriptInterface) and iOS (WKUserContentController UIKit/WKWebView shim)
+// and mobile lifecycle event mappings per ADR-0009.
 module platform
+
+// MobileLifecycleEvent identifies an Android Activity or iOS UIApplication
+// lifecycle callback mapped onto `runtime.App` events without adding extra
+// states to `runtime.LifecycleState` (ADR-0009).
+pub enum MobileLifecycleEvent {
+	on_create
+	on_start
+	on_resume
+	on_pause
+	on_stop
+	on_destroy
+	on_low_memory
+}
+
+// mobile_lifecycle_event_from_code decodes a native JNI/ObjC lifecycle code (`0..6`).
+pub fn mobile_lifecycle_event_from_code(code int) ?MobileLifecycleEvent {
+	return match code {
+		0 { MobileLifecycleEvent.on_create }
+		1 { MobileLifecycleEvent.on_start }
+		2 { MobileLifecycleEvent.on_resume }
+		3 { MobileLifecycleEvent.on_pause }
+		4 { MobileLifecycleEvent.on_stop }
+		5 { MobileLifecycleEvent.on_destroy }
+		6 { MobileLifecycleEvent.on_low_memory }
+		else { none }
+	}
+}
+
+// mobile_lifecycle_event_name returns the canonical `runtime.App` event name
+// for `event` (`mobile:create`, `mobile:start`, `mobile:resume`, `mobile:pause`,
+// `mobile:stop`, `mobile:destroy`, `mobile:low_memory`).
+pub fn mobile_lifecycle_event_name(event MobileLifecycleEvent) string {
+	return match event {
+		.on_create { 'mobile:create' }
+		.on_start { 'mobile:start' }
+		.on_resume { 'mobile:resume' }
+		.on_pause { 'mobile:pause' }
+		.on_stop { 'mobile:stop' }
+		.on_destroy { 'mobile:destroy' }
+		.on_low_memory { 'mobile:low_memory' }
+	}
+}
+
+// mobile_lifecycle_should_shutdown reports whether `event` triggers `App.shutdown`.
+pub fn mobile_lifecycle_should_shutdown(event MobileLifecycleEvent) bool {
+	return event == .on_destroy
+}
 
 // AndroidJniContract freezes the Android WebView JNI bridge contract (ADR-0009).
 pub struct AndroidJniContract {
@@ -58,8 +101,8 @@ pub:
 	engine string
 	// transport_api is the JS-to-native bridge mechanism.
 	transport_api string
-	// codegen_scaffolding_only is true while only C-codegen scaffolding exists.
-	codegen_scaffolding_only bool = true
+	// codegen_scaffolding_only is true when only C-codegen scaffolding exists.
+	codegen_scaffolding_only bool
 	// device_verified is false until physical/emulator verification runs.
 	device_verified bool
 }
@@ -121,7 +164,7 @@ pub fn mobile_transport_summary(os OS) !MobileTransportSummary {
 				os:                       .android
 				engine:                   webview_engine_for(.android)!
 				transport_api:            'JavascriptInterface(vulpiAndroid.postMessage)'
-				codegen_scaffolding_only: true
+				codegen_scaffolding_only: false
 				device_verified:          false
 			}
 		}
@@ -130,7 +173,7 @@ pub fn mobile_transport_summary(os OS) !MobileTransportSummary {
 				os:                       .ios
 				engine:                   webview_engine_for(.ios)!
 				transport_api:            'WKUserContentController(window.webkit.messageHandlers.vulpi)'
-				codegen_scaffolding_only: true
+				codegen_scaffolding_only: false
 				device_verified:          false
 			}
 		}

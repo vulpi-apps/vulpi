@@ -1,0 +1,43 @@
+{
+  "$schema": "https://vulpi-apps.github.io/schemas/v1/vulpi.config.schema.json",
+  "app_id": "dev.vulpi.mobileprobe",
+  "name": "mobile_probe",
+  "version": "0.17.0",
+  "description": "Vulpi mobile WebviewBackend bridge probe",
+  "entry": "main.v",
+  "window": {
+    "id": "main",
+    "title": "Vulpi Mobile Probe",
+    "width": 420,
+    "height": 840,
+    "url": "vulpi://app/index.html"
+  },
+  "capabilities": {
+    "allow": [
+      {
+        "window": "main",
+        "command": "os.info",
+        "origins": ["vulpi://app"]
+      },
+      {
+        "window": "main",
+        "command": "probe.done",
+        "origins": ["vulpi://app"]
+      }
+    ]
+  },
+  "mobile": {
+    "bundle_id": "dev.vulpi.mobileprobe",
+    "orientation": "portrait",
+    "android": {
+      "min_sdk": 24,
+      "target_sdk": 34,
+      "application_id": "dev.vulpi.mobileprobe",
+      "abis": ["arm64-v8a"]
+    },
+    "ios": {
+      "deployment_target": "15.0",
+      "bundle_id": "dev.vulpi.mobileprobe"
+    }
+  }
+}

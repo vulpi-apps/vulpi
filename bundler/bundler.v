@@ -125,6 +125,26 @@ pub:
 	// adhoc_sign enables ad-hoc macOS code signing (`codesign --force --deep --sign -`)
 	// when `codesign_identity` is empty.
 	adhoc_sign bool
+	// mobile_min_sdk sets Android minSdkVersion (default 24).
+	mobile_min_sdk int = 24
+	// mobile_target_sdk sets Android targetSdkVersion (default 34).
+	mobile_target_sdk int = 34
+	// mobile_orientation sets screen orientation (`portrait`, `landscape`, or `unspecified`).
+	mobile_orientation string = 'unspecified'
+	// mobile_abis lists Android ABIs to compile into `lib/<abi>/libvulpi_app.so`.
+	mobile_abis []string
+	// mobile_permissions lists extra Android `<uses-permission>` entries.
+	mobile_permissions []string
+	// android_application_id overrides the Android package/applicationId.
+	android_application_id string
+	// ios_bundle_id overrides the iOS CFBundleIdentifier.
+	ios_bundle_id string
+	// ios_deployment_target sets iOS MinimumOSVersion (default `15.0`).
+	ios_deployment_target string = '15.0'
+	// ios_team_id sets the optional Apple Developer team identifier.
+	ios_team_id string
+	// dev_cleartext_traffic allows Android cleartext HTTP traffic for local dev HMR only.
+	dev_cleartext_traffic bool
 }
 
 // validate reports whether the package configuration is well formed.
@@ -227,6 +247,45 @@ pub fn (c PackageConfig) validate() ! {
 	}
 	if c.homepage.contains('\n') || c.homepage.contains('\r') {
 		return error('package homepage must be a single line')
+	}
+	if c.mobile_min_sdk != 0 && c.mobile_min_sdk < 21 {
+		return error('package mobile_min_sdk (${c.mobile_min_sdk}) must be >= 21')
+	}
+	eff_min_sdk := if c.mobile_min_sdk > 0 { c.mobile_min_sdk } else { 24 }
+	if c.mobile_target_sdk != 0 && c.mobile_target_sdk < eff_min_sdk {
+		return error('package mobile_target_sdk (${c.mobile_target_sdk}) must be >= mobile_min_sdk (${eff_min_sdk})')
+	}
+	if c.mobile_orientation != ''
+		&& c.mobile_orientation !in ['portrait', 'landscape', 'unspecified'] {
+		return error('package mobile_orientation "${c.mobile_orientation}" is invalid (want portrait, landscape, or unspecified)')
+	}
+	for abi in c.mobile_abis {
+		if abi !in ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'] {
+			return error('package mobile_abi "${abi}" is unsupported (want arm64-v8a, armeabi-v7a, x86_64, or x86)')
+		}
+	}
+	for perm in c.mobile_permissions {
+		if perm.trim_space() == '' || perm.contains('\n') || perm.contains('\r') || perm.contains('<')
+			|| perm.contains('>') || perm.contains('"') {
+			return error('package mobile_permission "${perm}" is invalid')
+		}
+	}
+	if c.android_application_id != '' && !is_valid_bundle_id(c.android_application_id) {
+		return error('package android_application_id "${c.android_application_id}" is invalid')
+	}
+	if c.ios_bundle_id != '' && !is_valid_bundle_id(c.ios_bundle_id) {
+		return error('package ios_bundle_id "${c.ios_bundle_id}" is invalid')
+	}
+	if c.ios_deployment_target != '' {
+		for ch in c.ios_deployment_target {
+			if (ch < `0` || ch > `9`) && ch != `.` {
+				return error('package ios_deployment_target "${c.ios_deployment_target}" is invalid')
+			}
+		}
+	}
+	if c.ios_team_id.contains('\n') || c.ios_team_id.contains('\r') || c.ios_team_id.contains('<')
+		|| c.ios_team_id.contains('>') {
+		return error('package ios_team_id is invalid')
 	}
 }
 

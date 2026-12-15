@@ -2,6 +2,7 @@ module main
 
 import os
 import strings
+import vulpi.bundler
 
 // Check is one doctor check result.
 pub struct Check {
@@ -202,7 +203,86 @@ pub fn run_doctor() []Check {
 	}
 	checks << check_tool('node', 'node', ['--version'], true)
 	checks << check_tool('npm', 'npm', ['--version'], true)
+	checks << mobile_doctor_checks()
 	return checks
+}
+
+// mobile_doctor_checks probes optional Android and iOS mobile SDK toolchains.
+fn mobile_doctor_checks() []Check {
+	mut out := []Check{}
+	tc := bundler.discover_android_toolchain(34) or { bundler.AndroidToolchain{} }
+	out << Check{
+		name:     'android_sdk'
+		ok:       tc.sdk_root != ''
+		detail:   if tc.sdk_root != '' {
+			tc.sdk_root
+		} else {
+			'ANDROID_SDK_ROOT / ANDROID_HOME not found'
+		}
+		optional: true
+	}
+	out << Check{
+		name:     'android_ndk'
+		ok:       tc.ndk_root != ''
+		detail:   if tc.ndk_root != '' { tc.ndk_root } else { 'ANDROID_NDK_ROOT not found' }
+		optional: true
+	}
+	out << if tc.aapt2 != '' {
+		Check{
+			name:     'aapt2'
+			ok:       true
+			detail:   tc.aapt2
+			optional: true
+		}
+	} else {
+		check_tool('aapt2', 'aapt2', ['version'], true)
+	}
+	out << if tc.apksigner != '' {
+		Check{
+			name:     'apksigner'
+			ok:       true
+			detail:   tc.apksigner
+			optional: true
+		}
+	} else {
+		check_tool('apksigner', 'apksigner', ['version'], true)
+	}
+	out << if tc.adb != '' {
+		Check{
+			name:     'adb'
+			ok:       true
+			detail:   tc.adb
+			optional: true
+		}
+	} else {
+		check_tool('adb', 'adb', ['version'], true)
+	}
+	out << check_tool('javac', 'javac', ['-version'], true)
+
+	$if darwin {
+		ios_ok, ios_detail := run_command(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'])
+		out << Check{
+			name:     'ios_sdk'
+			ok:       ios_ok
+			detail:   if ios_ok { ios_detail } else { 'iphoneos SDK not found via xcrun' }
+			optional: true
+		}
+		sim_ok, sim_detail := run_command(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'])
+		out << Check{
+			name:     'ios_sim_sdk'
+			ok:       sim_ok
+			detail:   if sim_ok { sim_detail } else { 'iphonesimulator SDK not found via xcrun' }
+			optional: true
+		}
+		simctl_ok, _ := run_command(['xcrun', 'simctl', 'help'])
+		out << Check{
+			name:     'simctl'
+			ok:       simctl_ok
+			detail:   if simctl_ok { 'xcrun simctl available' } else { 'xcrun simctl unavailable' }
+			optional: true
+		}
+	}
+	return out
 }
 
 // doctor_ok reports whether every required check passed.

@@ -20,8 +20,14 @@ pub:
 	profile string
 	// target is a secondary positional argument (plugin name, init project name, etc.).
 	target string
-	// target_os is the optional `--target <linux|macos|windows>` for `build`.
+	// target_os is the optional `--target <linux|macos|windows|android|ios|ios-sim>` for `build`/`dev`.
 	target_os string
+	// host overrides the advertised LAN/loopback host for mobile `dev`.
+	host string
+	// port overrides the HTTP server port for mobile `dev` (0 = ephemeral/default).
+	port int
+	// no_qr suppresses terminal QR rendering in mobile `dev`.
+	no_qr bool
 	// devtools enables webview developer tools in `dev`.
 	devtools bool
 	// codegen_dts emits `.d.ts` declarations in `codegen`.
@@ -64,6 +70,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 	mut profile := ''
 	mut target := ''
 	mut target_os := ''
+	mut host := ''
+	mut port := 0
+	mut no_qr := false
 	mut devtools := false
 	mut codegen_dts := false
 	mut codegen_schema := false
@@ -102,9 +111,17 @@ pub fn parse_args(args []string) !ParsedArgs {
 		}
 		if arg.starts_with('--target=') {
 			target_os = arg['--target='.len..]
-			if target_os !in ['linux', 'macos', 'windows'] {
-				return error('unknown target: ${target_os} (want linux, macos, or windows)')
+			if target_os !in ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
+				return error('unknown target: ${target_os} (want linux, macos, windows, android, ios, or ios-sim)')
 			}
+			continue
+		}
+		if arg.starts_with('--host=') {
+			host = arg['--host='.len..].trim_space()
+			continue
+		}
+		if arg.starts_with('--port=') {
+			port = parse_port_arg(arg['--port='.len..])!
 			continue
 		}
 		if arg.starts_with('--out=') {
@@ -154,6 +171,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 			'--devtools' {
 				devtools = true
 			}
+			'--no-qr' {
+				no_qr = true
+			}
 			'--dts' {
 				codegen_dts = true
 			}
@@ -191,13 +211,27 @@ pub fn parse_args(args []string) !ParsedArgs {
 			}
 			'--target' {
 				if i >= args.len {
-					return error('--target requires a value (linux, macos, or windows)')
+					return error('--target requires a value (linux, macos, windows, android, ios, or ios-sim)')
 				}
 				target_os = args[i]
 				i++
-				if target_os !in ['linux', 'macos', 'windows'] {
-					return error('unknown target: ${target_os} (want linux, macos, or windows)')
+				if target_os !in ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
+					return error('unknown target: ${target_os} (want linux, macos, windows, android, ios, or ios-sim)')
 				}
+			}
+			'--host' {
+				if i >= args.len {
+					return error('--host requires an IP or hostname')
+				}
+				host = args[i].trim_space()
+				i++
+			}
+			'--port' {
+				if i >= args.len {
+					return error('--port requires a port number (1-65535)')
+				}
+				port = parse_port_arg(args[i])!
+				i++
 			}
 			'--out' {
 				if i >= args.len {
@@ -346,6 +380,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 		profile:        profile
 		target:         target
 		target_os:      target_os
+		host:           host
+		port:           port
+		no_qr:          no_qr
 		devtools:       devtools
 		codegen_dts:    codegen_dts
 		codegen_schema: codegen_schema
@@ -395,8 +432,11 @@ pub fn help_text() string {
 		'  help                      Print this help text\n' +
 		'\nFlags:\n' +
 		'  --profile <dev|release>   Build profile for build/test\n' +
-		'  --target <linux|macos|windows>  Target OS for build\n' +
+		'  --target <linux|macos|windows|android|ios|ios-sim>  Target OS for build/dev\n' +
 		'  --format <fmt>            Format for bundle/package (${supported_bundle_formats.join('|')})\n' +
+		'  --host <ip>               Advertised LAN/loopback host for mobile dev\n' +
+		'  --port <n>                HTTP server port for mobile dev\n' +
+		'  --no-qr                   Suppress terminal QR code in mobile dev\n' +
 		'  --devtools                Enable webview developer tools in dev\n' +
 		'  --json                    Print machine-readable JSON\n' +
 		'  -V, --version             Print CLI version\n' +
@@ -508,6 +548,18 @@ pub fn run_cli(argv []string) int {
 			return code
 		}
 		'dev' {
+			if parsed.target_os in ['android', 'ios', 'ios-sim'] {
+				mplan := make_mobile_dev_plan(parsed.path, parsed.target_os, parsed.host,
+					parsed.port, parsed.devtools, parsed.no_qr) or {
+					eprintln('error: ${err.msg()}')
+					return 1
+				}
+				if parsed.json {
+					println(mobile_dev_plan_json(mplan))
+					return 0
+				}
+				return run_mobile_dev_loop(mplan, parsed.host, parsed.port)
+			}
 			plan := dev_plan_with_options(parsed.path, parsed.devtools) or {
 				eprintln('error: ${err.msg()}')
 				return 1
@@ -652,4 +704,22 @@ pub fn run_cli(argv []string) int {
 // os_join_if_rel formats `<project_dir>/<output>/<rel>` without importing `os` in `cli.v`.
 fn os_join_if_rel(project_dir string, output string, rel string) string {
 	return '${project_dir}/${output}/${rel}'
+}
+
+// parse_port_arg parses a TCP port string `0..65535`.
+fn parse_port_arg(raw string) !int {
+	trimmed := raw.trim_space()
+	if trimmed == '' {
+		return error('--port requires a numeric value')
+	}
+	for ch in trimmed {
+		if ch < `0` || ch > `9` {
+			return error('invalid --port "${raw}" (want 0-65535)')
+		}
+	}
+	val := trimmed.int()
+	if val < 0 || val > 65535 {
+		return error('invalid --port ${val} (want 0-65535)')
+	}
+	return val
 }

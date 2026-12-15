@@ -145,7 +145,7 @@
         },
         "target": {
           "type": "string",
-          "enum": ["linux", "macos", "windows"]
+          "enum": ["linux", "macos", "windows", "android", "ios", "ios-sim"]
         }
       }
     },
@@ -490,6 +490,24 @@
             },
             "application_id": {
               "$ref": "#/$defs/appId"
+            },
+            "abis": {
+              "type": "array",
+              "default": ["arm64-v8a"],
+              "description": "Target Android ABIs compiled into `lib/<abi>/libvulpi_app.so`.",
+              "items": {
+                "type": "string",
+                "enum": ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
+              }
+            },
+            "permissions": {
+              "type": "array",
+              "default": [],
+              "description": "Additional Android `<uses-permission>` entries beyond `android.permission.INTERNET`.",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         }
@@ -784,7 +802,11 @@
               "pkg",
               "windows",
               "nsis",
-              "msi"
+              "msi",
+              "apk",
+              "aab",
+              "ios-app",
+              "ipa"
             ]
           }
         },
@@ -938,7 +960,7 @@
           "description": "Optional target OS filter.",
           "items": {
             "type": "string",
-            "enum": ["linux", "macos", "darwin", "windows"]
+            "enum": ["linux", "macos", "darwin", "windows", "android", "ios"]
           }
         },
         "arch": {

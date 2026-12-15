@@ -2,6 +2,50 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.17.0] - 2026-12-15
+
+### Added
+
+- **Android & iOS WebView Backends (`ADR-0009`):**
+  - Added Android `android.webkit.WebView` JNI backend (`webview/webview_android.v`,
+    `webview/webview_android.c.v`, `webview/webview_android_jni.c`) with a single
+    `@JavascriptInterface public void postMessage(String)` bridge, Boehm GC thread registration,
+    per-view `frame_token` sealing, `shouldInterceptRequest` (`vulpi://`), and
+    `shouldOverrideUrlLoading` navigation filtering.
+  - Added iOS `UIKit` + `WKWebView` backend (`webview/webview_ios.v`, `webview/webview_ios.c.v`,
+    `webview/webview_ios_shim.m`) with `WKScriptMessageHandlerWithReply`, `WKURLSchemeHandler`,
+    `WKNavigationDelegate`, and headless simulator exit hook (`VULPI_IOS_HEADLESS_EXIT_MS`).
+  - Added ES5 `window.vulpiAndroid` transport fallback and top-level `vulpi://` opaque-origin
+    handling in `webview/webview.v` (`bridge_script_source`), `dispatch_main` mobile marshaling
+    (`webview/dispatch.v`), `runtime.WebviewBackend.on_mobile_lifecycle_event`, and mobile
+    fallbacks across `plugins/confinement`, `plugins/idle`, and `plugins/osinfo`.
+- **Android & iOS Packagers (`ADR-0012`):**
+  - Added `bundler/android.v` (`build_android_apk`, `build_android_aab`) generating
+    `AndroidManifest.xml`, `VulpiActivity.java`, and `VulpiBridge.java`, compiling `libvulpi_app.so`
+    via NDK `clang`, dexing with `d8`, linking via `aapt2`, aligning with `zipalign`, and signing
+    with `apksigner` (ephemeral debug keystore or `VULPI_ANDROID_KEYSTORE`).
+  - Added `bundler/ios.v` (`build_ios_app`, `package_ios_ipa`) compiling `-os ios` Objective-C/C
+    units against Xcode `iphonesimulator` / `iphoneos` SDKs, generating `Info.plist`, and packaging
+    `.ipa` archives in pure V via `compress.szip`.
+- **Pure-V QR Encoder & Mobile Dev Server (`cmd/vulpi`):**
+  - Added self-contained ISO/IEC 18004 QR code encoder (`cmd/vulpi/qr.v`) with GF(256)
+    Reed-Solomon ECC, Versions 1–20, Unicode half-block terminal art, ASCII fallback, and SVG.
+  - Added `vulpi dev --target <android|ios|ios-sim>` LAN HTTP server (`cmd/vulpi/dev_mobile.v`)
+    serving token-gated `/install?token=<t>`, `/app.apk`, `/app.ipa`, `/manifest.plist`, and
+    `/status.json`, plus `vulpi build --target`, `vulpi bundle --format <apk|aab|ios-app|ipa>`,
+    optional SDK probes in `vulpi doctor`, shell completions, and
+    `schemas/v1/vulpi.config.schema.json` mobile target/format extensions.
+- **Mobile Probe Fixture, Research Docs, & CI:**
+  - Added `examples/mobile-probe` (`WebviewBackend` bridge probe) and `mobile-android` /
+    `mobile-ios` verification jobs in `.github/workflows/ci.yml`.
+  - Documented V `0.5.3` mobile research findings and packaging architecture in
+    `docs/MOBILE_RESEARCH_AND_ARCHITECTURE.md` and `docs/adr/0012-mobile-packaging-and-qr-dev.md`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version (`cmd/vulpi/version.v`) from
+  `0.16.11` to `0.17.0`.
+
 ## [0.16.11] - 2026-12-15
 
 ### Security

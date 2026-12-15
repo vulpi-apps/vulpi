@@ -80,14 +80,16 @@ pub fn supports(cap Capability) bool {
 }
 
 // supports_on reports whether `os` supports `cap`. It is the testable
-// core of `supports`: `.unknown` and unimplemented mobile targets
-// (`.android`, `.ios`) fail closed, while every known desktop OS supports
-// the capabilities Vulpi is built on.
-// A true tray result does not guarantee an available desktop tray host.
+// core of `supports`: `.unknown` fails closed, mobile targets (`.android`,
+// `.ios`) support `.webview` while desktop-only capabilities (`.multi_window`,
+// `.tray`, `.notifications`, `.clipboard`, `.filesystem`, `.shell`) fail closed
+// on `platform.supports_on`, and every known desktop OS supports all listed
+// capabilities. A true tray result does not guarantee an available desktop tray host.
 pub fn supports_on(os OS, cap Capability) bool {
 	return match os {
 		.linux, .macos, .windows { true }
-		.android, .ios, .unknown { false }
+		.android, .ios { cap == .webview }
+		.unknown { false }
 	}
 }
 
@@ -130,9 +132,9 @@ pub fn renderer_capabilities() RendererCapabilities {
 }
 
 // renderer_capabilities_for discovers the capabilities of `kind` on `os`.
-// Desktop `system_webview` targets report live capabilities, `mock` reports
-// test-double capabilities, `cef` reports an optional unimplemented backend,
-// and mobile/unknown targets fail closed (`available: false`).
+// Desktop and mobile `system_webview` targets report live capabilities,
+// `mock` reports test-double capabilities, `cef` reports an optional
+// unimplemented backend, and `.unknown` targets fail closed (`available: false`).
 pub fn renderer_capabilities_for(os OS, kind RendererKind) RendererCapabilities {
 	return match kind {
 		.system_webview {
@@ -172,16 +174,24 @@ pub fn renderer_capabilities_for(os OS, kind RendererKind) RendererCapabilities 
 				}
 				.android {
 					RendererCapabilities{
-						kind:           .system_webview
-						engine_name:    'Android WebView'
-						engine_version: 'system'
+						kind:                      .system_webview
+						engine_name:               'Android WebView'
+						engine_version:            'system'
+						supports_custom_protocol:  true
+						supports_per_frame_origin: true
+						supports_devtools:         true
+						available:                 true
 					}
 				}
 				.ios {
 					RendererCapabilities{
-						kind:           .system_webview
-						engine_name:    'WKWebView'
-						engine_version: 'system'
+						kind:                      .system_webview
+						engine_name:               'WKWebView'
+						engine_version:            'system'
+						supports_custom_protocol:  true
+						supports_per_frame_origin: true
+						supports_devtools:         true
+						available:                 true
 					}
 				}
 				.unknown {

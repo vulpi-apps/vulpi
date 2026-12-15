@@ -1,6 +1,8 @@
 # ADR 0009: Mobile (Android and iOS) design
 
-Status: Designed (level 2); no mobile code, package, or device verification exists
+Status: Architecture & Packaging Specified (`v0.17.0` in implementation); see
+[docs/MOBILE_RESEARCH_AND_ARCHITECTURE.md](../MOBILE_RESEARCH_AND_ARCHITECTURE.md) and
+[ADR-0012](0012-mobile-packaging-and-qr-dev.md)
 
 ## Context
 
@@ -188,21 +190,31 @@ Each step is gated by the previous one; do not skip to packaging.
    `.app` inputs, with signing left external per this ADR and
    ADR 0008. A separate ADR records that decision.
 
-## Current Scaffolding Status (Step 1 + Transport Contracts)
+## Current Scaffolding & Implementation Transition (`v0.17.0`)
 
-- `platform/platform.v` now includes `.android` and `.ios` in `platform.OS`,
-  `$if android` / `$if ios` in `detect()`, fail-closed `supports_on` (`false`),
-  and `webview_engine_for` (`Android WebView` / `WKWebView`).
-- `platform/mobile.v` freezes the `AndroidJniContract` (single-method
-  `vulpiAndroid.postMessage` `JavascriptInterface`, synchronous UTF-8 copy
-  into `handle_bridge_message`) and `IosWkWebViewContract`
-  (`WKUserContentController` handler `vulpi`, `for_main_frame_only`, Darwin
-  shim reuse).
-- CI runs `v -os android -o ...c` and `v -os ios -o ...c` C-codegen scaffolding
-  checks only.
-- **Explicit non-claims remain unchanged:** no APK/AAB/IPA is built, no
-  NDK/Xcode link or device/emulator/simulator execution has run, and mobile
-  targets remain fail-closed (`available: false`, `device_verified: false`).
+- **Phase 1 (Landed on `main`):**
+  - `platform/platform.v` includes `.android` and `.ios` in `platform.OS`, `$if android` /
+    `$if ios` in `detect()`, and `webview_engine_for` (`Android WebView` / `WKWebView`).
+  - `platform/mobile.v` freezes `AndroidJniContract` (single-method
+    `vulpiAndroid.postMessage` `JavascriptInterface`, synchronous UTF-8 copy into
+    `handle_bridge_message`) and `IosWkWebViewContract` (`WKUserContentController` handler
+    `vulpi`, `for_main_frame_only`, Darwin shim reuse).
+  - CI runs `v -os android -o ...c` and `v -os ios -o ...c` C-codegen checks.
+- **Phase 2 (`v0.17.0` Target Architecture & Packaging):**
+  - Comprehensive V `0.5.3` compiler, `vlib/`, and `vpm` research and the full Android JNI +
+    iOS `WKWebView` architecture are recorded in
+    [docs/MOBILE_RESEARCH_AND_ARCHITECTURE.md](../MOBILE_RESEARCH_AND_ARCHITECTURE.md).
+  - Direct Android SDK/NDK APK packaging, iOS Simulator `.app` / `.ipa` packaging, pure-V
+    ISO/IEC 18004 QR encoding, and the `vulpi dev` LAN QR distribution server are specified
+    in [ADR-0012](0012-mobile-packaging-and-qr-dev.md) (fulfilling § 6 above).
+  - Note on V `0.5.3` `$if` semantics: `$if darwin` evaluates to `false` on `-os ios`, and
+    `*_darwin.*` files are excluded on iOS (`vlib/v/pref/pref.v`), so iOS uses dedicated
+    `webview/webview_ios.v`, `webview/webview_ios.c.v`, and `webview/webview_ios_shim.m`
+    while leaving `webview/webview_darwin_shim.m` untouched.
+- **Explicit signing custody non-claim (preserved):** Private Play Store upload keystores
+  and Apple Developer Distribution certificates/provisioning profiles remain strictly
+  external human-custodied steps; CI verifies debug-signed `.apk`, iOS Simulator `.app`, and
+  unsigned/ad-hoc `.ipa` artifacts without store credentials.
 
 ## Consequences
 

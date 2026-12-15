@@ -948,3 +948,97 @@ fn test_macos_release_lto_compiler_selection() {
 	dev := make_build_plan_with_options('/tmp/app', 'app', '.', 'dev', 'macos', false)!
 	assert '-cflags' !in dev.build_cmd
 }
+
+fn test_mobile_cli_args_build_bundle_doctor_and_completions() {
+	for tgt in ['android', 'ios', 'ios-sim'] {
+		p := parse_args(['build', '--target', tgt, '--profile=dev'])!
+		assert p.command == 'build'
+		assert p.target_os == tgt
+		assert p.profile == 'dev'
+
+		d := parse_args(['dev', '--target=${tgt}', '--host=10.0.0.5', '--port', '8888', '--no-qr',
+			'--devtools', '--json'])!
+		assert d.command == 'dev'
+		assert d.target_os == tgt
+		assert d.host == '10.0.0.5'
+		assert d.port == 8888
+		assert d.no_qr
+		assert d.devtools
+		assert d.json
+	}
+	for fmt in ['apk', 'aab', 'ios-app', 'ipa'] {
+		b := parse_args(['bundle', '--format', fmt])!
+		assert b.command == 'bundle'
+		assert b.format == fmt
+	}
+
+	// Reject invalid port
+	mut bad_port_err := false
+	parse_args(['dev', '--target', 'android', '--port', 'notaport']) or {
+		bad_port_err = err.msg().contains('--port')
+	}
+	assert bad_port_err
+
+	root := os.join_path(os.temp_dir(), 'vulpi-cli-mobile-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'v.mod'),
+		"Module {\n\tname: 'mobileprobe'\n\tversion: '0.17.0'\n}\n")!
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() {}\n')!
+	os.write_file(os.join_path(root, 'vulpi.config.json'),
+		'{"name":"mobileprobe","version":"0.17.0","mobile":{"bundle_id":"dev.vulpi.mobileprobe"}}')!
+
+	and_plan := build_plan_with_options(root, 'dev', 'android')!
+	assert and_plan.output == 'target/mobile/android/mobileprobe-dev.apk'
+	assert '-os' in and_plan.build_cmd && 'android' in and_plan.build_cmd
+
+	sim_plan := build_plan_with_options(root, 'release', 'ios-sim')!
+	assert sim_plan.output == 'target/mobile/ios-sim/Mobileprobe.app'
+	assert '-os' in sim_plan.build_cmd && 'ios' in sim_plan.build_cmd
+
+	ipa_plan := build_plan_with_options(root, 'release', 'ios')!
+	assert ipa_plan.output == 'target/mobile/ios/mobileprobe-0.17.0.ipa'
+
+	// Bundle plan formats
+	apk_bp := bundle_plan_format(root, 'apk')!
+	assert apk_bp.output == 'target/mobile/android'
+	assert 'java/dev/vulpi/runtime/VulpiBridge.java' in apk_bp.files
+
+	aab_bp := bundle_plan_format(root, 'aab')!
+	assert 'mobileprobe-0.17.0.aab' in aab_bp.files
+
+	sim_bp := bundle_plan_format(root, 'ios-app')!
+	assert sim_bp.output == 'target/mobile/ios-sim'
+	assert 'Mobileprobe.app/Info.plist' in sim_bp.files
+
+	ipa_bp := bundle_plan_format(root, 'ipa')!
+	assert ipa_bp.output == 'target/mobile/ios'
+	assert 'Payload/Mobileprobe.app/Info.plist' in ipa_bp.files
+
+	// `vulpi dev --target android --json` succeeds offline without sockets or NDK
+	assert run_cli(['vulpi', 'dev', '--target', 'android', '--json', root]) == 0
+	assert run_cli(['vulpi', 'dev', '--target', 'ios-sim', '--json', root]) == 0
+
+	// Doctor checks include optional mobile probes without breaking doctor_ok
+	doc_checks := run_doctor()
+	doc_names := doc_checks.map(it.name)
+	for req_name in ['android_sdk', 'android_ndk', 'aapt2', 'apksigner', 'adb', 'javac'] {
+		assert req_name in doc_names
+		for chk in doc_checks {
+			if chk.name == req_name {
+				assert chk.optional
+			}
+		}
+	}
+
+	// Completion scripts expose mobile targets and formats in all 4 shells
+	for sh in completion_shells() {
+		script := completion_script(sh)!
+		for tok in ['android', 'ios', 'ios-sim', 'apk', 'aab', 'ios-app', 'ipa'] {
+			assert script.contains(tok), 'shell ${sh} completion missing ${tok}'
+		}
+	}
+}

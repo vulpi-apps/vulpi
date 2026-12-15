@@ -6,7 +6,7 @@ import vulpi.bundler
 
 // supported_bundle_formats lists every `--format` accepted by `bundle`/`package`.
 pub const supported_bundle_formats = ['bundle', 'deb', 'appimage', 'rpm', 'tar.gz', 'app', 'dmg',
-	'pkg', 'windows', 'nsis', 'msi']
+	'pkg', 'windows', 'nsis', 'msi', 'apk', 'aab', 'ios-app', 'ipa']
 
 // BundlePlan is the pure, testable plan for the bundle command.
 pub struct BundlePlan {
@@ -31,7 +31,7 @@ pub:
 	output string = 'target/bundle'
 	// files is the bundle plan (relative paths inside output).
 	files []string
-	// format is the requested bundle format (`bundle`, `deb`, `appimage`, `rpm`, `tar.gz`, `app`, `dmg`, `pkg`, `windows`, `nsis`, `msi`).
+	// format is the requested bundle format (`bundle`, `deb`, `appimage`, `rpm`, `tar.gz`, `app`, `dmg`, `pkg`, `windows`, `nsis`, `msi`, `apk`, `aab`, `ios-app`, `ipa`).
 	format string = 'bundle'
 	// deb_file is the .deb file name, only for format 'deb'.
 	deb_file string
@@ -91,6 +91,26 @@ pub:
 	copyright string
 	// adhoc_sign enables ad-hoc macOS codesign when codesign_identity is empty.
 	adhoc_sign bool
+	// entry is the optional V entry target for mobile source-to-package builds.
+	entry string
+	// mobile_min_sdk sets Android minSdkVersion (default 24).
+	mobile_min_sdk int = 24
+	// mobile_target_sdk sets Android targetSdkVersion (default 34).
+	mobile_target_sdk int = 34
+	// mobile_orientation sets mobile screen orientation.
+	mobile_orientation string = 'unspecified'
+	// mobile_abis lists Android ABIs to compile.
+	mobile_abis []string
+	// mobile_permissions lists extra Android permissions.
+	mobile_permissions []string
+	// android_application_id overrides the Android package/applicationId.
+	android_application_id string
+	// ios_bundle_id overrides the iOS CFBundleIdentifier.
+	ios_bundle_id string
+	// ios_deployment_target sets iOS MinimumOSVersion.
+	ios_deployment_target string = '15.0'
+	// ios_team_id sets the Apple Developer team identifier.
+	ios_team_id string
 }
 
 // parse_vmod_field extracts a quoted or bare field value from v.mod content.
@@ -170,13 +190,20 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 	}
 	dist_rel := resolve_dist_dir(project_dir, proj_cfg)
 
+	eff_bundle_id := if proj_cfg.bundle.bundle_id != '' {
+		proj_cfg.bundle.bundle_id
+	} else if proj_cfg.mobile.bundle_id != '' {
+		proj_cfg.mobile.bundle_id
+	} else {
+		proj_cfg.app_id
+	}
 	cfg := bundler.PackageConfig{
 		name:                   project_name.to_lower()
 		version:                version
 		binary:                 binary_rel
 		icon:                   resolved_icon
 		description:            desc
-		bundle_id:              proj_cfg.bundle.bundle_id
+		bundle_id:              eff_bundle_id
 		app_category:           proj_cfg.bundle.category
 		mime_types:             proj_cfg.bundle.mime_types
 		icns:                   proj_cfg.bundle.icns
@@ -201,6 +228,15 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		minimum_system_version: proj_cfg.bundle.minimum_system_version
 		copyright:              proj_cfg.bundle.copyright
 		adhoc_sign:             proj_cfg.bundle.adhoc_sign
+		mobile_min_sdk:         proj_cfg.mobile.android.min_sdk
+		mobile_target_sdk:      proj_cfg.mobile.android.target_sdk
+		mobile_orientation:     proj_cfg.mobile.orientation
+		mobile_abis:            proj_cfg.mobile.android.abis
+		mobile_permissions:     proj_cfg.mobile.android.permissions
+		android_application_id: proj_cfg.mobile.android.application_id
+		ios_bundle_id:          proj_cfg.mobile.ios.bundle_id
+		ios_deployment_target:  proj_cfg.mobile.ios.deployment_target
+		ios_team_id:            proj_cfg.mobile.ios.team_id
 	}
 
 	mut output := 'target/bundle'
@@ -248,6 +284,30 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 				package_output = 'target/package'
 			}
 		}
+		'apk' {
+			files = ['AndroidManifest.xml', 'res/values/strings.xml',
+				'java/dev/vulpi/runtime/VulpiActivity.java', 'java/dev/vulpi/runtime/VulpiBridge.java',
+				cfg.android_apk_file_name('release')!]
+			output = 'target/mobile/android'
+			package_output = 'target/mobile/android'
+			staging = 'target/mobile/android/stage'
+		}
+		'aab' {
+			files = ['AndroidManifest.xml', cfg.android_aab_file_name()!]
+			output = 'target/mobile/android'
+			package_output = 'target/mobile/android'
+			staging = 'target/mobile/android/aab-stage'
+		}
+		'ios-app' {
+			files = cfg.ios_bundle_plan(false)!
+			output = 'target/mobile/ios-sim'
+			package_output = 'target/mobile/ios-sim'
+		}
+		'ipa' {
+			files = cfg.ios_bundle_plan(true)!
+			output = 'target/mobile/ios'
+			package_output = 'target/mobile/ios'
+		}
 		else {
 			files = cfg.bundle_plan()!
 		}
@@ -293,6 +353,16 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		minimum_system_version: proj_cfg.bundle.minimum_system_version
 		copyright:              proj_cfg.bundle.copyright
 		adhoc_sign:             proj_cfg.bundle.adhoc_sign
+		entry:                  proj_cfg.entry
+		mobile_min_sdk:         proj_cfg.mobile.android.min_sdk
+		mobile_target_sdk:      proj_cfg.mobile.android.target_sdk
+		mobile_orientation:     proj_cfg.mobile.orientation
+		mobile_abis:            proj_cfg.mobile.android.abis
+		mobile_permissions:     proj_cfg.mobile.android.permissions
+		android_application_id: proj_cfg.mobile.android.application_id
+		ios_bundle_id:          proj_cfg.mobile.ios.bundle_id
+		ios_deployment_target:  proj_cfg.mobile.ios.deployment_target
+		ios_team_id:            proj_cfg.mobile.ios.team_id
 	}
 }
 
@@ -329,6 +399,15 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		minimum_system_version: plan.minimum_system_version
 		copyright:              plan.copyright
 		adhoc_sign:             plan.adhoc_sign
+		mobile_min_sdk:         plan.mobile_min_sdk
+		mobile_target_sdk:      plan.mobile_target_sdk
+		mobile_orientation:     plan.mobile_orientation
+		mobile_abis:            plan.mobile_abis
+		mobile_permissions:     plan.mobile_permissions
+		android_application_id: plan.android_application_id
+		ios_bundle_id:          plan.ios_bundle_id
+		ios_deployment_target:  plan.ios_deployment_target
+		ios_team_id:            plan.ios_team_id
 	}
 }
 
@@ -471,12 +550,35 @@ pub fn run_deb_package_plan(plan BundlePlan) !string {
 // run_bundle_plan_format dispatches on plan.format and returns created artifact paths.
 pub fn run_bundle_plan_format(plan BundlePlan) ![]string {
 	verify_bundle_manifest(plan.project_dir, 'manifest.json')!
+	cfg := bundle_config(plan)
+	out_abs := os.join_path(plan.project_dir, plan.output)
+	if plan.format in ['apk', 'aab', 'ios-app', 'ipa'] {
+		proj_cfg := load_project_config(plan.project_dir) or { VulpiProjectConfig{} }
+		dist_rel := resolve_dist_dir(plan.project_dir, proj_cfg)
+		entry_file := if plan.entry != '' { plan.entry } else { 'main.v' }
+		if dist_rel != '' {
+			generate_embedded_assets_file(plan.project_dir, entry_file, dist_rel, plan.output)!
+		}
+		v_target := v_compile_target(if plan.entry != '' { plan.entry } else { '.' })
+		return match plan.format {
+			'apk' {
+				[cfg.build_android_apk(plan.project_dir, v_target, out_abs, true)!]
+			}
+			'aab' {
+				[cfg.build_android_aab(plan.project_dir, v_target, out_abs, true)!]
+			}
+			'ios-app' {
+				[cfg.build_ios_app(plan.project_dir, v_target, out_abs, true, false, true)!]
+			}
+			else {
+				[cfg.build_ios_app(plan.project_dir, v_target, out_abs, false, true, true)!]
+			}
+		}
+	}
 	bin_abs := os.join_path(plan.project_dir, plan.binary)
 	if !os.is_file(bin_abs) {
 		return error('built binary not found: ${bin_abs} (run `vulpi build ${plan.project_dir}` first)')
 	}
-	cfg := bundle_config(plan)
-	out_abs := os.join_path(plan.project_dir, plan.output)
 	match plan.format {
 		'deb' {
 			return [run_deb_package_plan(plan)!]
