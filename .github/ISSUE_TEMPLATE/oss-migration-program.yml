@@ -31,7 +31,7 @@ body:
     attributes:
       label: "Project Name & GitHub Repository URL"
       description: "Share the project name and link to the public repository."
-      placeholder: "e.g. MyApp — https://github.com/org/myapp"
+      placeholder: "e.g. MyApp — github.com/<owner>/<repo>"
     validations:
       required: true
 
