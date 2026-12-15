@@ -49,6 +49,10 @@ pub:
 	expires_at i64
 	// size is the byte size recorded at registration.
 	size u64
+	// dev is the device id of the file recorded at registration.
+	dev u64
+	// inode is the inode (or file id) recorded at registration.
+	inode u64
 }
 
 // convert_file_src converts a local filesystem path into a custom-scheme URL
@@ -175,7 +179,8 @@ pub fn (mut a AssetRegistry) register_asset_at(opts RegisterAssetOptions, now_un
 		mime_type_for_path(real_fp)
 	}
 	expires_at := if opts.max_age_seconds > 0 { now_unix + opts.max_age_seconds } else { i64(0) }
-	size := os.file_size(real_fp)
+	info := os.stat(real_fp) or { return error('webview.asset: cannot stat file: "${opts.path}"') }
+	size := info.size
 
 	a.mu.lock()
 	defer { a.mu.unlock() }
@@ -189,6 +194,8 @@ pub fn (mut a AssetRegistry) register_asset_at(opts RegisterAssetOptions, now_un
 		webview_id: opts.webview_id.trim_space()
 		expires_at: expires_at
 		size:       size
+		dev:        info.dev
+		inode:      info.inode
 	}
 	a.assets[url] = entry
 	a.by_id[id] = url
@@ -300,6 +307,12 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 		if !os.is_file(entry.file_path) || os.real_path(entry.file_path) != entry.file_path {
 			return asset_error_response(403, 'Forbidden', 'Asset target modified or symlink swapped')
 		}
+		// Open without following links and compare the opened file's identity
+		// with the one recorded at registration; fail closed on mismatch.
+		verify_file_identity(entry.file_path, entry.dev, entry.inode) or {
+			return asset_error_response(403, 'Forbidden',
+				'Asset target modified or symlink swapped')
+		}
 		return stream_protocol_file_with_method(entry.file_path, entry.mime_type, req.method,
 			req.effective_range(), {
 				'Access-Control-Allow-Origin': '*'
@@ -316,6 +329,14 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 			real_fp := os.real_path(cleaned)
 			if real_fp != '' && os.is_file(real_fp)
 				&& g_ref.check_at(real_fp, .read, '', now_unix) {
+				// Same-path identity: the opened file must be the one just resolved.
+				info := os.stat(real_fp) or {
+					return asset_error_response(403, 'Forbidden', 'Denied')
+				}
+				verify_file_identity(real_fp, info.dev, info.inode) or {
+					return asset_error_response(403, 'Forbidden',
+						'Asset target modified or symlink swapped')
+				}
 				return stream_protocol_file_with_method(real_fp, '', req.method,
 					req.effective_range(), {
 						'Access-Control-Allow-Origin': '*'

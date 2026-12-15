@@ -74,3 +74,106 @@ fn test_large_file_range_math_over_1gib() {
 	assert start == u64(4294967296)
 	assert end == u64(4294968319)
 }
+
+fn asset_test_dir(name string) !string {
+	tmp := os.join_path(os.temp_dir(), 'vulpi_asset_${name}_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	os.mkdir_all(tmp)!
+	return tmp
+}
+
+fn asset_get(mut reg AssetRegistry, url string) !ProtocolResponse {
+	mut proto := new_protocol_registry()
+	reg.install(mut proto, 'asset')!
+	return proto.resolve_request(ProtocolRequest{
+		uri:    url
+		method: 'GET'
+	})
+}
+
+// test_asset_serve_rejects_file_replaced_after_registration verifies that a file
+// swapped for a different file at the same path is denied at serve time.
+fn test_asset_serve_rejects_file_replaced_after_registration() {
+	tmp := asset_test_dir('replace')!
+	defer { os.rmdir_all(tmp) or {} }
+	p := os.join_path(tmp, 'a.txt')
+	os.write_file(p, 'original')!
+	mut reg := new_asset_registry()
+	asset := reg.register_asset(path: p)!
+	assert (asset_get(mut reg, asset.url)!).status == 200
+
+	// Keep the old inode alive so the new file cannot reuse it.
+	keep := os.join_path(tmp, 'keep.txt')
+	os.mv(p, keep)!
+	os.write_file(p, 'replacement')!
+	assert (asset_get(mut reg, asset.url)!).status == 403
+}
+
+// test_asset_serve_rejects_symlink_swap verifies a regular file replaced by a
+// symlink to another file is denied at serve time.
+fn test_asset_serve_rejects_symlink_swap() {
+	$if windows {
+		return
+	}
+	tmp := asset_test_dir('symlink')!
+	defer { os.rmdir_all(tmp) or {} }
+	p := os.join_path(tmp, 'a.txt')
+	secret := os.join_path(tmp, 'secret.txt')
+	os.write_file(p, 'original')!
+	os.write_file(secret, 'secret')!
+	mut reg := new_asset_registry()
+	asset := reg.register_asset(path: p)!
+	assert (asset_get(mut reg, asset.url)!).status == 200
+
+	os.rm(p)!
+	os.symlink(secret, p)!
+	assert (asset_get(mut reg, asset.url)!).status == 403
+}
+
+// test_asset_serve_rejects_non_regular_replacement verifies a directory or
+// removed file at the registered path is denied.
+fn test_asset_serve_rejects_non_regular_replacement() {
+	tmp := asset_test_dir('nonreg')!
+	defer { os.rmdir_all(tmp) or {} }
+	p := os.join_path(tmp, 'a.txt')
+	os.write_file(p, 'original')!
+	mut reg := new_asset_registry()
+	asset := reg.register_asset(path: p)!
+	os.rm(p)!
+	assert (asset_get(mut reg, asset.url)!).status == 403
+	os.mkdir(p)!
+	assert (asset_get(mut reg, asset.url)!).status == 403
+}
+
+// test_asset_registration_records_identity verifies identity capture.
+fn test_asset_registration_records_identity() {
+	tmp := asset_test_dir('ident')!
+	defer { os.rmdir_all(tmp) or {} }
+	p := os.join_path(tmp, 'a.txt')
+	os.write_file(p, 'x')!
+	mut reg := new_asset_registry()
+	asset := reg.register_asset(path: p)!
+	info := os.stat(os.real_path(p))!
+	assert asset.inode == info.inode
+	assert asset.dev == info.dev
+}
+
+// test_clean_protocol_path_and_range_edges covers hardening edge cases.
+fn test_clean_protocol_path_and_range_edges() {
+	for bad in ['/a/../b', '..', 'a\\b', 'a\0b', '/a/%2e%2e/b', '/a/%2E%2E/b', '/a/%252e%252e/b'] {
+		if out := clean_protocol_path(bad) {
+			assert !out.split('/').contains('..'), 'unexpected pass for ${bad}'
+			assert !bad.contains('\\') && !bad.contains('\0')
+		}
+	}
+	for bad in ['bytes=0-1,2-3', 'bytes=5-2', 'bytes=-0', 'bytes=', 'bytes=-', 'items=0-1',
+		'bytes=a-b', 'bytes=+1-2', 'bytes=1-2-3', 'bytes=99999999999999999999-',
+		'bytes=0-99999999999999999999999'] {
+		if s, e := parse_byte_range(bad, 100) {
+			// Only the over-large end bound may clamp; nothing may exceed total.
+			assert e < 100 && s <= e, 'range ${bad} yielded ${s}-${e}'
+		}
+	}
+	parse_byte_range('bytes=0-1', 0) or { return }
+	assert false, 'range on empty resource must fail'
+}
