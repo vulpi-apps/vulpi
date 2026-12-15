@@ -20,6 +20,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#define VULPI_IOS_LOG(fmt, ...) do { fprintf(stderr, fmt, ##__VA_ARGS__); fflush(stderr); } while (0) // DevSkim: ignore DS154189
+
 // V's iOS builtin logger (`@VEXEROOT/thirdparty/ios/ios.m`).
 void WrappedNSLog(const char *const_format, ...);
 
@@ -281,10 +283,9 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, uint64_t length) {
 	const char *uriUtf8 = uri != nil ? [uri UTF8String] : "";
 	const char *methodUtf8 = [method UTF8String];
 	const char *rangeUtf8 = rangeHdr != nil ? [rangeHdr UTF8String] : "";
-	fprintf(stderr, "[vulpi-ios] startURLSchemeTask: %s %s\n",
+	VULPI_IOS_LOG("[vulpi-ios] startURLSchemeTask: %s %s\n",
 	    methodUtf8 != NULL ? methodUtf8 : "GET",
-	    uriUtf8 != NULL ? uriUtf8 : ""); // DevSkim: ignore DS154189
-	fflush(stderr);
+	    uriUtf8 != NULL ? uriUtf8 : "");
 	self.schemeCallback(self.ctx, (void *)urlSchemeTask,
 	    (char *)(uriUtf8 != NULL ? uriUtf8 : ""),
 	    (char *)(methodUtf8 != NULL ? methodUtf8 : "GET"),
@@ -380,9 +381,8 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
 	(void)navigation;
 	NSString *url = webView.URL.absoluteString;
-	fprintf(stderr, "[vulpi-ios] didFinishNavigation: %s\n",
-	    url != nil && url.UTF8String != NULL ? url.UTF8String : ""); // DevSkim: ignore DS154189
-	fflush(stderr);
+	VULPI_IOS_LOG("[vulpi-ios] didFinishNavigation: %s\n",
+	    url != nil && url.UTF8String != NULL ? url.UTF8String : "");
 }
 
 - (void)webView:(WKWebView *)webView
@@ -391,10 +391,9 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	(void)navigation;
 	NSString *url = webView.URL.absoluteString;
 	NSString *desc = error != nil ? error.localizedDescription : @"unknown error";
-	fprintf(stderr, "[vulpi-ios] didFailProvisionalNavigation: %s err=%s\n",
+	VULPI_IOS_LOG("[vulpi-ios] didFailProvisionalNavigation: %s err=%s\n",
 	    url != nil && url.UTF8String != NULL ? url.UTF8String : "",
-	    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : ""); // DevSkim: ignore DS154189
-	fflush(stderr);
+	    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : "");
 }
 
 - (void)webView:(WKWebView *)webView
@@ -403,10 +402,9 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	(void)navigation;
 	NSString *url = webView.URL.absoluteString;
 	NSString *desc = error != nil ? error.localizedDescription : @"unknown error";
-	fprintf(stderr, "[vulpi-ios] didFailNavigation: %s err=%s\n",
+	VULPI_IOS_LOG("[vulpi-ios] didFailNavigation: %s err=%s\n",
 	    url != nil && url.UTF8String != NULL ? url.UTF8String : "",
-	    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : ""); // DevSkim: ignore DS154189
-	fflush(stderr);
+	    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : "");
 }
 @end
 
@@ -461,15 +459,13 @@ static void vulpi_ios_load_pending_content(VulpiIosHandle *handle) {
 	if (handle->pendingUrl != nil && [handle->pendingUrl length] > 0) {
 		NSURL *nsUrl = [NSURL URLWithString:handle->pendingUrl];
 		if (nsUrl != nil) {
-			fprintf(stderr, "[vulpi-ios] loadRequest: %s\n",
-			    handle->pendingUrl.UTF8String != NULL ? handle->pendingUrl.UTF8String : ""); // DevSkim: ignore DS154189
-			fflush(stderr);
+			VULPI_IOS_LOG("[vulpi-ios] loadRequest: %s\n",
+			    handle->pendingUrl.UTF8String != NULL ? handle->pendingUrl.UTF8String : "");
 			[handle->webView loadRequest:[NSURLRequest requestWithURL:nsUrl]];
 		}
 	} else if (handle->pendingHtml != nil) {
 		NSURL *baseUrl = [NSURL URLWithString:@"vulpi://app/"];
-		fprintf(stderr, "[vulpi-ios] loadHTMLString\n"); // DevSkim: ignore DS154189
-		fflush(stderr);
+		VULPI_IOS_LOG("[vulpi-ios] loadHTMLString\n");
 		[handle->webView loadHTMLString:handle->pendingHtml baseURL:baseUrl];
 	}
 }
@@ -623,8 +619,7 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 	(void)launchOptions;
 	g_ios_launched = 1;
 
-	fprintf(stderr, "[vulpi-ios] didFinishLaunchingWithOptions\n"); // DevSkim: ignore DS154189
-	fflush(stderr);
+	VULPI_IOS_LOG("[vulpi-ios] didFinishLaunchingWithOptions\n");
 
 	UIWindow *win = nil;
 	if (@available(iOS 13.0, *)) {
@@ -659,7 +654,7 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 		if (ms > 0) {
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC),
 			    dispatch_get_main_queue(), ^{
-				fprintf(stderr, "[vulpi-ios] headless exit (%ld ms)\n", ms); // DevSkim: ignore DS154189
+				VULPI_IOS_LOG("[vulpi-ios] headless exit (%ld ms)\n", ms);
 				if (g_ios_primary_handle != NULL) {
 					vulpi_ios_destroy((void *)g_ios_primary_handle);
 					g_ios_primary_handle = NULL;
