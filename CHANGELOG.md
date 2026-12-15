@@ -32,6 +32,15 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   main frame. Unproven navigations are evaluated as both frame kinds and any difference is enforced
   in the response phase, which WebKit reports reliably. Added `navigation_frame_decision`, unit
   tests and a live WebKitGTK sub-frame test (`webview/subframe_test.v`).
+- `webview`: the Linux backend now answers every WebKitGTK `permission-request` itself and denies
+  by default. Camera, microphone, screen capture, geolocation, notifications, pointer lock, device
+  info, media key system, and website data access are granted only by an explicit
+  `webview.permission.<kind>` capability for the requesting origin (`Config.permissions`,
+  `Config.permission_window`); a blanket `*` command never grants them.
+- `webview`: added `sandbox_status()` and `Config.require_sandbox` to detect and optionally refuse
+  to start when the WebKitGTK web process sandbox is disabled (the
+  `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` variable, missing or unusable `bwrap`). Documented
+  in `docs/WEBVIEW_SANDBOX_AND_PERMISSIONS.md`.
 
 ## [0.17.0] - 2026-12-15
 

@@ -140,6 +140,47 @@ static void *vulpi_gtk_open_bounded_file_stream(const char *file_path, guint64 s
     return (void *)wrapped;
 }
 
+// --- Web content permission requests ---
+//
+// Codes: 1 geolocation, 2 notifications, 3 pointer lock, 4 device info,
+// 5 media key system, 6 website data access, 100 + bitmask for user media
+// (1 audio, 2 video, 4 display capture). 0 means unrecognised (deny).
+static int vulpi_gtk_permission_kind(void *request) {
+    if (request == NULL) return 0;
+    if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request)) return 1;
+    if (WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request)) return 2;
+    if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request)) {
+        WebKitUserMediaPermissionRequest *um = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+        int mask = 0;
+        if (webkit_user_media_permission_is_for_audio_device(um)) mask |= 1;
+        if (webkit_user_media_permission_is_for_video_device(um)) mask |= 2;
+#if WEBKIT_CHECK_VERSION(2, 34, 0)
+        if (webkit_user_media_permission_is_for_display_device(um)) mask |= 4;
+#endif
+        return mask == 0 ? 0 : 100 + mask;
+    }
+#if WEBKIT_CHECK_VERSION(2, 28, 0)
+    if (WEBKIT_IS_POINTER_LOCK_PERMISSION_REQUEST(request)) return 3;
+#endif
+#if WEBKIT_CHECK_VERSION(2, 30, 0)
+    if (WEBKIT_IS_DEVICE_INFO_PERMISSION_REQUEST(request)) return 4;
+    if (WEBKIT_IS_WEBSITE_DATA_ACCESS_PERMISSION_REQUEST(request)) return 6;
+#endif
+#if WEBKIT_CHECK_VERSION(2, 32, 0)
+    if (WEBKIT_IS_MEDIA_KEY_SYSTEM_PERMISSION_REQUEST(request)) return 5;
+#endif
+    return 0;
+}
+
+static void vulpi_gtk_permission_respond(void *request, int allow) {
+    if (request == NULL) return;
+    if (allow) {
+        webkit_permission_request_allow(WEBKIT_PERMISSION_REQUEST(request));
+    } else {
+        webkit_permission_request_deny(WEBKIT_PERMISSION_REQUEST(request));
+    }
+}
+
 // --- WebKitURIRequest inspection & settings hardening ---
 
 static const char *vulpi_gtk_scheme_request_method(void *request) {

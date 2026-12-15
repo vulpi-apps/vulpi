@@ -213,6 +213,15 @@ To let WebKit choose the policy on a virtual display, launch the app with
 `WEBKIT_DISABLE_COMPOSITING_MODE=0`. Vulpi leaves the policy alone whenever
 `WEBKIT_DISABLE_COMPOSITING_MODE` or `WEBKIT_DISABLE_DMABUF_RENDERER` is set.
 
+### Linux WebView Sandbox
+
+WebKitGTK sandboxes its web processes with `bwrap`. Never ship
+`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`. Vulpi logs a warning when the sandbox is
+disabled, `webview.sandbox_status()` exposes the state, and `Config.require_sandbox`
+makes `create` fail instead. Web permission requests (camera, microphone, geolocation, ...)
+are denied unless granted per origin through `Config.permissions`. Details:
+[`docs/WEBVIEW_SANDBOX_AND_PERMISSIONS.md`](docs/WEBVIEW_SANDBOX_AND_PERMISSIONS.md).
+
 ## Repository Layout
 
 The root `v.mod` declares module `vulpi`; each module directory at the repository

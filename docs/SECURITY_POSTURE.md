@@ -29,6 +29,15 @@ modes on Linux, plus cross-platform suites on macOS and Windows) through
 | **Plugin SDK trust boundary**               | `PluginHost` strips undeclared capabilities from `PluginContext`, preserves all `deny` rules, and fails closed on `trusted: false` plugins under default `TrustPolicy.strict_trusted`                                                                                                                                | [ADR-0010](adr/0010-plugin-sdk-trust-boundary.md)                                    | [`plugins/plugins_test.v`](../plugins/plugins_test.v), [`plugins/adapters/adapters_fuzz_test.v`](../plugins/adapters/adapters_fuzz_test.v)                                                                                    |
 | **Signed updater verification**             | Ed25519 manifest signature verification (RFC 8032 known-answer tested) over version, SHA-256 digest and channel (platform, architecture, URL and expiry are not signed; see Known limitations), anti-downgrade version check, HTTPS-only URLs, SHA-256 artifact digest verification, max-bytes cap, and atomic swap with crash rollback                                                                                     | [ADR-0008](adr/0008-signed-updater.md)                                               | [`updater/updater_test.v`](../updater/updater_test.v)                                                                                                                                                                         |
 
+**Linux WebView sandbox and permissions:** `webview.sandbox_status()` reports when the WebKitGTK
+web process sandbox is disabled (`WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`, missing or unusable
+`bwrap`), `Config.require_sandbox` refuses to start in that state, and every web permission request
+(camera, microphone, geolocation, and so on) is denied unless an explicit
+`webview.permission.<kind>` capability grants it for the requesting origin. See
+[`WEBVIEW_SANDBOX_AND_PERMISSIONS.md`](WEBVIEW_SANDBOX_AND_PERMISSIONS.md); tests live in
+[`webview/permissions_test.v`](../webview/permissions_test.v) and
+[`webview/sandbox_test.v`](../webview/sandbox_test.v).
+
 ### CI, Static Analysis, and Supply-Chain Controls
 
 | Control                                           | Scope                                                                                                                                                                                                                                                                       | Implementation                                                                                                                      |
@@ -122,7 +131,6 @@ is tracked in a public issue and is being addressed; entries are removed as the 
 | Limitation | Current behavior | Tracking |
 |:-----------|:-----------------|:---------|
 | **No engine-version floor** | No minimum WebKitGTK / WKWebView / WebView2 version is enforced. The engine patch level depends on the distribution or OS. | [#137](https://github.com/vulpi-apps/vulpi/issues/137) |
-| **WebKit sandbox state not verified** | The runtime does not check whether the WebKit web-process sandbox is active. | [#138](https://github.com/vulpi-apps/vulpi/issues/138) |
 | **DevTools are runtime-gated only** | DevTools are controlled by a runtime flag; they are not removed at compile time. | [#139](https://github.com/vulpi-apps/vulpi/issues/139) |
 | **Deep links are validation-only** | `DeepLinkRoute` validates and delivers launch URLs. It does not register protocol handlers or forward URLs between running instances (see [native_deep_links.md](native_deep_links.md)). | [#140](https://github.com/vulpi-apps/vulpi/issues/140) |
 | **Updater manifest coverage** | The Ed25519 signature covers version, SHA-256 digest and channel. Platform, architecture, download URL and expiry are not signed, so a validly signed manifest for another platform or an old release can be replayed within the digest and anti-downgrade checks ([ADR-0008](adr/0008-signed-updater.md)). | [#141](https://github.com/vulpi-apps/vulpi/issues/141) |

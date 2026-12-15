@@ -66,6 +66,8 @@ mut:
 	signal_handler_id u64
 	// policy_handler_id is the GLib signal id for decide-policy.
 	policy_handler_id u64
+	// permission_handler_id is the GLib signal id for permission-request.
+	permission_handler_id u64
 	// delete_handler_id is the GLib signal id for delete-event.
 	delete_handler_id u64
 	// destroy_handler_id is the GLib signal id for destroy.
@@ -309,6 +311,39 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type int
 	}
 }
 
+// on_linux_permission_request answers a WebKit `permission-request` signal
+// from `Config.permissions`. Every request is answered here, so WebKit's
+// default handling never runs. Unknown request types, a missing guard, and
+// any request not granted by an explicit capability are denied.
+fn on_linux_permission_request(web_view voidptr, request voidptr, user_data voidptr) bool {
+	unsafe {
+		if request == nil {
+			return true
+		}
+		view_id := u64(user_data)
+		mut reg := g_linux_registry
+		reg.mu.lock()
+		guard := reg.guards[view_id] or {
+			reg.mu.unlock()
+			C.vulpi_gtk_permission_respond(request, 0)
+			return true
+		}
+		reg.mu.unlock()
+		mut page_uri := ''
+		if web_view != nil {
+			c_uri := C.webkit_web_view_get_uri(web_view)
+			if c_uri != nil {
+				page_uri = c_uri.vstring().clone()
+			}
+		}
+		kinds := permission_kinds_from_native_code(C.vulpi_gtk_permission_kind(request))
+		decision := decide_permission_request(guard.cfg.permissions, guard.cfg.permission_window,
+			kinds, page_uri)
+		C.vulpi_gtk_permission_respond(request, if decision.allowed { 1 } else { 0 })
+		return true
+	}
+}
+
 // on_linux_geometry_event emits `window:moved` and `window:resized` on GtkWindow configure.
 fn on_linux_geometry_event(user_data voidptr, is_resize int, a int, b int) {
 	if user_data == unsafe { nil } {
@@ -448,6 +483,7 @@ fn install_linux_content_rules_sync_wait(manager voidptr, app_id string, rules_j
 // It never calls GTK when no display environment is present.
 fn create_backend(cfg Config) !WebView {
 	ensure_display()!
+	enforce_sandbox_policy(sandbox_status(), cfg.require_sandbox)!
 	return new_linux_webview(cfg)!
 }
 
@@ -561,6 +597,8 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		reg.mu.unlock()
 		policy_id := C.g_signal_connect_data(view, c'decide-policy',
 			voidptr(on_linux_decide_policy), voidptr(view_id), nil, 0)
+		permission_id := C.g_signal_connect_data(view, c'permission-request',
+			voidptr(on_linux_permission_request), voidptr(view_id), nil, 0)
 		delete_id := C.g_signal_connect_data(window, c'delete-event',
 			voidptr(on_linux_delete_event), voidptr(view_id), nil, 0)
 		C.gtk_window_set_title(window, cfg.title.str)
@@ -576,17 +614,18 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			C.gtk_widget_show_all(window)
 		}
 		mut wv := LinuxWebView{
-			window:               window
-			view:                 view
-			manager:              manager
-			cfg:                  cfg
-			bridge_ctx:           bridge_ctx
-			view_id:              view_id
-			signal_handler_id:    signal_id
-			policy_handler_id:    policy_id
-			delete_handler_id:    delete_id
-			destroy_handler_id:   destroy_id
-			configure_handler_id: configure_id
+			window:                window
+			view:                  view
+			manager:               manager
+			cfg:                   cfg
+			bridge_ctx:            bridge_ctx
+			view_id:               view_id
+			signal_handler_id:     signal_id
+			policy_handler_id:     policy_id
+			permission_handler_id: permission_id
+			delete_handler_id:     delete_id
+			destroy_handler_id:    destroy_id
+			configure_handler_id:  configure_id
 		}
 		if cfg.url != '' {
 			wv.navigate(cfg.url) or {
@@ -1257,6 +1296,9 @@ pub fn (mut wv LinuxWebView) close() {
 			if wv.view != nil && wv.policy_handler_id != 0 {
 				C.g_signal_handler_disconnect(wv.view, wv.policy_handler_id)
 			}
+			if wv.view != nil && wv.permission_handler_id != 0 {
+				C.g_signal_handler_disconnect(wv.view, wv.permission_handler_id)
+			}
 			if wv.view != nil {
 				C.vulpi_gtk_disconnect_dnd(wv.view, voidptr(wv.bridge_ctx))
 			}
@@ -1287,6 +1329,7 @@ pub fn (mut wv LinuxWebView) close() {
 	wv.manager = unsafe { nil }
 	wv.signal_handler_id = 0
 	wv.policy_handler_id = 0
+	wv.permission_handler_id = 0
 	wv.configure_handler_id = 0
 	wv.delete_handler_id = 0
 	wv.destroy_handler_id = 0

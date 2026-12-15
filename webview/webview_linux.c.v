@@ -419,3 +419,10 @@ fn C.vulpi_gtk_decision_frame_kind(decision voidptr) int
 // 0 for a sub-frame resource and -1 when unusable. `uri_out` receives the
 // borrowed request URI.
 fn C.vulpi_gtk_response_frame_info(decision voidptr, uri_out &&char) int
+
+// vulpi_gtk_permission_kind classifies a WebKitPermissionRequest into the
+// integer codes decoded by `permission_kinds_from_native_code`.
+fn C.vulpi_gtk_permission_kind(request voidptr) int
+
+// vulpi_gtk_permission_respond allows (1) or denies (0) the request.
+fn C.vulpi_gtk_permission_respond(request voidptr, allow int)

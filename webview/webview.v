@@ -138,6 +138,23 @@ pub:
 	// engine_policy selects what `create` does when the engine is older than
 	// `min_engine_version`: warn (default), block_remote, or refuse.
 	engine_policy EnginePolicy
+	// permissions is the capability set that answers web content permission
+	// requests (geolocation, camera, microphone, screen capture, notifications,
+	// and similar). Empty (default) denies every request. A request is granted
+	// only by an allow capability whose command is exactly
+	// `webview.permission.<kind>` (see `PermissionKind.command`) and whose
+	// scopes include the requesting page origin; a blanket `*` command never
+	// grants a web permission. Currently enforced by the Linux backend.
+	permissions capabilities.PermissionSet
+	// permission_window is the window name matched against the `window` of
+	// capabilities in `permissions` (default `main`).
+	permission_window string = 'main'
+	// require_sandbox makes `create` fail with `SandboxError` when the web
+	// process sandbox is disabled (for example the
+	// `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` variable is set or `bwrap`
+	// cannot create a user namespace). Default false: the condition is only
+	// logged. Currently checked on Linux; elsewhere the engine is sandboxed.
+	require_sandbox bool
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
