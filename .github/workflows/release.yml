@@ -652,11 +652,13 @@ jobs:
           cd dist
           shopt -s nullglob
           targets=(vulpi-cli-*.tar.gz vulpi-cli-*.zip SHA256SUMS vulpi-*-sbom.cdx.json)
+          escaped_repo="${GITHUB_REPO//./[.]}"
+          id_regex="^https://github[.]com/${escaped_repo}/[.]github/workflows/release[.]yml@"
           for artifact in "${targets[@]}"; do
             cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "$artifact"
             cosign verify-blob \
               --bundle "${artifact}.sigstore.json" \
-              --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPO}/\\.github/workflows/release\\.yml@" \
+              --certificate-identity-regexp "$id_regex" \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
               "$artifact"
           done

@@ -13,6 +13,21 @@
 
 #define FUZZ_MAX_INPUT 4096
 
+static size_t fuzz_cstr_len(const char *s, size_t max_len) {
+	size_t n = 0;
+	while (n < max_len && s[n] != '\0') {
+		n++;
+	}
+	return n;
+}
+
+static void fuzz_copy_bytes(char *dst, const void *src, size_t n) {
+	const char *s = (const char *)src;
+	for (size_t i = 0; i < n; i++) {
+		dst[i] = s[i];
+	}
+}
+
 static bool fuzz_is_space(unsigned char c) {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
 }
@@ -50,7 +65,7 @@ static bool fuzz_has_nul(const char *s, size_t len) {
 }
 
 static bool fuzz_starts_with_ci(const char *s, size_t len, const char *prefix) {
-	size_t plen = strlen(prefix);
+	size_t plen = fuzz_cstr_len(prefix, 64);
 	if (len < plen) {
 		return false;
 	}
@@ -102,14 +117,14 @@ static bool fuzz_extract_origin(const char *raw, size_t len, char *out, size_t o
 		if (out_cap < sizeof("about:blank")) {
 			return false;
 		}
-		memcpy(out, "about:blank", sizeof("about:blank"));
+		fuzz_copy_bytes(out, "about:blank", sizeof("about:blank"));
 		return true;
 	}
 	if (fuzz_starts_with_ci(s, slen, "file://")) {
 		if (out_cap < sizeof("file://")) {
 			return false;
 		}
-		memcpy(out, "file://", sizeof("file://"));
+		fuzz_copy_bytes(out, "file://", sizeof("file://"));
 		return true;
 	}
 
@@ -177,7 +192,7 @@ static bool fuzz_extract_origin(const char *raw, size_t len, char *out, size_t o
 	if (fuzz_starts_with_ci(out, needed - 1, "javascript:") ||
 	    fuzz_starts_with_ci(out, needed - 1, "data:") ||
 	    fuzz_starts_with_ci(out, needed - 1, "vbscript:") ||
-	    strchr(out, '@') != NULL) {
+	    memchr(out, '@', needed - 1) != NULL) {
 		__builtin_trap();
 	}
 	return true;
@@ -260,13 +275,13 @@ static bool fuzz_clean_protocol_path(const char *raw, size_t len, char *out, siz
 		if (out_len + seg_len >= out_cap) {
 			return false;
 		}
-		memcpy(out + out_len, seg, seg_len);
+		fuzz_copy_bytes(out + out_len, seg, seg_len);
 		out_len += seg_len;
 	}
 	out[out_len] = '\0';
 
 	/* Invariant: canonical path must never contain backslash, NUL, or ".." segments */
-	if (memchr(out, '\\', out_len) != NULL || out_len != strlen(out)) {
+	if (memchr(out, '\\', out_len) != NULL || fuzz_cstr_len(out, out_cap) != out_len) {
 		__builtin_trap();
 	}
 	return true;
@@ -313,7 +328,7 @@ static bool fuzz_parse_byte_range(const char *raw, size_t len, uint64_t total_si
 		return false;
 	}
 	size_t dash = (size_t)(dash_ptr - s);
-	size_t prefix_len = 6; /* strlen("bytes=") */
+	size_t prefix_len = 6; /* bytes= */
 	if (dash < prefix_len) {
 		return false;
 	}
@@ -514,7 +529,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 	}
 	size_t bounded = size > FUZZ_MAX_INPUT ? FUZZ_MAX_INPUT : size;
 	char buf[FUZZ_MAX_INPUT + 1];
-	memcpy(buf, data, bounded);
+	fuzz_copy_bytes(buf, data, bounded);
 	buf[bounded] = '\0';
 
 	char origin_out[512];
@@ -536,8 +551,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 		static const char prefix[] = "vulpi://app/";
 		size_t plen = sizeof(prefix) - 1;
 		size_t copy_len = bounded > (sizeof(uri) - plen - 1) ? (sizeof(uri) - plen - 1) : bounded;
-		memcpy(uri, prefix, plen);
-		memcpy(uri + plen, data, copy_len);
+		fuzz_copy_bytes(uri, prefix, plen);
+		fuzz_copy_bytes(uri + plen, data, copy_len);
 		uri[plen + copy_len] = '\0';
 		(void)fuzz_extract_origin(uri, plen + copy_len, origin_out, sizeof(origin_out));
 		(void)fuzz_clean_protocol_path(uri + plen, copy_len, path_out, sizeof(path_out));

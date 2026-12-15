@@ -4,6 +4,7 @@ exclude = [
   '^https://vulpi-apps\.github\.io/schemas/.*$',
   '^https?://(localhost|127\.0\.0\.1)(?::[0-9]+)?(?:/.*)?$',
   '^https://api\.nuget\.org/v3-flatcontainer/microsoft\.web\.webview2/\$',
+  '^https://token\.actions\.githubusercontent\.com/?$',
 ]
 
 timeout = 30
