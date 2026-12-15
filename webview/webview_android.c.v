@@ -6,6 +6,7 @@ module webview
 
 $if android {
 	#flag android -llog -landroid
+	#include "@VMODROOT/webview_android_jni.h"
 
 	// vulpi_android_has_attached_activity reports whether a Java Activity & VulpiBridge are attached (1/0).
 	fn C.vulpi_android_has_attached_activity() int

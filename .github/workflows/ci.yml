@@ -1030,10 +1030,10 @@ jobs:
           if-no-files-found: error
 
   mobile-ios:
-    name: mobile ios (macos-15)
+    name: mobile ios (macos-26)
     needs: changes
     if: needs.changes.outputs.run_code == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout Vulpi

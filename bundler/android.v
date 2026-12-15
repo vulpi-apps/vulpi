@@ -927,7 +927,12 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 		}
 	}
 	c_text := os.read_file(c_out) or { '' }
+	if c_text != '' && !c_text.contains('int android_print(') {
+		os.write_file(c_out, 'int android_print(void *stream, const char *format, ...);\n' +
+			c_text)!
+	}
 	needs_mbedtls := c_text.contains('mbedtls_')
+	webview_dir := os.join_path(vulpi_root, 'webview')
 
 	// 2. Compile libvulpi_app.so for each requested ABI.
 	runtime_c_files := collect_v_runtime_c_files(vexeroot, true, needs_mbedtls)
@@ -977,7 +982,8 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 		mut obj_files := []string{}
 		// App V C file (-Dmain=vulpi_v_main)
 		app_obj := os.join_path(obj_dir, 'vulpi_android.o')
-		mut app_compile := [clang_exe, '-x', 'c', '-c', c_out, '-o', app_obj, '-Dmain=vulpi_v_main']
+		mut app_compile := [clang_exe, '-x', 'c', '-c', c_out, '-o', app_obj, '-Dmain=vulpi_v_main',
+			'-I${webview_dir}']
 		app_compile << common_cflags
 		app_compile_res := os.exec(app_compile)
 		if app_compile_res.exit_code != 0 {
@@ -989,7 +995,7 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 
 		// JNI C file
 		jni_obj := os.join_path(obj_dir, 'webview_android_jni.o')
-		mut jni_compile := [clang_exe, '-x', 'c', '-c', jni_c, '-o', jni_obj]
+		mut jni_compile := [clang_exe, '-x', 'c', '-c', jni_c, '-o', jni_obj, '-I${webview_dir}']
 		jni_compile << common_cflags
 		jni_compile_res := os.exec(jni_compile)
 		if jni_compile_res.exit_code != 0 {

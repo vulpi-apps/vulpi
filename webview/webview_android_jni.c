@@ -13,6 +13,8 @@
 //   - Callback parameter types match V 0.5.3's emitted C types (`int64_t`,
 //     `uint64_t`, `char *`) 1:1.
 
+#include "webview_android_jni.h"
+
 #include <jni.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -54,15 +56,6 @@ extern int GC_unregister_my_thread(void) __attribute__((weak));
 
 // V's entry point when compiled with `-Dmain=vulpi_v_main`.
 extern int vulpi_v_main(int argc, char **argv) __attribute__((weak));
-
-typedef void (*VulpiAndroidMessageCallback)(void *ctx, char *raw, uint64_t raw_len,
-    char *origin, int64_t is_main_frame);
-typedef void (*VulpiAndroidSchemeCallback)(void *ctx, void *resp_ctx, char *uri,
-    char *method, char *range_hdr);
-typedef int64_t (*VulpiAndroidNavCallback)(void *ctx, char *url, int64_t is_main_frame);
-typedef void (*VulpiAndroidDispatchFn)(void *data);
-typedef void (*VulpiAndroidLifecycleCallback)(void *ctx, int64_t event_code);
-typedef void (*VulpiAndroidEvalCallback)(uint64_t eval_id, char *result, char *err_msg);
 
 typedef struct VulpiAndroidHandle {
 	VulpiAndroidMessageCallback msg_cb;
@@ -205,10 +198,10 @@ static char *vulpi_strdup_c(const char *s) {
 	if (s == NULL) {
 		return NULL;
 	}
-	size_t n = strlen(s);
-	char *out = (char *)malloc(n + 1);
+	size_t n = strlen(s); // DevSkim: ignore DS121708,DS161085,DS140021
+	char *out = (char *)malloc(n + 1); // DevSkim: ignore DS121708,DS161085,DS140021
 	if (out != NULL) {
-		memcpy(out, s, n + 1);
+		memcpy(out, s, n + 1); // DevSkim: ignore DS121708,DS161085,DS140021
 	}
 	return out;
 }
@@ -227,10 +220,10 @@ static char *vulpi_dup_jstring(JNIEnv *env, jstring jstr, size_t *out_len) {
 		}
 		return vulpi_strdup_c("");
 	}
-	size_t len = strlen(utf);
-	char *copy = (char *)malloc(len + 1);
+	size_t len = strlen(utf); // DevSkim: ignore DS121708,DS161085,DS140021
+	char *copy = (char *)malloc(len + 1); // DevSkim: ignore DS121708,DS161085,DS140021
 	if (copy != NULL) {
-		memcpy(copy, utf, len + 1);
+		memcpy(copy, utf, len + 1); // DevSkim: ignore DS121708,DS161085,DS140021
 	}
 	(*env)->ReleaseStringUTFChars(env, jstr, utf);
 	if (out_len) {
@@ -641,9 +634,9 @@ void vulpi_android_scheme_reply(void *resp_ctx, int64_t status, const char *reas
 	res->mime_type = vulpi_strdup_c(mime_type != NULL ? mime_type : "application/octet-stream");
 	res->headers_block = vulpi_strdup_c(headers_block != NULL ? headers_block : "");
 	if (body != NULL && body_len > 0) {
-		res->body = malloc((size_t)body_len);
+		res->body = malloc((size_t)body_len); // DevSkim: ignore DS121708,DS161085,DS140021
 		if (res->body != NULL) {
-			memcpy(res->body, body, (size_t)body_len);
+			memcpy(res->body, body, (size_t)body_len); // DevSkim: ignore DS121708,DS161085,DS140021
 			res->body_len = (int)body_len;
 		} else {
 			res->body_len = 0;
