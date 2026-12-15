@@ -234,8 +234,10 @@ $if windows {
 			auto_flag := if automation_enabled(cfg) { 1 } else { 0 }
 			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
 			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
-			has_rules_flag := if effective_content_rules_json(cfg).trim_space() != '' { 1 } else { 0 }
-			combined_script := wrap_windows_bridge_script(bridge_script() + trusted_origin_csp_script(cfg), token,
+			rules_json := effective_content_rules_json(cfg)
+			has_rules_flag := if rules_json.trim_space() != '' { 1 } else { 0 }
+			bridge_src := bridge_script() + trusted_origin_csp_script(cfg)
+			combined_script := wrap_windows_bridge_script(bridge_src, token,
 				cfg.allow_subframe_origins.len > 0)
 			mut hresult := i32(0)
 			handle := C.vulpi_wv2_create(cfg.title.str, cfg.width, cfg.height,
