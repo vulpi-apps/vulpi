@@ -16,6 +16,32 @@ This workflow is grounded in real production migrations including `vulpi-apps/de
 Read [references/api-mapping.md](references/api-mapping.md) for side-by-side API
 equivalents across Tauri v2, Electron, Wails, and Neutralinojs.
 
+## Prerequisites — npm-First CLI Workflow
+
+Never assume `vulpi` or `v` is already installed globally. Default to the
+published npm packages (`@vulpi-apps/cli`, `@vulpi-apps/api`, and any needed
+`@vulpi-apps/plugin-*`) and run CLI commands with `npx vulpi ...`:
+
+```bash
+npm install --save-dev @vulpi-apps/cli
+npm install @vulpi-apps/api
+npx vulpi doctor
+```
+
+Or run a one-shot check before installing anything:
+
+```bash
+npx @vulpi-apps/cli doctor
+```
+
+`@vulpi-apps/cli` ships the prebuilt native Vulpi binary with zero `postinstall`
+scripts, so `npx vulpi doctor`, `npx vulpi check .`, and `npx vulpi migrate`
+work immediately without V installed. When compiling native V backend code
+(`npx vulpi dev` / `npx vulpi build`), `npx vulpi doctor` detects whether V
+`0.5.3+` and OS WebView dev headers are present and prints the exact install
+command if missing. Developers using Homebrew (`brew install vulpi-apps/tap/vulpi`)
+or AUR (`yay -S vulpi`) can omit `npx`.
+
 ## Phase 1 — Baseline Audit & Parity Contract
 
 Before editing application code:
@@ -30,21 +56,30 @@ Before editing application code:
    - Native integrations: dialogs, tray, menus, clipboard, notifications, opener,
      SQLite/storage, auto-updater, and bundled sidecars.
    - Packaging targets (`.deb`, AppImage, `.dmg`, NSIS/MSI) and CI workflows.
-4. **Run the automated analyzer** for supported frameworks:
+4. **Run the automated analyzer** for supported frameworks (works without V
+   installed via `@vulpi-apps/cli`):
 
 ```bash
-vulpi migrate . --from tauri
-vulpi migrate . --from electron
-vulpi migrate . --from wails
-vulpi migrate . --from neutralino
+npx vulpi migrate . --from tauri
+npx vulpi migrate . --from electron
+npx vulpi migrate . --from wails
+npx vulpi migrate . --from neutralino
 ```
 
 Use `--json` for structured output and inspect the report before writing files.
 
-## Phase 2 — Scaffold Manifests, V Module, and JS SDK
+## Phase 2 — Install npm SDK, Scaffold Manifests, and V Module
 
-1. **Generate or author `vulpi.config.json` and `vulpi.capabilities.json`** with
-   canonical `$schema` URLs for IDE validation and `vulpi check`:
+1. **Install `@vulpi-apps/cli`, `@vulpi-apps/api`, and needed plugins**:
+
+```bash
+npm install --save-dev @vulpi-apps/cli
+npm install @vulpi-apps/api
+# Add optional JS plugin wrappers as needed (e.g. @vulpi-apps/plugin-fs)
+```
+
+2. **Generate or author `vulpi.config.json` and `vulpi.capabilities.json`** with
+   canonical `$schema` URLs for IDE validation and `npx vulpi check .`:
 
 ```json
 {
@@ -76,17 +111,14 @@ Use `--json` for structured output and inspect the report before writing files.
 }
 ```
 
-2. **Pin `v.mod` to `vulpi` `v0.16.10+`** and install the V module:
+3. **Verify V `0.5.3+` + OS WebView headers and install the V module**:
+   Run `npx vulpi doctor` first; if V or WebView dev headers are missing, follow
+   the exact install command printed by `doctor`. Then pin `v.mod` to `vulpi`
+   `v0.16.10+` and install the V module:
 
 ```bash
+npx vulpi doctor
 v install --git https://github.com/vulpi-apps/vulpi
-```
-
-3. **Replace legacy frontend bridges with `@vulpi-apps/*` (`^0.16.10`)**:
-
-```bash
-npm install --save-dev @vulpi-apps/cli@^0.16.10
-npm install @vulpi-apps/api@^0.16.10
 ```
 
 4. **Keep the frontend UI unchanged where possible**: swap only the bridge adapter
@@ -161,12 +193,12 @@ const res = await invoke<{ ok: boolean }>('app:ping');
 
 1. **Resolve sidecar binaries by target triple** (e.g. `x86_64-unknown-linux-gnu`,
    `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`) and declare them in
-   `vulpi.config.json` so `vulpi bundle` packages the exact host binary.
+   `vulpi.config.json` so `npx vulpi bundle` packages the exact host binary.
 2. **Verify Git LFS and asset manifests strictly** in CI: fail fast if a bundled
    sidecar or icon is an unresolved Git LFS pointer file instead of a real binary.
 3. **Add `.github/workflows/` CI** covering:
    - Linux, macOS, and Windows build & unit tests.
-   - `vulpi check .` manifest and capability schema validation.
+   - `npx vulpi check .` manifest and capability schema validation.
    - WebKitWebDriver E2E tests on Linux (headless/Xvfb) exercising real IPC calls.
    - **Out-of-repo packaged artifact verification**: copy or install the built
      bundle into a clean temp directory outside the git checkout and launch a
@@ -176,7 +208,7 @@ const res = await invoke<{ ok: boolean }>('app:ping');
 
 Before declaring migration parity complete:
 
-- [ ] Run `vulpi doctor` and `vulpi check .` with zero errors.
+- [ ] Run `npx vulpi doctor` and `npx vulpi check .` with zero errors.
 - [ ] Write headless V unit tests using `runtime.MockBackend` for every IPC
       command and capability denial path.
 - [ ] Confirm `vulpi.capabilities.json` has no wildcard commands or overly broad

@@ -1,7 +1,9 @@
 # Vulpi API Migration Mapping Reference
 
 Verified side-by-side mappings from Tauri v2, Electron, Wails v2, and
-Neutralinojs to Vulpi (`v0.16.10+`) and `@vulpi-apps/api`.
+Neutralinojs to Vulpi (`v0.16.10+`) and `@vulpi-apps/api`. CLI commands below
+use `npx vulpi ...` via `@vulpi-apps/cli` (zero `postinstall`, no global install
+required; Homebrew/AUR users can omit `npx`).
 
 ## Tauri v2 to Vulpi
 
@@ -20,7 +22,7 @@ Neutralinojs to Vulpi (`v0.16.10+`) and `@vulpi-apps/api`.
 | Sidecar processes | `tauri-plugin-shell` | `vulpi.plugins.sidecar` + `vulpi.plugins.confinement` |
 | System tray | `TrayIconBuilder` | `webview.run_with_tray(...)` |
 | Auto-updater | `tauri-plugin-updater` | `vulpi.updater` (`verify_manifest_json` + Ed25519) |
-| CLI workflow | `tauri dev / build` | `vulpi dev / build / check / bundle` |
+| CLI workflow | `tauri dev / build` | `npx vulpi dev / build / check / bundle` |
 
 ## Electron to Vulpi
 
@@ -35,7 +37,7 @@ Neutralinojs to Vulpi (`v0.16.10+`) and `@vulpi-apps/api`.
 | Navigation guard | `will-navigate` / `setWindowOpenHandler` | `webview.Config.navigation_filter` + origin allowlist |
 | Child process | `child_process.spawn()` | `vulpi.plugins.sidecar` + `ConfinementPolicy` |
 | Shell open | `shell.openExternal` / `openPath` | `vulpi.plugins.opener` |
-| Packaging | `electron-builder` / Forge | `vulpi bundle` (`.deb`, AppImage, `.dmg`, NSIS, MSI) |
+| Packaging | `electron-builder` / Forge | `npx vulpi bundle` (`.deb`, AppImage, `.dmg`, NSIS, MSI) |
 
 ## Wails v2 to Vulpi
 
@@ -43,10 +45,10 @@ Neutralinojs to Vulpi (`v0.16.10+`) and `@vulpi-apps/api`.
 |---|---|---|
 | Backend bindings | Exported Go struct methods | Explicit `ipc.Router.register(...)` handlers |
 | Permissions | Implicit to bound Go methods | Deny-by-default `capabilities.PermissionSet` per window/origin |
-| Type generation | Auto-generated JS/TS bindings | `vulpi codegen` typed TS bindings |
+| Type generation | Auto-generated JS/TS bindings | `npx vulpi codegen` typed TS bindings |
 | Events | `runtime.EventsEmit` / `EventsOn` | `webview.emit_event()` / `@vulpi-apps/api` `listen()` |
 | Window controls | `runtime.WindowSetTitle`, etc. | `webview.set_view_title`, `set_view_size`, `maximize_view` |
-| Build & dev | `wails dev / build` | `vulpi dev / build / bundle` |
+| Build & dev | `wails dev / build` | `npx vulpi dev / build / bundle` |
 
 ## Neutralinojs to Vulpi
 

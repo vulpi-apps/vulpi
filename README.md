@@ -54,30 +54,55 @@ All numbers below are reproducible measurements from the
 
 ## Quickstart
 
-Pick the path that fits your workflow:
+Vulpi uses an **npm-first workflow** so you can scaffold, validate, and run the
+native CLI immediately without installing `vulpi` or `v` globally up front.
 
-### npm (CLI & TypeScript SDK — zero `postinstall`)
+### 1. Scaffold a new app (recommended — npm-first)
 
 ```bash
-npm install --save-dev @vulpi-apps/cli @vulpi-apps/api
+npx create-awesome-node-app my-app --template vulpi-vite-starter
+cd my-app
+npm install
 npx vulpi doctor
 npx vulpi dev
 ```
 
-### Scaffold a new app (Create-Node-App or Create-Vlang-App)
+### 2. Add Vulpi to an existing JS/TS project (zero `postinstall`)
 
 ```bash
-# Vite + TypeScript + Vulpi starter
-npx create-awesome-node-app my-app --template vulpi-vite-starter
-
-# V-first desktop starter
-cva my-app --template vulpi-starter
+npm install --save-dev @vulpi-apps/cli
+npm install @vulpi-apps/api
+# Optional plugin packages: @vulpi-apps/plugin-fs, @vulpi-apps/plugin-dialog, ...
+npx vulpi doctor
+npx vulpi check .
+npx vulpi dev
+npx vulpi build --profile release
+npx vulpi bundle
 ```
 
-### Homebrew (macOS / Linux) & AUR (Arch Linux)
+Or run a one-shot environment check without installing anything:
 
 ```bash
-# Homebrew
+npx @vulpi-apps/cli doctor
+```
+
+> **Toolchain note:** `@vulpi-apps/cli` ships the prebuilt native Vulpi binary
+> with zero `postinstall` scripts, so `npx vulpi doctor` and `npx vulpi check .`
+> work immediately without V installed. When compiling native V backend code
+> (`npx vulpi dev` / `npx vulpi build`), `npx vulpi doctor` detects whether
+> V `0.5.3+` and OS WebView dev headers are present and prints the exact install
+> command if missing.
+
+### V-First & Package Managers (Secondary)
+
+For V-first developers or teams who prefer a global CLI binary (global installs
+can omit `npx`):
+
+```bash
+# V-first desktop starter (create-vlang-app)
+cva my-app --template vulpi-starter
+
+# Homebrew (macOS / Linux)
 brew install vulpi-apps/tap/vulpi
 
 # Arch Linux (AUR)

@@ -22,7 +22,7 @@ path, line number, severity, and concrete remediation.
   from production capability sets.
 - **Schema compliance**: verify `$schema` points to
   `https://vulpi-apps.github.io/schemas/v1/capabilities.schema.json` and
-  `vulpi check .` passes with zero warnings.
+  `npx vulpi check .` passes with zero warnings.
 - **Path scopes**: check that `check_path` / `check_path_at` rules restrict reads
   and writes to app data or explicitly user-selected directories.
 
@@ -85,12 +85,15 @@ For any bundled executable launched through `vulpi.plugins.sidecar`:
 
 ## Verification Commands
 
-Run these checks before signing off:
+Run these checks before signing off (`@vulpi-apps/cli` ships the prebuilt native
+binary with zero `postinstall` scripts, so these commands work immediately
+without V installed; Homebrew/AUR users can omit `npx`, or run a one-shot
+`npx @vulpi-apps/cli check .`):
 
 ```bash
-vulpi doctor
-vulpi check .
-vulpi capabilities
+npx vulpi doctor
+npx vulpi check .
+npx vulpi capabilities
 ```
 
 And ensure unit tests cover denied capability checks, rejected navigation URLs,
