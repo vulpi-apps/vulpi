@@ -115,6 +115,9 @@ pub:
 	automation bool
 	// custom_schemes lists additional custom URI schemes to register alongside `vulpi://`.
 	custom_schemes []string
+	// trusted_origins lists app-declared https:// or loopback http:// origins
+	// that receive the effective CSP and default child-frame block rules.
+	trusted_origins []string
 	// content_rules_json optionally installs WebKit Content Blocker rules at startup.
 	content_rules_json string
 	// disable_link_preconnect disables speculative `<link rel="preconnect">` hints.
@@ -390,6 +393,7 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		drag_drop_enabled:          b.cfg.drag_drop_enabled
 		automation:                 b.cfg.automation
 		custom_schemes:             b.cfg.custom_schemes.clone()
+		trusted_origins:            b.cfg.trusted_origins.clone()
 		content_rules_json:         b.cfg.content_rules_json
 		disable_link_preconnect:    b.cfg.disable_link_preconnect
 		disable_webrtc:             b.cfg.disable_webrtc

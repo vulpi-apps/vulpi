@@ -529,9 +529,10 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			C.gtk_widget_destroy(window)
 			return err
 		}
-		if cfg.content_rules_json.trim_space() != '' {
+		rules_json := effective_content_rules_json(cfg)
+		if rules_json.trim_space() != '' {
 			install_linux_content_rules_sync_wait(manager, cfg.app_id,
-				cfg.content_rules_json, schemes) or {}
+				rules_json, schemes) or {}
 		}
 		mut reg := g_linux_registry
 		reg.mu.lock()
@@ -728,7 +729,8 @@ fn install_bridge(view voidptr, ctx &BridgeContext, cfg Config) !(voidptr, u64) 
 				message: 'webview: failed to register script message handler "${bridge_handler_name}"'
 			}
 		}
-		top_source := wrap_linux_bridge_script(bridge_script(), ctx.frame_token)
+		top_source := wrap_linux_bridge_script(bridge_script(), ctx.frame_token) +
+			trusted_origin_csp_script(cfg)
 		// 1 = WEBKIT_USER_CONTENT_INJECT_TOP_FRAME (always confine top-frame bridge).
 		top_script := C.webkit_user_script_new(top_source.str, 1, 0, nil, nil)
 		if top_script == nil {

@@ -18,6 +18,14 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   unless `allow_legacy` is set. `vulpi update sign` gained `--manifest-format 2 --ttl`, and
   `vulpi update verify` gained `--platform`, `--arch`, `--max-validity` and `--require-v2`.
   ADR 0008 now documents key custody (HSM/KMS or CI OIDC signing).
+- `webview.default_csp_header` no longer allows `'unsafe-inline'` in `script-src`; inline
+  `<script>` blocks and inline event handlers are blocked by default. Apps that still need them
+  can opt out explicitly with `Config.csp = webview.legacy_inline_csp_header` or, better, move
+  scripts to same-origin files or use a nonce/hash policy.
+- Added `webview.Config.trusted_origins` (and `runtime.WebviewBackendConfig.trusted_origins`) so
+  apps that load an `https://` or loopback `http://` origin (for example a local server) also get
+  the effective CSP (injected as a meta policy at document start) and, when `content_rules_json`
+  is empty, `default_child_frame_block_rules_json()`.
 
 ## [0.17.0] - 2026-12-15
 

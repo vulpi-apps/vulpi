@@ -221,7 +221,7 @@ $if windows {
 			reg.mu.lock()
 			reg.guards[view_id] = &WindowsNavGuard{
 				cfg:           cfg
-				content_rules: cfg.content_rules_json
+				content_rules: effective_content_rules_json(cfg)
 			}
 			reg.mu.unlock()
 			schemes := merge_custom_schemes(cfg)
@@ -234,8 +234,8 @@ $if windows {
 			auto_flag := if automation_enabled(cfg) { 1 } else { 0 }
 			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
 			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
-			has_rules_flag := if cfg.content_rules_json.trim_space() != '' { 1 } else { 0 }
-			combined_script := wrap_windows_bridge_script(bridge_script(), token,
+			has_rules_flag := if effective_content_rules_json(cfg).trim_space() != '' { 1 } else { 0 }
+			combined_script := wrap_windows_bridge_script(bridge_script() + trusted_origin_csp_script(cfg), token,
 				cfg.allow_subframe_origins.len > 0)
 			mut hresult := i32(0)
 			handle := C.vulpi_wv2_create(cfg.title.str, cfg.width, cfg.height,

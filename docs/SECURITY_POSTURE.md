@@ -96,6 +96,24 @@ remediated the following issues, each paired with automated CI regression tests:
 
 ---
 
+### Default CSP and trusted origins
+
+- `webview.default_csp_header` uses `script-src 'self' vulpi:` (no `'unsafe-inline'`). Styles
+  still allow `'unsafe-inline'` because UI toolkits commonly set `style` attributes at runtime.
+  The framework itself does not inject inline `<script>` into app documents; the bridge is
+  installed as a user script, which is not subject to page CSP.
+- Opt-out: set `Config.csp` to `webview.legacy_inline_csp_header` (weaker; inline scripts run) or
+  to a custom policy with nonces/hashes. Prefer moving inline scripts into same-origin files.
+- Apps that load a document from an origin they control (for example `http://127.0.0.1:<port>`)
+  declare it in `Config.trusted_origins`. Only `https://` and loopback `http://` origins without
+  credentials, path, query or fragment are accepted. For those documents the effective CSP is
+  installed as `<meta http-equiv="Content-Security-Policy">` at document start (top frame only;
+  `frame-ancestors` is dropped because meta policies ignore it) and, if `content_rules_json` is
+  empty, `default_child_frame_block_rules_json()` is installed. A server that can send a real CSP
+  header should still do so; the meta policy applies to content parsed after it is inserted.
+
+---
+
 ## 4. Known Limitations (being addressed)
 
 The items below are gaps between the controls described above and a stronger guarantee. Each
@@ -104,7 +122,6 @@ is tracked in a public issue and is being addressed; entries are removed as the 
 | Limitation | Current behavior | Tracking |
 |:-----------|:-----------------|:---------|
 | **Linux subframe navigation classification** | The WebKitGTK navigation policy handler can report subframe navigations as main-frame, so subframe-specific rules are not reliably applied on Linux. Windows and macOS report frame kind natively. | [#135](https://github.com/vulpi-apps/vulpi/issues/135) |
-| **Default CSP scope and strictness** | The default policy permits `'unsafe-inline'` for scripts and styles and is only attached to responses served from `vulpi://`. Other origins loaded in the WebView do not receive it. | [#136](https://github.com/vulpi-apps/vulpi/issues/136) |
 | **No engine-version floor** | No minimum WebKitGTK / WKWebView / WebView2 version is enforced. The engine patch level depends on the distribution or OS. | [#137](https://github.com/vulpi-apps/vulpi/issues/137) |
 | **WebKit sandbox state not verified** | The runtime does not check whether the WebKit web-process sandbox is active. | [#138](https://github.com/vulpi-apps/vulpi/issues/138) |
 | **DevTools are runtime-gated only** | DevTools are controlled by a runtime flag; they are not removed at compile time. | [#139](https://github.com/vulpi-apps/vulpi/issues/139) |

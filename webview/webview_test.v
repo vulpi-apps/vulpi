@@ -699,3 +699,65 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 		}
 	}
 }
+
+fn test_default_csp_blocks_inline_scripts() {
+	script_src :=
+		default_csp_header.split(';').map(it.trim_space()).filter(it.starts_with('script-src '))
+	assert script_src.len == 1
+	assert !script_src[0].contains('unsafe-inline')
+	assert !script_src[0].contains('unsafe-eval')
+	assert script_src[0].contains("'self'")
+	assert effective_csp(Config{}) == default_csp_header
+}
+
+fn test_legacy_inline_csp_is_explicit_opt_out() {
+	assert legacy_inline_csp_header.contains("script-src 'self' 'unsafe-inline'")
+	cfg := Config{
+		csp: legacy_inline_csp_header
+	}
+	assert effective_csp(cfg) == legacy_inline_csp_header
+}
+
+fn test_normalize_trusted_origin() ! {
+	assert normalize_trusted_origin('http://127.0.0.1:8080')! == 'http://127.0.0.1:8080'
+	assert normalize_trusted_origin('http://localhost:3000/')! == 'http://localhost:3000'
+	assert normalize_trusted_origin('HTTPS://Example.com')! == 'https://example.com'
+	for bad in ['', 'http://example.com', 'ftp://127.0.0.1', 'http://127.0.0.1:80/app',
+		'http://user@127.0.0.1', 'https://example.com?x=1', 'https://example.com#f', 'vulpi://app'] {
+		normalize_trusted_origin(bad) or { continue }
+		assert false, 'expected "${bad}" to be rejected'
+	}
+}
+
+fn test_validate_config_rejects_bad_trusted_origin() {
+	cfg := Config{
+		trusted_origins: ['http://example.com']
+	}
+	cfg.validate() or { return }
+	assert false, 'expected invalid trusted origin to be rejected'
+}
+
+fn test_trusted_origins_enable_child_frame_rules_and_csp_script() ! {
+	plain := Config{}
+	assert effective_content_rules_json(plain) == ''
+	assert trusted_origin_csp_script(plain) == ''
+
+	cfg := Config{
+		trusted_origins: ['http://127.0.0.1:8080', 'http://127.0.0.1:8080']
+	}
+	assert effective_trusted_origins(cfg) == ['http://127.0.0.1:8080']
+	assert effective_content_rules_json(cfg) == default_child_frame_block_rules_json()
+	js := trusted_origin_csp_script(cfg)
+	assert js.contains('"http://127.0.0.1:8080"')
+	assert js.contains('Content-Security-Policy')
+	assert js.contains("script-src 'self' vulpi:")
+	assert !js.contains('frame-ancestors')
+
+	custom := Config{
+		trusted_origins:    ['http://127.0.0.1:8080']
+		content_rules_json: '[]'
+		csp:                "default-src 'none'"
+	}
+	assert effective_content_rules_json(custom) == '[]'
+	assert trusted_origin_csp_script(custom).contains("default-src 'none'")
+}

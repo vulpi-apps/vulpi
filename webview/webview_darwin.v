@@ -293,7 +293,7 @@ $if darwin {
 			auto_flag := if automation_enabled(cfg) { 1 } else { 0 }
 			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
 			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
-			mut source := bridge_script()
+			mut source := bridge_script() + trusted_origin_csp_script(cfg)
 			if cfg.allow_subframe_origins.len > 0 {
 				source = 'window.__vulpi_allow_subframe__=true;\n' + source
 			}
@@ -315,8 +315,9 @@ $if darwin {
 				}
 			}
 			bridge_ctx.view = handle
-			if cfg.content_rules_json.trim_space() != '' {
-				install_darwin_content_rules_wait(handle, cfg.content_rules_json, schemes)
+			rules_json := effective_content_rules_json(cfg)
+			if rules_json.trim_space() != '' {
+				install_darwin_content_rules_wait(handle, rules_json, schemes)
 			}
 			mut wv := DarwinWebView{
 				handle:     handle

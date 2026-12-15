@@ -35,7 +35,7 @@ path, line number, severity, and concrete remediation.
   when the app loads external links or custom schemes, denying unexpected
   top-level navigations, `blob:`, `data:`, `javascript:`, and `vbscript:` targets.
 - **Content Security Policy**: enforce a strict CSP on bundled HTML and custom
-  protocol responses (avoid `unsafe-inline` / `unsafe-eval` in production).
+  protocol responses (the default no longer allows inline scripts; avoid `unsafe-inline` / `unsafe-eval`, including `webview.legacy_inline_csp_header`, in production; declare app-controlled http(s) origins in `Config.trusted_origins`).
 - **Raw URI custom schemes**: if `CustomSchemeOptions{ allow_raw_uri: true }` is
   used, audit the handler for path traversal (`..`), null bytes, percent-encoding
   bypasses, and strict host/path validation.

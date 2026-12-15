@@ -9,8 +9,22 @@ import json2
 import net.urllib
 
 // default_csp_header is the default Content-Security-Policy applied to
-// `vulpi://app/` documents when no explicit `Config.csp` is set.
-pub const default_csp_header = "default-src 'self' vulpi:; script-src 'self' 'unsafe-inline' vulpi:; style-src 'self' 'unsafe-inline' vulpi:; img-src 'self' data: blob: vulpi:; font-src 'self' data: vulpi:; connect-src 'self' vulpi:; object-src 'none'; base-uri 'self' vulpi:; frame-ancestors 'none'"
+// `vulpi://app/` documents when no explicit `Config.csp` is set, and injected
+// (as a `<meta http-equiv>` policy) into documents served from an origin listed
+// in `Config.trusted_origins`.
+//
+// Scripts are restricted to same-origin files: inline `<script>` blocks and
+// inline event handlers are blocked. Apps that need an inline script should
+// move it to a same-origin file, or set `Config.csp` to a policy carrying a
+// per-response nonce/hash. Styles still allow `'unsafe-inline'` because many
+// UI toolkits inject `style` attributes at runtime.
+pub const default_csp_header = "default-src 'self' vulpi:; script-src 'self' vulpi:; style-src 'self' 'unsafe-inline' vulpi:; img-src 'self' data: blob: vulpi:; font-src 'self' data: vulpi:; connect-src 'self' vulpi:; object-src 'none'; base-uri 'self' vulpi:; frame-ancestors 'none'"
+
+// legacy_inline_csp_header is the documented opt-out for apps that still rely on
+// inline scripts. It matches the previous default and is weaker: any markup
+// injection becomes script execution. Opt in explicitly with
+// `Config.csp = webview.legacy_inline_csp_header` (or `ProtocolRegistry.set_csp`).
+pub const legacy_inline_csp_header = "default-src 'self' vulpi:; script-src 'self' 'unsafe-inline' vulpi:; style-src 'self' 'unsafe-inline' vulpi:; img-src 'self' data: blob: vulpi:; font-src 'self' data: vulpi:; connect-src 'self' vulpi:; object-src 'none'; base-uri 'self' vulpi:; frame-ancestors 'none'"
 
 // default_child_frame_block_rules_json returns a WebKit Content Blocker JSON
 // rule list blocking third-party `http(s)://` and `ws(s)://` subresource
@@ -668,4 +682,114 @@ fn matches_nav_allowlist(url string, allowlist []string) bool {
 		}
 	}
 	return false
+}
+
+// normalize_trusted_origin validates one `Config.trusted_origins` entry and
+// returns its canonical `scheme://host[:port]` form. Only `https://` origins
+// and loopback `http://` origins (`127.0.0.1`, `localhost`, `[::1]`) are
+// accepted; credentials, paths, queries and fragments are rejected.
+pub fn normalize_trusted_origin(origin string) !string {
+	raw := origin.trim_space()
+	if raw == '' {
+		return error('webview.origin: empty trusted origin')
+	}
+	u := urllib.parse(raw) or { return error('webview.origin: invalid trusted origin "${raw}"') }
+	scheme := u.scheme.to_lower()
+	if scheme != 'http' && scheme != 'https' {
+		return error('webview.origin: trusted origin "${raw}" must use http or https')
+	}
+	if raw.contains('@') {
+		return error('webview.origin: trusted origin "${raw}" must not contain credentials')
+	}
+	if (u.path != '' && u.path != '/') || u.raw_query != '' || u.fragment != ''
+		|| raw.contains('?') || raw.contains('#') {
+		return error('webview.origin: trusted origin "${raw}" must not contain a path, query or fragment')
+	}
+	host := strip_origin_port(u.host).to_lower()
+	if host == '' {
+		return error('webview.origin: trusted origin "${raw}" has no host')
+	}
+	if scheme == 'http' && host !in ['127.0.0.1', 'localhost', '[::1]'] {
+		return error('webview.origin: plain http trusted origin "${raw}" must be loopback')
+	}
+	return '${scheme}://${u.host.to_lower()}'
+}
+
+// effective_trusted_origins returns the validated, de-duplicated
+// `cfg.trusted_origins`. Invalid entries are skipped (config validation
+// rejects them before a window is created).
+pub fn effective_trusted_origins(cfg Config) []string {
+	mut out := []string{}
+	for entry in cfg.trusted_origins {
+		norm := normalize_trusted_origin(entry) or { continue }
+		if norm !in out {
+			out << norm
+		}
+	}
+	return out
+}
+
+// effective_content_rules_json returns `cfg.content_rules_json` when set.
+// Otherwise, when `cfg.trusted_origins` is non-empty, it returns
+// `default_child_frame_block_rules_json()` so third-party child-frame
+// subresources are blocked for apps that load a trusted http(s) origin.
+pub fn effective_content_rules_json(cfg Config) string {
+	if cfg.content_rules_json.trim_space() != '' {
+		return cfg.content_rules_json
+	}
+	if effective_trusted_origins(cfg).len > 0 {
+		return default_child_frame_block_rules_json()
+	}
+	return ''
+}
+
+// trusted_origin_csp_script returns JavaScript that, in the top frame of a
+// document whose origin is listed in `cfg.trusted_origins`, installs the
+// effective CSP as a `<meta http-equiv="Content-Security-Policy">` element at
+// document start. It returns an empty string when no trusted origin is set.
+// `frame-ancestors` is dropped because browsers ignore it in meta policies.
+pub fn trusted_origin_csp_script(cfg Config) string {
+	origins := effective_trusted_origins(cfg)
+	if origins.len == 0 {
+		return ''
+	}
+	mut parts := []string{}
+	for o in origins {
+		parts << json2.encode(o)
+	}
+	mut directives := []string{}
+	for d in effective_csp(cfg).split(';') {
+		t := d.trim_space()
+		if t != '' && !t.to_lower().starts_with('frame-ancestors') {
+			directives << t
+		}
+	}
+	csp_json := json2.encode(directives.join('; '))
+	return '(function () {
+  "use strict";
+  if (window !== window.top) { return; }
+  var origins = [' +
+		parts.join(',') +
+		'];
+  if (origins.indexOf(String(window.location.origin)) < 0) { return; }
+  var csp = ' +
+		csp_json +
+		';
+  function install() {
+    var root = document.head || document.documentElement;
+    if (!root) { return false; }
+    var meta = document.createElement("meta");
+    meta.httpEquiv = "Content-Security-Policy";
+    meta.content = csp;
+    root.insertBefore(meta, root.firstChild);
+    return true;
+  }
+  if (!install()) {
+    var obs = new MutationObserver(function () {
+      if (install()) { obs.disconnect(); }
+    });
+    obs.observe(document, { childList: true, subtree: true });
+  }
+})();
+'
 }

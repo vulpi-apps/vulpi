@@ -112,6 +112,13 @@ pub:
 	// custom_schemes lists additional custom URI schemes (e.g. `dezapp`, `asset`)
 	// to register alongside `vulpi://`.
 	custom_schemes []string
+	// trusted_origins lists app-declared `https://` or loopback `http://`
+	// origins (e.g. `http://127.0.0.1:8080`) whose documents the app controls,
+	// such as a local sidecar server. For those documents the effective CSP
+	// (`Config.csp` or `default_csp_header`) is installed as a meta policy at
+	// document start, and `default_child_frame_block_rules_json()` is applied
+	// when `content_rules_json` is empty. Empty (default) changes nothing.
+	trusted_origins []string
 	// content_rules_json optionally installs a WebKit Content Blocker JSON
 	// rule list at webview creation time.
 	content_rules_json string
@@ -734,6 +741,13 @@ pub fn (cfg Config) validate() ! {
 		if !is_valid_custom_scheme(s) && s.trim_space().to_lower() != 'vulpi' {
 			return InvalidConfigError{
 				message: 'webview: invalid custom_scheme "${s}"'
+			}
+		}
+	}
+	for origin in cfg.trusted_origins {
+		normalize_trusted_origin(origin) or {
+			return InvalidConfigError{
+				message: err.msg()
 			}
 		}
 	}
