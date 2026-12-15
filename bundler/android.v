@@ -1373,11 +1373,12 @@ fn collect_v_runtime_c_files(vexeroot string, is_android bool, include_mbedtls b
 		os.join_path(vexeroot, 'vlib', 'builtin', 'gc_boehm_helpers.c'),
 		os.join_path(vexeroot, 'vlib', 'builtin', 'segfault_handler_nix.c'),
 		os.join_path(vexeroot, 'vlib', 'os', 'execute_capture_nix.c'),
-		os.join_path(vexeroot, 'vlib', 'os', 'posix_spawn_nix.c'),
 		os.join_path(vexeroot, 'vlib', 'sync', 'thread_helper.c'),
 	]
 	if is_android {
 		files << os.join_path(vexeroot, 'vlib', 'builtin', 'android_print.c')
+	} else {
+		files << os.join_path(vexeroot, 'vlib', 'os', 'posix_spawn_nix.c')
 	}
 	if include_mbedtls {
 		mbed_dir := os.join_path(vexeroot, 'thirdparty', 'mbedtls', 'library')

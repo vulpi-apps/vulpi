@@ -514,8 +514,11 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 		...c
 		binary: os.base(bin_out)
 	}
-	// Copy binary into source_dir-independent staging root for materialize_ios_bundle
-	os.cp(bin_out, os.join_path(stage_dir, os.base(bin_out))) or {}
+	// Ensure binary is placed in `stage_dir` without self-copy truncation.
+	dest_bin := os.join_path(stage_dir, os.base(bin_out))
+	if os.abs_path(bin_out) != os.abs_path(dest_bin) {
+		os.cp(bin_out, dest_bin)!
+	}
 	// Copy configured icon/merge plist/resources from source_dir if present
 	if c.icon != '' {
 		if resolved := resolve_bundle_source(source_dir, 'icon', c.icon) {
