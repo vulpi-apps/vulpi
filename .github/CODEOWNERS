@@ -1,1 +1,18 @@
+# Default owners
 * @ulises-jeremias @medvednikov
+
+# Security-sensitive paths: changes here require review from a code owner
+# (enforced when branch protection has "Require review from Code Owners" enabled).
+/webview/                  @ulises-jeremias @medvednikov
+/capabilities/             @ulises-jeremias @medvednikov
+/ipc/                      @ulises-jeremias @medvednikov
+/updater/                  @ulises-jeremias @medvednikov
+/plugins/sidecar/          @ulises-jeremias @medvednikov
+/plugins/confinement/      @ulises-jeremias @medvednikov
+/plugins/fs/               @ulises-jeremias @medvednikov
+/plugins/http/             @ulises-jeremias @medvednikov
+/plugins/opener/           @ulises-jeremias @medvednikov
+/.github/workflows/        @ulises-jeremias @medvednikov
+/.github/CODEOWNERS        @ulises-jeremias @medvednikov
+/SECURITY.md               @ulises-jeremias @medvednikov
+/docs/SECURITY_POSTURE.md  @ulises-jeremias @medvednikov

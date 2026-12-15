@@ -99,6 +99,16 @@ remediated the following issues, each paired with automated CI regression tests:
   security firm audit**. Current security assurance rests on open-source inspection, the
   automated unit/adversarial/fuzz test suites listed above, CodeQL, OpenSSF Scorecard, Zizmor,
   and SLSA OIDC build provenance.
+- **Project maturity:** Vulpi is a young, pre-1.0 project with a small maintainer team (two
+  effective maintainers at the time of writing) and no published security advisory history yet.
+  Treat the controls above as evidence of engineering intent and test coverage, not as a
+  substitute for an independent audit. The scope we propose for one is in
+  [`AUDIT_READINESS.md`](AUDIT_READINESS.md).
+- **Governance and process:** Reporting, response targets, and disclosure are defined in
+  [`SECURITY.md`](../SECURITY.md); security release, backport, and patch-release stability rules
+  are in [`SECURITY_RELEASE_POLICY.md`](SECURITY_RELEASE_POLICY.md). Security-sensitive paths
+  are listed in [`.github/CODEOWNERS`](../.github/CODEOWNERS); the review requirement is only
+  enforced when branch protection requires code owner review.
 - **Known boundaries and maturity notes:**
   - **Updater key custody:** Ed25519 signature verification is implemented and unit-tested
     (`updater/updater_test.v`), while offline signing key custody and release-time manifest
