@@ -28,7 +28,8 @@ const mobile_probe_html = '<!doctype html>
 window.addEventListener("load", async function () {
   var out = { granted: null, denied: null };
   try {
-    out.granted = await window.__vulpi__.invoke("os.info", {});
+    var osInfoRes = await window.__vulpi__.invoke("os.info", {});
+    out.granted = (typeof osInfoRes === "string") ? osInfoRes : JSON.stringify(osInfoRes);
   } catch (e) {
     out.granted = "ERROR:" + (e && e.message ? e.message : String(e));
   }
@@ -70,6 +71,9 @@ fn probe_done(msg ipc.Message) !string {
 	}
 	result_path := os.join_path(os.temp_dir(), 'vulpi-mobile-probe.json')
 	os.write_file(result_path, msg.payload) or {}
+	// Write directly to fd 1 because V's println on `-os ios` routes via
+	// WrappedNSLog (NSLog) rather than fd 1 captured by `simctl --stdout`.
+	os.fd_write(1, 'MOBILE_PROBE_BRIDGE_OK\nMOBILE_PROBE_PAYLOAD=${msg.payload}\n')
 	println('MOBILE_PROBE_BRIDGE_OK')
 	println('MOBILE_PROBE_PAYLOAD=${msg.payload}')
 	flush_stdout()

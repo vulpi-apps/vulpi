@@ -101,6 +101,7 @@ struct VulpiIosHandle {
 	int disablePreconnect;
 	int disableWebrtc;
 	int maxPayloadBytes;
+	int pendingRuleCount;
 	int closed;
 };
 
@@ -110,6 +111,25 @@ static VulpiIosLifecycleCallback g_ios_lifecycle_cb = NULL;
 static void *g_ios_lifecycle_ctx = NULL;
 static NSLock *g_ios_active_tasks_lock = nil;
 static NSHashTable *g_ios_active_tasks = nil;
+static NSMutableSet<NSValue *> *g_ios_alive_handles = nil;
+
+static void vulpi_ios_register_handle(VulpiIosHandle *handle) {
+	if (handle == NULL) return;
+	if (g_ios_alive_handles == nil) {
+		g_ios_alive_handles = [[NSMutableSet alloc] init];
+	}
+	[g_ios_alive_handles addObject:[NSValue valueWithPointer:handle]];
+}
+
+static void vulpi_ios_unregister_handle(VulpiIosHandle *handle) {
+	if (handle == NULL || g_ios_alive_handles == nil) return;
+	[g_ios_alive_handles removeObject:[NSValue valueWithPointer:handle]];
+}
+
+static BOOL vulpi_ios_is_handle_alive(VulpiIosHandle *handle) {
+	if (handle == NULL || g_ios_alive_handles == nil) return NO;
+	return [g_ios_alive_handles containsObject:[NSValue valueWithPointer:handle]];
+}
 
 static void vulpi_ios_ensure_task_tracker(void) {
 	static dispatch_once_t once;
@@ -261,6 +281,10 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, uint64_t length) {
 	const char *uriUtf8 = uri != nil ? [uri UTF8String] : "";
 	const char *methodUtf8 = [method UTF8String];
 	const char *rangeUtf8 = rangeHdr != nil ? [rangeHdr UTF8String] : "";
+	fprintf(stderr, "[vulpi-ios] startURLSchemeTask: %s %s\n",
+	    methodUtf8 != NULL ? methodUtf8 : "GET",
+	    uriUtf8 != NULL ? uriUtf8 : ""); // DevSkim: ignore DS154189
+	fflush(stderr);
 	self.schemeCallback(self.ctx, (void *)urlSchemeTask,
 	    (char *)(uriUtf8 != NULL ? uriUtf8 : ""),
 	    (char *)(methodUtf8 != NULL ? methodUtf8 : "GET"),
@@ -352,6 +376,38 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	}
 	return nil;
 }
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+	(void)navigation;
+	NSString *url = webView.URL.absoluteString;
+	fprintf(stderr, "[vulpi-ios] didFinishNavigation: %s\n",
+	    url != nil && url.UTF8String != NULL ? url.UTF8String : ""); // DevSkim: ignore DS154189
+	fflush(stderr);
+}
+
+- (void)webView:(WKWebView *)webView
+    didFailProvisionalNavigation:(WKNavigation *)navigation
+                       withError:(NSError *)error {
+	(void)navigation;
+	NSString *url = webView.URL.absoluteString;
+	NSString *desc = error != nil ? error.localizedDescription : @"unknown error";
+	fprintf(stderr, "[vulpi-ios] didFailProvisionalNavigation: %s err=%s\n",
+	    url != nil && url.UTF8String != NULL ? url.UTF8String : "",
+	    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : ""); // DevSkim: ignore DS154189
+	fflush(stderr);
+}
+
+- (void)webView:(WKWebView *)webView
+    didFailNavigation:(WKNavigation *)navigation
+            withError:(NSError *)error {
+	(void)navigation;
+	NSString *url = webView.URL.absoluteString;
+	NSString *desc = error != nil ? error.localizedDescription : @"unknown error";
+	fprintf(stderr, "[vulpi-ios] didFailNavigation: %s err=%s\n",
+	    url != nil && url.UTF8String != NULL ? url.UTF8String : "",
+	    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : ""); // DevSkim: ignore DS154189
+	fflush(stderr);
+}
 @end
 
 @implementation VulpiIosViewController
@@ -397,12 +453,40 @@ static void vulpi_ios_harden_preferences(WKWebViewConfiguration *config,
 	}
 }
 
-static void vulpi_ios_compile_rule_on_webview(WKWebView *webView, NSString *identifier,
-    NSString *rulesJson, VulpiIosFilterReadyCallback cb, void *user_data) {
-	if (webView == nil || identifier == nil || rulesJson == nil) {
-		if (cb != NULL) cb(user_data, 0);
+static void vulpi_ios_load_pending_content(VulpiIosHandle *handle) {
+	if (handle == NULL || !vulpi_ios_is_handle_alive(handle) || handle->closed
+	    || handle->webView == nil || handle->pendingRuleCount > 0) {
 		return;
 	}
+	if (handle->pendingUrl != nil && [handle->pendingUrl length] > 0) {
+		NSURL *nsUrl = [NSURL URLWithString:handle->pendingUrl];
+		if (nsUrl != nil) {
+			fprintf(stderr, "[vulpi-ios] loadRequest: %s\n",
+			    handle->pendingUrl.UTF8String != NULL ? handle->pendingUrl.UTF8String : ""); // DevSkim: ignore DS154189
+			fflush(stderr);
+			[handle->webView loadRequest:[NSURLRequest requestWithURL:nsUrl]];
+		}
+	} else if (handle->pendingHtml != nil) {
+		NSURL *baseUrl = [NSURL URLWithString:@"vulpi://app/"];
+		fprintf(stderr, "[vulpi-ios] loadHTMLString\n"); // DevSkim: ignore DS154189
+		fflush(stderr);
+		[handle->webView loadHTMLString:handle->pendingHtml baseURL:baseUrl];
+	}
+}
+
+static void vulpi_ios_compile_rule_on_handle(VulpiIosHandle *handle, NSString *identifier,
+    NSString *rulesJson, VulpiIosFilterReadyCallback cb, void *user_data) {
+	if (handle == NULL || handle->webView == nil || identifier == nil || rulesJson == nil) {
+		if (cb != NULL) cb(user_data, 0);
+		if (handle != NULL && vulpi_ios_is_handle_alive(handle) && handle->pendingRuleCount > 0) {
+			handle->pendingRuleCount--;
+			if (handle->pendingRuleCount == 0) {
+				vulpi_ios_load_pending_content(handle);
+			}
+		}
+		return;
+	}
+	WKWebView *webView = handle->webView;
 	[[WKContentRuleListStore defaultStore]
 	    compileContentRuleListForIdentifier:identifier
 	                 encodedContentRuleList:rulesJson
@@ -415,6 +499,12 @@ static void vulpi_ios_compile_rule_on_webview(WKWebView *webView, NSString *iden
 			}
 			if (cb != NULL) {
 				cb(user_data, ok);
+			}
+			if (vulpi_ios_is_handle_alive(handle) && handle->pendingRuleCount > 0) {
+				handle->pendingRuleCount--;
+				if (handle->pendingRuleCount == 0) {
+					vulpi_ios_load_pending_content(handle);
+				}
 			}
 		});
 	}];
@@ -509,37 +599,47 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 	[win makeKeyAndVisible];
 
 	if (handle->pendingRules != nil && [handle->pendingRules count] > 0) {
+		handle->pendingRuleCount += (int)[handle->pendingRules count];
 		NSUInteger idx = 0;
 		for (VulpiIosPendingRule *rule in handle->pendingRules) {
 			NSString *ident = (rule.identifier != nil && [rule.identifier length] > 0)
 			    ? rule.identifier
 			    : [NSString stringWithFormat:@"vulpi-ios-rule-%lu", (unsigned long)idx];
 			idx++;
-			vulpi_ios_compile_rule_on_webview(webView, ident, rule.rulesJson,
-			    rule.cb, rule.userData);
+			VulpiIosFilterReadyCallback rcb = rule.cb;
+			void *rdata = rule.userData;
 			rule.cb = NULL;
 			rule.userData = NULL;
+			vulpi_ios_compile_rule_on_handle(handle, ident, rule.rulesJson, rcb, rdata);
 		}
-	}
-	if (handle->pendingUrl != nil && [handle->pendingUrl length] > 0) {
-		NSURL *nsUrl = [NSURL URLWithString:handle->pendingUrl];
-		if (nsUrl != nil) {
-			[webView loadRequest:[NSURLRequest requestWithURL:nsUrl]];
-		}
-	} else if (handle->pendingHtml != nil) {
-		NSURL *baseUrl = [NSURL URLWithString:@"vulpi://app/"];
-		[webView loadHTMLString:handle->pendingHtml baseURL:baseUrl];
+	} else {
+		vulpi_ios_load_pending_content(handle);
 	}
 }
 
 @implementation VulpiIosAppDelegate
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-	(void)application;
 	(void)launchOptions;
 	g_ios_launched = 1;
 
-	UIWindow *win = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+	fprintf(stderr, "[vulpi-ios] didFinishLaunchingWithOptions\n"); // DevSkim: ignore DS154189
+	fflush(stderr);
+
+	UIWindow *win = nil;
+	if (@available(iOS 13.0, *)) {
+		if (application != nil) {
+			for (UIScene *scene in application.connectedScenes) {
+				if ([scene isKindOfClass:[UIWindowScene class]]) {
+					win = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+					break;
+				}
+			}
+		}
+	}
+	if (win == nil) {
+		win = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+	}
 	self.window = win;
 	if (g_ios_primary_handle != NULL && !g_ios_primary_handle->closed) {
 		g_ios_primary_handle->window = [win retain];
@@ -559,10 +659,13 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 		if (ms > 0) {
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC),
 			    dispatch_get_main_queue(), ^{
+				fprintf(stderr, "[vulpi-ios] headless exit (%ld ms)\n", ms); // DevSkim: ignore DS154189
 				if (g_ios_primary_handle != NULL) {
 					vulpi_ios_destroy((void *)g_ios_primary_handle);
 					g_ios_primary_handle = NULL;
 				}
+				fflush(stdout);
+				fflush(stderr);
 				exit(0);
 			});
 		}
@@ -752,6 +855,7 @@ void *vulpi_ios_create(const char *title, const char *bridge_script,
 	handle->maxPayloadBytes = (int)max_payload_bytes;
 	handle->closed = 0;
 
+	vulpi_ios_register_handle(handle);
 	g_ios_primary_handle = handle;
 	if (g_ios_launched) {
 		UIApplication *app = [UIApplication sharedApplication];
@@ -808,7 +912,8 @@ void vulpi_ios_add_content_rule(void *handle_ptr, const char *rules_json) {
 	entry.rulesJson = nsRules;
 	[handle->pendingRules addObject:entry];
 	if (handle->webView != nil) {
-		vulpi_ios_compile_rule_on_webview(handle->webView, entry.identifier, nsRules, NULL, NULL);
+		handle->pendingRuleCount++;
+		vulpi_ios_compile_rule_on_handle(handle, entry.identifier, nsRules, NULL, NULL);
 	}
 	[entry release];
 }
@@ -841,7 +946,8 @@ void vulpi_ios_install_content_rules(void *handle_ptr, const char *identifier,
 	if (handle->webView != nil) {
 		[handle->pendingRules addObject:entry];
 		[entry release];
-		vulpi_ios_compile_rule_on_webview(handle->webView, nsIdent, nsRules, cb, user_data);
+		handle->pendingRuleCount++;
+		vulpi_ios_compile_rule_on_handle(handle, nsIdent, nsRules, cb, user_data);
 	} else {
 		// Defer cb until UIApplicationMain launches and compilation finishes.
 		entry.cb = cb;
@@ -860,11 +966,8 @@ void vulpi_ios_navigate(void *handle_ptr, const char *url) {
 	handle->pendingUrl = [text retain];
 	[handle->pendingHtml release];
 	handle->pendingHtml = nil;
-	if (handle->webView != nil) {
-		NSURL *nsUrl = [NSURL URLWithString:text];
-		if (nsUrl != nil) {
-			[handle->webView loadRequest:[NSURLRequest requestWithURL:nsUrl]];
-		}
+	if (handle->webView != nil && handle->pendingRuleCount == 0) {
+		vulpi_ios_load_pending_content(handle);
 	}
 }
 
@@ -877,9 +980,8 @@ void vulpi_ios_load_html(void *handle_ptr, const char *html) {
 	handle->pendingHtml = [src retain];
 	[handle->pendingUrl release];
 	handle->pendingUrl = nil;
-	if (handle->webView != nil) {
-		NSURL *baseUrl = [NSURL URLWithString:@"vulpi://app/"];
-		[handle->webView loadHTMLString:src baseURL:baseUrl];
+	if (handle->webView != nil && handle->pendingRuleCount == 0) {
+		vulpi_ios_load_pending_content(handle);
 	}
 }
 
@@ -1008,6 +1110,7 @@ void vulpi_ios_destroy(void *handle_ptr) {
 		return;
 	}
 	vulpi_ios_close(handle_ptr);
+	vulpi_ios_unregister_handle(handle);
 	if (g_ios_primary_handle == handle) {
 		g_ios_primary_handle = NULL;
 	}

@@ -1152,7 +1152,7 @@ jobs:
           stdout_log="$RUNNER_TEMP/ios_sim_stdout.log"
           stderr_log="$RUNNER_TEMP/ios_sim_stderr.log"
           rm -f "$stdout_log" "$stderr_log"
-          SIMCTL_CHILD_VULPI_IOS_HEADLESS_EXIT_MS=4000 \
+          SIMCTL_CHILD_VULPI_IOS_HEADLESS_EXIT_MS=15000 \
             xcrun simctl launch --stdout="$stdout_log" --stderr="$stderr_log" "$udid" dev.vulpi.mobileprobe
 
           for _ in $(seq 1 40); do
