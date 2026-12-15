@@ -700,3 +700,34 @@ jobs:
             gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${extra[@]}" -- dist/*
           fi
           gh release view "$TAG" --json url,assets --jq '{url, assets: [.assets[] | {name, size}]}'
+
+  notify-packaging:
+    name: Notify packaging repositories
+    needs: [verify, release]
+    if: ${{ needs.release.result == 'success' && !contains(needs.verify.outputs.tag, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Dispatch new-release to the Homebrew tap and AUR repositories
+        env:
+          # Fine-grained token with "Contents: write" on the packaging repos
+          # only (required by the repository_dispatch API). Optional: when it
+          # is not configured the packaging repos still pick the release up
+          # from their daily schedule. Receivers re-verify every checksum
+          # against SHA256SUMS, Sigstore bundles and SLSA provenance and open
+          # a pull request; nothing is published from this job.
+          GH_TOKEN: ${{ secrets.PACKAGING_DISPATCH_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::notice::PACKAGING_DISPATCH_TOKEN not configured; packaging repos will update on their daily schedule."
+            exit 0
+          fi
+          for repo in vulpi-apps/homebrew-tap vulpi-apps/aur-package; do
+            gh api "repos/${repo}/dispatches" \
+              -f event_type=new-release \
+              -f "client_payload[version]=${VERSION}"
+            echo "Dispatched new-release ${VERSION} to ${repo}"
+          done
