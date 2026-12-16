@@ -1201,9 +1201,14 @@ jobs:
           )"
           echo "Selected simulator UDID: $udid"
           trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true' EXIT
+          scheme_plist="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences/com.apple.launchservices.schemeapproval.plist"
+          mkdir -p "$(dirname "$scheme_plist")"
+          /usr/libexec/PlistBuddy -c "Delete :com.apple.CoreSimulator.CoreSimulatorBridge-->vulpiprobe" "$scheme_plist" >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :com.apple.CoreSimulator.CoreSimulatorBridge-->vulpiprobe string dev.vulpi.mobileprobe" "$scheme_plist"
           xcrun simctl boot "$udid" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app_dir"
+          xcrun simctl spawn "$udid" defaults write com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge-->vulpiprobe" -string "dev.vulpi.mobileprobe" >/dev/null 2>&1 || true
 
           data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data 2>/dev/null || true)"
           probe_json=""
@@ -1255,6 +1260,10 @@ jobs:
           if [[ -n "$probe_json" && -s "$probe_json" ]]; then
             echo "=== Container probe JSON ==="
             cat "$probe_json"
+          fi
+          if [[ -n "$deeplink_json" && -s "$deeplink_json" ]]; then
+            echo "=== Container deeplink JSON ==="
+            cat "$deeplink_json"
           fi
           if ! grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
             echo "MOBILE_PROBE_BRIDGE_OK marker not observed in iOS Simulator output" >&2
