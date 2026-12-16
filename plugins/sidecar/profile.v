@@ -458,7 +458,7 @@ fn verified_digest_cache_delete(path string) {
 	c.entries.delete(path)
 }
 
-$if !linux && !macos {
+$if !linux && !macos && !windows {
 	fn verify_file_sha256_platform(path string, expected string) ! {
 		if os.is_link(path) || !os.is_file(path) {
 			return error('sidecar: executable file not found for SHA-256 check: "${path}"')

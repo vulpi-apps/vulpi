@@ -1,6 +1,7 @@
 module sidecar
 
 import os
+import time
 
 fn make_payload(name string) !(string, string) {
 	base := os.join_path(os.temp_dir(), 'vulpi_payload_${name}_${os.getpid()}')
@@ -192,6 +193,8 @@ fn test_verified_digest_cache_invalidates_on_same_size_tamper() {
 	assert hits_before == 1
 
 	// Overwrite with identical byte length ("helper" -> "xxxxxx").
+	// Wait past one ~15.6ms NTFS file-time tick so file mtime advances on Windows too.
+	time.sleep(25 * time.millisecond)
 	os.write_file(helper, 'xxxxxx')!
 	mut tampered := false
 	verify_file_sha256(helper, digest) or { tampered = true }
