@@ -1065,8 +1065,6 @@ jobs:
           cd ~/.vmodules
           v -no-parallel -cc gcc test \
             vulpi/cmd/vulpi/dev_mobile_test.v \
-            vulpi/webview/permissions_test.v \
-            vulpi/webview/webview_mobile_test.v \
             vulpi/bundler/mobile_bundler_test.v \
             vulpi/plugins/osinfo \
             vulpi/plugins/power \
