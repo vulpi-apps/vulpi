@@ -778,6 +778,10 @@ static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
 	NSString *abs = [url absoluteString];
 	if (abs == nil || [abs length] == 0) return;
 	VulpiIosHandle *h = g_ios_primary_handle;
+	VULPI_IOS_LOG("[vulpi-ios] queueOrEmitDeepLink loaded=%d cb=%d url=%s\n",
+	    (h != NULL && !h->closed && h->pageLoaded) ? 1 : 0,
+	    g_ios_deep_link_cb != NULL ? 1 : 0,
+	    abs.UTF8String != NULL ? abs.UTF8String : "");
 	if (h != NULL && !h->closed && h->pageLoaded && g_ios_deep_link_cb != NULL) {
 		const char *u8 = [abs UTF8String];
 		if (u8 != NULL) {
@@ -882,6 +886,9 @@ static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
 	(void)app;
 	(void)options;
+	NSString *abs = url != nil ? [url absoluteString] : @"";
+	VULPI_IOS_LOG("[vulpi-ios] application:openURL: %s\n",
+	    abs != nil && abs.UTF8String != NULL ? abs.UTF8String : "");
 	vulpi_ios_queue_or_emit_deep_link(url);
 	return YES;
 }
@@ -1177,7 +1184,15 @@ void vulpi_ios_eval(void *handle_ptr, const char *script) {
 	if (handle == NULL || handle->closed || handle->webView == nil || script == NULL) return;
 	NSString *source = [NSString stringWithUTF8String:script];
 	if (source == nil) return;
-	[handle->webView evaluateJavaScript:source completionHandler:nil]; // DevSkim: ignore DS165746
+	[handle->webView evaluateJavaScript:source // DevSkim: ignore DS165746
+	                  completionHandler:^(id _Nullable result, NSError * _Nullable error) {
+		(void)result;
+		if (error != nil) {
+			NSString *desc = error.localizedDescription;
+			VULPI_IOS_LOG("[vulpi-ios] eval error: %s\n",
+			    desc != nil && desc.UTF8String != NULL ? desc.UTF8String : "unknown");
+		}
+	}];
 }
 
 void vulpi_ios_eval_result(void *handle_ptr, const char *script,

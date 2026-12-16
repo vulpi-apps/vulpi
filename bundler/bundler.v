@@ -440,6 +440,8 @@ fn (c PackageConfig) ios_url_types_plist(bundle_id string) string {
 	mut lines := []string{}
 	lines << '<array>'
 	lines << '\t\t<dict>'
+	lines << '\t\t\t<key>CFBundleTypeRole</key>'
+	lines << '\t\t\t<string>Editor</string>'
 	lines << '\t\t\t<key>CFBundleURLName</key>'
 	lines << '\t\t\t<string>${xml_escape(bundle_id)}</string>'
 	lines << '\t\t\t<key>CFBundleURLSchemes</key>'

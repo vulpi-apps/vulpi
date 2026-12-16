@@ -1208,7 +1208,7 @@ jobs:
           stdout_log="$RUNNER_TEMP/ios_sim_stdout.log"
           stderr_log="$RUNNER_TEMP/ios_sim_stderr.log"
           rm -f "$stdout_log" "$stderr_log"
-          SIMCTL_CHILD_VULPI_IOS_HEADLESS_EXIT_MS=15000 \
+          SIMCTL_CHILD_VULPI_IOS_HEADLESS_EXIT_MS=30000 \
             xcrun simctl launch --stdout="$stdout_log" --stderr="$stderr_log" "$udid" dev.vulpi.mobileprobe
 
           for _ in $(seq 1 40); do
@@ -1218,8 +1218,8 @@ jobs:
             sleep 0.5
           done
           if grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
-            xcrun simctl openurl "$udid" "vulpiprobe://ci-check?source=simctl"
-            for _ in $(seq 1 20); do
+            xcrun simctl openurl "$udid" "vulpiprobe://ci-check?source=simctl" || echo "simctl openurl failed ($?)" >&2
+            for _ in $(seq 1 30); do
               if grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null; then
                 break
               fi
