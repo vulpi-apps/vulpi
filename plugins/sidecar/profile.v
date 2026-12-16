@@ -468,7 +468,7 @@ $if !linux && !macos {
 		}
 		ident := FileIdentity{
 			dev:      st.dev
-			inode:    st.ino
+			inode:    st.inode
 			size:     st.size
 			mtime_ns: st.mtime
 			ctime_ns: st.ctime
