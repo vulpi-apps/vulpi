@@ -486,10 +486,23 @@ pub fn extract_origin(raw_url string) string {
 	}
 	scheme := parsed.scheme // urllib.parse already lowercases the scheme.
 	host := parsed.host.to_lower()
-	if scheme == '' || host == '' {
+	if scheme == '' || host == '' || !is_safe_origin_host(host) {
 		return ''
 	}
 	return '${scheme}://${host}'
+}
+
+// is_safe_origin_host reports whether a parsed (already percent-decoded)
+// host is safe to embed in an origin string. urllib decodes escapes such as
+// `%00`, `%2f` and `%40` inside the authority, so the decoded host must be
+// re-checked for control characters, whitespace and URL delimiters.
+fn is_safe_origin_host(host string) bool {
+	for ch in host {
+		if ch <= 32 || ch == 127 || ch in [`/`, `\\`, `?`, `#`, `@`, `%`] {
+			return false
+		}
+	}
+	return true
 }
 
 // is_bridge_origin_allowed verifies that the real per-message `sender_origin`

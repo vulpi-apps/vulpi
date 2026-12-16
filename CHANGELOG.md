@@ -42,6 +42,17 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` variable, missing or unusable `bwrap`). Documented
   in `docs/WEBVIEW_SANDBOX_AND_PERMISSIONS.md`.
 
+### Added
+
+- Corpus-seeded property/fuzz tests for the IPC envelope and size caps, `DeepLinkRoute.accepts`,
+  `clean_protocol_path`, `parse_byte_range`, origin matching and capability checks, with a
+  time-boxed `fuzz-properties` CI workflow.
+
+### Fixed
+
+- `extract_origin` no longer returns origins built from percent-decoded authorities that contain
+  NUL, whitespace or URL delimiters (for example `https://host%00.test/`); such URLs now fail closed.
+
 ## [0.17.0] - 2026-12-15
 
 ### Added

@@ -1,0 +1,71 @@
+name: Parser fuzz properties
+
+# Time-boxed mutation fuzzing of the security-critical parsers (IPC bridge
+# envelope and size caps, deep-link matching, protocol path and Range parsing,
+# origin and capability matching). Seeds live in fuzz/corpus/.
+
+permissions:
+  contents: read
+
+env:
+  VJOBS: "1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "ipc/**"
+      - "capabilities/**"
+      - "webview/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz-properties.yml"
+  schedule:
+    - cron: "41 4 * * 2"
+
+jobs:
+  fuzz:
+    name: property fuzz (linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Vulpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: vulpi
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 4446856e74ef128041009d756a0edbf8967a7130
+
+      - name: Link Vulpi into V modules
+        run: |
+          mkdir -p ~/.vmodules
+          ln -sfn "$PWD/vulpi" ~/.vmodules/vulpi
+
+      - name: Install Linux GUI dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update && \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install --quiet -y --no-install-recommends \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            pkg-config
+
+      - name: Run property fuzzers (time-boxed)
+        env:
+          # Scheduled runs use a larger budget and a fresh seed each week.
+          VULPI_FUZZ_ITERS: ${{ github.event_name == 'schedule' && '200000' || '30000' }}
+          VULPI_FUZZ_SEED: ${{ github.run_id }}
+        run: |
+          cd ~/.vmodules
+          timeout 600 v -no-parallel -cc gcc test \
+            vulpi/ipc/ipc_property_test.v \
+            vulpi/capabilities/capabilities_property_test.v \
+            vulpi/webview/webview_property_test.v
