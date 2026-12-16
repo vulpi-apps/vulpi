@@ -5,7 +5,7 @@
 module webview
 
 $if ios {
-	#flag ios -framework UIKit -framework WebKit -framework Foundation -framework AVFoundation -framework CoreLocation -framework UserNotifications -framework Photos -framework LocalAuthentication
+	#flag ios -framework UIKit -framework WebKit -framework Foundation -framework CoreGraphics -framework AVFoundation -framework CoreLocation -framework UserNotifications -framework Photos -framework LocalAuthentication
 	#include "@VMODROOT/webview_ios_shim.m"
 
 	fn C.vulpi_ios_set_lifecycle_callback(cb voidptr, ctx voidptr)

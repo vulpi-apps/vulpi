@@ -839,7 +839,7 @@ public class VulpiBridge {
     private void applySafeAreaCss(final WebView targetView) {
         if (targetView == null) return;
         final String js = String.format(Locale.US,
-                "(function(){try{var d=document;if(d&&d.head){var m=d.querySelector(\'meta[name=\"viewport\"]\');if(!m){m=d.createElement(\'meta\');m.name=\'viewport\';m.content=\'width=device-width, initial-scale=1.0, viewport-fit=cover\';d.head.appendChild(m);}else{var c=String(m.content||\'\');if(c.indexOf(\'viewport-fit=cover\')===-1){m.content=(c.length>0?c+\', \':\'\')+\'viewport-fit=cover\';}}}var s=d&&d.documentElement&&d.documentElement.style;if(s){s.setProperty(\'--vulpi-safe-area-top\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-right\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-bottom\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-left\',\'%.2fpx\');}}catch(_e){}})();",
+                "(function(){try{var d=document;if(d&&d.head){var m=d.querySelector(\'meta[name=viewport]\');if(!m){m=d.createElement(\'meta\');m.name=\'viewport\';m.content=\'width=device-width, initial-scale=1.0, viewport-fit=cover\';d.head.appendChild(m);}else{var c=String(m.content||\'\');if(c.indexOf(\'viewport-fit=cover\')===-1){m.content=(c.length>0?c+\', \':\'\')+\'viewport-fit=cover\';}}}var s=d&&d.documentElement&&d.documentElement.style;if(s){s.setProperty(\'--vulpi-safe-area-top\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-right\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-bottom\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-left\',\'%.2fpx\');}}catch(_e){}})();",
                 this.safeTop, this.safeRight, this.safeBottom, this.safeLeft);
         MAIN_HANDLER.post(new Runnable() {
             @Override

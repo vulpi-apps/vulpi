@@ -459,7 +459,7 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	[super viewDidLoad];
 	self.view.backgroundColor = [UIColor systemBackgroundColor];
 	if (self.statusBarBgView == nil) {
-		UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+		UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 0.0, 0.0)];
 		bar.userInteractionEnabled = NO;
 		bar.hidden = YES;
 		self.statusBarBgView = bar;
@@ -719,7 +719,7 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 		vc.statusBarOverlay = handle->statusBarOverlay ? YES : NO;
 		vc.statusBarHidden = handle->statusBarVisible ? NO : YES;
 		if (handle->statusBarHasBg && handle->statusBarVisible) {
-			UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+			UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 0.0, 0.0)];
 			bar.userInteractionEnabled = NO;
 			CGFloat a = ((handle->statusBarBgArgb >> 24) & 0xFF) / 255.0;
 			CGFloat r = ((handle->statusBarBgArgb >> 16) & 0xFF) / 255.0;

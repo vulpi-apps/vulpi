@@ -571,9 +571,9 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 	mut link_cmd := [tc.clang, '-arch', arch, '-isysroot', tc.sdk_path, ver_flag, '-o', bin_out]
 	link_cmd << obj_files
 	link_cmd << ['-framework', 'UIKit', '-framework', 'WebKit', '-framework', 'Foundation', '-framework',
-		'Network', '-framework', 'LocalAuthentication', '-framework', 'AVFoundation', '-framework',
-		'CoreLocation', '-framework', 'UserNotifications', '-framework', 'Photos', '-ldl', '-lm',
-		'-pthread']
+		'CoreGraphics', '-framework', 'Network', '-framework', 'LocalAuthentication', '-framework',
+		'AVFoundation', '-framework', 'CoreLocation', '-framework', 'UserNotifications', '-framework',
+		'Photos', '-ldl', '-lm', '-pthread']
 	link_res := os.exec(link_cmd)
 	if link_res.exit_code != 0 {
 		return IosBuildError{
