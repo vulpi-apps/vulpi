@@ -545,7 +545,7 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 				C.webkit_settings_set_hardware_acceleration_policy(settings,
 					C.WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER)
 			}
-			C.webkit_settings_set_enable_developer_extras(settings, cfg.debug)
+			C.webkit_settings_set_enable_developer_extras(settings, effective_debug(cfg.debug))
 			C.vulpi_gtk_settings_harden(settings, if cfg.disable_link_preconnect {
 				1
 			} else {
@@ -1234,6 +1234,9 @@ pub fn (wv LinuxWebView) primary_monitor() !MonitorInfo {
 // open_devtools enables developer extras and shows the WebKitGTK inspector.
 pub fn (wv LinuxWebView) open_devtools() ! {
 	assert_main_thread()!
+	if !devtools_allowed() {
+		return devtools_disabled_error()
+	}
 	if wv.closed || wv.view == nil {
 		return BackendError{
 			message: 'webview: open_devtools called on a closed webview'

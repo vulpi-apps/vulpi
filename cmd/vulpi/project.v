@@ -147,7 +147,7 @@ pub fn make_build_plan(project_dir string, project_name string) BuildPlan {
 			project_dir:  project_dir
 			project_name: project_name
 			output:       output
-			build_cmd:    ['v', '-prod', '-o', output, '.']
+			build_cmd:    ['v', '-prod', '-d', 'vulpi_release', '-o', output, '.']
 		}
 	}
 }
@@ -225,6 +225,8 @@ pub fn make_mobile_build_plan_with_version(project_dir string, project_name stri
 	mut cmd := ['v', '-no-parallel']
 	if norm_profile == 'release' {
 		cmd << '-prod'
+		cmd << '-d'
+		cmd << 'vulpi_release'
 	}
 	cmd << '-os'
 	cmd << v_os
@@ -280,6 +282,10 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 	mut cmd := ['v']
 	if norm_profile == 'release' {
 		cmd << '-prod'
+		// Compile-time guard: strips WebView developer tools from release
+		// binaries regardless of runtime Config.debug (see webview/release_build.v).
+		cmd << '-d'
+		cmd << 'vulpi_release'
 		if norm_cc != '' {
 			cmd << '-cc'
 			cmd << norm_cc

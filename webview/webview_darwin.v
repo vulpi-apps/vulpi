@@ -284,7 +284,7 @@ $if darwin {
 			reg.mu.unlock()
 			schemes := merge_custom_schemes(cfg)
 			schemes_csv := schemes.join(',')
-			debug_flag := if cfg.debug { 1 } else { 0 }
+			debug_flag := if effective_debug(cfg.debug) { 1 } else { 0 }
 			visible_flag := if cfg.visible { 1 } else { 0 }
 			exit_flag := if cfg.exit_on_last_window_closed { 1 } else { 0 }
 			subframes_flag := if cfg.allow_subframe_origins.len > 0 { 1 } else { 0 }
@@ -782,6 +782,9 @@ $if darwin {
 	// open_devtools enables and displays the WKWebView inspector.
 	pub fn (wv DarwinWebView) open_devtools() ! {
 		assert_main_thread()!
+		if !devtools_allowed() {
+			return devtools_disabled_error()
+		}
 		if wv.closed || wv.handle == nil {
 			return BackendError{
 				message: 'webview: open_devtools called on a closed webview'

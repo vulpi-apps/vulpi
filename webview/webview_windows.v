@@ -226,7 +226,7 @@ $if windows {
 			reg.mu.unlock()
 			schemes := merge_custom_schemes(cfg)
 			schemes_csv := schemes.join(',')
-			debug_flag := if cfg.debug { 1 } else { 0 }
+			debug_flag := if effective_debug(cfg.debug) { 1 } else { 0 }
 			visible_flag := if cfg.visible { 1 } else { 0 }
 			exit_flag := if cfg.exit_on_last_window_closed { 1 } else { 0 }
 			resizable_flag := if cfg.resizable { 1 } else { 0 }
@@ -725,6 +725,9 @@ $if windows {
 	// open_devtools enables DevTools and opens the WebView2 DevTools window.
 	pub fn (wv WindowsWebView) open_devtools() ! {
 		assert_main_thread()!
+		if !devtools_allowed() {
+			return devtools_disabled_error()
+		}
 		if wv.closed || wv.handle == nil {
 			return BackendError{
 				message: 'webview: open_devtools called on a closed webview'

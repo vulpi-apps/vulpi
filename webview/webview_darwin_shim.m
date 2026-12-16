@@ -761,6 +761,8 @@ void *vulpi_darwin_create(const char *title, int width, int height,
 		}
 	}
 
+#ifndef VULPI_RELEASE
+	// Release builds (VULPI_RELEASE) never enable developer extras.
 	if (debug || automation) {
 		@try {
 			[config.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
@@ -768,6 +770,7 @@ void *vulpi_darwin_create(const char *title, int width, int height,
 			(void)exception;
 		}
 	}
+#endif
 	vulpi_darwin_harden_preferences(config, disable_preconnect, disable_webrtc);
 
 	NSRect frame = NSMakeRect(0, 0, width > 0 ? width : 1024,
@@ -790,6 +793,7 @@ void *vulpi_darwin_create(const char *title, int width, int height,
 	} else {
 		[webView unregisterDraggedTypes];
 	}
+#ifndef VULPI_RELEASE
 	if ((debug || automation) && [webView respondsToSelector:NSSelectorFromString(@"setInspectable:")]) {
 		@try {
 			[(id)webView setValue:@YES forKey:@"inspectable"];
@@ -797,6 +801,7 @@ void *vulpi_darwin_create(const char *title, int width, int height,
 			(void)ex;
 		}
 	}
+#endif
 
 	VulpiDarwinNavDelegate *navDelegate = [[VulpiDarwinNavDelegate alloc] init];
 	navDelegate.navCallback = nav_cb;
@@ -1192,6 +1197,10 @@ int vulpi_darwin_monitor_at(int idx, int *x, int *y, int *w, int *h,
 void vulpi_darwin_open_devtools(void *handle_ptr) {
 	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
 	if (handle == NULL || handle->webView == nil) return;
+#ifdef VULPI_RELEASE
+	// Release builds never enable or show the inspector.
+	return;
+#endif
 	@try {
 		[handle->webView.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
 		if ([handle->webView respondsToSelector:NSSelectorFromString(@"setInspectable:")]) {

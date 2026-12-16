@@ -111,12 +111,14 @@ fn test_build_plan_json() {
 	plan := make_build_plan('/tmp/myapp', 'myapp')
 	expected_out := $if windows { 'target/release/myapp.exe' } $else { 'target/release/myapp' }
 	expected_cmd := $if windows {
-		['v', '-prod', '-o', expected_out, '.']
+		['v', '-prod', '-d', 'vulpi_release', '-o', expected_out, '.']
 	} $else $if macos {
-		['v', '-prod', '-cflags', '-Os -ffunction-sections -fdata-sections -flto=thin', '-ldflags',
-			'-Wl,-dead_strip', '-o', expected_out, '.']
+		['v', '-prod', '-d', 'vulpi_release', '-cflags',
+			'-Os -ffunction-sections -fdata-sections -flto=thin', '-ldflags', '-Wl,-dead_strip',
+			'-o', expected_out, '.']
 	} $else {
-		['v', '-prod', '-cflags', '-O1 -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
+		['v', '-prod', '-d', 'vulpi_release', '-cflags',
+			'-O1 -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
 			'-Wl,--gc-sections,--no-export-dynamic', '-o', expected_out, '.']
 	}
 	assert plan.profile == 'release'
@@ -568,8 +570,8 @@ fn test_vulpi_config_json_custom_entry_and_windows_exe_suffix() {
 	win_plan := make_build_plan_with_options(proj, name, entry_file, 'release', 'windows', true)!
 	assert win_plan.entry == 'src-vulpi/main.v'
 	assert win_plan.output == 'target/release/customapp.exe'
-	assert win_plan.build_cmd == ['v', '-prod', '-os', 'windows', '-o', 'target/release/customapp.exe',
-		'src-vulpi']
+	assert win_plan.build_cmd == ['v', '-prod', '-d', 'vulpi_release', '-os', 'windows', '-o',
+		'target/release/customapp.exe', 'src-vulpi']
 	dev_plan := make_build_plan_with_options(proj, name, entry_file, 'dev', 'linux', false)!
 	assert dev_plan.entry == 'src-vulpi/main.v'
 	assert dev_plan.output == 'target/debug/customapp'
@@ -750,7 +752,7 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 fn test_linux_release_compiler_overrides() {
 	for cc in ['gcc', 'clang'] {
 		plan := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'linux', false, cc)!
-		assert plan.build_cmd[..6] == ['v', '-prod', '-cc', cc, '-cflags',
+		assert plan.build_cmd[..8] == ['v', '-prod', '-d', 'vulpi_release', '-cc', cc, '-cflags',
 			'-O1 -ffunction-sections -fdata-sections -fno-lto']
 	}
 	tcc := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'linux', false, 'tcc')!
@@ -766,6 +768,8 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	assert default_linux.build_cmd == [
 		'v',
 		'-prod',
+		'-d',
+		'vulpi_release',
 		'-cflags',
 		'-O1 -ffunction-sections -fdata-sections -fno-lto',
 		'-ldflags',
@@ -784,6 +788,8 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	assert macos_plan.build_cmd == [
 		'v',
 		'-prod',
+		'-d',
+		'vulpi_release',
 		'-cflags',
 		'-Os -ffunction-sections -fdata-sections ${macos_lto}',
 		'-ldflags',
@@ -798,14 +804,16 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 	// Windows default (MSVC/TCC compatible): `-prod` only, no GCC flags.
 	win_default := make_build_plan_with_options('/tmp/app', 'app', '.', '', 'windows', true)!
 	assert win_default.profile == 'release'
-	assert win_default.build_cmd == ['v', '-prod', '-os', 'windows', '-o', 'target/release/app.exe',
-		'.']
+	assert win_default.build_cmd == ['v', '-prod', '-d', 'vulpi_release', '-os', 'windows', '-o',
+		'target/release/app.exe', '.']
 
 	// Windows MinGW GCC (`-cc gcc`): emits GCC size-optimization flags.
 	win_gcc := make_build_plan_with_cc('/tmp/app', 'app', '.', '', 'windows', true, 'gcc')!
 	assert win_gcc.build_cmd == [
 		'v',
 		'-prod',
+		'-d',
+		'vulpi_release',
 		'-cc',
 		'gcc',
 		'-cflags',
@@ -1128,4 +1136,14 @@ fn test_update_sign_and_verify_v2_end_to_end() {
 	// Wrong platform and wrong arch are rejected.
 	assert handle_update(ParsedArgs{ ...verify, platform: 'windows' }) == 1
 	assert handle_update(ParsedArgs{ ...verify, arch: 'aarch64' }) == 1
+}
+
+fn test_release_build_plan_sets_release_define() {
+	for target in ['linux', 'macos', 'windows'] {
+		plan := make_build_plan_with_options('/tmp/app', 'app', '.', 'release', target,
+			target == 'windows')!
+		assert plan.build_cmd[1..4] == ['-prod', '-d', 'vulpi_release']
+	}
+	dev_plan := make_build_plan_with_options('/tmp/app', 'app', '.', 'dev', 'linux', false)!
+	assert 'vulpi_release' !in dev_plan.build_cmd
 }

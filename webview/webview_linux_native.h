@@ -428,6 +428,11 @@ static void vulpi_gtk_open_devtools(void *view_ptr) {
     if (view_ptr == NULL) return;
     WebKitWebView *view = WEBKIT_WEB_VIEW(view_ptr);
     WebKitSettings *settings = webkit_web_view_get_settings(view);
+#ifdef VULPI_RELEASE
+    /* Release builds never enable or show the inspector. */
+    (void)settings;
+    return;
+#else
     if (settings != NULL) {
         webkit_settings_set_enable_developer_extras(settings, TRUE);
     }
@@ -435,6 +440,7 @@ static void vulpi_gtk_open_devtools(void *view_ptr) {
     if (inspector != NULL) {
         webkit_web_inspector_show(inspector);
     }
+#endif
 }
 
 static void vulpi_gtk_drag_drop_set(void *view_ptr, int enabled) {

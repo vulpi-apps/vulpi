@@ -1431,9 +1431,14 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
         }
         ICoreWebView2Settings *settings = nullptr;
         if (SUCCEEDED(webview->get_Settings(&settings)) && settings != nullptr) {
-            if (h->debug_flag || h->automation_flag) {
-                settings->put_AreDevToolsEnabled(TRUE);
-            }
+            // WebView2 enables DevTools by default, so set the value
+            // explicitly. Release builds (VULPI_RELEASE) never enable it.
+#ifdef VULPI_RELEASE
+            settings->put_AreDevToolsEnabled(FALSE);
+#else
+            settings->put_AreDevToolsEnabled(
+                (h->debug_flag || h->automation_flag) ? TRUE : FALSE);
+#endif
             settings->Release();
         }
         auto *msg_handler = new WebMessageHandler(h);
@@ -2135,6 +2140,10 @@ extern "C" int vulpi_wv2_monitor_at(int idx, int *x, int *y, int *w, int *h,
 extern "C" void vulpi_wv2_open_devtools(void *handle_ptr) {
     auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
     if (handle == nullptr || handle->webview == nullptr) return;
+#ifdef VULPI_RELEASE
+    // Release builds never enable or open DevTools.
+    return;
+#endif
     ICoreWebView2Settings *settings = nullptr;
     if (SUCCEEDED(handle->webview->get_Settings(&settings)) && settings != nullptr) {
         settings->put_AreDevToolsEnabled(TRUE);

@@ -761,3 +761,26 @@ fn test_trusted_origins_enable_child_frame_rules_and_csp_script() ! {
 	assert effective_content_rules_json(custom) == '[]'
 	assert trusted_origin_csp_script(custom).contains("default-src 'none'")
 }
+
+// test_effective_debug_respects_release_guard verifies the compile-time
+// release guard: debug is honored in development builds and always forced
+// off in release builds (`-prod` or `-d vulpi_release`).
+fn test_effective_debug_respects_release_guard() {
+	assert devtools_allowed() == !release_build()
+	assert effective_debug(false) == false
+	$if prod || vulpi_release ? {
+		assert release_build()
+		assert !devtools_allowed()
+		assert effective_debug(true) == false
+	} $else {
+		assert !release_build()
+		assert devtools_allowed()
+		assert effective_debug(true) == true
+	}
+}
+
+// test_devtools_disabled_error_message pins the error surfaced to callers
+// of `open_devtools` in release builds.
+fn test_devtools_disabled_error_message() {
+	assert devtools_disabled_error().msg().contains('disabled in release builds')
+}
