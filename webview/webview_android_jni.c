@@ -982,9 +982,14 @@ int64_t vulpi_android_webview_version(char *buf, int64_t buf_len) {
 						if (jver != NULL) {
 							const char *utf = (*env)->GetStringUTFChars(env, jver, NULL);
 							if (utf != NULL) {
-								size_t n = strlen(utf);
-								if (n > 0 && (int64_t)n < buf_len) {
-									memcpy(buf, utf, n + 1);
+								size_t cap = (size_t)buf_len;
+								size_t i = 0;
+								while (i + 1 < cap && utf[i] != '\0') {
+									buf[i] = utf[i];
+									i++;
+								}
+								buf[i] = '\0';
+								if (i > 0 && utf[i] == '\0') {
 									rc = 0;
 								}
 								(*env)->ReleaseStringUTFChars(env, jver, utf);
