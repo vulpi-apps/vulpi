@@ -4,7 +4,7 @@ module connectivity
 import net
 
 $if android {
-	#include "@VMODROOT/connectivity_android.h"
+	#include "@VMODROOT/connectivity/connectivity_android.h"
 
 	fn C.vulpi_connectivity_android_query() int
 }

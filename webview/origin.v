@@ -498,7 +498,8 @@ pub fn extract_origin(raw_url string) string {
 // re-checked for control characters, whitespace and URL delimiters.
 fn is_safe_origin_host(host string) bool {
 	for ch in host {
-		if ch <= 32 || ch == 127 || ch in [`/`, `\\`, `?`, `#`, `@`, `%`] {
+		if ch <= 32 || ch >= 127
+			|| ch in [`/`, `\\`, `?`, `#`, `@`, `%`, `^`, u8(96), `{`, `}`, `|`, `<`, `>`, `"`] {
 			return false
 		}
 	}

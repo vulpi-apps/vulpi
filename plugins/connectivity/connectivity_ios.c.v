@@ -3,7 +3,7 @@ module connectivity
 
 $if ios {
 	#flag ios -framework Network
-	#include "@VMODROOT/connectivity_ios.h"
+	#include "@VMODROOT/connectivity/connectivity_ios.h"
 
 	fn C.vulpi_connectivity_ios_query() int
 }

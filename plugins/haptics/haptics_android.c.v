@@ -2,7 +2,7 @@
 module haptics
 
 $if android {
-	#include "@VMODROOT/haptics_android.h"
+	#include "@VMODROOT/haptics/haptics_android.h"
 
 	fn C.vulpi_haptics_android_trigger(kind int, duration_ms int) int
 }

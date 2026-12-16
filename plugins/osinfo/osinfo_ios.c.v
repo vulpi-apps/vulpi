@@ -3,7 +3,7 @@ module osinfo
 
 $if ios {
 	#flag ios -framework UIKit -framework Foundation
-	#include "@VMODROOT/osinfo_ios.h"
+	#include "@VMODROOT/osinfo/osinfo_ios.h"
 
 	fn C.vulpi_osinfo_ios_props(os_ver &u8, os_ver_cap int, model &u8, model_cap int, mfr &u8, mfr_cap int)
 	fn C.vulpi_osinfo_ios_memory(total_out &u64, avail_out &u64)
