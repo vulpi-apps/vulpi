@@ -4,6 +4,36 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-16
+
+### Added
+
+- **P1 Mobile Plugins & Mobile Dev DX (`#176`, `#163`):**
+  - Added `plugins/geolocation` (`get_current_position`, streaming `watch_position`,
+    `clear_watch`), `plugins/keyboard` (`show`, `hide`, `set_resize_mode`, `keyboard:will_show`/
+    `keyboard:will_hide`), and zero-CocoaPods `plugins/camera` (`capture_photo`, `pick_image`,
+    `scan_barcode`) with Android JNI/Java and iOS ObjC/C backends, `PluginTestHarness` suites,
+    and adapter/codegen wiring (`plugins/adapters`, `cmd/vulpi/codegen_specs.v`).
+  - Upgraded `cmd/vulpi/dev_mobile.v` with SSE live asset reload signaling (`/events`, `asset_seq`,
+    optional `adb reverse`) and `cmd/vulpi/doctor.v` with `vulpi doctor --target <android|ios>
+    --json` readiness checks.
+- **Cross-Platform `capture_snapshot()` (`#176`, `#166`):** Added native `capture_snapshot()`
+  across Linux WebKitGTK, macOS `WKWebView`, iOS `WKWebView`, Windows WebView2, and Android
+  `android.webkit.WebView`, plus capability-gated `webview.capture_snapshot` host/adapter specs
+  (`125` total commands).
+- **Release Engineering (`#176`, `#167`):**
+  - Added declarative `bundle.resource_dirs` directory-tree payload staging across Linux, macOS,
+    Windows, Android, and iOS bundlers plus `schemas/v1/vulpi.config.schema.json`.
+  - Added `runtime/crash_hook.v` (`on_crash`, `CrashReport`, sanitized panic/fatal-signal hooks)
+    and `updater/e2e_v2_test.v` loopback HTTP Ed25519 v2 manifest/rollback E2E suite.
+
+### Changed
+
+- **Standards & Documentation Sync (`#176`, `#164`):** Refreshed `README.md` with synced `v0.17.1`
+  benchmark metrics from `vulpi-apps/benchmarks` and updated M1–M4 security and mobile
+  capabilities.
+- Bumped root module version (`v.mod`) from `0.18.0` to `0.19.0`.
+
 ## [0.18.0] - 2026-12-16
 
 ### Added
