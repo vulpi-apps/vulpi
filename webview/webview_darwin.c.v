@@ -122,4 +122,7 @@ $if darwin {
 
 	// vulpi_darwin_dispatch_main schedules `cb(data)` on GCD's main queue.
 	fn C.vulpi_darwin_dispatch_main(cb voidptr, data voidptr)
+
+	// vulpi_darwin_os_version reports the macOS version that WKWebView tracks.
+	fn C.vulpi_darwin_os_version(major &int, minor &int, patch &int)
 }

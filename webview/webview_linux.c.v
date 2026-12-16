@@ -49,6 +49,15 @@ pub struct C.WebKitWebView {
 // unlike gtk_init. Arguments are `&argc`/`&argv` pointers or nil.
 fn C.gtk_init_check(argc voidptr, argv voidptr) bool
 
+// webkit_get_major_version returns the WebKitGTK runtime major version.
+fn C.webkit_get_major_version() u32
+
+// webkit_get_minor_version returns the WebKitGTK runtime minor version.
+fn C.webkit_get_minor_version() u32
+
+// webkit_get_micro_version returns the WebKitGTK runtime micro version.
+fn C.webkit_get_micro_version() u32
+
 // gtk_window_new creates a top-level GTK window (type 0 = GTK_WINDOW_TOPLEVEL).
 fn C.gtk_window_new(window_type int) voidptr
 

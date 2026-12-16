@@ -820,4 +820,15 @@ $if windows {
 		}
 		wv.close()
 	}
+
+	// windows_engine_version returns the installed WebView2 runtime version.
+	fn windows_engine_version() ?EngineVersion {
+		mut buf := [64]u8{}
+		rc := unsafe { C.vulpi_wv2_runtime_version(&char(&buf[0]), 64) }
+		if rc != 0 {
+			return none
+		}
+		raw := unsafe { cstring_to_vstring(&char(&buf[0])) }
+		return parse_engine_version('webview2', raw) or { return none }
+	}
 }

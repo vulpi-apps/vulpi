@@ -114,4 +114,9 @@ $if windows {
 
 	// vulpi_wv2_dispatch_main posts `cb(data)` to the main-thread message loop.
 	fn C.vulpi_wv2_dispatch_main(cb voidptr, data voidptr)
+
+	// vulpi_wv2_runtime_version writes the installed WebView2 runtime version
+	// (UTF-8, NUL-terminated) into `buf`. Returns 0 on success, non-zero when
+	// no runtime or loader is available.
+	fn C.vulpi_wv2_runtime_version(buf &char, buf_len int) int
 }

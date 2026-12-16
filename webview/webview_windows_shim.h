@@ -38,6 +38,10 @@ typedef void (*VulpiWv2GeometryCallback)(void *ctx, int is_resize, int a, int b)
 // VulpiWv2DndCallback notifies V of main-webview OS file drag-and-drop transitions.
 typedef void (*VulpiWv2DndCallback)(void *ctx, int kind, const char * const *paths, int count, double x, double y);
 
+// vulpi_wv2_runtime_version writes the installed WebView2 runtime version as
+// UTF-8 into `buf`; returns 0 on success.
+int vulpi_wv2_runtime_version(char *buf, int buf_len);
+
 // vulpi_wv2_init_dispatcher initializes the main-thread message-only window.
 void vulpi_wv2_init_dispatcher(void);
 

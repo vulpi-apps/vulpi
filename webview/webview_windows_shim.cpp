@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1626,6 +1627,20 @@ std::vector<WinMonitorItem> collect_win_monitors() {
 }
 
 } // namespace
+
+extern "C" int vulpi_wv2_runtime_version(char *buf, int buf_len) {
+    if (buf == nullptr || buf_len <= 0) return 1;
+    buf[0] = '\0';
+    HRESULT load_hr = S_OK;
+    if (load_create_env(&load_hr) == nullptr || g_get_avail_ver == nullptr) return 2;
+    LPWSTR ver = nullptr;
+    if (FAILED(g_get_avail_ver(nullptr, &ver)) || ver == nullptr) return 3;
+    std::string utf8 = utf16_to_utf8(ver);
+    CoTaskMemFree(ver);
+    if (utf8.empty() || static_cast<int>(utf8.size()) >= buf_len) return 4;
+    memcpy(buf, utf8.c_str(), utf8.size() + 1);
+    return 0;
+}
 
 extern "C" void vulpi_wv2_init_dispatcher(void) {
     if (g_dispatch_hwnd.load() != nullptr) return;

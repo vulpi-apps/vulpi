@@ -123,6 +123,14 @@ pub:
 	// navigation_filter optionally evaluates every navigation target before
 	// built-in custom-scheme or `about:blank` allowances accept it.
 	navigation_filter NavigationFilterFn = unsafe { nil }
+	// min_engine_version is the oldest acceptable system web engine as a
+	// dotted version (WebKitGTK `2.44.0`, WebView2 `120.0.0.0`, macOS OS
+	// version `12.0.0`). Empty selects the documented per-platform default
+	// floor (`default_min_engine_version`); `0` disables the check.
+	min_engine_version string
+	// engine_policy selects what `create` does when the engine is older than
+	// `min_engine_version`: warn (default), block_remote, or refuse.
+	engine_policy EnginePolicy
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
@@ -736,6 +744,13 @@ pub fn (cfg Config) validate() ! {
 			}
 		}
 	}
+	if cfg.min_engine_version.trim_space() != '' {
+		parse_engine_version('', cfg.min_engine_version) or {
+			return InvalidConfigError{
+				message: 'webview: invalid min_engine_version "${cfg.min_engine_version}": ${err.msg()}'
+			}
+		}
+	}
 	if cfg.url != '' {
 		validate_url_with_schemes(cfg.url, cfg.custom_schemes)!
 	}
@@ -755,9 +770,8 @@ pub fn validate_url_with_schemes(url string, extra_schemes []string) ! {
 			message: 'webview: url must not contain null bytes'
 		}
 	}
-	if url.starts_with('https://') || url.starts_with('http://')
-		|| url.starts_with('file://') || url.starts_with('about:')
-		|| url.starts_with('vulpi://') {
+	if url.starts_with('https://') || url.starts_with('http://') || url.starts_with('file://')
+		|| url.starts_with('about:') || url.starts_with('vulpi://') {
 		return
 	}
 	for s in extra_schemes {
@@ -812,13 +826,21 @@ pub fn unsupported_error(platform string) UnsupportedError {
 // using the platform backend. Use `create(title: 'My app', url: 'about:blank')`
 // or `create(Config{...})`; omitted fields retain their defaults.
 //
+// Before any native window is built, `create` compares the system web engine
+// version (see `engine_info`) with `cfg.min_engine_version` and applies
+// `cfg.engine_policy`; `refuse` returns EngineTooOldError.
+//
 // On unsupported platforms it returns UnsupportedError. On Linux with
 // no display it returns NoDisplayError before any GTK call, so it is
 // safe to call from headless processes, CI, and tests.
 pub fn create(cfg Config) !WebView {
 	cfg.validate()!
+	effective, warning := apply_engine_policy(cfg, engine_info())!
+	if warning != '' {
+		eprintln(warning)
+	}
 	record_main_thread(false)
-	return create_backend(cfg)
+	return create_backend(effective)
 }
 
 // attach_view_bridge attaches `router`, `perms`, `window`, and `origin`

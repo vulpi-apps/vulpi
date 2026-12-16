@@ -863,4 +863,23 @@ $if darwin {
 		}
 		wv.close()
 	}
+
+	// darwin_engine_version returns the macOS version, which determines the
+	// WKWebView (WebKit) patch level.
+	fn darwin_engine_version() ?EngineVersion {
+		mut major := 0
+		mut minor := 0
+		mut patch := 0
+		unsafe { C.vulpi_darwin_os_version(&major, &minor, &patch) }
+		if major == 0 {
+			return none
+		}
+		return EngineVersion{
+			engine: 'wkwebview'
+			major:  major
+			minor:  minor
+			micro:  patch
+			raw:    '${major}.${minor}.${patch}'
+		}
+	}
 }

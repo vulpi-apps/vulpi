@@ -580,6 +580,15 @@ static void vulpi_darwin_harden_preferences(WKWebViewConfiguration *config,
 	}
 }
 
+// vulpi_darwin_os_version writes the macOS major/minor/patch version used by
+// WKWebView (the engine is updated with the OS).
+void vulpi_darwin_os_version(int *major, int *minor, int *patch) {
+	NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+	*major = (int)v.majorVersion;
+	*minor = (int)v.minorVersion;
+	*patch = (int)v.patchVersion;
+}
+
 // vulpi_darwin_gui_available reports whether a main display exists.
 int vulpi_darwin_gui_available(void) {
 	return CGMainDisplayID() != 0 ? 1 : 0;

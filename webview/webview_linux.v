@@ -1342,3 +1342,22 @@ fn (mut wv LinuxWebView) run_tray(cfg TrayConfig) ! {
 	}
 	wv.close()
 }
+
+// linux_engine_version returns the WebKitGTK version of the loaded runtime
+// library (not the headers the app was built against). The probe does not
+// need a display or GTK initialisation.
+fn linux_engine_version() ?EngineVersion {
+	major := int(C.webkit_get_major_version())
+	minor := int(C.webkit_get_minor_version())
+	micro := int(C.webkit_get_micro_version())
+	if major == 0 {
+		return none
+	}
+	return EngineVersion{
+		engine: 'webkitgtk'
+		major:  major
+		minor:  minor
+		micro:  micro
+		raw:    '${major}.${minor}.${micro}'
+	}
+}
