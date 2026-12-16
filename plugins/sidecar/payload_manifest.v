@@ -113,6 +113,27 @@ fn walk_payload(root string, rel string, depth int, mut out []string) ! {
 	}
 }
 
+// parallel_hash_threshold is the minimum entry count before `verify_payload_manifest`
+// fans out file verification across worker threads.
+const parallel_hash_threshold = 16
+
+// max_parallel_hash_workers caps concurrent hashing threads for large manifests.
+const max_parallel_hash_workers = 4
+
+fn verify_payload_slice(dir string, entries []PayloadEntry, start int, end int) string {
+	for i := start; i < end; i++ {
+		e := entries[i]
+		full := os.join_path(dir, e.path)
+		if os.is_link(full) || !os.is_file(full) {
+			return 'sidecar: payload file missing: "${e.path}"'
+		}
+		verify_file_sha256(full, e.sha256) or {
+			return 'sidecar: payload integrity verification failed for "${e.path}"'
+		}
+	}
+	return ''
+}
+
 // verify_payload_manifest checks that `dir` contains exactly the files listed
 // in `entries` with matching digests. `skip_rel` (optional) is a relative path
 // excluded from the "unlisted file" check, used for a manifest stored inside
@@ -131,13 +152,31 @@ pub fn verify_payload_manifest(dir string, entries []PayloadEntry, skip_rel stri
 			return error('sidecar: payload file not in manifest: "${rel}"')
 		}
 	}
-	for e in entries {
-		full := os.join_path(dir, e.path)
-		if os.is_link(full) || !os.is_file(full) {
-			return error('sidecar: payload file missing: "${e.path}"')
+	if entries.len < parallel_hash_threshold {
+		err_msg := verify_payload_slice(dir, entries, 0, entries.len)
+		if err_msg != '' {
+			return error(err_msg)
 		}
-		verify_file_sha256(full, e.sha256) or {
-			return error('sidecar: payload integrity verification failed for "${e.path}"')
+		return
+	}
+	workers := if entries.len >= 64 { max_parallel_hash_workers } else { 2 }
+	chunk := (entries.len + workers - 1) / workers
+	mut threads := []thread string{cap: workers}
+	for w in 0 .. workers {
+		s := w * chunk
+		if s >= entries.len {
+			break
+		}
+		mut e := s + chunk
+		if e > entries.len {
+			e = entries.len
+		}
+		threads << spawn verify_payload_slice(dir, entries, s, e)
+	}
+	results := threads.wait()
+	for msg in results {
+		if msg != '' {
+			return error(msg)
 		}
 	}
 }

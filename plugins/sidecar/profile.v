@@ -6,6 +6,7 @@ module sidecar
 import crypto.sha256
 import os
 import regex
+import sync
 import vulpi.capabilities
 import vulpi.plugins.confinement
 import vulpi.plugins.paths
@@ -371,17 +372,129 @@ pub fn compute_file_sha256(path string) !string {
 	return digest.hex()
 }
 
+// max_verified_digest_cache_entries bounds the in-process verified file digest
+// cache so long-running apps cannot accumulate unbounded metadata.
+const max_verified_digest_cache_entries = 32768
+
+// FileIdentity captures OS file identity metadata used to key cached SHA-256
+// verification results. Any change to device, inode, size, mtime, or ctime
+// invalidates the cache entry and forces a full re-hash.
+struct FileIdentity {
+	dev      u64
+	inode    u64
+	size     u64
+	mtime_ns i64
+	ctime_ns i64
+}
+
+struct VerifiedDigestEntry {
+	identity FileIdentity
+	sha256   string
+}
+
+@[heap]
+struct VerifiedDigestCache {
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	entries map[string]VerifiedDigestEntry
+	hits    u64
+	misses  u64
+}
+
+const g_verified_digest_cache = &VerifiedDigestCache{
+	mu: sync.new_mutex()
+}
+
+// clear_verified_digest_cache removes all cached file verification results so
+// subsequent `verify_file_sha256` and `verify_payload_manifest` calls re-hash
+// files from disk.
+pub fn clear_verified_digest_cache() {
+	mut c := unsafe { g_verified_digest_cache }
+	c.mu.lock()
+	defer { c.mu.unlock() }
+	c.entries.clear()
+	c.hits = 0
+	c.misses = 0
+}
+
+fn verified_digest_cache_stats() (u64, u64, int) {
+	mut c := unsafe { g_verified_digest_cache }
+	c.mu.lock()
+	defer { c.mu.unlock() }
+	return c.hits, c.misses, c.entries.len
+}
+
+fn verified_digest_cache_hit(path string, ident FileIdentity, expected string) bool {
+	mut c := unsafe { g_verified_digest_cache }
+	c.mu.lock()
+	defer { c.mu.unlock() }
+	if entry := c.entries[path] {
+		if entry.identity == ident && constant_time_eq(entry.sha256, expected) {
+			c.hits++
+			return true
+		}
+	}
+	c.misses++
+	return false
+}
+
+fn verified_digest_cache_store(path string, ident FileIdentity, digest string) {
+	mut c := unsafe { g_verified_digest_cache }
+	c.mu.lock()
+	defer { c.mu.unlock() }
+	if c.entries.len >= max_verified_digest_cache_entries {
+		c.entries.clear()
+	}
+	c.entries[path] = VerifiedDigestEntry{
+		identity: ident
+		sha256:   digest
+	}
+}
+
+fn verified_digest_cache_delete(path string) {
+	mut c := unsafe { g_verified_digest_cache }
+	c.mu.lock()
+	defer { c.mu.unlock() }
+	c.entries.delete(path)
+}
+
+$if !linux && !macos {
+	fn verify_file_sha256_platform(path string, expected string) ! {
+		if os.is_link(path) || !os.is_file(path) {
+			return error('sidecar: executable file not found for SHA-256 check: "${path}"')
+		}
+		st := os.stat(path) or {
+			return error('sidecar: cannot stat file for SHA-256 check: "${path}"')
+		}
+		ident := FileIdentity{
+			dev:      st.dev
+			inode:    st.ino
+			size:     st.size
+			mtime_ns: st.mtime
+			ctime_ns: st.ctime
+		}
+		if verified_digest_cache_hit(path, ident, expected) {
+			return
+		}
+		actual := compute_file_sha256(path)!
+		if !constant_time_eq(actual, expected) {
+			verified_digest_cache_delete(path)
+			return error('sidecar: SHA-256 integrity verification failed for "${path}"')
+		}
+		verified_digest_cache_store(path, ident, expected)
+	}
+}
+
 // verify_file_sha256 verifies `path` against `expected_hex`, failing closed on
-// mismatch or unreadable binaries.
+// mismatch, symlinks, or unreadable binaries. Verified digests are cached in
+// memory keyed by `(path, dev, inode, size, mtime, ctime)` to avoid redundant
+// re-hashing of unchanged files between registration and spawn.
 pub fn verify_file_sha256(path string, expected_hex string) ! {
 	expected := expected_hex.trim_space().to_lower()
 	if !is_valid_sha256_hex(expected) {
 		return error('sidecar: expected_sha256 must be a 64-character hex digest')
 	}
-	actual := compute_file_sha256(path)!
-	if !constant_time_eq(actual, expected) {
-		return error('sidecar: SHA-256 integrity verification failed for "${path}"')
-	}
+	verify_file_sha256_platform(path, expected)!
 }
 
 fn constant_time_eq(a string, b string) bool {

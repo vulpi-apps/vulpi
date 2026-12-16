@@ -151,3 +151,134 @@ fn test_manifest_inside_payload_dir_is_not_reported_as_unlisted() {
 		payload_manifest_sha256: digest
 	})!
 }
+
+fn test_verified_digest_cache_hits_and_clear() {
+	clear_verified_digest_cache()
+	base, payload := make_payload('cache_hit')!
+	defer { os.rmdir_all(base) or {} }
+	text := generate_payload_manifest(payload, '')!
+	entries := parse_payload_manifest(text)!
+
+	verify_payload_manifest(payload, entries, '')!
+	hits1, misses1, count1 := verified_digest_cache_stats()
+	assert hits1 == 0
+	assert misses1 == u64(entries.len)
+	assert count1 == entries.len
+
+	// Second verification with unchanged files should be 100% cache hits.
+	verify_payload_manifest(payload, entries, '')!
+	hits2, misses2, _ := verified_digest_cache_stats()
+	assert hits2 == u64(entries.len)
+	assert misses2 == misses1
+
+	// Clearing the cache forces a full re-hash on the next verification.
+	clear_verified_digest_cache()
+	verify_payload_manifest(payload, entries, '')!
+	hits3, misses3, _ := verified_digest_cache_stats()
+	assert hits3 == 0
+	assert misses3 == u64(entries.len)
+}
+
+fn test_verified_digest_cache_invalidates_on_same_size_tamper() {
+	clear_verified_digest_cache()
+	base, payload := make_payload('cache_tamper')!
+	defer { os.rmdir_all(base) or {} }
+	helper := os.join_path(payload, 'lib', 'helper.txt')
+	digest := compute_file_sha256(helper)!
+
+	verify_file_sha256(helper, digest)!
+	verify_file_sha256(helper, digest)!
+	hits_before, _, _ := verified_digest_cache_stats()
+	assert hits_before == 1
+
+	// Overwrite with identical byte length ("helper" -> "xxxxxx").
+	os.write_file(helper, 'xxxxxx')!
+	mut tampered := false
+	verify_file_sha256(helper, digest) or { tampered = true }
+	assert tampered
+}
+
+fn test_verified_digest_cache_invalidates_on_mtime_change() {
+	clear_verified_digest_cache()
+	base, payload := make_payload('cache_mtime')!
+	defer { os.rmdir_all(base) or {} }
+	helper := os.join_path(payload, 'lib', 'helper.txt')
+	digest := compute_file_sha256(helper)!
+
+	verify_file_sha256(helper, digest)!
+	_, misses1, _ := verified_digest_cache_stats()
+	assert misses1 == 1
+
+	// Alter mtime without changing content: cache must miss and re-verify.
+	os.utime(helper, 1700000000, 1700000000)!
+	verify_file_sha256(helper, digest)!
+	hits2, misses2, _ := verified_digest_cache_stats()
+	assert hits2 == 0
+	assert misses2 == 2
+}
+
+$if !windows {
+	fn test_verified_digest_cache_invalidates_on_inode_swap_and_rejects_symlink() {
+		clear_verified_digest_cache()
+		base, payload := make_payload('cache_inode')!
+		defer { os.rmdir_all(base) or {} }
+		helper := os.join_path(payload, 'lib', 'helper.txt')
+		digest := compute_file_sha256(helper)!
+
+		verify_file_sha256(helper, digest)!
+		_, misses1, _ := verified_digest_cache_stats()
+		assert misses1 == 1
+
+		// Atomic rename replaces inode with identical content; must miss cache.
+		tmp_file := os.join_path(payload, 'lib', 'helper.tmp')
+		os.write_file(tmp_file, 'helper')!
+		os.mv(tmp_file, helper)!
+		verify_file_sha256(helper, digest)!
+		hits2, misses2, _ := verified_digest_cache_stats()
+		assert hits2 == 0
+		assert misses2 == 2
+
+		// Replacing the verified file with a symlink must fail closed via O_NOFOLLOW.
+		target := os.join_path(base, 'real_target.txt')
+		os.write_file(target, 'helper')!
+		os.rm(helper)!
+		os.symlink(target, helper)!
+		mut rejected := false
+		verify_file_sha256(helper, digest) or { rejected = true }
+		assert rejected
+	}
+}
+
+fn test_verify_payload_manifest_parallel_large_tree() {
+	clear_verified_digest_cache()
+	base := os.join_path(os.temp_dir(), 'vulpi_payload_parallel_${os.getpid()}')
+	os.rmdir_all(base) or {}
+	defer { os.rmdir_all(base) or {} }
+	payload := os.join_path(base, 'payload')
+	os.mkdir_all(os.join_path(payload, 'chunks'))!
+	for i in 0 .. 32 {
+		os.write_file(os.join_path(payload, 'chunks', 'f_${i:02}.dat'), 'payload-chunk-${i}')!
+	}
+	text := generate_payload_manifest(payload, '')!
+	entries := parse_payload_manifest(text)!
+	assert entries.len == 32
+
+	// Cold parallel verification populates cache.
+	verify_payload_manifest(payload, entries, '')!
+	hits1, misses1, count1 := verified_digest_cache_stats()
+	assert hits1 == 0
+	assert misses1 == 32
+	assert count1 == 32
+
+	// Warm parallel verification hits cache for all 32 files.
+	verify_payload_manifest(payload, entries, '')!
+	hits2, misses2, _ := verified_digest_cache_stats()
+	assert hits2 == 32
+	assert misses2 == 32
+
+	// Tampering one file in the parallel set fails closed.
+	os.write_file(os.join_path(payload, 'chunks', 'f_19.dat'), 'tampered-chunk-19')!
+	mut failed := false
+	verify_payload_manifest(payload, entries, '') or { failed = true }
+	assert failed
+}
