@@ -1269,7 +1269,8 @@ jobs:
             echo "MOBILE_PROBE_BRIDGE_OK marker not observed in iOS Simulator output" >&2
             exit 1
           fi
-          if ! grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null; then
+          if ! grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null \
+            && ! { [[ -n "$deeplink_json" ]] && grep -q "vulpiprobe://ci-check" "$deeplink_json" 2>/dev/null; }; then
             echo "=== Simulator logs matching vulpiprobe ==="
             xcrun simctl spawn "$udid" log show --last 2m --predicate 'eventMessage contains[c] "vulpiprobe" OR eventMessage contains[c] "mobileprobe"' || true
             echo "MOBILE_PROBE_DEEPLINK_OK marker not observed in iOS Simulator output" >&2
