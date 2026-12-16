@@ -79,8 +79,8 @@ $if ios {
 		run_dispatched_task(task_id)
 	}
 
-	fn on_ios_lifecycle(_ctx voidptr, event_code int) {
-		dispatch_mobile_lifecycle_code(event_code)
+	fn on_ios_lifecycle(_ctx voidptr, event_code i64) {
+		dispatch_mobile_lifecycle_code(int(event_code))
 	}
 
 	fn on_ios_deep_link(_ctx voidptr, c_url &char) {
@@ -105,12 +105,16 @@ $if ios {
 			}
 		}
 		unsafe {
-			C.vulpi_ios_set_status_bar(handle, status_bar_style_code(cfg.style), bg,
-				has_bg, if cfg.overlay { 1 } else { 0 }, if cfg.visible { 1 } else { 0 })
+			C.vulpi_ios_set_status_bar(handle, i64(status_bar_style_code(cfg.style)),
+				bg, i64(has_bg), i64(if cfg.overlay { 1 } else { 0 }), i64(if cfg.visible {
+					1
+				} else {
+					0
+				}))
 		}
 	}
 
-	fn on_ios_filter_ready(user_data voidptr, ok int) {
+	fn on_ios_filter_ready(user_data voidptr, ok i64) {
 		if user_data == unsafe { nil } {
 			return
 		}
@@ -173,16 +177,16 @@ $if ios {
 			}
 			headers := ios_scheme_headers(resp.mime_type, resp.headers)
 			body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
-			C.vulpi_ios_scheme_reply(task_ptr, resp.status, headers, resp.file_path.str,
-				resp.range_start, resp.range_end, if resp.is_partial { 1 } else { 0 },
-				body_ptr, resp.body.len)
+			C.vulpi_ios_scheme_reply(task_ptr, i64(resp.status), headers, resp.file_path.str,
+				resp.range_start, resp.range_end, i64(if resp.is_partial { 1 } else { 0 }),
+				body_ptr, i64(resp.body.len))
 		}
 	}
 
-	fn on_ios_nav_policy(user_data voidptr, c_url &char, is_main_frame int) int {
+	fn on_ios_nav_policy(user_data voidptr, c_url &char, is_main_frame i64) i64 {
 		unsafe {
 			if user_data == nil || c_url == nil {
-				return 1
+				return i64(1)
 			}
 			ctx := &BridgeContext(user_data)
 			target := c_url.vstring().clone()
@@ -190,18 +194,18 @@ $if ios {
 			reg.mu.lock()
 			guard := reg.guards[ctx.view_id] or {
 				reg.mu.unlock()
-				return 1
+				return i64(1)
 			}
 			reg.mu.unlock()
 			return if check_navigation_frame(target, guard.cfg, is_main_frame != 0) {
-				1
+				i64(1)
 			} else {
-				0
+				i64(0)
 			}
 		}
 	}
 
-	fn on_ios_script_message(user_data voidptr, c_text &char, text_len u64, c_origin &char, is_main_frame int) voidptr {
+	fn on_ios_script_message(user_data voidptr, c_text &char, text_len u64, c_origin &char, is_main_frame i64) voidptr {
 		unsafe {
 			if user_data == nil || c_text == nil || text_len > u64(max_int) {
 				return nil
@@ -291,9 +295,9 @@ $if ios {
 				source = 'window.__vulpi_allow_subframe__=true;\n' + source
 			}
 			handle := C.vulpi_ios_create(cfg.title.str, source.str, bridge_handler_name.str,
-				schemes_csv.str, debug_flag, subframes_flag, auto_flag, preconnect_flag,
-				webrtc_flag, limit, voidptr(on_ios_script_message), voidptr(on_ios_scheme_request),
-				voidptr(on_ios_nav_policy), voidptr(bridge_ctx))
+				schemes_csv.str, i64(debug_flag), i64(subframes_flag), i64(auto_flag),
+				i64(preconnect_flag), i64(webrtc_flag), i64(limit), voidptr(on_ios_script_message),
+				voidptr(on_ios_scheme_request), voidptr(on_ios_nav_policy), voidptr(bridge_ctx))
 			if handle == nil {
 				reg.mu.lock()
 				reg.guards.delete(view_id)

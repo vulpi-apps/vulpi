@@ -17,9 +17,9 @@ fn native_probe_os_permission(kind PermissionKind, ask bool) PermissionState {
 		return permission_state_from_code(raw)
 	} $else $if ios {
 		raw := if ask {
-			unsafe { C.vulpi_ios_request_permission(code) }
+			int(unsafe { C.vulpi_ios_request_permission(i64(code)) })
 		} else {
-			unsafe { C.vulpi_ios_check_permission(code) }
+			int(unsafe { C.vulpi_ios_check_permission(i64(code)) })
 		}
 		return permission_state_from_code(raw)
 	} $else {

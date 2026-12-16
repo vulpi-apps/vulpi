@@ -11,11 +11,11 @@ $if ios {
 	fn C.vulpi_ios_set_lifecycle_callback(cb voidptr, ctx voidptr)
 	fn C.vulpi_ios_scheme_headers(mime_type &char, block &char) voidptr
 	fn C.vulpi_ios_add_header(headers voidptr, name &char, name_len u64, value &char, value_len u64)
-	fn C.vulpi_ios_scheme_reply(task_ptr voidptr, status int, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial int, body voidptr, body_len int)
+	fn C.vulpi_ios_scheme_reply(task_ptr voidptr, status i64, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial i64, body voidptr, body_len i64)
 	fn C.vulpi_ios_scheme_fail(task_ptr voidptr, err_msg &char)
 	fn C.vulpi_ios_reply_string(ok bool, bytes &char, length u64) voidptr
 
-	fn C.vulpi_ios_create(title &char, bridge_script &char, handler_name &char, custom_schemes_csv &char, debug int, allow_subframes int, automation int, disable_preconnect int, disable_webrtc int, max_payload_bytes int, callback voidptr, scheme_cb voidptr, nav_cb voidptr, ctx voidptr) voidptr
+	fn C.vulpi_ios_create(title &char, bridge_script &char, handler_name &char, custom_schemes_csv &char, debug i64, allow_subframes i64, automation i64, disable_preconnect i64, disable_webrtc i64, max_payload_bytes i64, callback voidptr, scheme_cb voidptr, nav_cb voidptr, ctx voidptr) voidptr
 	fn C.vulpi_ios_set_message_callback(handle voidptr, cb voidptr, ctx voidptr)
 	fn C.vulpi_ios_set_scheme_callback(handle voidptr, cb voidptr, ctx voidptr)
 	fn C.vulpi_ios_set_nav_filter_callback(handle voidptr, cb voidptr, ctx voidptr)
@@ -28,8 +28,8 @@ $if ios {
 	fn C.vulpi_ios_eval_result(handle voidptr, script &char, cb voidptr, eval_id u64)
 	fn C.vulpi_ios_set_title(handle voidptr, title &char)
 	fn C.vulpi_ios_scale_factor(handle voidptr) f64
-	fn C.vulpi_ios_get_geometry(handle voidptr, inner_w &int, inner_h &int)
-	fn C.vulpi_ios_is_closed(handle voidptr) int
+	fn C.vulpi_ios_get_geometry(handle voidptr, inner_w &i64, inner_h &i64)
+	fn C.vulpi_ios_is_closed(handle voidptr) i64
 	fn C.vulpi_ios_run(handle voidptr)
 	fn C.vulpi_ios_close(handle voidptr)
 	fn C.vulpi_ios_destroy(handle voidptr)
@@ -37,7 +37,7 @@ $if ios {
 	fn C.vulpi_ios_free_cstr(p &char)
 	fn C.vulpi_ios_os_version(major &int, minor &int, patch &int)
 	fn C.vulpi_ios_set_deep_link_callback(cb voidptr, ctx voidptr)
-	fn C.vulpi_ios_set_status_bar(handle voidptr, style_code int, bg_argb u32, has_bg int, overlay int, visible int)
-	fn C.vulpi_ios_check_permission(kind_code int) int
-	fn C.vulpi_ios_request_permission(kind_code int) int
+	fn C.vulpi_ios_set_status_bar(handle voidptr, style_code i64, bg_argb u32, has_bg i64, overlay i64, visible i64)
+	fn C.vulpi_ios_check_permission(kind_code i64) i64
+	fn C.vulpi_ios_request_permission(kind_code i64) i64
 }

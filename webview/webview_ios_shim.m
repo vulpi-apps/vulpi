@@ -273,6 +273,8 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, uint64_t length) {
 	}
 	int64_t isMainFrame = (frameInfo != nil && frameInfo.isMainFrame) ? 1 : 0;
 	const char *originUtf8 = [originStr UTF8String];
+	VULPI_IOS_LOG("[vulpi-ios] didReceiveScriptMessage: len=%lu origin=%s main=%lld\n",
+	    (unsigned long)byteCount, originUtf8 != NULL ? originUtf8 : "", isMainFrame);
 	return (NSString *)self.callback(self.ctx, (char *)utf8, (uint64_t)byteCount,
 	    (char *)(originUtf8 != NULL ? originUtf8 : ""), isMainFrame);
 }
@@ -281,7 +283,9 @@ void *vulpi_ios_reply_string(int ok, const char *bytes, uint64_t length) {
        didReceiveScriptMessage:(WKScriptMessage *)message
                   replyHandler:(void (^)(id, NSString *))replyHandler {
 	(void)controller;
-	replyHandler([self dispatchMessage:message], nil);
+	NSString *reply = [self dispatchMessage:message];
+	VULPI_IOS_LOG("[vulpi-ios] scriptReply nonnull=%d\n", reply != nil ? 1 : 0);
+	replyHandler(reply, nil);
 }
 @end
 
@@ -379,6 +383,8 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	BOOL isMain = (navigationAction.targetFrame != nil && navigationAction.targetFrame.isMainFrame);
 	int64_t allowed = self.navCallback(self.ctx, (char *)(utf8 != NULL ? utf8 : ""),
 	    isMain ? 1 : 0);
+	VULPI_IOS_LOG("[vulpi-ios] navPolicy: allowed=%lld main=%d url=%s\n",
+	    allowed, isMain ? 1 : 0, utf8 != NULL ? utf8 : "");
 	decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
@@ -397,6 +403,18 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 		}
 	}
 	return nil;
+}
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+	(void)navigation;
+	NSString *url = webView.URL.absoluteString;
+	VULPI_IOS_LOG("[vulpi-ios] didCommitNavigation: %s\n",
+	    url != nil && url.UTF8String != NULL ? url.UTF8String : "");
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	(void)webView;
+	VULPI_IOS_LOG("[vulpi-ios] webViewWebContentProcessDidTerminate\n");
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
@@ -935,8 +953,11 @@ void vulpi_ios_scheme_reply(void *task_ptr, int64_t status, void *headers, const
 	}
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
 	if (!vulpi_ios_is_task_active(task)) {
+		VULPI_IOS_LOG("[vulpi-ios] schemeReply skipped: inactive task\n");
 		return;
 	}
+	VULPI_IOS_LOG("[vulpi-ios] schemeReply status=%lld body_len=%lld file=%s\n",
+	    status, body_len, file_path != NULL ? file_path : "");
 	NSURL *url = task.request.URL;
 	if (url == nil) {
 		url = [NSURL URLWithString:@"vulpi://app/"];
@@ -976,6 +997,7 @@ void vulpi_ios_scheme_fail(void *task_ptr, const char *err_msg) {
 		return;
 	}
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+	VULPI_IOS_LOG("[vulpi-ios] schemeFail err=%s\n", err_msg != NULL ? err_msg : "");
 	if (!vulpi_ios_is_task_active(task)) {
 		return;
 	}
