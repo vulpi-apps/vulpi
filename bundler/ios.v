@@ -157,6 +157,23 @@ pub fn (c PackageConfig) ios_info_plist(is_simulator bool) !string {
 	}
 	lines << '\t<key>UIViewControllerBasedStatusBarAppearance</key>'
 	lines << '\t<true/>'
+	lines << '\t<key>UIApplicationSceneManifest</key>'
+	lines << '\t<dict>'
+	lines << '\t\t<key>UIApplicationSupportsMultipleScenes</key>'
+	lines << '\t\t<false/>'
+	lines << '\t\t<key>UISceneConfigurations</key>'
+	lines << '\t\t<dict>'
+	lines << '\t\t\t<key>UIWindowSceneSessionRoleApplication</key>'
+	lines << '\t\t\t<array>'
+	lines << '\t\t\t\t<dict>'
+	lines << '\t\t\t\t\t<key>UISceneConfigurationName</key>'
+	lines << '\t\t\t\t\t<string>Default Configuration</string>'
+	lines << '\t\t\t\t\t<key>UISceneDelegateClassName</key>'
+	lines << '\t\t\t\t\t<string>VulpiIosSceneDelegate</string>'
+	lines << '\t\t\t\t</dict>'
+	lines << '\t\t\t</array>'
+	lines << '\t\t</dict>'
+	lines << '\t</dict>'
 	sb_style := match c.mobile_status_bar_style.trim_space().to_lower() {
 		'light' { 'UIStatusBarStyleLightContent' }
 		'dark' { 'UIStatusBarStyleDarkContent' }

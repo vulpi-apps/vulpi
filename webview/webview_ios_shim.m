@@ -90,6 +90,11 @@ typedef struct VulpiIosHandle VulpiIosHandle;
 @property(nonatomic, retain) UIWindow *window;
 @end
 
+API_AVAILABLE(ios(13.0))
+@interface VulpiIosSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, retain) UIWindow *window;
+@end
+
 struct VulpiIosHandle {
 	UIWindow *window;
 	VulpiIosViewController *viewController;
@@ -806,31 +811,34 @@ static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
 
 	VULPI_IOS_LOG("[vulpi-ios] didFinishLaunchingWithOptions\n");
 
-	UIWindow *win = nil;
-	if (@available(iOS 13.0, *)) {
-		if (application != nil) {
-			for (UIScene *scene in application.connectedScenes) {
-				if ([scene isKindOfClass:[UIWindowScene class]]) {
-					win = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-					break;
+	NSDictionary *sceneManifest = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"];
+	if (sceneManifest == nil) {
+		UIWindow *win = nil;
+		if (@available(iOS 13.0, *)) {
+			if (application != nil) {
+				for (UIScene *scene in application.connectedScenes) {
+					if ([scene isKindOfClass:[UIWindowScene class]]) {
+						win = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+						break;
+					}
 				}
 			}
 		}
+		if (win == nil) {
+			win = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+		}
+		self.window = win;
+		if (g_ios_primary_handle != NULL && !g_ios_primary_handle->closed) {
+			g_ios_primary_handle->window = [win retain];
+			vulpi_ios_attach_webview_to_window(g_ios_primary_handle, win);
+		} else {
+			UIViewController *vc = [[UIViewController alloc] init];
+			win.rootViewController = vc;
+			[vc release];
+			[win makeKeyAndVisible];
+		}
+		[win release];
 	}
-	if (win == nil) {
-		win = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
-	}
-	self.window = win;
-	if (g_ios_primary_handle != NULL && !g_ios_primary_handle->closed) {
-		g_ios_primary_handle->window = [win retain];
-		vulpi_ios_attach_webview_to_window(g_ios_primary_handle, win);
-	} else {
-		UIViewController *vc = [[UIViewController alloc] init];
-		win.rootViewController = vc;
-		[vc release];
-		[win makeKeyAndVisible];
-	}
-	[win release];
 	vulpi_ios_emit_lifecycle(0);
 
 	const char *headless_ms_env = getenv("VULPI_IOS_HEADLESS_EXIT_MS"); // DevSkim: ignore DS154189
@@ -851,6 +859,18 @@ static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
 		}
 	}
 	return YES;
+}
+
+- (UISceneConfiguration *)application:(UIApplication *)application
+    configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                                   options:(UISceneConnectionOptions *)options API_AVAILABLE(ios(13.0)) {
+	(void)application;
+	(void)options;
+	UISceneConfiguration *cfg = [[[UISceneConfiguration alloc]
+	    initWithName:@"Default Configuration"
+	     sessionRole:connectingSceneSession.role] autorelease];
+	cfg.delegateClass = [VulpiIosSceneDelegate class];
+	return cfg;
 }
 
 - (void)applicationWillEnterForeground:(UIApplication *)application {
@@ -891,6 +911,70 @@ static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
 	    abs != nil && abs.UTF8String != NULL ? abs.UTF8String : "");
 	vulpi_ios_queue_or_emit_deep_link(url);
 	return YES;
+}
+
+- (void)dealloc {
+	[_window release];
+	[super dealloc];
+}
+@end
+
+@implementation VulpiIosSceneDelegate
+- (void)scene:(UIScene *)scene
+    willConnectToSession:(UISceneSession *)session
+                 options:(UISceneConnectionOptions *)connectionOptions {
+	(void)session;
+	if (![scene isKindOfClass:[UIWindowScene class]]) {
+		return;
+	}
+	VULPI_IOS_LOG("[vulpi-ios] scene:willConnectToSession: urlContexts=%lu\n",
+	    (unsigned long)(connectionOptions != nil ? [connectionOptions.URLContexts count] : 0));
+	UIWindow *win = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+	self.window = win;
+	if (g_ios_primary_handle != NULL && !g_ios_primary_handle->closed) {
+		g_ios_primary_handle->window = [win retain];
+		vulpi_ios_attach_webview_to_window(g_ios_primary_handle, win);
+	} else {
+		UIViewController *vc = [[UIViewController alloc] init];
+		win.rootViewController = vc;
+		[vc release];
+		[win makeKeyAndVisible];
+	}
+	[win release];
+	if (connectionOptions != nil) {
+		for (UIOpenURLContext *ctx in connectionOptions.URLContexts) {
+			vulpi_ios_queue_or_emit_deep_link(ctx.URL);
+		}
+	}
+}
+
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
+	(void)scene;
+	VULPI_IOS_LOG("[vulpi-ios] scene:openURLContexts: count=%lu\n",
+	    (unsigned long)[URLContexts count]);
+	for (UIOpenURLContext *ctx in URLContexts) {
+		vulpi_ios_queue_or_emit_deep_link(ctx.URL);
+	}
+}
+
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+	(void)scene;
+	vulpi_ios_emit_lifecycle(1);
+}
+
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+	(void)scene;
+	vulpi_ios_emit_lifecycle(2);
+}
+
+- (void)sceneWillResignActive:(UIScene *)scene {
+	(void)scene;
+	vulpi_ios_emit_lifecycle(3);
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+	(void)scene;
+	vulpi_ios_emit_lifecycle(4);
 }
 
 - (void)dealloc {
