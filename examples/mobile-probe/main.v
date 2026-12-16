@@ -1,7 +1,7 @@
 // Example mobile-probe verifies real WebviewBackend bridge dispatch for
 // Android, iOS Simulator, iOS device, and desktop targets.
 //
-// It serves `vulpi://app/index.html` with inline JavaScript that invokes:
+// It serves `vulpi://app/index.html` and `vulpi://app/probe.js` (strict default CSP, no inline script) that invokes:
 //   - `os.info` (granted for `vulpi://app`)
 //   - `fs.read` (denied by the default deny-by-default PermissionSet)
 //   - `probe.done` (granted for `vulpi://app`), printing `MOBILE_PROBE_BRIDGE_OK`
@@ -24,8 +24,11 @@ const mobile_probe_html = '<!doctype html>
 <body>
 <h1>Vulpi Mobile Probe</h1>
 <pre id="status">probing bridge...</pre>
-<script>
-window.addEventListener("load", async function () {
+<script src="/probe.js"></script>
+</body>
+</html>'
+
+const mobile_probe_js = 'window.addEventListener("load", async function () {
   var out = { granted: null, denied: null };
   try {
     var osInfoRes = await window.__vulpi__.invoke("os.info", {});
@@ -46,9 +49,7 @@ window.addEventListener("load", async function () {
     await window.__vulpi__.invoke("probe.done", JSON.stringify(out));
   } catch (_err) {}
 });
-</script>
-</body>
-</html>'
+'
 
 // handle_os_info returns host OS metadata as JSON for the granted probe command.
 fn handle_os_info(_msg ipc.Message) !string {
@@ -99,6 +100,7 @@ fn main() {
 		exit_on_last_window_closed: true
 		assets:                     {
 			'index.html': mobile_probe_html.bytes()
+			'probe.js':   mobile_probe_js.bytes()
 		}
 	}) or { panic(err) }
 
