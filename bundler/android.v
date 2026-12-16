@@ -115,11 +115,13 @@ pub fn (c PackageConfig) android_manifest_xml() !string {
 
 	mut perms := ['android.permission.INTERNET']
 	for p in c.mobile_permissions {
-		trimmed := p.trim_space()
-		if trimmed != '' && trimmed !in perms {
-			perms << trimmed
+		for expanded in android_permission_entries(p) {
+			if expanded != '' && expanded !in perms {
+				perms << expanded
+			}
 		}
 	}
+	schemes := c.effective_mobile_url_schemes()
 
 	orientation_attr := match c.mobile_orientation {
 		'portrait' { ' android:screenOrientation="portrait"' }
@@ -158,10 +160,50 @@ pub fn (c PackageConfig) android_manifest_xml() !string {
 	lines << '                <action android:name="android.intent.action.MAIN" />'
 	lines << '                <category android:name="android.intent.category.LAUNCHER" />'
 	lines << '            </intent-filter>'
+	if schemes.len > 0 {
+		lines << '            <intent-filter>'
+		lines << '                <action android:name="android.intent.action.VIEW" />'
+		lines << '                <category android:name="android.intent.category.DEFAULT" />'
+		lines << '                <category android:name="android.intent.category.BROWSABLE" />'
+		for scheme in schemes {
+			lines << '                <data android:scheme="${xml_escape(scheme)}" />'
+		}
+		lines << '            </intent-filter>'
+	}
 	lines << '        </activity>'
+	lines << '        <provider'
+	lines << '            android:name="dev.vulpi.runtime.VulpiFileProvider"'
+	lines << '            android:authorities="${xml_escape(app_id)}.vulpi.fileprovider"'
+	lines << '            android:exported="false"'
+	lines << '            android:grantUriPermissions="true" />'
 	lines << '    </application>'
 	lines << '</manifest>'
 	return lines.join('\n') + '\n'
+}
+
+// android_permission_entries expands a logical mobile permission (`camera`,
+// `microphone`, `geolocation`, `notifications`, `photos`, `biometrics`,
+// `haptics`, `connectivity`) or passes through an explicit `android.permission.*` string.
+pub fn android_permission_entries(raw string) []string {
+	trimmed := raw.trim_space()
+	if trimmed == '' {
+		return []string{}
+	}
+	return match trimmed.to_lower() {
+		'camera' { ['android.permission.CAMERA'] }
+		'microphone', 'audio' { ['android.permission.RECORD_AUDIO'] }
+		'geolocation', 'location' {
+			['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION']
+		}
+		'notifications', 'notification' { ['android.permission.POST_NOTIFICATIONS'] }
+		'photos', 'photo_library', 'media_library' {
+			['android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_EXTERNAL_STORAGE']
+		}
+		'biometrics', 'biometric' { ['android.permission.USE_BIOMETRIC'] }
+		'haptics', 'vibrate' { ['android.permission.VIBRATE'] }
+		'connectivity', 'network' { ['android.permission.ACCESS_NETWORK_STATE'] }
+		else { [trimmed] }
+	}
 }
 
 // android_strings_xml renders `res/values/strings.xml` for `c`.
@@ -183,18 +225,73 @@ pub fn vulpi_activity_java() string {
 	return 'package dev.vulpi.runtime;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 public class VulpiActivity extends Activity {
     private VulpiBridge bridge;
+    private Object backInvokedCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         System.loadLibrary("vulpi_app");
         this.bridge = new VulpiBridge(this);
+        handleDeepLinkIntent(getIntent());
         VulpiBridge.nativeInit(this, this.bridge);
         VulpiBridge.nativeOnLifecycle(0);
+        if (Build.VERSION.SDK_INT >= 33) {
+            OnBackInvokedCallback cb = new OnBackInvokedCallback() {
+                @Override
+                public void onBackInvoked() {
+                    if (VulpiActivity.this.bridge != null) {
+                        VulpiActivity.this.bridge.handleBackPressed();
+                    } else {
+                        finish();
+                    }
+                }
+            };
+            this.backInvokedCallback = cb;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleDeepLinkIntent(intent);
+    }
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action)) {
+            String dataStr = intent.getDataString();
+            if (dataStr != null && !dataStr.isEmpty()) {
+                VulpiBridge.nativeOnDeepLink(dataStr);
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        VulpiBridge.onPermissionResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (this.bridge != null) {
+            this.bridge.handleBackPressed();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -223,6 +320,14 @@ public class VulpiActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && this.backInvokedCallback != null) {
+            try {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (OnBackInvokedCallback) this.backInvokedCallback);
+            } catch (Exception ignored) {
+            }
+            this.backInvokedCallback = null;
+        }
         VulpiBridge.nativeOnLifecycle(5);
         if (this.bridge != null) {
             VulpiBridge.destroy(this.bridge.getNativeHandle());
@@ -239,6 +344,146 @@ public class VulpiActivity extends Activity {
 '
 }
 
+// vulpi_file_provider_java returns `dev/vulpi/runtime/VulpiFileProvider.java`
+// serving canonical scoped files inside `filesDir` or `cacheDir` via `content://`.
+pub fn vulpi_file_provider_java() string {
+	return 'package dev.vulpi.runtime;
+
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+
+public class VulpiFileProvider extends ContentProvider {
+    public static Uri getUriForFile(Context ctx, File file) throws IOException {
+        if (ctx == null || file == null) {
+            throw new IOException("context and file are required");
+        }
+        String canonical = file.getCanonicalPath();
+        File filesDir = ctx.getFilesDir();
+        File cacheDir = ctx.getCacheDir();
+        String filesRoot = filesDir != null ? filesDir.getCanonicalPath() : "";
+        String cacheRoot = cacheDir != null ? cacheDir.getCanonicalPath() : "";
+        String rel;
+        if (!filesRoot.isEmpty() && canonical.startsWith(filesRoot + File.separator)) {
+            rel = "files/" + canonical.substring(filesRoot.length() + 1);
+        } else if (!cacheRoot.isEmpty() && canonical.startsWith(cacheRoot + File.separator)) {
+            rel = "cache/" + canonical.substring(cacheRoot.length() + 1);
+        } else {
+            throw new SecurityException("file outside app files/cache sandbox");
+        }
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(ctx.getPackageName() + ".vulpi.fileprovider")
+                .encodedPath("/" + Uri.encode(rel, "/"))
+                .build();
+    }
+
+    private File resolveUriFile(Uri uri) throws FileNotFoundException {
+        Context ctx = getContext();
+        if (ctx == null || uri == null) {
+            throw new FileNotFoundException("missing context or uri");
+        }
+        String path = uri.getPath();
+        if (path == null) {
+            throw new FileNotFoundException("empty path");
+        }
+        while (path.startsWith("/")) {
+            path = path.substring(1);
+        }
+        File baseDir;
+        String sub;
+        if (path.startsWith("files/")) {
+            baseDir = ctx.getFilesDir();
+            sub = path.substring("files/".length());
+        } else if (path.startsWith("cache/")) {
+            baseDir = ctx.getCacheDir();
+            sub = path.substring("cache/".length());
+        } else {
+            throw new FileNotFoundException("invalid provider scope");
+        }
+        if (baseDir == null || sub.isEmpty()) {
+            throw new FileNotFoundException("invalid baseDir");
+        }
+        try {
+            String baseCanonical = baseDir.getCanonicalPath();
+            File target = new File(baseDir, sub);
+            String targetCanonical = target.getCanonicalPath();
+            if (!targetCanonical.startsWith(baseCanonical + File.separator)) {
+                throw new FileNotFoundException("path traversal denied");
+            }
+            return target;
+        } catch (IOException e) {
+            throw new FileNotFoundException(e.getMessage());
+        }
+    }
+
+    @Override
+    public boolean onCreate() {
+        return true;
+    }
+
+    @Override
+    public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+        try {
+            File f = resolveUriFile(uri);
+            MatrixCursor cur = new MatrixCursor(new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE });
+            cur.addRow(new Object[] { f.getName(), f.length() });
+            return cur;
+        } catch (FileNotFoundException e) {
+            return null;
+        }
+    }
+
+    @Override
+    public String getType(Uri uri) {
+        String name = uri != null ? uri.getLastPathSegment() : null;
+        if (name != null) {
+            int dot = name.lastIndexOf(\'.\');
+            if (dot >= 0 && dot + 1 < name.length()) {
+                String ext = name.substring(dot + 1).toLowerCase();
+                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if (mime != null) return mime;
+            }
+        }
+        return "application/octet-stream";
+    }
+
+    @Override
+    public Uri insert(Uri uri, ContentValues values) {
+        throw new UnsupportedOperationException("read-only provider");
+    }
+
+    @Override
+    public int delete(Uri uri, String selection, String[] selectionArgs) {
+        throw new UnsupportedOperationException("read-only provider");
+    }
+
+    @Override
+    public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+        throw new UnsupportedOperationException("read-only provider");
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (mode != null && !"r".equals(mode)) {
+            throw new SecurityException("read-only provider");
+        }
+        File f = resolveUriFile(uri);
+        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+    }
+}
+'
+}
+
 // vulpi_bridge_java returns `dev/vulpi/runtime/VulpiBridge.java` implementing
 // the single `@JavascriptInterface public void postMessage(String raw)` bridge,
 // UI-thread `volatile` origin/URL tracking (never calling `webView.getUrl()` in
@@ -247,11 +492,37 @@ public class VulpiActivity extends Activity {
 pub fn vulpi_bridge_java() string {
 	return 'package dev.vulpi.runtime;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
@@ -260,13 +531,24 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class VulpiBridge {
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final ConcurrentHashMap<Long, VulpiBridge> INSTANCES = new ConcurrentHashMap<>();
+    private static final int PERM_REQUEST_BASE = 4100;
+    private static final Object PERM_LOCK = new Object();
+    private static volatile CountDownLatch pendingPermLatch = null;
+    private static volatile int pendingPermRequestCode = -1;
+    private static volatile int pendingPermResult = 0;
     private static volatile VulpiBridge primaryInstance;
     private final Activity activity;
     private volatile WebView webView;
@@ -274,6 +556,11 @@ public class VulpiBridge {
     private volatile String currentUrl = "";
     private volatile String currentOrigin = "";
     private volatile String bridgeScript = "";
+    private volatile double safeTop = 0.0;
+    private volatile double safeRight = 0.0;
+    private volatile double safeBottom = 0.0;
+    private volatile double safeLeft = 0.0;
+    private volatile boolean statusBarOverlay = true;
 
     public VulpiBridge(Activity activity) {
         this.activity = activity;
@@ -324,8 +611,16 @@ public class VulpiBridge {
                 }
                 wv.addJavascriptInterface(target, "vulpiAndroid");
                 wv.setWebViewClient(target.new VulpiWebViewClient());
+                wv.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                    @Override
+                    public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                        target.updateInsets(insets);
+                        return v.onApplyWindowInsets(insets);
+                    }
+                });
                 target.webView = wv;
                 target.activity.setContentView(wv);
+                wv.requestApplyInsets();
                 if (url != null && !url.isEmpty()) {
                     target.currentUrl = url;
                     target.currentOrigin = extractOrigin(url);
@@ -514,6 +809,489 @@ public class VulpiBridge {
                 new ByteArrayInputStream(body));
     }
 
+    private void updateInsets(WindowInsets insets) {
+        if (insets == null) return;
+        float density = this.activity.getResources().getDisplayMetrics().density;
+        if (density <= 0.0f) density = 1.0f;
+        int top = 0;
+        int right = 0;
+        int bottom = 0;
+        int left = 0;
+        if (Build.VERSION.SDK_INT >= 30) {
+            Insets sys = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            top = sys.top;
+            right = sys.right;
+            bottom = sys.bottom;
+            left = sys.left;
+        } else {
+            top = insets.getSystemWindowInsetTop();
+            right = insets.getSystemWindowInsetRight();
+            bottom = insets.getSystemWindowInsetBottom();
+            left = insets.getSystemWindowInsetLeft();
+        }
+        this.safeTop = top / (double) density;
+        this.safeRight = right / (double) density;
+        this.safeBottom = bottom / (double) density;
+        this.safeLeft = left / (double) density;
+        applySafeAreaCss(this.webView);
+    }
+
+    private void applySafeAreaCss(final WebView targetView) {
+        if (targetView == null) return;
+        final String js = String.format(Locale.US,
+                "(function(){try{var d=document;if(d&&d.head){var m=d.querySelector(\'meta[name=\"viewport\"]\');if(!m){m=d.createElement(\'meta\');m.name=\'viewport\';m.content=\'width=device-width, initial-scale=1.0, viewport-fit=cover\';d.head.appendChild(m);}else{var c=String(m.content||\'\');if(c.indexOf(\'viewport-fit=cover\')===-1){m.content=(c.length>0?c+\', \':\'\')+\'viewport-fit=cover\';}}}var s=d&&d.documentElement&&d.documentElement.style;if(s){s.setProperty(\'--vulpi-safe-area-top\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-right\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-bottom\',\'%.2fpx\');s.setProperty(\'--vulpi-safe-area-left\',\'%.2fpx\');}}catch(_e){}})();",
+                this.safeTop, this.safeRight, this.safeBottom, this.safeLeft);
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                targetView.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    public void handleBackPressed() {
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                final WebView current = VulpiBridge.this.webView;
+                if (current == null) {
+                    VulpiBridge.this.activity.finish();
+                    return;
+                }
+                final String js = "(function(){try{if(window.__vulpi__&&typeof window.__vulpi__.emit===\'function\'){return window.__vulpi__.emit(\'mobile:back_pressed\',{});}}catch(_e){}return 0;})();";
+                current.evaluateJavascript(js, new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        if ("0".equals(value) || "null".equals(value) || value == null || value.isEmpty()) {
+                            if (current.canGoBack()) {
+                                current.goBack();
+                            } else {
+                                VulpiBridge.this.activity.finish();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void setStatusBar(final long handle, final int styleCode, final int bgArgb,
+            final boolean hasBg, final boolean overlay, final boolean visible) {
+        final VulpiBridge target = resolveInstance(handle);
+        if (target == null) return;
+        target.statusBarOverlay = overlay;
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                Window window = target.activity.getWindow();
+                if (window == null) return;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    window.setDecorFitsSystemWindows(!overlay);
+                } else {
+                    View decor = window.getDecorView();
+                    int flags = decor.getSystemUiVisibility();
+                    if (overlay) {
+                        flags |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+                    } else {
+                        flags &= ~View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+                    }
+                    decor.setSystemUiVisibility(flags);
+                }
+                if (hasBg) {
+                    window.setStatusBarColor(bgArgb);
+                } else if (overlay) {
+                    window.setStatusBarColor(Color.TRANSPARENT);
+                }
+                if (Build.VERSION.SDK_INT >= 30) {
+                    WindowInsetsController controller = window.getInsetsController();
+                    if (controller != null) {
+                        if (visible) {
+                            controller.show(WindowInsets.Type.statusBars());
+                        } else {
+                            controller.hide(WindowInsets.Type.statusBars());
+                        }
+                        if (styleCode == 2) {
+                            controller.setSystemBarsAppearance(
+                                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                        } else if (styleCode == 1) {
+                            controller.setSystemBarsAppearance(0,
+                                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                        }
+                    }
+                } else {
+                    if (visible) {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                    } else {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                    }
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        View decor = window.getDecorView();
+                        int flags = decor.getSystemUiVisibility();
+                        if (styleCode == 2) {
+                            flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                        } else if (styleCode == 1) {
+                            flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                        }
+                        decor.setSystemUiVisibility(flags);
+                    }
+                }
+                if (target.webView != null) {
+                    target.webView.requestApplyInsets();
+                }
+            }
+        });
+    }
+
+    private static String[] manifestPermissionsForKind(int kindCode) {
+        switch (kindCode) {
+            case 1: return new String[] { Manifest.permission.CAMERA };
+            case 2: return new String[] { Manifest.permission.RECORD_AUDIO };
+            case 3: return new String[] { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION };
+            case 4:
+                if (Build.VERSION.SDK_INT >= 33) {
+                    return new String[] { "android.permission.POST_NOTIFICATIONS" };
+                }
+                return new String[0];
+            case 5:
+                if (Build.VERSION.SDK_INT >= 33) {
+                    return new String[] { "android.permission.READ_MEDIA_IMAGES" };
+                }
+                return new String[] { Manifest.permission.READ_EXTERNAL_STORAGE };
+            case 6:
+                if (Build.VERSION.SDK_INT >= 28) {
+                    return new String[] { "android.permission.USE_BIOMETRIC" };
+                }
+                return new String[0];
+            default: return new String[0];
+        }
+    }
+
+    public static int checkPermission(int kindCode) {
+        VulpiBridge target = primaryInstance;
+        if (target == null) return 4;
+        if (kindCode == 6) {
+            int bio = biometricsAvailable();
+            if (bio == 1) return 1;
+            if (bio == 2) return 2;
+            return 4;
+        }
+        String[] perms = manifestPermissionsForKind(kindCode);
+        if (perms.length == 0) {
+            return kindCode == 4 ? 1 : 4;
+        }
+        if (Build.VERSION.SDK_INT < 23) {
+            return 1;
+        }
+        for (String perm : perms) {
+            if (target.activity.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED) {
+                return 1;
+            }
+        }
+        return 2;
+    }
+
+    public static int requestPermission(final int kindCode) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return 4;
+        int current = checkPermission(kindCode);
+        if (current == 1 || current == 4 || kindCode == 6) {
+            return current;
+        }
+        final String[] perms = manifestPermissionsForKind(kindCode);
+        if (perms.length == 0 || Build.VERSION.SDK_INT < 23) {
+            return current;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return current;
+        }
+        final int reqCode = PERM_REQUEST_BASE + kindCode;
+        final CountDownLatch latch = new CountDownLatch(1);
+        synchronized (PERM_LOCK) {
+            pendingPermLatch = latch;
+            pendingPermRequestCode = reqCode;
+            pendingPermResult = 0;
+        }
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                target.activity.requestPermissions(perms, reqCode);
+            }
+        });
+        try {
+            if (!latch.await(60, TimeUnit.SECONDS)) {
+                return checkPermission(kindCode);
+            }
+        } catch (InterruptedException e) {
+            return checkPermission(kindCode);
+        }
+        return pendingPermResult;
+    }
+
+    public static void onPermissionResult(int requestCode, String[] permissions, int[] grantResults) {
+        synchronized (PERM_LOCK) {
+            if (pendingPermLatch != null && requestCode == pendingPermRequestCode) {
+                int granted = 0;
+                if (grantResults != null) {
+                    for (int res : grantResults) {
+                        if (res == PackageManager.PERMISSION_GRANTED) {
+                            granted = 1;
+                            break;
+                        }
+                    }
+                }
+                pendingPermResult = granted;
+                pendingPermLatch.countDown();
+                pendingPermLatch = null;
+                pendingPermRequestCode = -1;
+            }
+        }
+    }
+
+    public static int[] getPowerInfo() {
+        VulpiBridge target = primaryInstance;
+        if (target == null) return new int[] { -1, 0, 0 };
+        Context ctx = target.activity.getApplicationContext();
+        int pct = -1;
+        int charging = 0;
+        int lowPower = 0;
+        try {
+            Intent status = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (status != null) {
+                int level = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                if (level >= 0 && scale > 0) {
+                    pct = (level * 100) / scale;
+                }
+                int plugged = status.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                int bStatus = status.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                if (plugged != 0 || bStatus == BatteryManager.BATTERY_STATUS_CHARGING
+                        || bStatus == BatteryManager.BATTERY_STATUS_FULL) {
+                    charging = 1;
+                }
+            }
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isPowerSaveMode()) {
+                lowPower = 1;
+            }
+        } catch (Exception ignored) {
+        }
+        return new int[] { pct, charging, lowPower };
+    }
+
+    @SuppressWarnings("deprecation")
+    public static int getConnectivityInfo() {
+        VulpiBridge target = primaryInstance;
+        if (target == null) return 0;
+        Context ctx = target.activity.getApplicationContext();
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return 0;
+            if (Build.VERSION.SDK_INT >= 23) {
+                Network net = cm.getActiveNetwork();
+                if (net == null) return 0;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null) return 0;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return 1;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return 2;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return 3;
+                return 4;
+            } else {
+                NetworkInfo info = cm.getActiveNetworkInfo();
+                if (info == null || !info.isConnected()) return 0;
+                int t = info.getType();
+                if (t == ConnectivityManager.TYPE_WIFI) return 1;
+                if (t == ConnectivityManager.TYPE_MOBILE) return 2;
+                if (t == ConnectivityManager.TYPE_ETHERNET) return 3;
+                return 4;
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void triggerHaptic(final int kind, final int durationMs) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return;
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (kind == 10) {
+                        Vibrator vib = (Vibrator) target.activity.getSystemService(Context.VIBRATOR_SERVICE);
+                        if (vib != null && vib.hasVibrator()) {
+                            long dur = durationMs > 0 ? (long) durationMs : 40L;
+                            if (Build.VERSION.SDK_INT >= 26) {
+                                vib.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE));
+                            } else {
+                                vib.vibrate(dur);
+                            }
+                        }
+                        return;
+                    }
+                    View root = target.webView != null ? target.webView : target.activity.getWindow().getDecorView();
+                    if (root != null) {
+                        int fb = HapticFeedbackConstants.VIRTUAL_KEY;
+                        if (kind == 1) fb = HapticFeedbackConstants.KEYBOARD_TAP;
+                        else if (kind == 2) fb = HapticFeedbackConstants.LONG_PRESS;
+                        else if (kind == 3 && Build.VERSION.SDK_INT >= 27) fb = HapticFeedbackConstants.TEXT_HANDLE_MOVE;
+                        else if (kind == 4 && Build.VERSION.SDK_INT >= 30) fb = HapticFeedbackConstants.CONFIRM;
+                        else if (kind == 5 && Build.VERSION.SDK_INT >= 30) fb = HapticFeedbackConstants.REJECT;
+                        root.performHapticFeedback(fb);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    public static boolean canShare() {
+        return primaryInstance != null;
+    }
+
+    public static boolean shareContent(final String title, final String text, final String url, final String[] files) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return false;
+        try {
+            Intent intent;
+            if (files != null && files.length > 1) {
+                intent = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                intent.setType("*/*");
+                ArrayList<Uri> uris = new ArrayList<>();
+                for (String path : files) {
+                    if (path != null && !path.isEmpty()) {
+                        uris.add(VulpiFileProvider.getUriForFile(target.activity, new File(path)));
+                    }
+                }
+                intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else if (files != null && files.length == 1 && files[0] != null && !files[0].isEmpty()) {
+                intent = new Intent(Intent.ACTION_SEND);
+                intent.setType("*/*");
+                Uri uri = VulpiFileProvider.getUriForFile(target.activity, new File(files[0]));
+                intent.putExtra(Intent.EXTRA_STREAM, uri);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else {
+                intent = new Intent(Intent.ACTION_SEND);
+                intent.setType("text/plain");
+            }
+            String body = (text != null ? text : "");
+            if (url != null && !url.isEmpty()) {
+                body = body.isEmpty() ? url : body + " " + url;
+            }
+            if (!body.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_TEXT, body);
+            }
+            if (title != null && !title.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_SUBJECT, title);
+            }
+            final Intent chooser = Intent.createChooser(intent, title != null && !title.isEmpty() ? title : "Share");
+            MAIN_HANDLER.post(new Runnable() {
+                @Override
+                public void run() {
+                    target.activity.startActivity(chooser);
+                }
+            });
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static int biometricsAvailable() {
+        VulpiBridge target = primaryInstance;
+        if (target == null) return 0;
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                BiometricManager bm = target.activity.getSystemService(BiometricManager.class);
+                if (bm != null) {
+                    int status = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG
+                            | BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                    if (status == BiometricManager.BIOMETRIC_SUCCESS) return 1;
+                    if (status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) return 2;
+                    return 0;
+                }
+            }
+            KeyguardManager km = (KeyguardManager) target.activity.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null && km.isDeviceSecure()) return 1;
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    @SuppressWarnings("deprecation")
+    public static int authenticateBiometric(final String reason, final boolean allowDeviceCredential) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || Build.VERSION.SDK_INT < 28) return 0;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return 0;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicInteger result = new AtomicInteger(0);
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    BiometricPrompt.Builder builder = new BiometricPrompt.Builder(target.activity)
+                            .setTitle(reason != null && !reason.isEmpty() ? reason : "Authenticate");
+                    if (allowDeviceCredential && Build.VERSION.SDK_INT >= 30) {
+                        builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG
+                                | BiometricManager.Authenticators.BIOMETRIC_WEAK
+                                | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+                    } else if (Build.VERSION.SDK_INT >= 29) {
+                        builder.setDeviceCredentialAllowed(allowDeviceCredential);
+                        if (!allowDeviceCredential) {
+                            builder.setNegativeButton("Cancel", target.activity.getMainExecutor(),
+                                    (d, w) -> {
+                                        result.set(2);
+                                        latch.countDown();
+                                    });
+                        }
+                    } else {
+                        builder.setNegativeButton("Cancel", target.activity.getMainExecutor(),
+                                (d, w) -> {
+                                    result.set(2);
+                                    latch.countDown();
+                                });
+                    }
+                    BiometricPrompt prompt = builder.build();
+                    prompt.authenticate(new CancellationSignal(), target.activity.getMainExecutor(),
+                            new BiometricPrompt.AuthenticationCallback() {
+                                @Override
+                                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult res) {
+                                    result.set(1);
+                                    latch.countDown();
+                                }
+
+                                @Override
+                                public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                    result.set(errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ? 2 : 0);
+                                    latch.countDown();
+                                }
+
+                                @Override
+                                public void onAuthenticationFailed() {
+                                }
+                            });
+                } catch (Exception e) {
+                    result.set(0);
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            if (!latch.await(60, TimeUnit.SECONDS)) {
+                return 2;
+            }
+        } catch (InterruptedException e) {
+            return 2;
+        }
+        return result.get();
+    }
+
     private final class VulpiWebViewClient extends WebViewClient {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
@@ -524,6 +1302,12 @@ public class VulpiBridge {
             if (js != null && !js.isEmpty()) {
                 view.evaluateJavascript(js, null);
             }
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            super.onPageFinished(view, url);
+            VulpiBridge.this.applySafeAreaCss(view);
         }
 
         @Override
@@ -567,6 +1351,8 @@ public class VulpiBridge {
     public static native void nativeOnLifecycle(int eventCode);
     public static native void nativeDispatchMain(long fnId);
     public static native void nativeEvalResult(long evalId, String result, String err);
+    public static native void nativeOnDeepLink(String url);
+    public static native int nativeOnBackPressed();
 }
 '
 }
@@ -868,6 +1654,10 @@ pub fn (c PackageConfig) materialize_android_project(source_dir string, stage_di
 	os.write_file(br_dest, bridge_java)!
 	written << 'java/dev/vulpi/runtime/VulpiBridge.java'
 
+	fp_dest := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiFileProvider.java')
+	os.write_file(fp_dest, vulpi_file_provider_java())!
+	written << 'java/dev/vulpi/runtime/VulpiFileProvider.java'
+
 	if c.resources_dir != '' {
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(stage_dir, 'assets',
 			'dist'), 'assets/dist')!
@@ -1038,8 +1828,9 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 	os.mkdir_all(dex_dir)!
 	act_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiActivity.java')
 	br_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiBridge.java')
+	fp_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiFileProvider.java')
 	javac_res := os.exec([tc.javac, '-source', '11', '-target', '11', '-classpath', tc.android_jar,
-		'-d', classes_dir, act_java, br_java])
+		'-d', classes_dir, act_java, br_java, fp_java])
 	if javac_res.exit_code != 0 {
 		return AndroidBuildError{
 			message: 'javac failed (exit ${javac_res.exit_code}): ${javac_res.output.trim_space()}'

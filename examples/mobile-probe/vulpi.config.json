@@ -14,21 +14,31 @@
   },
   "capabilities": {
     "allow": [
-      {
-        "window": "main",
-        "command": "os.info",
-        "origins": ["vulpi://app"]
-      },
-      {
-        "window": "main",
-        "command": "probe.done",
-        "origins": ["vulpi://app"]
-      }
+      { "window": "main", "command": "os.info", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "storage.set", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "storage.get", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "power.info", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "connectivity.info", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "permissions.check", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "window.set_status_bar", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "haptics.impact", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "share.can_share", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "biometrics.is_available", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "probe.done", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "probe.deeplink", "origins": ["vulpi://app"] }
     ]
   },
   "mobile": {
     "bundle_id": "dev.vulpi.mobileprobe",
     "orientation": "portrait",
+    "status_bar": {
+      "style": "light",
+      "background": "#0f172a",
+      "overlay": true,
+      "visible": true
+    },
+    "url_schemes": ["vulpiprobe"],
+    "permissions": ["camera", "notifications"],
     "android": {
       "min_sdk": 24,
       "target_sdk": 34,
@@ -37,7 +47,10 @@
     },
     "ios": {
       "deployment_target": "15.0",
-      "bundle_id": "dev.vulpi.mobileprobe"
+      "bundle_id": "dev.vulpi.mobileprobe",
+      "usage_descriptions": {
+        "NSCameraUsageDescription": "Mobile probe checks camera permission gating."
+      }
     }
   }
 }

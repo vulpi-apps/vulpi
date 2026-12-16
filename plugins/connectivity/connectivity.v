@@ -1,10 +1,6 @@
 // Module vulpi.plugins.connectivity provides online/offline status
-// and OS-safe local network interface metadata enumeration via V's
-// `net.interfaces` API (zero raw sockets).
+// and OS-safe local network interface metadata enumeration.
 module connectivity
-
-import net
-import os
 
 // OnlineStatus summarizes host network reachability based on interface
 // state and default-route metadata.
@@ -38,6 +34,8 @@ pub:
 	has_default_route bool
 	// interfaces lists enumerated local network interfaces.
 	interfaces []NetworkInterface
+	// transport identifies the active mobile/host transport (`wifi`, `cellular`, `ethernet`, `other`, `none`, or empty).
+	transport string
 }
 
 // online_status_name returns the canonical string label for `status`.
@@ -122,28 +120,58 @@ pub fn classify_connectivity(ifaces []NetworkInterface, has_route bool) Connecti
 	}
 }
 
+// transport_name_from_code maps native mobile transport codes (`0=none`, `1=wifi`,
+// `2=cellular`, `3=ethernet`, `4=other`) to canonical transport strings.
+pub fn transport_name_from_code(code int) string {
+	return match code {
+		0 { 'none' }
+		1 { 'wifi' }
+		2 { 'cellular' }
+		3 { 'ethernet' }
+		4 { 'other' }
+		else { '' }
+	}
+}
+
 // info enumerates host network interfaces and derives online/offline state
 // without opening raw sockets.
 pub fn info() ConnectivityInfo {
-	raw_ifaces := net.interfaces() or {
+	mobile_code, transport, out, has_route, have_ifaces := host_connectivity_probe()
+	if !have_ifaces {
+		if mobile_code > 0 {
+			return ConnectivityInfo{
+				status:            .online
+				online:            true
+				has_default_route: true
+				transport:         transport
+			}
+		} else if mobile_code == 0 {
+			return ConnectivityInfo{
+				status:    .offline
+				transport: 'none'
+			}
+		}
 		return ConnectivityInfo{
 			status: .unknown
 		}
 	}
-	mut out := []NetworkInterface{cap: raw_ifaces.len}
-	for iface in raw_ifaces {
-		out << NetworkInterface{
-			name:        iface.name
-			addrs:       iface.addrs.clone()
-			up:          iface.up
-			is_loopback: is_loopback_interface(iface.name, iface.addrs)
+	base := classify_connectivity(out, has_route)
+	if mobile_code > 0 {
+		return ConnectivityInfo{
+			status:            .online
+			online:            true
+			has_default_route: true
+			interfaces:        base.interfaces
+			transport:         transport
+		}
+	} else if mobile_code == 0 {
+		return ConnectivityInfo{
+			status:            .offline
+			online:            false
+			has_default_route: false
+			interfaces:        base.interfaces
+			transport:         'none'
 		}
 	}
-	mut has_route := false
-	$if linux {
-		if route_text := os.read_file('/proc/net/route') {
-			has_route = parse_proc_net_route(route_text)
-		}
-	}
-	return classify_connectivity(out, has_route)
+	return base
 }

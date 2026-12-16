@@ -5,6 +5,55 @@
 // expected to mirror these transitions on a real window.
 module window
 
+// StatusBarStyle selects the mobile status bar foreground icon/text contrast.
+pub enum StatusBarStyle {
+	auto
+	light
+	dark
+}
+
+// StatusBarConfig configures mobile status bar theming and edge-to-edge overlay mode.
+pub struct StatusBarConfig {
+pub:
+	// style selects `auto`, `light`, or `dark` status bar content contrast.
+	style StatusBarStyle = .auto
+	// background_color sets an optional `#RRGGBB` or `#RRGGBBAA` hex color.
+	background_color string
+	// overlay renders WebView content edge-to-edge behind system bars when true.
+	overlay bool
+	// visible controls whether the status bar is shown (default true).
+	visible bool = true
+}
+
+// parse_status_bar_style parses `'auto'`, `'light'`, or `'dark'` (empty -> `.auto`).
+pub fn parse_status_bar_style(raw string) !StatusBarStyle {
+	match raw.trim_space().to_lower() {
+		'', 'auto' { return .auto }
+		'light' { return .light }
+		'dark' { return .dark }
+		else {
+			return error('vulpi.window: invalid status_bar style "${raw}" (want auto, light, or dark)')
+		}
+	}
+}
+
+// validate_status_bar_config validates `cfg.background_color` (`#RRGGBB` or `#RRGGBBAA` when non-empty).
+pub fn validate_status_bar_config(cfg StatusBarConfig) ! {
+	bg := cfg.background_color.trim_space()
+	if bg == '' {
+		return
+	}
+	if !bg.starts_with('#') || (bg.len != 7 && bg.len != 9) {
+		return error('vulpi.window: status_bar background_color "${cfg.background_color}" must be #RRGGBB or #RRGGBBAA')
+	}
+	for ch in bg[1..] {
+		is_hex := (ch >= `0` && ch <= `9`) || (ch >= `a` && ch <= `f`) || (ch >= `A` && ch <= `F`)
+		if !is_hex {
+			return error('vulpi.window: status_bar background_color "${cfg.background_color}" contains non-hex characters')
+		}
+	}
+}
+
 // WindowState identifies the state of a window in its lifecycle.
 pub enum WindowState {
 	created
@@ -73,6 +122,8 @@ pub mut:
 	fullscreen bool
 	// always_on_top reports whether the window is pinned above others.
 	always_on_top bool
+	// status_bar holds the current mobile status bar configuration.
+	status_bar StatusBarConfig
 }
 
 // new_window creates a window in the `.created` state from `config`.
@@ -216,4 +267,13 @@ pub fn (mut w Window) set_always_on_top(enabled bool) ! {
 		return error('vulpi.window: set_always_on_top from closed is invalid')
 	}
 	w.always_on_top = enabled
+}
+
+// set_status_bar updates mobile status bar styling, background color, and overlay state.
+pub fn (mut w Window) set_status_bar(cfg StatusBarConfig) ! {
+	if w.state == .closed {
+		return error('vulpi.window: set_status_bar from closed is invalid')
+	}
+	validate_status_bar_config(cfg)!
+	w.status_bar = cfg
 }

@@ -11,6 +11,11 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreLocation/CoreLocation.h>
+#import <UserNotifications/UserNotifications.h>
+#import <Photos/Photos.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +42,7 @@ typedef void (*VulpiIosEvalCallback)(uint64_t eval_id, char *result, char *err_m
 typedef void (*VulpiIosDispatchFn)(void *data);
 typedef void (*VulpiIosFilterReadyCallback)(void *user_data, int64_t ok);
 typedef void (*VulpiIosLifecycleCallback)(void *ctx, int64_t event_code);
+typedef void (*VulpiIosDeepLinkCallback)(void *ctx, char *url);
 
 typedef struct VulpiIosHandle VulpiIosHandle;
 
@@ -73,6 +79,11 @@ typedef struct VulpiIosHandle VulpiIosHandle;
 
 @interface VulpiIosViewController : UIViewController
 @property(nonatomic, retain) WKWebView *webView;
+@property(nonatomic, retain) UIView *statusBarBgView;
+@property(nonatomic, assign) int statusBarStyleCode;
+@property(nonatomic, assign) BOOL statusBarHidden;
+@property(nonatomic, assign) BOOL statusBarOverlay;
+- (void)syncSafeAreaAndLayout;
 @end
 
 @interface VulpiIosAppDelegate : UIResponder <UIApplicationDelegate>
@@ -104,6 +115,13 @@ struct VulpiIosHandle {
 	int disableWebrtc;
 	int maxPayloadBytes;
 	int pendingRuleCount;
+	int pageLoaded;
+	int statusBarConfigured;
+	int statusBarStyleCode;
+	uint32_t statusBarBgArgb;
+	int statusBarHasBg;
+	int statusBarOverlay;
+	int statusBarVisible;
 	int closed;
 };
 
@@ -111,6 +129,9 @@ static VulpiIosHandle *g_ios_primary_handle = NULL;
 static int g_ios_launched = 0;
 static VulpiIosLifecycleCallback g_ios_lifecycle_cb = NULL;
 static void *g_ios_lifecycle_ctx = NULL;
+static VulpiIosDeepLinkCallback g_ios_deep_link_cb = NULL;
+static void *g_ios_deep_link_ctx = NULL;
+static NSString *g_ios_pending_deep_link = nil;
 static NSLock *g_ios_active_tasks_lock = nil;
 static NSHashTable *g_ios_active_tasks = nil;
 static NSMutableSet<NSValue *> *g_ios_alive_handles = nil;
@@ -383,6 +404,21 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 	NSString *url = webView.URL.absoluteString;
 	VULPI_IOS_LOG("[vulpi-ios] didFinishNavigation: %s\n",
 	    url != nil && url.UTF8String != NULL ? url.UTF8String : "");
+	VulpiIosHandle *h = g_ios_primary_handle;
+	if (h != NULL && !h->closed) {
+		h->pageLoaded = 1;
+		if (h->viewController != nil) {
+			[h->viewController syncSafeAreaAndLayout];
+		}
+		if (g_ios_pending_deep_link != nil && g_ios_deep_link_cb != NULL) {
+			NSString *pending = [g_ios_pending_deep_link autorelease];
+			g_ios_pending_deep_link = nil;
+			const char *u8 = [pending UTF8String];
+			if (u8 != NULL) {
+				g_ios_deep_link_cb(g_ios_deep_link_ctx, (char *)u8);
+			}
+		}
+	}
 }
 
 - (void)webView:(WKWebView *)webView
@@ -409,17 +445,106 @@ static int vulpi_ios_stream_range(id<WKURLSchemeTask> task, const char *path,
 @end
 
 @implementation VulpiIosViewController
+- (id)init {
+	self = [super init];
+	if (self != nil) {
+		_statusBarOverlay = YES;
+		_statusBarHidden = NO;
+		_statusBarStyleCode = 0;
+	}
+	return self;
+}
+
 - (void)viewDidLoad {
 	[super viewDidLoad];
 	self.view.backgroundColor = [UIColor systemBackgroundColor];
+	if (self.statusBarBgView == nil) {
+		UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+		bar.userInteractionEnabled = NO;
+		bar.hidden = YES;
+		self.statusBarBgView = bar;
+		[bar release];
+	}
 	if (self.webView != nil && self.webView.superview != self.view) {
 		self.webView.frame = self.view.bounds;
 		self.webView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+		if (@available(iOS 11.0, *)) {
+			self.webView.scrollView.contentInsetAdjustmentBehavior = self.statusBarOverlay
+			    ? UIScrollViewContentInsetAdjustmentNever
+			    : UIScrollViewContentInsetAdjustmentAutomatic;
+		}
 		[self.view addSubview:self.webView];
+	}
+	if (self.statusBarBgView != nil && self.statusBarBgView.superview != self.view) {
+		[self.view addSubview:self.statusBarBgView];
+	}
+	[self syncSafeAreaAndLayout];
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+	[super viewSafeAreaInsetsDidChange];
+	[self syncSafeAreaAndLayout];
+}
+
+- (void)viewDidLayoutSubviews {
+	[super viewDidLayoutSubviews];
+	[self syncSafeAreaAndLayout];
+}
+
+- (void)syncSafeAreaAndLayout {
+	UIEdgeInsets insets = UIEdgeInsetsZero;
+	if (@available(iOS 11.0, *)) {
+		insets = self.view.safeAreaInsets;
+	}
+	CGRect bounds = self.view.bounds;
+	if (self.webView != nil) {
+		if (@available(iOS 11.0, *)) {
+			self.webView.scrollView.contentInsetAdjustmentBehavior = self.statusBarOverlay
+			    ? UIScrollViewContentInsetAdjustmentNever
+			    : UIScrollViewContentInsetAdjustmentAutomatic;
+		}
+		if (self.statusBarOverlay || self.statusBarHidden) {
+			self.webView.frame = bounds;
+		} else {
+			CGFloat topPad = insets.top;
+			self.webView.frame = CGRectMake(bounds.origin.x, bounds.origin.y + topPad,
+			    bounds.size.width, bounds.size.height > topPad ? bounds.size.height - topPad : 0.0);
+		}
+	}
+	if (self.statusBarBgView != nil) {
+		self.statusBarBgView.frame = CGRectMake(0.0, 0.0, bounds.size.width, insets.top);
+		[self.view bringSubviewToFront:self.statusBarBgView];
+	}
+	if (self.webView != nil) {
+		NSString *js = [NSString stringWithFormat:
+		    @"(function(){try{var d=document;if(d&&d.head){var m=d.querySelector('meta[name=\"viewport\"]');if(!m){m=d.createElement('meta');m.name='viewport';m.content='width=device-width, initial-scale=1.0, viewport-fit=cover';d.head.appendChild(m);}else{var c=String(m.content||'');if(c.indexOf('viewport-fit=cover')===-1){m.content=(c.length>0?c+', ':'')+'viewport-fit=cover';}}}var s=d&&d.documentElement&&d.documentElement.style;if(s){s.setProperty('--vulpi-safe-area-top','%.2fpx');s.setProperty('--vulpi-safe-area-right','%.2fpx');s.setProperty('--vulpi-safe-area-bottom','%.2fpx');s.setProperty('--vulpi-safe-area-left','%.2fpx');}}catch(_e){}})();",
+		    (double)insets.top, (double)insets.right, (double)insets.bottom, (double)insets.left];
+		[self.webView evaluateJavaScript:js completionHandler:nil]; // DevSkim: ignore DS165746
 	}
 }
 
+- (UIStatusBarStyle)preferredStatusBarStyle {
+	if (self.statusBarStyleCode == 1) {
+		return UIStatusBarStyleLightContent;
+	}
+	if (self.statusBarStyleCode == 2) {
+		if (@available(iOS 13.0, *)) {
+			return UIStatusBarStyleDarkContent;
+		}
+	}
+	return UIStatusBarStyleDefault;
+}
+
+- (BOOL)prefersStatusBarHidden {
+	return self.statusBarHidden;
+}
+
+- (UIStatusBarAnimation)preferredStatusBarUpdateAnimation {
+	return UIStatusBarAnimationFade;
+}
+
 - (void)dealloc {
+	[_statusBarBgView release];
 	[_webView release];
 	[super dealloc];
 }
@@ -589,6 +714,23 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 	VulpiIosViewController *vc = [[VulpiIosViewController alloc] init];
 	vc.title = handle->title != nil ? handle->title : @"Vulpi";
 	vc.webView = webView;
+	if (handle->statusBarConfigured) {
+		vc.statusBarStyleCode = handle->statusBarStyleCode;
+		vc.statusBarOverlay = handle->statusBarOverlay ? YES : NO;
+		vc.statusBarHidden = handle->statusBarVisible ? NO : YES;
+		if (handle->statusBarHasBg && handle->statusBarVisible) {
+			UIView *bar = [[UIView alloc] initWithFrame:CGRectZero];
+			bar.userInteractionEnabled = NO;
+			CGFloat a = ((handle->statusBarBgArgb >> 24) & 0xFF) / 255.0;
+			CGFloat r = ((handle->statusBarBgArgb >> 16) & 0xFF) / 255.0;
+			CGFloat g = ((handle->statusBarBgArgb >> 8) & 0xFF) / 255.0;
+			CGFloat b = (handle->statusBarBgArgb & 0xFF) / 255.0;
+			bar.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:a];
+			bar.hidden = NO;
+			vc.statusBarBgView = bar;
+			[bar release];
+		}
+	}
 	handle->viewController = vc;
 
 	win.rootViewController = vc;
@@ -613,10 +755,31 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 	}
 }
 
+static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
+	if (url == nil) return;
+	NSString *abs = [url absoluteString];
+	if (abs == nil || [abs length] == 0) return;
+	VulpiIosHandle *h = g_ios_primary_handle;
+	if (h != NULL && !h->closed && h->pageLoaded && g_ios_deep_link_cb != NULL) {
+		const char *u8 = [abs UTF8String];
+		if (u8 != NULL) {
+			g_ios_deep_link_cb(g_ios_deep_link_ctx, (char *)u8);
+			return;
+		}
+	}
+	[g_ios_pending_deep_link release];
+	g_ios_pending_deep_link = [abs copy];
+}
+
 @implementation VulpiIosAppDelegate
 - (BOOL)application:(UIApplication *)application
     didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-	(void)launchOptions;
+	if (launchOptions != nil) {
+		NSURL *launchUrl = launchOptions[UIApplicationLaunchOptionsURLKey];
+		if ([launchUrl isKindOfClass:[NSURL class]]) {
+			vulpi_ios_queue_or_emit_deep_link(launchUrl);
+		}
+	}
 	g_ios_launched = 1;
 
 	VULPI_IOS_LOG("[vulpi-ios] didFinishLaunchingWithOptions\n");
@@ -696,6 +859,13 @@ static void vulpi_ios_attach_webview_to_window(VulpiIosHandle *handle, UIWindow 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
 	(void)application;
 	vulpi_ios_emit_lifecycle(6);
+}
+
+- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
+	(void)app;
+	(void)options;
+	vulpi_ios_queue_or_emit_deep_link(url);
+	return YES;
 }
 
 - (void)dealloc {
@@ -1139,4 +1309,197 @@ void vulpi_ios_os_version(int *major, int *minor, int *patch) {
 	if (major != NULL) *major = (int)v.majorVersion;
 	if (minor != NULL) *minor = (int)v.minorVersion;
 	if (patch != NULL) *patch = (int)v.patchVersion;
+}
+
+void vulpi_ios_set_deep_link_callback(VulpiIosDeepLinkCallback cb, void *ctx) {
+	g_ios_deep_link_cb = cb;
+	g_ios_deep_link_ctx = ctx;
+}
+
+void vulpi_ios_set_status_bar(void *handle_ptr, int64_t style_code, uint32_t bg_argb,
+    int64_t has_bg, int64_t overlay, int64_t visible) {
+	VulpiIosHandle *handle = (VulpiIosHandle *)handle_ptr;
+	if (handle == NULL || handle->closed) {
+		return;
+	}
+	handle->statusBarConfigured = 1;
+	handle->statusBarStyleCode = (int)style_code;
+	handle->statusBarBgArgb = bg_argb;
+	handle->statusBarHasBg = (int)has_bg;
+	handle->statusBarOverlay = (int)overlay;
+	handle->statusBarVisible = (int)visible;
+	dispatch_block_t applyBlock = ^{
+		VulpiIosViewController *vc = handle->viewController;
+		if (vc == nil) return;
+		vc.statusBarStyleCode = (int)style_code;
+		vc.statusBarOverlay = overlay ? YES : NO;
+		vc.statusBarHidden = visible ? NO : YES;
+		if (vc.statusBarBgView != nil) {
+			if (has_bg && visible) {
+				CGFloat a = ((bg_argb >> 24) & 0xFF) / 255.0;
+				CGFloat r = ((bg_argb >> 16) & 0xFF) / 255.0;
+				CGFloat g = ((bg_argb >> 8) & 0xFF) / 255.0;
+				CGFloat b = (bg_argb & 0xFF) / 255.0;
+				vc.statusBarBgView.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:a];
+				vc.statusBarBgView.hidden = NO;
+			} else {
+				vc.statusBarBgView.backgroundColor = [UIColor clearColor];
+				vc.statusBarBgView.hidden = YES;
+			}
+		}
+		[vc setNeedsStatusBarAppearanceUpdate];
+		[vc syncSafeAreaAndLayout];
+	};
+	if ([NSThread isMainThread]) {
+		applyBlock();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), applyBlock);
+	}
+}
+
+static void vulpi_ios_pump_wait(volatile int *done_flag, double timeout_secs) {
+	NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout_secs];
+	while (!(*done_flag) && [[NSDate date] compare:deadline] == NSOrderedAscending) {
+		if ([NSThread isMainThread]) {
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+			                         beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+		} else {
+			usleep(10000);
+		}
+	}
+}
+
+int64_t vulpi_ios_check_permission(int64_t kind_code) {
+	switch (kind_code) {
+	case 1: { // camera
+		AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+		if (st == AVAuthorizationStatusAuthorized) return 1;
+		if (st == AVAuthorizationStatusNotDetermined) return 2;
+		if (st == AVAuthorizationStatusRestricted) return 3;
+		return 0;
+	}
+	case 2: { // microphone
+		AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+		if (st == AVAuthorizationStatusAuthorized) return 1;
+		if (st == AVAuthorizationStatusNotDetermined) return 2;
+		if (st == AVAuthorizationStatusRestricted) return 3;
+		return 0;
+	}
+	case 3: { // geolocation
+		CLAuthorizationStatus st = [CLLocationManager authorizationStatus];
+		if (st == kCLAuthorizationStatusAuthorizedAlways || st == kCLAuthorizationStatusAuthorizedWhenInUse) return 1;
+		if (st == kCLAuthorizationStatusNotDetermined) return 2;
+		if (st == kCLAuthorizationStatusRestricted) return 3;
+		return 0;
+	}
+	case 4: { // notifications
+		__block volatile int done = 0;
+		__block int64_t out = 4;
+		[[UNUserNotificationCenter currentNotificationCenter] getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+			UNAuthorizationStatus st = settings.authorizationStatus;
+			if (st == UNAuthorizationStatusAuthorized || st == UNAuthorizationStatusProvisional) {
+				out = 1;
+			} else if (st == UNAuthorizationStatusNotDetermined) {
+				out = 2;
+			} else {
+				out = 0;
+			}
+			done = 1;
+		}];
+		vulpi_ios_pump_wait(&done, 2.0);
+		return out;
+	}
+	case 5: { // photos
+		PHAuthorizationStatus st = [PHPhotoLibrary authorizationStatus];
+		if (st == PHAuthorizationStatusAuthorized) return 1;
+		if (st == PHAuthorizationStatusNotDetermined) return 2;
+		if (st == PHAuthorizationStatusRestricted) return 3;
+		return 0;
+	}
+	case 6: { // biometrics
+		LAContext *ctx = [[LAContext alloc] init];
+		NSError *err = nil;
+		BOOL ok = [ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics error:&err];
+		[ctx release];
+		if (ok) return 1;
+		if (err != nil) {
+			if (err.code == LAErrorBiometryNotAvailable) return 4;
+			if (err.code == LAErrorBiometryNotEnrolled) return 2;
+			if (err.code == LAErrorBiometryLockout) return 3;
+		}
+		return 0;
+	}
+	default:
+		return 4;
+	}
+}
+
+int64_t vulpi_ios_request_permission(int64_t kind_code) {
+	switch (kind_code) {
+	case 1: { // camera
+		__block volatile int done = 0;
+		__block int64_t out = 0;
+		[AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+			out = granted ? 1 : 0;
+			done = 1;
+		}];
+		vulpi_ios_pump_wait(&done, 15.0);
+		return out;
+	}
+	case 2: { // microphone
+		__block volatile int done = 0;
+		__block int64_t out = 0;
+		[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+			out = granted ? 1 : 0;
+			done = 1;
+		}];
+		vulpi_ios_pump_wait(&done, 15.0);
+		return out;
+	}
+	case 3: { // geolocation
+		CLAuthorizationStatus cur = [CLLocationManager authorizationStatus];
+		if (cur != kCLAuthorizationStatusNotDetermined) {
+			return vulpi_ios_check_permission(3);
+		}
+		dispatch_block_t req = ^{
+			CLLocationManager *mgr = [[CLLocationManager alloc] init];
+			[mgr requestWhenInUseAuthorization];
+			[mgr release];
+		};
+		if ([NSThread isMainThread]) {
+			req();
+		} else {
+			dispatch_async(dispatch_get_main_queue(), req);
+		}
+		return vulpi_ios_check_permission(3);
+	}
+	case 4: { // notifications
+		__block volatile int done = 0;
+		__block int64_t out = 0;
+		UNAuthorizationOptions opts = UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge;
+		[[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:opts completionHandler:^(BOOL granted, NSError *err) {
+			(void)err;
+			out = granted ? 1 : 0;
+			done = 1;
+		}];
+		vulpi_ios_pump_wait(&done, 15.0);
+		return out;
+	}
+	case 5: { // photos
+		__block volatile int done = 0;
+		__block int64_t out = 0;
+		[PHPhotoLibrary requestAuthorization:^(PHAuthorizationStatus st) {
+			if (st == PHAuthorizationStatusAuthorized) out = 1;
+			else if (st == PHAuthorizationStatusRestricted) out = 3;
+			else out = 0;
+			done = 1;
+		}];
+		vulpi_ios_pump_wait(&done, 15.0);
+		return out;
+	}
+	case 6:
+		return vulpi_ios_check_permission(6);
+	default:
+		return 4;
+	}
 }

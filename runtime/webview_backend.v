@@ -126,6 +126,10 @@ pub:
 	disable_webrtc bool
 	// navigation_filter optionally installs a custom navigation predicate on `webview.Config`.
 	navigation_filter webview.NavigationFilterFn = unsafe { nil }
+	// status_bar configures initial mobile status-bar styling and edge-to-edge overlay mode.
+	status_bar webview.StatusBarConfig
+	// url_schemes lists custom deep-link URL schemes accepted on mobile targets.
+	url_schemes []string
 }
 
 // WebviewBackend implements `runtime.Backend` on top of real native
@@ -398,6 +402,8 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		disable_link_preconnect:    b.cfg.disable_link_preconnect
 		disable_webrtc:             b.cfg.disable_webrtc
 		navigation_filter:          b.cfg.navigation_filter
+		status_bar:                 b.cfg.status_bar
+		url_schemes:                b.cfg.url_schemes.clone()
 	}
 }
 
@@ -1024,6 +1030,88 @@ pub fn (mut b WebviewBackend) as_window_host() hosts.WindowHost {
 	}
 }
 
+struct WebviewMobileHost {
+mut:
+	backend &WebviewBackend
+}
+
+fn (mut h WebviewMobileHost) set_status_bar(inp hosts.MobileStatusBarInput) ! {
+	wv_style := webview.parse_status_bar_style(inp.style)!
+	wv_cfg := webview.StatusBarConfig{
+		style:      wv_style
+		background: inp.background
+		overlay:    inp.overlay
+		visible:    inp.visible
+	}
+	webview.validate_status_bar_config(wv_cfg)!
+
+	win_style := window.parse_status_bar_style(inp.style)!
+	win_cfg := window.StatusBarConfig{
+		style:            win_style
+		background_color: inp.background
+		overlay:          inp.overlay
+		visible:          inp.visible
+	}
+
+	if id, view := h.backend.get_view(inp.window_id) {
+		h.backend.mu.lock()
+		if mut win := h.backend.windows[id] {
+			win.set_status_bar(win_cfg)!
+			h.backend.windows[id] = win
+		}
+		h.backend.mu.unlock()
+		if view is webview.StatusBarHost {
+			sb_host := view
+			run_on_main_thread(fn [sb_host, wv_cfg] () ! {
+				sb_host.set_status_bar(wv_cfg)!
+			})!
+		}
+		return
+	}
+	return error('vulpi.runtime: no open window matching window_id ${inp.window_id}')
+}
+
+fn (mut h WebviewMobileHost) check_os_permission(kind_raw string) !hosts.MobilePermissionStatus {
+	kind := webview.parse_permission_kind(kind_raw)!
+	h.backend.mu.lock()
+	perms := h.backend.perms
+	origin := h.backend.effective_origin(h.backend.cfg.url)
+	win_name := h.backend.cfg.window_name
+	h.backend.mu.unlock()
+	st := webview.check_os_permission(perms, win_name, kind, origin)
+	return hosts.MobilePermissionStatus{
+		permission:    st.permission
+		state:         webview.permission_state_name(st.state)
+		granted:       st.granted
+		can_ask_again: st.can_ask_again
+		reason:        st.reason
+	}
+}
+
+fn (mut h WebviewMobileHost) request_os_permission(kind_raw string) !hosts.MobilePermissionStatus {
+	kind := webview.parse_permission_kind(kind_raw)!
+	h.backend.mu.lock()
+	perms := h.backend.perms
+	origin := h.backend.effective_origin(h.backend.cfg.url)
+	win_name := h.backend.cfg.window_name
+	h.backend.mu.unlock()
+	st := webview.request_os_permission(perms, win_name, kind, origin)
+	return hosts.MobilePermissionStatus{
+		permission:    st.permission
+		state:         webview.permission_state_name(st.state)
+		granted:       st.granted
+		can_ask_again: st.can_ask_again
+		reason:        st.reason
+	}
+}
+
+// as_mobile_host returns a `hosts.MobileHost` backed by this `WebviewBackend`.
+pub fn (mut b WebviewBackend) as_mobile_host() hosts.MobileHost {
+	return WebviewMobileHost{
+		backend: b
+	}
+}
+
 // WebviewDesktopHost adapts a `WebviewBackend` to `hosts.DesktopHost` so
 // Track C-1 native capabilities (`menu.*`, `dialog.*`, `notification.*`,
 // `file_drop.*`, `clipboard.*`, `secure_storage.*`, `window_bounds.*`)
@@ -1409,6 +1497,7 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 	ads.set_app_id(b.effective_app_id())
 	ads.set_window_host(b.as_window_host())
 	ads.set_desktop_host(b.as_desktop_host())
+	ads.set_mobile_host(b.as_mobile_host())
 	ads.set_binary_store(mut b.binary_store)
 	if !isnil(b.grants) {
 		mut gr := b.grants

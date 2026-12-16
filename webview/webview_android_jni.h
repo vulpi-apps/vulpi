@@ -19,9 +19,16 @@ typedef int64_t (*VulpiAndroidNavCallback)(void *ctx, char *url, int64_t is_main
 typedef void (*VulpiAndroidDispatchFn)(void *data);
 typedef void (*VulpiAndroidLifecycleCallback)(void *ctx, int64_t event_code);
 typedef void (*VulpiAndroidEvalCallback)(uint64_t eval_id, char *result, char *err_msg);
+typedef void (*VulpiAndroidDeepLinkCallback)(void *ctx, char *url);
+typedef int64_t (*VulpiAndroidBackCallback)(void *ctx);
 
 int64_t vulpi_android_has_attached_activity(void);
+void *vulpi_android_get_jvm(void);
+void *vulpi_android_get_activity(void);
+void *vulpi_android_get_bridge_class(void);
 void vulpi_android_set_lifecycle_callback(VulpiAndroidLifecycleCallback cb, void *ctx);
+void vulpi_android_set_deep_link_callback(VulpiAndroidDeepLinkCallback cb, void *ctx);
+void vulpi_android_set_back_callback(VulpiAndroidBackCallback cb, void *ctx);
 void *vulpi_android_create(const char *title, const char *url, const char *bridge_script,
     int64_t debug, int64_t allow_subframes, int64_t max_payload_bytes,
     VulpiAndroidMessageCallback msg_cb, VulpiAndroidSchemeCallback scheme_cb,
@@ -32,6 +39,10 @@ void vulpi_android_eval(void *handle_ptr, const char *js);
 void vulpi_android_eval_result(void *handle_ptr, uint64_t eval_id, const char *js,
     VulpiAndroidEvalCallback cb);
 void vulpi_android_set_title(void *handle_ptr, const char *title);
+void vulpi_android_set_status_bar(void *handle_ptr, int64_t style_code, uint32_t bg_argb,
+    int64_t has_bg, int64_t overlay, int64_t visible);
+int64_t vulpi_android_check_permission(int64_t kind_code);
+int64_t vulpi_android_request_permission(int64_t kind_code);
 void vulpi_android_run(void *handle_ptr);
 void vulpi_android_close(void *handle_ptr);
 void vulpi_android_destroy(void *handle_ptr);

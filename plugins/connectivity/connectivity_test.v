@@ -30,4 +30,10 @@ fn test_parse_proc_net_route_and_classification() {
 	assert online.status == .online
 	assert online.online
 	assert online.has_default_route
+	assert transport_name_from_code(0) == 'none'
+	assert transport_name_from_code(1) == 'wifi'
+	assert transport_name_from_code(2) == 'cellular'
+	assert transport_name_from_code(3) == 'ethernet'
+	assert transport_name_from_code(4) == 'other'
+	assert transport_name_from_code(-1) == ''
 }

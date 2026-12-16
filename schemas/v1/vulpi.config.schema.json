@@ -458,6 +458,50 @@
           "enum": ["portrait", "landscape", "unspecified"],
           "default": "unspecified"
         },
+        "status_bar": {
+          "type": "object",
+          "description": "Mobile status-bar appearance and edge-to-edge safe-area overlay configuration.",
+          "additionalProperties": false,
+          "properties": {
+            "style": {
+              "type": "string",
+              "enum": ["auto", "light", "dark"],
+              "default": "auto"
+            },
+            "background": {
+              "type": "string",
+              "description": "Optional hex color (#RGB, #RRGGBB, or #AARRGGBB)."
+            },
+            "overlay": {
+              "type": "boolean",
+              "default": true
+            },
+            "visible": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
+        "url_schemes": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "description": "Custom deep-link URL schemes registered for Android intent-filters and iOS CFBundleURLTypes.",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9+.-]{1,63}$"
+          }
+        },
+        "permissions": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "description": "Logical mobile runtime permissions (camera, microphone, geolocation, notifications, photos, biometrics) or Android manifest permission names.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "ios": {
           "type": "object",
           "additionalProperties": false,
@@ -471,6 +515,13 @@
             },
             "bundle_id": {
               "$ref": "#/$defs/appId"
+            },
+            "usage_descriptions": {
+              "type": "object",
+              "description": "Custom iOS Info.plist NS*UsageDescription entries.",
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           }
         },

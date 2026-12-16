@@ -111,6 +111,18 @@ pub:
 	ios_deployment_target string = '15.0'
 	// ios_team_id sets the Apple Developer team identifier.
 	ios_team_id string
+	// mobile_url_schemes lists mobile deep-link schemes.
+	mobile_url_schemes []string
+	// mobile_status_bar_style sets initial status-bar style (`auto`, `light`, `dark`).
+	mobile_status_bar_style string = 'auto'
+	// mobile_status_bar_background sets optional status-bar hex color.
+	mobile_status_bar_background string
+	// mobile_status_bar_overlay sets edge-to-edge overlay mode.
+	mobile_status_bar_overlay bool = true
+	// mobile_status_bar_visible sets initial status-bar visibility.
+	mobile_status_bar_visible bool = true
+	// mobile_usage_descriptions maps iOS NS*UsageDescription keys.
+	mobile_usage_descriptions map[string]string
 }
 
 // parse_vmod_field extracts a quoted or bare field value from v.mod content.
@@ -198,45 +210,51 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		proj_cfg.app_id
 	}
 	cfg := bundler.PackageConfig{
-		name:                   project_name.to_lower()
-		version:                version
-		binary:                 binary_rel
-		icon:                   resolved_icon
-		description:            desc
-		bundle_id:              eff_bundle_id
-		app_category:           proj_cfg.bundle.category
-		mime_types:             proj_cfg.bundle.mime_types
-		icns:                   proj_cfg.bundle.icns
-		ico:                    proj_cfg.bundle.ico
-		webview2_loader:        wv2_loader
-		webview2_bootstrapper:  proj_cfg.bundle.webview2_bootstrapper
-		entitlements:           proj_cfg.bundle.entitlements
-		codesign_identity:      proj_cfg.bundle.codesign_identity
-		notarize_profile:       proj_cfg.bundle.notarize_profile
-		architecture:           proj_cfg.bundle.architecture
-		maintainer:             proj_cfg.bundle.maintainer
-		license:                proj_cfg.bundle.license
-		homepage:               proj_cfg.bundle.homepage
-		resources_dir:          dist_rel
-		bundle_media_framework: proj_cfg.bundle.bundle_media_framework
-		assets_car:             proj_cfg.bundle.assets_car
-		external_bins:          proj_cfg.bundle.external_bins
-		dmg_background:         proj_cfg.bundle.dmg_background
-		resources:              proj_cfg.bundle.resources
-		info_plist_merge:       proj_cfg.bundle.info_plist_merge
-		info_plist_extra:       proj_cfg.bundle.info_plist_extra
-		minimum_system_version: proj_cfg.bundle.minimum_system_version
-		copyright:              proj_cfg.bundle.copyright
-		adhoc_sign:             proj_cfg.bundle.adhoc_sign
-		mobile_min_sdk:         proj_cfg.mobile.android.min_sdk
-		mobile_target_sdk:      proj_cfg.mobile.android.target_sdk
-		mobile_orientation:     proj_cfg.mobile.orientation
-		mobile_abis:            proj_cfg.mobile.android.abis
-		mobile_permissions:     proj_cfg.mobile.android.permissions
-		android_application_id: proj_cfg.mobile.android.application_id
-		ios_bundle_id:          proj_cfg.mobile.ios.bundle_id
-		ios_deployment_target:  proj_cfg.mobile.ios.deployment_target
-		ios_team_id:            proj_cfg.mobile.ios.team_id
+		name:                         project_name.to_lower()
+		version:                      version
+		binary:                       binary_rel
+		icon:                         resolved_icon
+		description:                  desc
+		bundle_id:                    eff_bundle_id
+		app_category:                 proj_cfg.bundle.category
+		mime_types:                   proj_cfg.bundle.mime_types
+		icns:                         proj_cfg.bundle.icns
+		ico:                          proj_cfg.bundle.ico
+		webview2_loader:              wv2_loader
+		webview2_bootstrapper:        proj_cfg.bundle.webview2_bootstrapper
+		entitlements:                 proj_cfg.bundle.entitlements
+		codesign_identity:            proj_cfg.bundle.codesign_identity
+		notarize_profile:             proj_cfg.bundle.notarize_profile
+		architecture:                 proj_cfg.bundle.architecture
+		maintainer:                   proj_cfg.bundle.maintainer
+		license:                      proj_cfg.bundle.license
+		homepage:                     proj_cfg.bundle.homepage
+		resources_dir:                dist_rel
+		bundle_media_framework:       proj_cfg.bundle.bundle_media_framework
+		assets_car:                   proj_cfg.bundle.assets_car
+		external_bins:                proj_cfg.bundle.external_bins
+		dmg_background:               proj_cfg.bundle.dmg_background
+		resources:                    proj_cfg.bundle.resources
+		info_plist_merge:             proj_cfg.bundle.info_plist_merge
+		info_plist_extra:             proj_cfg.bundle.info_plist_extra
+		minimum_system_version:       proj_cfg.bundle.minimum_system_version
+		copyright:                    proj_cfg.bundle.copyright
+		adhoc_sign:                   proj_cfg.bundle.adhoc_sign
+		mobile_min_sdk:               proj_cfg.mobile.android.min_sdk
+		mobile_target_sdk:            proj_cfg.mobile.android.target_sdk
+		mobile_orientation:           proj_cfg.mobile.orientation
+		mobile_abis:                  proj_cfg.mobile.android.abis
+		mobile_permissions:           merge_mobile_permissions(proj_cfg.mobile.permissions, proj_cfg.mobile.android.permissions)
+		android_application_id:       proj_cfg.mobile.android.application_id
+		ios_bundle_id:                proj_cfg.mobile.ios.bundle_id
+		ios_deployment_target:        proj_cfg.mobile.ios.deployment_target
+		ios_team_id:                  proj_cfg.mobile.ios.team_id
+		mobile_url_schemes:           proj_cfg.mobile.url_schemes
+		mobile_status_bar_style:      proj_cfg.mobile.status_bar.style
+		mobile_status_bar_background: proj_cfg.mobile.status_bar.background
+		mobile_status_bar_overlay:    proj_cfg.mobile.status_bar.overlay
+		mobile_status_bar_visible:    proj_cfg.mobile.status_bar.visible
+		mobile_usage_descriptions:    proj_cfg.mobile.ios.usage_descriptions
 	}
 
 	mut output := 'target/bundle'
@@ -314,100 +332,132 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 	}
 
 	return BundlePlan{
-		project_dir:            project_dir
-		project_name:           project_name
-		package_name:           cfg.name
-		version:                cfg.version
-		binary:                 cfg.binary
-		icon:                   cfg.icon
-		description:            cfg.description
-		output:                 output
-		files:                  files
-		format:                 format
-		deb_file:               deb_file
-		package_output:         package_output
-		staging:                staging
-		bundle_id:              cfg.bundle_id
-		architecture:           cfg.architecture
-		maintainer:             cfg.maintainer
-		category:               cfg.app_category
-		mime_types:             cfg.mime_types
-		icns:                   cfg.icns
-		ico:                    cfg.ico
-		webview2_loader:        cfg.webview2_loader
-		webview2_bootstrapper:  cfg.webview2_bootstrapper
-		entitlements:           cfg.entitlements
-		codesign_identity:      cfg.codesign_identity
-		notarize_profile:       cfg.notarize_profile
-		wix_upgrade_code:       proj_cfg.bundle.wix_upgrade_code
-		license:                cfg.license
-		homepage:               cfg.homepage
-		resources_dir:          cfg.resources_dir
-		bundle_media_framework: proj_cfg.bundle.bundle_media_framework
-		assets_car:             proj_cfg.bundle.assets_car
-		external_bins:          proj_cfg.bundle.external_bins
-		dmg_background:         proj_cfg.bundle.dmg_background
-		resources:              proj_cfg.bundle.resources
-		info_plist_merge:       proj_cfg.bundle.info_plist_merge
-		info_plist_extra:       proj_cfg.bundle.info_plist_extra
-		minimum_system_version: proj_cfg.bundle.minimum_system_version
-		copyright:              proj_cfg.bundle.copyright
-		adhoc_sign:             proj_cfg.bundle.adhoc_sign
-		entry:                  proj_cfg.entry
-		mobile_min_sdk:         proj_cfg.mobile.android.min_sdk
-		mobile_target_sdk:      proj_cfg.mobile.android.target_sdk
-		mobile_orientation:     proj_cfg.mobile.orientation
-		mobile_abis:            proj_cfg.mobile.android.abis
-		mobile_permissions:     proj_cfg.mobile.android.permissions
-		android_application_id: proj_cfg.mobile.android.application_id
-		ios_bundle_id:          proj_cfg.mobile.ios.bundle_id
-		ios_deployment_target:  proj_cfg.mobile.ios.deployment_target
-		ios_team_id:            proj_cfg.mobile.ios.team_id
+		project_dir:                  project_dir
+		project_name:                 project_name
+		package_name:                 cfg.name
+		version:                      cfg.version
+		binary:                       cfg.binary
+		icon:                         cfg.icon
+		description:                  cfg.description
+		output:                       output
+		files:                        files
+		format:                       format
+		deb_file:                     deb_file
+		package_output:               package_output
+		staging:                      staging
+		bundle_id:                    cfg.bundle_id
+		architecture:                 cfg.architecture
+		maintainer:                   cfg.maintainer
+		category:                     cfg.app_category
+		mime_types:                   cfg.mime_types
+		icns:                         cfg.icns
+		ico:                          cfg.ico
+		webview2_loader:              cfg.webview2_loader
+		webview2_bootstrapper:        cfg.webview2_bootstrapper
+		entitlements:                 cfg.entitlements
+		codesign_identity:            cfg.codesign_identity
+		notarize_profile:             cfg.notarize_profile
+		wix_upgrade_code:             proj_cfg.bundle.wix_upgrade_code
+		license:                      cfg.license
+		homepage:                     cfg.homepage
+		resources_dir:                cfg.resources_dir
+		bundle_media_framework:       proj_cfg.bundle.bundle_media_framework
+		assets_car:                   proj_cfg.bundle.assets_car
+		external_bins:                proj_cfg.bundle.external_bins
+		dmg_background:               proj_cfg.bundle.dmg_background
+		resources:                    proj_cfg.bundle.resources
+		info_plist_merge:             proj_cfg.bundle.info_plist_merge
+		info_plist_extra:             proj_cfg.bundle.info_plist_extra
+		minimum_system_version:       proj_cfg.bundle.minimum_system_version
+		copyright:                    proj_cfg.bundle.copyright
+		adhoc_sign:                   proj_cfg.bundle.adhoc_sign
+		entry:                        proj_cfg.entry
+		mobile_min_sdk:               proj_cfg.mobile.android.min_sdk
+		mobile_target_sdk:            proj_cfg.mobile.android.target_sdk
+		mobile_orientation:           proj_cfg.mobile.orientation
+		mobile_abis:                  proj_cfg.mobile.android.abis
+		mobile_permissions:           merge_mobile_permissions(proj_cfg.mobile.permissions, proj_cfg.mobile.android.permissions)
+		android_application_id:       proj_cfg.mobile.android.application_id
+		ios_bundle_id:                proj_cfg.mobile.ios.bundle_id
+		ios_deployment_target:        proj_cfg.mobile.ios.deployment_target
+		ios_team_id:                  proj_cfg.mobile.ios.team_id
+		mobile_url_schemes:           proj_cfg.mobile.url_schemes
+		mobile_status_bar_style:      proj_cfg.mobile.status_bar.style
+		mobile_status_bar_background: proj_cfg.mobile.status_bar.background
+		mobile_status_bar_overlay:    proj_cfg.mobile.status_bar.overlay
+		mobile_status_bar_visible:    proj_cfg.mobile.status_bar.visible
+		mobile_usage_descriptions:    proj_cfg.mobile.ios.usage_descriptions
 	}
+}
+
+fn merge_mobile_permissions(base []string, extra []string) []string {
+	mut seen := map[string]bool{}
+	mut out := []string{}
+	for p in base {
+		t := p.trim_space()
+		if t != '' && t !in seen {
+			seen[t] = true
+			out << t
+		}
+	}
+	for p in extra {
+		t := p.trim_space()
+		if t != '' && t !in seen {
+			seen[t] = true
+			out << t
+		}
+	}
+	return out
 }
 
 // bundle_config maps a BundlePlan to a bundler PackageConfig.
 pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 	return bundler.PackageConfig{
-		name:                   plan.package_name
-		version:                plan.version
-		binary:                 plan.binary
-		icon:                   plan.icon
-		description:            plan.description
-		bundle_id:              plan.bundle_id
-		app_category:           plan.category
-		mime_types:             plan.mime_types
-		icns:                   plan.icns
-		ico:                    plan.ico
-		webview2_loader:        plan.webview2_loader
-		webview2_bootstrapper:  plan.webview2_bootstrapper
-		entitlements:           plan.entitlements
-		codesign_identity:      plan.codesign_identity
-		notarize_profile:       plan.notarize_profile
-		architecture:           plan.architecture
-		maintainer:             plan.maintainer
-		license:                plan.license
-		homepage:               plan.homepage
-		resources_dir:          plan.resources_dir
-		bundle_media_framework: plan.bundle_media_framework
-		assets_car:             plan.assets_car
-		external_bins:          plan.external_bins
-		dmg_background:         plan.dmg_background
-		resources:              plan.resources
-		info_plist_merge:       plan.info_plist_merge
-		info_plist_extra:       plan.info_plist_extra
-		minimum_system_version: plan.minimum_system_version
-		copyright:              plan.copyright
-		adhoc_sign:             plan.adhoc_sign
-		mobile_min_sdk:         plan.mobile_min_sdk
-		mobile_target_sdk:      plan.mobile_target_sdk
-		mobile_orientation:     plan.mobile_orientation
-		mobile_abis:            plan.mobile_abis
-		mobile_permissions:     plan.mobile_permissions
-		android_application_id: plan.android_application_id
-		ios_bundle_id:          plan.ios_bundle_id
-		ios_deployment_target:  plan.ios_deployment_target
-		ios_team_id:            plan.ios_team_id
+		name:                         plan.package_name
+		version:                      plan.version
+		binary:                       plan.binary
+		icon:                         plan.icon
+		description:                  plan.description
+		bundle_id:                    plan.bundle_id
+		app_category:                 plan.category
+		mime_types:                   plan.mime_types
+		icns:                         plan.icns
+		ico:                          plan.ico
+		webview2_loader:              plan.webview2_loader
+		webview2_bootstrapper:        plan.webview2_bootstrapper
+		entitlements:                 plan.entitlements
+		codesign_identity:            plan.codesign_identity
+		notarize_profile:             plan.notarize_profile
+		architecture:                 plan.architecture
+		maintainer:                   plan.maintainer
+		license:                      plan.license
+		homepage:                     plan.homepage
+		resources_dir:                plan.resources_dir
+		bundle_media_framework:       plan.bundle_media_framework
+		assets_car:                   plan.assets_car
+		external_bins:                plan.external_bins
+		dmg_background:               plan.dmg_background
+		resources:                    plan.resources
+		info_plist_merge:             plan.info_plist_merge
+		info_plist_extra:             plan.info_plist_extra
+		minimum_system_version:       plan.minimum_system_version
+		copyright:                    plan.copyright
+		adhoc_sign:                   plan.adhoc_sign
+		mobile_min_sdk:               plan.mobile_min_sdk
+		mobile_target_sdk:            plan.mobile_target_sdk
+		mobile_orientation:           plan.mobile_orientation
+		mobile_abis:                  plan.mobile_abis
+		mobile_permissions:           plan.mobile_permissions
+		android_application_id:       plan.android_application_id
+		ios_bundle_id:                plan.ios_bundle_id
+		ios_deployment_target:        plan.ios_deployment_target
+		ios_team_id:                  plan.ios_team_id
+		mobile_url_schemes:           plan.mobile_url_schemes
+		mobile_status_bar_style:      plan.mobile_status_bar_style
+		mobile_status_bar_background: plan.mobile_status_bar_background
+		mobile_status_bar_overlay:    plan.mobile_status_bar_overlay
+		mobile_status_bar_visible:    plan.mobile_status_bar_visible
+		mobile_usage_descriptions:    plan.mobile_usage_descriptions
 	}
 }
 

@@ -76,6 +76,9 @@ pub const command_window_gdk_backend = 'window.gdk_backend'
 // command_window_close is the capability and IPC command name for closing a window.
 pub const command_window_close = 'window.close'
 
+// command_window_set_status_bar is the capability and IPC command name for mobile status-bar styling.
+pub const command_window_set_status_bar = 'window.set_status_bar'
+
 // WindowSizePayload is the JSON-serializable dimensions payload (`inner_size` / `outer_size`).
 pub type WindowSizePayload = hosts.WindowSizePayload
 
@@ -334,6 +337,9 @@ pub fn register_window(mut router ipc.Router, a Adapters) {
 	router.register(command_window_close, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_close(msg)!
 	})
+	router.register(command_window_set_status_bar, fn [a] (msg ipc.Message) !string {
+		return a.handle_window_set_status_bar(msg)!
+	})
 }
 
 // handle_window_set_title handles `window.set_title`.
@@ -556,6 +562,21 @@ pub fn (a Adapters) handle_window_close(msg ipc.Message) !string {
 	return 'ok'
 }
 
+// handle_window_set_status_bar handles `window.set_status_bar`.
+pub fn (a Adapters) handle_window_set_status_bar(msg ipc.Message) !string {
+	a.require_capability(command_window_set_status_bar)!
+	inp := if msg.payload.trim_space() == '' {
+		hosts.MobileStatusBarInput{}
+	} else {
+		json2.decode[hosts.MobileStatusBarInput](msg.payload) or {
+			return error('vulpi.plugins.adapters: invalid window.set_status_bar JSON: ${err.msg()}')
+		}
+	}
+	mut host := a.mobile_host()
+	host.set_status_bar(inp)!
+	return 'ok'
+}
+
 // window_command_specs returns canonical `ipc.CommandSpec` entries for all
 // `window.*` core commands.
 pub fn window_command_specs() []ipc.CommandSpec {
@@ -764,6 +785,20 @@ pub fn window_command_specs() []ipc.CommandSpec {
 			description:    'Close and destroy the current or specified native window.'
 			capability:     command_window_close
 			payload_format: 'json'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        command_window_set_status_bar
+			description:    'Configure mobile status-bar appearance, overlay mode, and visibility.'
+			capability:     command_window_set_status_bar
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'window_id', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'style', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'background', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'overlay', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'visible', kind: .bool_type, required: false },
+			]
 			output_kind:    .string_type
 		},
 	]

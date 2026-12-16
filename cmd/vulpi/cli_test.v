@@ -735,9 +735,9 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 	assert t_rep.findings.any(it.message.contains('externalBin'))
 	assert t_rep.findings.any(it.message.contains('Tauri shell capability'))
 
-	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 commands (103 total)
+	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2 mobile commands (115 total)
 	specs := core_command_specs()
-	assert specs.len == 103
+	assert specs.len == 115
 	ts := generate_codegen_output('ts')
 	assert ts.contains('fsMove') && ts.contains('httpStream') && ts.contains('grantCheck')
 		&& ts.contains('openerOpenUrl') && ts.contains('idleUserIdleMs')
@@ -747,6 +747,9 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 		&& ts.contains('secureStorageGet') && ts.contains('windowBoundsCapture')
 		&& ts.contains('sidecarRun') && ts.contains('sidecarWriteStdin')
 		&& ts.contains('sidecarCancel') && ts.contains('sidecarList')
+		&& ts.contains('windowSetStatusBar') && ts.contains('permissionsCheck')
+		&& ts.contains('permissionsRequest') && ts.contains('hapticsImpact')
+		&& ts.contains('shareShare') && ts.contains('biometricsAuthenticate')
 }
 
 fn test_linux_release_compiler_overrides() {

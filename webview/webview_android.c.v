@@ -50,4 +50,19 @@ $if android {
 
 	// vulpi_android_webview_version writes the installed Android WebView version into `buf`.
 	fn C.vulpi_android_webview_version(buf &char, buf_len i64) i64
+
+	// vulpi_android_set_deep_link_callback registers the V deep-link receiver.
+	fn C.vulpi_android_set_deep_link_callback(cb voidptr, ctx voidptr)
+
+	// vulpi_android_set_back_callback registers the V back-button callback.
+	fn C.vulpi_android_set_back_callback(cb voidptr, ctx voidptr)
+
+	// vulpi_android_set_status_bar configures status-bar style, color, overlay, and visibility.
+	fn C.vulpi_android_set_status_bar(handle voidptr, style_code int, bg_argb u32, has_bg int, overlay int, visible int)
+
+	// vulpi_android_check_permission checks OS runtime permission state for `kind_code`.
+	fn C.vulpi_android_check_permission(kind_code int) int
+
+	// vulpi_android_request_permission requests OS runtime permission for `kind_code`.
+	fn C.vulpi_android_request_permission(kind_code int) int
 }

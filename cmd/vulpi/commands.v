@@ -122,6 +122,24 @@ pub fn official_plugins() []OfficialPluginInfo {
 			npm_package: '@vulpi-apps/plugin-paths'
 			description: 'Standard OS app directories and scoped resource resolution'
 		},
+		OfficialPluginInfo{
+			name:        'haptics'
+			module_path: 'vulpi.plugins.haptics'
+			npm_package: '@vulpi-apps/plugin-haptics'
+			description: 'Mobile tactile impact, notification, selection, and vibration haptics'
+		},
+		OfficialPluginInfo{
+			name:        'share'
+			module_path: 'vulpi.plugins.share'
+			npm_package: '@vulpi-apps/plugin-share'
+			description: 'Native mobile share sheet for text, URLs, and scoped files'
+		},
+		OfficialPluginInfo{
+			name:        'biometrics'
+			module_path: 'vulpi.plugins.biometrics'
+			npm_package: '@vulpi-apps/plugin-biometrics'
+			description: 'Mobile biometric availability and OS authentication prompts'
+		},
 	]
 }
 

@@ -35,6 +35,10 @@ pub enum PermissionKind {
 	media_key_system
 	// website_data_access is a third-party storage access request.
 	website_data_access
+	// photos is a request to read/write the device photo library.
+	photos
+	// biometrics is a request to use device biometric authentication.
+	biometrics
 }
 
 // permission_command_prefix is the capability command namespace for web
@@ -56,6 +60,8 @@ pub fn (kind PermissionKind) command() string {
 		.device_info { 'device_info' }
 		.media_key_system { 'media_key_system' }
 		.website_data_access { 'website_data_access' }
+		.photos { 'photos' }
+		.biometrics { 'biometrics' }
 	}
 	if name == '' {
 		return ''
@@ -181,4 +187,154 @@ pub fn permission_kinds_from_native_code(code int) []PermissionKind {
 		return kinds
 	}
 	return [PermissionKind.unknown]
+}
+
+// PermissionState describes the OS runtime authorization status for a permission.
+pub enum PermissionState {
+	granted
+	denied
+	prompt
+	restricted
+	unsupported
+}
+
+// PermissionStatus is the structured result returned by `permissions.check` and `permissions.request`.
+pub struct PermissionStatus {
+pub:
+	// permission is the canonical permission name (e.g. `'camera'`, `'microphone'`).
+	permission string
+	// state is the authorization state (`granted`, `denied`, `prompt`, `restricted`, `unsupported`).
+	state PermissionState
+	// granted is true iff `state == .granted`.
+	granted bool
+	// can_ask_again is true when the OS allows prompting the user (`state == .prompt`).
+	can_ask_again bool
+	// reason provides a human-readable diagnostic explanation.
+	reason string
+}
+
+// permission_kind_name returns the canonical string name for `kind`.
+pub fn permission_kind_name(kind PermissionKind) string {
+	return match kind {
+		.unknown { 'unknown' }
+		.geolocation { 'geolocation' }
+		.notifications { 'notifications' }
+		.microphone { 'microphone' }
+		.camera { 'camera' }
+		.screen_capture { 'screen_capture' }
+		.pointer_lock { 'pointer_lock' }
+		.device_info { 'device_info' }
+		.media_key_system { 'media_key_system' }
+		.website_data_access { 'website_data_access' }
+		.photos { 'photos' }
+		.biometrics { 'biometrics' }
+	}
+}
+
+// parse_permission_kind parses a logical permission name (`camera`, `microphone`,
+// `geolocation`, `notifications`, `photos`, `biometrics`, etc.).
+pub fn parse_permission_kind(raw string) !PermissionKind {
+	norm := raw.trim_space().to_lower()
+	return match norm {
+		'camera' { PermissionKind.camera }
+		'microphone', 'audio' { PermissionKind.microphone }
+		'geolocation', 'location' { PermissionKind.geolocation }
+		'notifications', 'notification' { PermissionKind.notifications }
+		'photos', 'photo_library', 'media_library' { PermissionKind.photos }
+		'biometrics', 'biometric' { PermissionKind.biometrics }
+		'screen_capture', 'display' { PermissionKind.screen_capture }
+		'pointer_lock' { PermissionKind.pointer_lock }
+		'device_info' { PermissionKind.device_info }
+		'media_key_system' { PermissionKind.media_key_system }
+		'website_data_access' { PermissionKind.website_data_access }
+		else { error('webview: unknown permission "${raw}"') }
+	}
+}
+
+// permission_state_name returns the lowercase wire representation of `state`.
+pub fn permission_state_name(state PermissionState) string {
+	return match state {
+		.granted { 'granted' }
+		.denied { 'denied' }
+		.prompt { 'prompt' }
+		.restricted { 'restricted' }
+		.unsupported { 'unsupported' }
+	}
+}
+
+// permission_state_from_code decodes a native shim status integer
+// (`0=denied`, `1=granted`, `2=prompt`, `3=restricted`, `4=unsupported`).
+pub fn permission_state_from_code(code int) PermissionState {
+	return match code {
+		0 { PermissionState.denied }
+		1 { PermissionState.granted }
+		2 { PermissionState.prompt }
+		3 { PermissionState.restricted }
+		else { PermissionState.unsupported }
+	}
+}
+
+// permission_kind_code encodes `kind` into a stable integer for the native mobile shims.
+// Codes: 1=camera, 2=microphone, 3=geolocation, 4=notifications, 5=photos, 6=biometrics.
+pub fn permission_kind_code(kind PermissionKind) int {
+	return match kind {
+		.camera { 1 }
+		.microphone { 2 }
+		.geolocation { 3 }
+		.notifications { 4 }
+		.photos { 5 }
+		.biometrics { 6 }
+		else { 0 }
+	}
+}
+
+// PermissionOsProbeFn abstracts native OS runtime permission check/request calls for testing.
+pub type PermissionOsProbeFn = fn (kind PermissionKind, ask bool) PermissionState
+
+// check_os_permission evaluates capability authorization first and, only when allowed,
+// queries the active OS runtime permission status.
+pub fn check_os_permission(perms capabilities.PermissionSet, window string, kind PermissionKind, origin string) PermissionStatus {
+	return evaluate_os_permission(perms, window, kind, origin, false, native_probe_os_permission)
+}
+
+// request_os_permission evaluates capability authorization first and, only when allowed,
+// prompts the OS runtime permission dialog (or queries when already decided).
+pub fn request_os_permission(perms capabilities.PermissionSet, window string, kind PermissionKind, origin string) PermissionStatus {
+	return evaluate_os_permission(perms, window, kind, origin, true, native_probe_os_permission)
+}
+
+// evaluate_os_permission evaluates capability policy BEFORE calling `probe` so denied
+// capabilities never trigger native OS permission APIs or prompts.
+pub fn evaluate_os_permission(perms capabilities.PermissionSet, window string, kind PermissionKind, origin string, ask bool, probe PermissionOsProbeFn) PermissionStatus {
+	name := permission_kind_name(kind)
+	if !decide_permission(perms, window, kind, origin) {
+		return PermissionStatus{
+			permission:    name
+			state:         .denied
+			granted:       false
+			can_ask_again: false
+			reason:        'denied by capability policy (${kind.command()})'
+		}
+	}
+	if permission_kind_code(kind) == 0 {
+		return PermissionStatus{
+			permission:    name
+			state:         .unsupported
+			granted:       false
+			can_ask_again: false
+			reason:        'OS runtime permission is unsupported for ${name}'
+		}
+	}
+	state := probe(kind, ask)
+	return PermissionStatus{
+		permission:    name
+		state:         state
+		granted:       state == .granted
+		can_ask_again: state == .prompt
+		reason:        if state == .granted {
+			'granted'
+		} else {
+			'os permission state: ${permission_state_name(state)}'
+		}
+	}
 }

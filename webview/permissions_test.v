@@ -129,3 +129,58 @@ fn test_native_permission_shim_denies_nil_request() {
 		}
 	}
 }
+
+fn test_os_permission_bridge_enforces_capability_before_native_probe() {
+	mut perms := capabilities.new_permission_set()
+	mut probe_called := false
+	mut probe_ref := &probe_called
+	deny_probe := fn [mut probe_ref] (_kind PermissionKind, _ask bool) PermissionState {
+		unsafe {
+			*probe_ref = true
+		}
+		return .granted
+	}
+	// Denied capability must return .denied WITHOUT invoking native probe.
+	denied := evaluate_os_permission(perms, 'main', .camera, 'vulpi://app', true, deny_probe)
+	assert denied.state == .denied
+	assert !denied.granted
+	assert !probe_called
+	assert denied.reason.contains('webview.permission.camera')
+
+	// Blanket wildcard command:'*' must never enable camera/photos/biometrics.
+	perms.grant(capabilities.Capability{
+		window:  '*'
+		command: '*'
+		scopes:  ['*']
+	})
+	wildcard_denied := evaluate_os_permission(perms, 'main', .photos, 'vulpi://app',
+		false, deny_probe)
+	assert wildcard_denied.state == .denied
+	assert !probe_called
+
+	// Explicit grant invokes native probe and maps state cleanly.
+	perms.grant(allow_cap('webview.permission.camera', 'vulpi://app'))
+	granted := evaluate_os_permission(perms, 'main', .camera, 'vulpi://app', false,
+		deny_probe)
+	assert probe_called
+	assert granted.state == .granted
+	assert granted.granted
+	assert !granted.can_ask_again
+
+	// Prompt state sets can_ask_again=true.
+	prompt_probe := fn (_kind PermissionKind, _ask bool) PermissionState {
+		return .prompt
+	}
+	prompted := evaluate_os_permission(perms, 'main', .camera, 'vulpi://app', false,
+		prompt_probe)
+	assert prompted.state == .prompt
+	assert !prompted.granted
+	assert prompted.can_ask_again
+
+	// Desktop runtime check_os_permission returns .unsupported when capability is allowed.
+	$if !android && !ios {
+		st := check_os_permission(perms, 'main', .camera, 'vulpi://app')
+		assert st.state == .unsupported
+		assert !st.granted
+	}
+}

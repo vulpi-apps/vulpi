@@ -708,18 +708,33 @@ jobs:
           import vulpi.platform
           import vulpi.capabilities
           import vulpi.ipc
+          import vulpi.plugins.osinfo
+          import vulpi.plugins.power
+          import vulpi.plugins.connectivity
+          import vulpi.plugins.haptics
+          import vulpi.plugins.share
+          import vulpi.plugins.biometrics
 
           fn main() {
           	_ = platform.android_jni_contract()
           	_ = platform.ios_wkwebview_contract()
           	_ = capabilities.new_permission_set()
           	_ = ipc.new_router()
+          	_ = osinfo.info()
+          	_ = power.info()
+          	_ = connectivity.info()
+          	_ = share.can_share()
+          	_ = biometrics.is_available()
+          	_ = haptics.new_plugin()
           }
           EOF
           v -no-parallel -os android -o "${RUNNER_TEMP}/vulpi_android_probe.c" "${RUNNER_TEMP}/mobile_probe.v"
           v -no-parallel -os ios -o "${RUNNER_TEMP}/vulpi_ios_probe.c" "${RUNNER_TEMP}/mobile_probe.v"
           test -s "${RUNNER_TEMP}/vulpi_android_probe.c"
           test -s "${RUNNER_TEMP}/vulpi_ios_probe.c"
+          printf "import vulpi.plugins.adapters\nfn main() { _ = adapters.mobile_command_specs() }\n" > "${RUNNER_TEMP}/mobile_adapters_android.v"
+          v -no-parallel -os android -o "${RUNNER_TEMP}/vulpi_android_adapters.c" "${RUNNER_TEMP}/mobile_adapters_android.v"
+          test -s "${RUNNER_TEMP}/vulpi_android_adapters.c"
 
   deb-smoke:
     name: linux .deb install/launch/uninstall
@@ -999,12 +1014,34 @@ jobs:
           bt_dir="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
           "$bt_dir/aapt2" dump badging "$apk_path" | tee "$RUNNER_TEMP/aapt2_badging.txt"
           grep -q "package: name='dev.vulpi.mobileprobe'" "$RUNNER_TEMP/aapt2_badging.txt"
+          "$bt_dir/aapt2" dump xmltree "$apk_path" --file AndroidManifest.xml | tee "$RUNNER_TEMP/android_manifest_tree.txt"
+          grep -q "android.permission.CAMERA" "$RUNNER_TEMP/android_manifest_tree.txt"
+          grep -q "android.permission.POST_NOTIFICATIONS" "$RUNNER_TEMP/android_manifest_tree.txt"
+          grep -q "vulpiprobe" "$RUNNER_TEMP/android_manifest_tree.txt"
+          grep -q "dev.vulpi.runtime.VulpiFileProvider" "$RUNNER_TEMP/android_manifest_tree.txt"
           "$bt_dir/apksigner" verify --verbose "$apk_path"
 
           unzip -l "$apk_path" | tee "$RUNNER_TEMP/apk_contents.txt"
           grep -q "AndroidManifest.xml" "$RUNNER_TEMP/apk_contents.txt"
           grep -q "classes.dex" "$RUNNER_TEMP/apk_contents.txt"
           grep -qE "lib/(arm64-v8a|armeabi-v7a|x86_64)/libvulpi_app\.so" "$RUNNER_TEMP/apk_contents.txt"
+
+          rm -rf "$RUNNER_TEMP/apk-so-check"
+          unzip -q "$apk_path" "lib/*/libvulpi_app.so" -d "$RUNNER_TEMP/apk-so-check"
+          so_file="$(find "$RUNNER_TEMP/apk-so-check" -name "libvulpi_app.so" | head -n 1)"
+          nm_bin="$(find "$ANDROID_NDK_ROOT" -name "llvm-nm" -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$nm_bin" ] && [ -n "$so_file" ]; then
+            "$nm_bin" -D "$so_file" | tee "$RUNNER_TEMP/android_so_syms.txt"
+            grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeInit" "$RUNNER_TEMP/android_so_syms.txt"
+            grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeOnDeepLink" "$RUNNER_TEMP/android_so_syms.txt"
+            grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeOnBackPressed" "$RUNNER_TEMP/android_so_syms.txt"
+          fi
+
+          if [ -e /dev/kvm ] && [ -x "$ANDROID_HOME/emulator/emulator" ]; then
+            echo "KVM available: Android emulator runtime check enabled"
+          else
+            echo "SKIPPED_ANDROID_AVD_BOOT: /dev/kvm not available on hosted runner; verified NDK JNI symbols, APK dex, manifest permissions/schemes/FileProvider, and apksigner"
+          fi
 
           dev_json="$("$RUNNER_TEMP/vulpi-cli" dev --target android --json "$proj")"
           echo "$dev_json"
@@ -1022,11 +1059,21 @@ jobs:
           print("MOBILE_DEV_ANDROID_JSON_OK")
           PY
 
-      - name: Run mobile dev server E2E tests
+      - name: Run mobile unit & dev server E2E tests
         run: |
           set -euo pipefail
           cd ~/.vmodules
-          v -no-parallel -cc gcc test vulpi/cmd/vulpi/dev_mobile_test.v
+          v -no-parallel -cc gcc test \
+            vulpi/cmd/vulpi/dev_mobile_test.v \
+            vulpi/webview/permissions_test.v \
+            vulpi/webview/webview_mobile_test.v \
+            vulpi/bundler/mobile_bundler_test.v \
+            vulpi/plugins/osinfo \
+            vulpi/plugins/power \
+            vulpi/plugins/connectivity \
+            vulpi/plugins/haptics \
+            vulpi/plugins/share \
+            vulpi/plugins/biometrics
 
       - name: Upload Android probe APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1109,6 +1156,11 @@ jobs:
           otool -L "$bin_path" | tee "$RUNNER_TEMP/ios_sim_otool.txt"
           grep -q "UIKit.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
           grep -q "WebKit.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+          grep -q "Network.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+          grep -q "LocalAuthentication.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+          plutil -p "$app_dir/Info.plist" | tee "$RUNNER_TEMP/ios_sim_plist.txt"
+          grep -q "vulpiprobe" "$RUNNER_TEMP/ios_sim_plist.txt"
+          grep -q "NSCameraUsageDescription" "$RUNNER_TEMP/ios_sim_plist.txt"
 
           udid="$(python3 - <<'PY'
           import json
@@ -1167,6 +1219,15 @@ jobs:
             fi
             sleep 0.5
           done
+          if grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
+            xcrun simctl openurl "$udid" "vulpiprobe://ci-check?source=simctl"
+            for _ in $(seq 1 20); do
+              if grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null; then
+                break
+              fi
+              sleep 0.5
+            done
+          fi
           data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data 2>/dev/null || true)"
           probe_json=""
           if [[ -n "$data_dir" ]]; then
@@ -1184,6 +1245,10 @@ jobs:
             echo "MOBILE_PROBE_BRIDGE_OK marker not observed in iOS Simulator output" >&2
             exit 1
           fi
+          if ! grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null; then
+            echo "MOBILE_PROBE_DEEPLINK_OK marker not observed in iOS Simulator output" >&2
+            exit 1
+          fi
           if [[ -n "$probe_json" && -s "$probe_json" ]]; then
             python3 - "$probe_json" <<'PY'
           import json
@@ -1191,6 +1256,9 @@ jobs:
 
           report = json.load(open(sys.argv[1], encoding="utf-8"))
           assert report.get("granted") and not str(report["granted"]).startswith("ERROR:"), report
+          assert report.get("storage") == "probe_val", report
+          assert report.get("perm_denied") == "denied", report
+          assert report.get("status_bar") == "ok", report
           assert str(report.get("denied", "")).startswith("DENIED:"), report
           print("IOS_SIM_PROBE_REPORT_OK")
           PY

@@ -215,18 +215,21 @@ fn test_json_escaping_in_os_info_and_i18n_locale() {
 // test_command_specs_covers_all_non_reserved_plugins verifies TS codegen coverage.
 fn test_command_specs_covers_all_non_reserved_plugins() {
 	specs := command_specs()
-	assert specs.len == 103
+	assert specs.len == 115
 	ts := ipc.generate_typescript_bindings(specs)
 	for expected in ['fsRead', 'fsWrite', 'fsStat', 'storageGet', 'storageSet', 'httpGet', 'httpRequest',
 		'logWrite', 'osInfo', 'i18nLocale', 'i18nNative', 'localhostStatus', 'localhostStart',
 		'localhostStop', 'oauthStart', 'oauthCallback', 'powerInfo', 'connectivityInfo', 'printingPrint',
 		'printingExportPdf', 'processInfo', 'windowSetTitle', 'windowShow', 'windowSetSize',
-		'windowAvailableMonitors', 'windowGdkBackend', 'windowOpenDevtools', 'grantCheck',
-		'assetRegister', 'fsMove', 'fsTree', 'httpRequestV2', 'httpStream', 'httpDownload',
+		'windowAvailableMonitors', 'windowGdkBackend', 'windowOpenDevtools', 'windowSetStatusBar',
+		'grantCheck', 'assetRegister', 'fsMove', 'fsTree', 'httpRequestV2', 'httpStream', 'httpDownload',
 		'confinementCapabilities', 'openerOpenUrl', 'idleUserIdleMs', 'pathsAppDataDir', 'menuSet',
 		'menuSetAccelerator', 'dialogOpen', 'dialogSave', 'dialogMessage', 'notificationShow',
 		'fileDropDraggedPaths', 'fileDropGrantPaths', 'clipboardReadText', 'secureStorageGet',
-		'windowBoundsCapture', 'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel', 'sidecarList'] {
+		'windowBoundsCapture', 'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel', 'sidecarList',
+		'permissionsCheck', 'permissionsQuery', 'permissionsRequest', 'hapticsImpact',
+		'hapticsNotification', 'hapticsSelection', 'hapticsVibrate', 'shareCanShare', 'shareShare',
+		'biometricsIsAvailable', 'biometricsAuthenticate'] {
 		assert ts.contains(expected), 'missing TS binding for ${expected}'
 	}
 }
@@ -1369,4 +1372,98 @@ fn test_register_dez_plugins_with_specs_and_close_resources() {
 
 	ads.close_resources()
 	assert ads.sidecar_manager().active_runs().len == 0
+}
+
+struct MockMobileHost {
+mut:
+	status_bar_calls []hosts.MobileStatusBarInput
+	os_probe_calls   []string
+	next_state       string = 'granted'
+}
+
+fn (mut h MockMobileHost) set_status_bar(inp hosts.MobileStatusBarInput) ! {
+	h.status_bar_calls << inp
+}
+
+fn (mut h MockMobileHost) check_os_permission(kind string) !hosts.MobilePermissionStatus {
+	h.os_probe_calls << 'check:${kind}'
+	return hosts.MobilePermissionStatus{
+		permission:    kind
+		state:         h.next_state
+		granted:       h.next_state == 'granted'
+		can_ask_again: h.next_state == 'prompt'
+		reason:        'mock check'
+	}
+}
+
+fn (mut h MockMobileHost) request_os_permission(kind string) !hosts.MobilePermissionStatus {
+	h.os_probe_calls << 'request:${kind}'
+	return hosts.MobilePermissionStatus{
+		permission:    kind
+		state:         h.next_state
+		granted:       h.next_state == 'granted'
+		can_ask_again: h.next_state == 'prompt'
+		reason:        'mock request'
+	}
+}
+
+fn test_mobile_adapters_permissions_and_status_bar() ! {
+	root := make_test_root('mobile-adapters')
+	defer { os.rmdir_all(root) or {} }
+
+	// 1. Deny-by-default rejects every mobile command when ungranted.
+	mut denied_router, _ := make_router(root, capabilities.new_permission_set())!
+	for cmd in [command_window_set_status_bar, command_permissions_check, command_permissions_query,
+		command_permissions_request, command_haptics_impact, command_haptics_notification,
+		command_haptics_selection, command_haptics_vibrate, command_share_can_share,
+		command_share_share, command_biometrics_is_available, command_biometrics_authenticate] {
+		mut failed := false
+		denied_router.dispatch(ipc.new_message('m1', cmd, '{}')) or { failed = true }
+		assert failed, 'expected capability denial for ${cmd}'
+	}
+
+	// 2. Grant IPC commands + blanket `*`, verify `webview.permission.camera` still denies OS prompt!
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: '*'
+		scopes:  ['*']
+	})
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+	mut host := &MockMobileHost{}
+	ads := new_adapters(scoped, mut logger, perms, 'main', 'vulpi://app')
+	ads.set_mobile_host(host)
+	mut router := ipc.new_router()
+	ads.register_with_specs(mut router)!
+
+	cam_denied := router.dispatch(ipc.new_message('p1', command_permissions_request, '{"permission":"camera"}'))!
+	assert cam_denied.contains('"state":"denied"')
+	assert cam_denied.contains('webview.permission.camera')
+	assert host.os_probe_calls.len == 0
+
+	// 3. Explicit grant for `webview.permission.camera` invokes MobileHost.
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: 'webview.permission.camera'
+		scopes:  ['vulpi://app']
+	})
+	ads2 := new_adapters(scoped, mut logger, perms, 'main', 'vulpi://app')
+	ads2.set_mobile_host(host)
+	mut router2 := ipc.new_router()
+	ads2.register_with_specs(mut router2)!
+
+	cam_ok := router2.dispatch(ipc.new_message('p2', command_permissions_check, '{"permission":"camera"}'))!
+	assert cam_ok.contains('"granted":true')
+	cam_q := router2.dispatch(ipc.new_message('p2q', command_permissions_query, '{"permission":"camera"}'))!
+	assert cam_q.contains('"granted":true')
+	cam_req := router2.dispatch(ipc.new_message('p3', command_permissions_request, '{"permission":"camera"}'))!
+	assert cam_req.contains('"granted":true')
+	assert host.os_probe_calls == ['check:camera', 'check:camera', 'request:camera']
+
+	sb_ok := router2.dispatch(ipc.new_message('sb1', command_window_set_status_bar, '{"style":"light","background":"#0f172a","overlay":true}'))!
+	assert sb_ok == 'ok'
+	assert host.status_bar_calls.len == 1
+	assert host.status_bar_calls[0].style == 'light'
+	assert host.status_bar_calls[0].background == '#0f172a'
 }

@@ -227,6 +227,61 @@ pub fn info() PowerInfo {
 		return PowerInfo{
 			platform_supported: true
 		}
+	} $else $if android {
+		mut pct := -1
+		mut charging := 0
+		mut low_power := 0
+		if unsafe { C.vulpi_power_android_query(&pct, &charging, &low_power) } != 0 {
+			has_bat := pct >= 0
+			src := if charging != 0 {
+				PowerSource.ac
+			} else if has_bat {
+				PowerSource.battery
+			} else {
+				PowerSource.unknown
+			}
+			return PowerInfo{
+				source:             src
+				on_battery:         src == .battery
+				has_battery:        has_bat
+				battery_percent:    pct
+				thermal:            if low_power != 0 {
+					ThermalState.fair
+				} else {
+					ThermalState.nominal
+				}
+				platform_supported: true
+			}
+		}
+		return query_linux_power()
+	} $else $if ios {
+		mut pct := -1
+		mut charging := -1
+		mut has_bat := 0
+		mut thermal_code := 0
+		unsafe {
+			C.vulpi_power_ios_query(&pct, &charging, &has_bat, &thermal_code)
+		}
+		src := match charging {
+			1 { PowerSource.ac }
+			0 { PowerSource.battery }
+			else { PowerSource.unknown }
+		}
+		thermal := match thermal_code {
+			1 { ThermalState.nominal }
+			2 { ThermalState.fair }
+			3 { ThermalState.serious }
+			4 { ThermalState.critical }
+			else { ThermalState.unknown }
+		}
+		return PowerInfo{
+			source:             src
+			on_battery:         src == .battery
+			has_battery:        has_bat != 0
+			battery_percent:    pct
+			thermal:            thermal
+			platform_supported: true
+		}
 	} $else {
 		return PowerInfo{}
 	}

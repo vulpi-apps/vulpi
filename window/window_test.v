@@ -104,3 +104,38 @@ fn test_window_extended_state_methods() {
 	w.focus() or { closed_failed = true }
 	assert closed_failed
 }
+
+fn test_window_status_bar_state_and_validation() {
+	mut w := new_window(WindowConfig{ title: 'Mobile' })!
+	assert w.status_bar.style == .auto
+	assert w.status_bar.visible
+	assert !w.status_bar.overlay
+
+	assert parse_status_bar_style('')! == .auto
+	assert parse_status_bar_style('LIGHT')! == .light
+	assert parse_status_bar_style('dark')! == .dark
+	mut bad_style := false
+	parse_status_bar_style('neon') or { bad_style = true }
+	assert bad_style
+
+	w.set_status_bar(StatusBarConfig{
+		style:            .dark
+		background_color: '#0f172a'
+		overlay:          true
+		visible:          true
+	})!
+	assert w.status_bar.style == .dark
+	assert w.status_bar.background_color == '#0f172a'
+	assert w.status_bar.overlay
+
+	mut bad_color := false
+	w.set_status_bar(StatusBarConfig{
+		background_color: 'red'
+	}) or { bad_color = true }
+	assert bad_color
+
+	w.close()!
+	mut closed_sb := false
+	w.set_status_bar(StatusBarConfig{ style: .light }) or { closed_sb = true }
+	assert closed_sb
+}

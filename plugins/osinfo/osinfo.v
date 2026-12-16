@@ -100,14 +100,21 @@ pub:
 	config_dir string
 	// data_dir is the OS-standard user data directory.
 	data_dir string
-	// cache_dir is the OS-standard user cache directory.
+	// cache_dir is the user cache directory.
 	cache_dir string
+	// os_version is the host OS release/version string (populated on mobile).
+	os_version string
+	// device_model is the hardware model string (populated on mobile).
+	device_model string
+	// manufacturer is the hardware manufacturer (populated on mobile).
+	manufacturer string
 }
 
 // info returns the Info for the current host and process.
 pub fn info() Info {
 	mem := memory_stats()
 	dirs := standard_dirs()
+	os_ver, model, mfr := device_metadata()
 	return Info{
 		os_name:                os_name()
 		arch:                   arch()
@@ -120,6 +127,40 @@ pub fn info() Info {
 		config_dir:             dirs.config_dir
 		data_dir:               dirs.data_dir
 		cache_dir:              dirs.cache_dir
+		os_version:             os_ver
+		device_model:           model
+		manufacturer:           mfr
+	}
+}
+
+fn cbuf_to_string(buf []u8) string {
+	for idx, b in buf {
+		if b == 0 {
+			return buf[..idx].bytestr()
+		}
+	}
+	return buf.bytestr()
+}
+
+fn device_metadata() (string, string, string) {
+	$if android {
+		mut ver := []u8{len: 128}
+		mut mod := []u8{len: 128}
+		mut mfr := []u8{len: 128}
+		unsafe {
+			C.vulpi_osinfo_android_props(&ver[0], 128, &mod[0], 128, &mfr[0], 128)
+		}
+		return cbuf_to_string(ver), cbuf_to_string(mod), cbuf_to_string(mfr)
+	} $else $if ios {
+		mut ver := []u8{len: 128}
+		mut mod := []u8{len: 128}
+		mut mfr := []u8{len: 128}
+		unsafe {
+			C.vulpi_osinfo_ios_props(&ver[0], 128, &mod[0], 128, &mfr[0], 128)
+		}
+		return cbuf_to_string(ver), cbuf_to_string(mod), cbuf_to_string(mfr)
+	} $else {
+		return '', '', ''
 	}
 }
 
@@ -247,18 +288,30 @@ pub fn memory_stats() MemoryStats {
 			total_bytes:     u64(ms.dwTotalPhys)
 			available_bytes: u64(ms.dwAvailPhys)
 		}
-	} $else $if macos || ios {
+	} $else $if ios {
+		mut total := u64(0)
+		mut avail := u64(0)
+		unsafe {
+			C.vulpi_osinfo_ios_memory(&total, &avail)
+		}
+		if total > 0 {
+			return MemoryStats{
+				total_bytes:     total
+				available_bytes: avail
+			}
+		}
 		page_size := C.sysconf(C._SC_PAGESIZE)
 		phys_pages := C.sysconf(C._SC_PHYS_PAGES)
-		total := if page_size > 0 && phys_pages > 0 {
+		fallback_total := if page_size > 0 && phys_pages > 0 {
 			u64(page_size) * u64(phys_pages)
 		} else {
 			u64(0)
 		}
 		return MemoryStats{
-			total_bytes:     total
+			total_bytes:     fallback_total
 			available_bytes: 0
 		}
+	} $else $if macos {
 	} $else {
 		return MemoryStats{}
 	}
@@ -266,6 +319,45 @@ pub fn memory_stats() MemoryStats {
 
 // standard_dirs resolves OS-standard user directories for the current host.
 pub fn standard_dirs() StandardDirs {
+	$if android {
+		mut files_buf := []u8{len: 512}
+		mut cache_buf := []u8{len: 512}
+		if unsafe { C.vulpi_osinfo_android_dirs(&files_buf[0], 512, &cache_buf[0], 512) } != 0 {
+			files_dir := cbuf_to_string(files_buf)
+			cache_dir := cbuf_to_string(cache_buf)
+			base := os.dir(files_dir)
+			return StandardDirs{
+				home_dir:   if base != '' { base } else { files_dir }
+				temp_dir:   if cache_dir != '' { cache_dir } else { os.temp_dir() }
+				config_dir: join_unix_or_os(files_dir, 'config')
+				data_dir:   files_dir
+				cache_dir:  cache_dir
+				state_dir:  join_unix_or_os(files_dir, 'state')
+			}
+		}
+	} $else $if ios {
+		mut app_buf := []u8{len: 512}
+		mut cache_buf := []u8{len: 512}
+		mut tmp_buf := []u8{len: 512}
+		unsafe {
+			C.vulpi_osinfo_ios_dirs(&app_buf[0], 512, &cache_buf[0], 512, &tmp_buf[0],
+				512)
+		}
+		app_dir := cbuf_to_string(app_buf)
+		cache_dir := cbuf_to_string(cache_buf)
+		tmp_dir := cbuf_to_string(tmp_buf)
+		if app_dir != '' || cache_dir != '' {
+			home := os.home_dir()
+			return StandardDirs{
+				home_dir:   home
+				temp_dir:   if tmp_dir != '' { tmp_dir } else { os.temp_dir() }
+				config_dir: app_dir
+				data_dir:   app_dir
+				cache_dir:  cache_dir
+				state_dir:  app_dir
+			}
+		}
+	}
 	return standard_dirs_for(os_name(), os.home_dir(), os.temp_dir(), env)
 }
 

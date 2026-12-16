@@ -331,12 +331,55 @@ mut:
 // ChannelEmitFn delivers channel streaming events (`channel:<id>:<kind>`) to a webview.
 pub type ChannelEmitFn = fn (channel_id string, kind ipc.ChannelEventKind, payload_json string)
 
+// MobileStatusBarInput configures mobile status-bar styling via `window.set_status_bar`.
+pub struct MobileStatusBarInput {
+pub:
+	// window_id optionally targets a specific window (`0` selects default).
+	window_id int
+	// style selects `'auto'`, `'light'`, or `'dark'`.
+	style string = 'auto'
+	// background sets an optional hex color (`#RGB`, `#RRGGBB`, or `#AARRGGBB`).
+	background string
+	// overlay keeps web content behind the translucent status bar with safe-area insets.
+	overlay bool = true
+	// visible controls whether the status bar is shown.
+	visible bool = true
+}
+
+// MobilePermissionStatus represents the runtime OS authorization status of a mobile permission.
+pub struct MobilePermissionStatus {
+pub:
+	// permission is the canonical permission name (`camera`, `microphone`, etc.).
+	permission string
+	// state is `'granted'`, `'denied'`, `'prompt'`, `'restricted'`, or `'unsupported'`.
+	state string
+	// granted is true iff `state == 'granted'`.
+	granted bool
+	// can_ask_again is true iff `state == 'prompt'`.
+	can_ask_again bool
+	// reason provides a diagnostic explanation.
+	reason string
+}
+
+// MobileHost is implemented by runtime hosts (`vulpi.runtime`) to serve
+// mobile status-bar styling and OS runtime permission queries/prompts.
+pub interface MobileHost {
+mut:
+	// set_status_bar applies status-bar styling to the active window/view.
+	set_status_bar(inp MobileStatusBarInput) !
+	// check_os_permission queries OS runtime authorization status for `kind`.
+	check_os_permission(kind string) !MobilePermissionStatus
+	// request_os_permission requests OS runtime authorization for `kind`.
+	request_os_permission(kind string) !MobilePermissionStatus
+}
+
 // Bindings connects an adapter set to a runtime without importing its implementations.
 pub interface Bindings {
 	set_app_id(app_id string)
 	set_window_host(host WindowHost)
 	set_desktop_host(host DesktopHost)
 	set_asset_host(host AssetHost)
+	set_mobile_host(host MobileHost)
 	set_binary_store(mut store ipc.BinaryStore)
 	set_grants(mut registry capabilities.GrantRegistry)
 	set_channel_emitter(cb ChannelEmitFn)

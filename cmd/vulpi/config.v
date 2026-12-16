@@ -75,6 +75,8 @@ pub:
 	deployment_target string = '15.0'
 	// bundle_id overrides the iOS CFBundleIdentifier.
 	bundle_id string
+	// usage_descriptions overrides iOS Info.plist `NS*UsageDescription` strings.
+	usage_descriptions map[string]string
 }
 
 // VulpiMobileAndroidConfig holds Android-specific mobile configuration from `vulpi.config.json`.
@@ -92,6 +94,19 @@ pub:
 	permissions []string
 }
 
+// VulpiMobileStatusBarConfig holds mobile status-bar styling options from `vulpi.config.json`.
+pub struct VulpiMobileStatusBarConfig {
+pub:
+	// style controls light/dark foreground appearance (`auto`, `light`, `dark`).
+	style string = 'auto'
+	// background sets an optional hex color (`#RGB`, `#RRGGBB`, or `#AARRGGBB`).
+	background string
+	// overlay keeps web content behind the translucent status bar with safe-area insets.
+	overlay bool = true
+	// visible shows or hides the status bar at startup.
+	visible bool = true
+}
+
 // VulpiMobileConfig holds optional mobile build/packaging metadata from `vulpi.config.json`.
 pub struct VulpiMobileConfig {
 pub:
@@ -99,6 +114,12 @@ pub:
 	bundle_id string
 	// orientation is `portrait`, `landscape`, or `unspecified`.
 	orientation string = 'unspecified'
+	// status_bar configures initial mobile status-bar appearance.
+	status_bar VulpiMobileStatusBarConfig
+	// url_schemes lists custom mobile deep-link URL schemes.
+	url_schemes []string
+	// permissions lists logical mobile runtime permissions.
+	permissions []string
 	// ios holds iOS-specific overrides.
 	ios VulpiMobileIosConfig
 	// android holds Android-specific overrides.
@@ -353,13 +374,30 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 	if and_app_id == '' {
 		and_app_id = mobile_bundle_id
 	}
+	mut m_sb_map := map[string]json2.Any{}
+	if sb_any := m_map['status_bar'] {
+		m_sb_map = sb_any.as_map()
+	}
+	mut sb_style := cfg_str(m_sb_map, 'style')
+	if sb_style == '' {
+		sb_style = 'auto'
+	}
 	mobile_cfg := VulpiMobileConfig{
 		bundle_id:   mobile_bundle_id
 		orientation: mobile_orientation
+		status_bar:  VulpiMobileStatusBarConfig{
+			style:      sb_style
+			background: cfg_str(m_sb_map, 'background')
+			overlay:    cfg_bool_default(m_sb_map, 'overlay', true)
+			visible:    cfg_bool_default(m_sb_map, 'visible', true)
+		}
+		url_schemes: cfg_str_list(m_map, 'url_schemes')
+		permissions: cfg_str_list(m_map, 'permissions')
 		ios:         VulpiMobileIosConfig{
-			team_id:           cfg_str(m_ios_map, 'team_id')
-			deployment_target: ios_deploy
-			bundle_id:         ios_bid
+			team_id:            cfg_str(m_ios_map, 'team_id')
+			deployment_target:  ios_deploy
+			bundle_id:          ios_bid
+			usage_descriptions: cfg_str_map(m_ios_map, 'usage_descriptions')
 		}
 		android:     VulpiMobileAndroidConfig{
 			min_sdk:        and_min_sdk
@@ -510,4 +548,13 @@ fn cfg_resource_entries(m map[string]json2.Any, key string) []bundler.ResourceEn
 		else {}
 	}
 	return out
+}
+
+fn cfg_bool_default(m map[string]json2.Any, key string, fallback bool) bool {
+	v := m[key] or { return fallback }
+	match v {
+		bool { return v }
+		string { return v.trim_space().to_lower() == 'true' }
+		else { return fallback }
+	}
 }

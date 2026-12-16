@@ -141,6 +141,9 @@ struct OsInfoPayload {
 	config_dir             string
 	data_dir               string
 	cache_dir              string
+	os_version             string
+	device_model           string
+	manufacturer           string
 }
 
 // LocalePayload is the JSON-serializable response for `i18n.locale` and `i18n.native`.
@@ -218,6 +221,7 @@ struct ConnectivityPayload {
 	online            bool
 	has_default_route bool
 	interfaces        []connectivity.NetworkInterface
+	transport         string
 }
 
 // PrintInput is the JSON-serializable input for `printing.print`.
@@ -250,6 +254,7 @@ mut:
 	process_tracker          process_info.Tracker        = process_info.new_tracker()
 	window_host              hosts.WindowHost            = UnboundWindowHost{}
 	desktop_host             hosts.DesktopHost           = UnboundDesktopHost{}
+	mobile_host              hosts.MobileHost            = UnboundMobileHost{}
 	grants                   &capabilities.GrantRegistry = capabilities.new_grant_registry()
 	asset_host               hosts.AssetHost             = new_default_asset_host()
 	root_config              fs.RootConfig
@@ -382,6 +387,9 @@ pub fn encode_os_info_json(info osinfo.Info) string {
 		config_dir:             info.config_dir
 		data_dir:               info.data_dir
 		cache_dir:              info.cache_dir
+		os_version:             info.os_version
+		device_model:           info.device_model
+		manufacturer:           info.manufacturer
 	})
 }
 
@@ -415,6 +423,7 @@ pub fn (a Adapters) register(mut router ipc.Router) {
 	register_window(mut router, a)
 	register_dez_plugins(mut router, a)
 	register_track_c(mut router, a)
+	register_mobile_plugins(mut router, a)
 }
 
 // register_with_specs registers every non-reserved plugin command and its
@@ -932,6 +941,7 @@ pub fn (a Adapters) handle_connectivity_info(_msg ipc.Message) !string {
 		online:            got.online
 		has_default_route: got.has_default_route
 		interfaces:        got.interfaces
+		transport:         got.transport
 	})
 }
 
@@ -1123,6 +1133,9 @@ pub fn command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'config_dir', kind: .string_type },
 				ipc.FieldSpec{ name: 'data_dir', kind: .string_type },
 				ipc.FieldSpec{ name: 'cache_dir', kind: .string_type },
+				ipc.FieldSpec{ name: 'os_version', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'device_model', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'manufacturer', kind: .string_type, required: false },
 			]
 		},
 		ipc.CommandSpec{
@@ -1333,6 +1346,7 @@ pub fn command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'online', kind: .bool_type },
 				ipc.FieldSpec{ name: 'has_default_route', kind: .bool_type },
 				ipc.FieldSpec{ name: 'interfaces', kind: .array_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type, required: false },
 			]
 		},
 		ipc.CommandSpec{
@@ -1399,6 +1413,7 @@ pub fn command_specs() []ipc.CommandSpec {
 	specs << dez_command_specs()
 	specs << track_c_command_specs()
 	specs << sidecar_command_specs()
+	specs << mobile_command_specs()
 	return specs
 }
 

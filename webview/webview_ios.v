@@ -83,6 +83,33 @@ $if ios {
 		dispatch_mobile_lifecycle_code(event_code)
 	}
 
+	fn on_ios_deep_link(_ctx voidptr, c_url &char) {
+		unsafe {
+			if c_url == nil {
+				return
+			}
+			dispatch_mobile_deep_link(c_url.vstring().clone())
+		}
+	}
+
+	fn apply_ios_status_bar(handle voidptr, cfg StatusBarConfig) {
+		if handle == unsafe { nil } {
+			return
+		}
+		mut bg := u32(0)
+		mut has_bg := 0
+		if cfg.background.trim_space() != '' {
+			if parsed := parse_hex_color_argb(cfg.background) {
+				bg = parsed
+				has_bg = 1
+			}
+		}
+		unsafe {
+			C.vulpi_ios_set_status_bar(handle, status_bar_style_code(cfg.style), bg,
+				has_bg, if cfg.overlay { 1 } else { 0 }, if cfg.visible { 1 } else { 0 })
+		}
+	}
+
 	fn on_ios_filter_ready(user_data voidptr, ok int) {
 		if user_data == unsafe { nil } {
 			return
@@ -278,6 +305,9 @@ $if ios {
 				}
 			}
 			bridge_ctx.view = handle
+			register_mobile_view_target(view_id, handle, ios_eval_script_raw, cfg.url_schemes)
+			C.vulpi_ios_set_deep_link_callback(voidptr(on_ios_deep_link), nil)
+			apply_ios_status_bar(handle, cfg.status_bar)
 			if cfg.content_rules_json.trim_space() != '' {
 				install_ios_content_rules_wait(handle, cfg.content_rules_json, schemes)
 			}
@@ -432,6 +462,18 @@ $if ios {
 		return 'ios'
 	}
 
+	// set_status_bar applies status-bar style, background color, overlay, and visibility.
+	pub fn (wv IosWebView) set_status_bar(cfg StatusBarConfig) ! {
+		validate_status_bar_config(cfg)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: set_status_bar called on a closed webview'
+			}
+		}
+		apply_ios_status_bar(wv.handle, cfg)
+	}
+
 	// install_content_rules compiles and installs a WKContentRuleList on the webview.
 	pub fn (wv IosWebView) install_content_rules(rules_json string) ! {
 		assert_main_thread()!
@@ -458,6 +500,7 @@ $if ios {
 		reg.mu.lock()
 		reg.guards.delete(wv.view_id)
 		reg.mu.unlock()
+		unregister_mobile_view_target(wv.view_id)
 		release_bridge_context(wv.view_id)
 		unsafe {
 			if wv.handle != nil {

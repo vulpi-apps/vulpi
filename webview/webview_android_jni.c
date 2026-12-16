@@ -102,12 +102,20 @@ static jmethodID g_m_destroy = NULL;
 static jmethodID g_m_dispatch_main = NULL;
 static jmethodID g_m_set_bridge_script = NULL;
 static jmethodID g_m_load_html = NULL;
+static jmethodID g_m_set_status_bar = NULL;
+static jmethodID g_m_check_permission = NULL;
+static jmethodID g_m_request_permission = NULL;
 
 static VulpiAndroidHandle *g_handles_head = NULL;
 static VulpiAndroidDispatchFn g_dispatch_fn = NULL;
 static VulpiAndroidLifecycleCallback g_lifecycle_cb = NULL;
 static void *g_lifecycle_ctx = NULL;
 static VulpiAndroidEvalCallback g_eval_cb = NULL;
+static VulpiAndroidDeepLinkCallback g_deep_link_cb = NULL;
+static void *g_deep_link_ctx = NULL;
+static char *g_pending_deep_link = NULL;
+static VulpiAndroidBackCallback g_back_cb = NULL;
+static void *g_back_ctx = NULL;
 
 static VulpiGcGuard vulpi_gc_enter(void) {
 	VulpiGcGuard guard = {0};
@@ -648,6 +656,118 @@ void vulpi_android_scheme_reply(void *resp_ctx, int64_t status, const char *reas
 	res->ok = 1;
 }
 
+void *vulpi_android_get_jvm(void) {
+	pthread_mutex_lock(&g_jni_mu);
+	void *vm = (void *)g_jvm;
+	pthread_mutex_unlock(&g_jni_mu);
+	return vm;
+}
+
+void *vulpi_android_get_activity(void) {
+	pthread_mutex_lock(&g_jni_mu);
+	void *act = (void *)g_activity;
+	pthread_mutex_unlock(&g_jni_mu);
+	return act;
+}
+
+void *vulpi_android_get_bridge_class(void) {
+	pthread_mutex_lock(&g_jni_mu);
+	void *cls = (void *)g_bridge_cls;
+	pthread_mutex_unlock(&g_jni_mu);
+	return cls;
+}
+
+void vulpi_android_set_deep_link_callback(VulpiAndroidDeepLinkCallback cb, void *ctx) {
+	pthread_mutex_lock(&g_jni_mu);
+	g_deep_link_cb = cb;
+	g_deep_link_ctx = ctx;
+	char *pending = NULL;
+	if (cb != NULL && g_pending_deep_link != NULL) {
+		pending = g_pending_deep_link;
+		g_pending_deep_link = NULL;
+	}
+	pthread_mutex_unlock(&g_jni_mu);
+	if (pending != NULL) {
+		cb(ctx, pending);
+		free(pending);
+	}
+}
+
+void vulpi_android_set_back_callback(VulpiAndroidBackCallback cb, void *ctx) {
+	pthread_mutex_lock(&g_jni_mu);
+	g_back_cb = cb;
+	g_back_ctx = ctx;
+	pthread_mutex_unlock(&g_jni_mu);
+}
+
+void vulpi_android_set_status_bar(void *handle_ptr, int64_t style_code, uint32_t bg_argb,
+    int64_t has_bg, int64_t overlay, int64_t visible) {
+	VulpiAndroidHandle *h = (VulpiAndroidHandle *)handle_ptr;
+	if (h == NULL) {
+		return;
+	}
+	pthread_mutex_lock(&g_jni_mu);
+	int valid = vulpi_handle_is_valid_locked(h);
+	jclass cls = g_bridge_cls;
+	jmethodID mid = g_m_set_status_bar;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (!valid || cls == NULL || mid == NULL) {
+		return;
+	}
+	int did_attach = 0;
+	JNIEnv *env = vulpi_attach_env(&did_attach);
+	if (env == NULL) {
+		return;
+	}
+	(*env)->CallStaticVoidMethod(env, cls, mid, (jlong)(uintptr_t)h, (jint)style_code,
+	    (jint)bg_argb, has_bg ? JNI_TRUE : JNI_FALSE, overlay ? JNI_TRUE : JNI_FALSE,
+	    visible ? JNI_TRUE : JNI_FALSE);
+	vulpi_clear_jni_exception(env);
+	vulpi_detach_env(did_attach);
+}
+
+int64_t vulpi_android_check_permission(int64_t kind_code) {
+	pthread_mutex_lock(&g_jni_mu);
+	jclass cls = g_bridge_cls;
+	jmethodID mid = g_m_check_permission;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (cls == NULL || mid == NULL) {
+		return 4; // unsupported
+	}
+	int did_attach = 0;
+	JNIEnv *env = vulpi_attach_env(&did_attach);
+	if (env == NULL) {
+		return 4;
+	}
+	jint rc = (*env)->CallStaticIntMethod(env, cls, mid, (jint)kind_code);
+	if (vulpi_clear_jni_exception(env)) {
+		rc = 4;
+	}
+	vulpi_detach_env(did_attach);
+	return (int64_t)rc;
+}
+
+int64_t vulpi_android_request_permission(int64_t kind_code) {
+	pthread_mutex_lock(&g_jni_mu);
+	jclass cls = g_bridge_cls;
+	jmethodID mid = g_m_request_permission;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (cls == NULL || mid == NULL) {
+		return 4; // unsupported
+	}
+	int did_attach = 0;
+	JNIEnv *env = vulpi_attach_env(&did_attach);
+	if (env == NULL) {
+		return 4;
+	}
+	jint rc = (*env)->CallStaticIntMethod(env, cls, mid, (jint)kind_code);
+	if (vulpi_clear_jni_exception(env)) {
+		rc = 4;
+	}
+	vulpi_detach_env(did_attach);
+	return (int64_t)rc;
+}
+
 // ---------------------------------------------------------------------------
 // JNI Entry Points (`dev.vulpi.runtime.VulpiBridge`)
 // ---------------------------------------------------------------------------
@@ -697,6 +817,12 @@ JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeInit(
 	    "setBridgeScript", "(JLjava/lang/String;)V");
 	g_m_load_html = vulpi_find_optional_static_method(env, clazz,
 	    "loadHtml", "(JLjava/lang/String;)V");
+	g_m_set_status_bar = vulpi_find_optional_static_method(env, clazz,
+	    "setStatusBar", "(JIIZZZ)V");
+	g_m_check_permission = vulpi_find_optional_static_method(env, clazz,
+	    "checkPermission", "(I)I");
+	g_m_request_permission = vulpi_find_optional_static_method(env, clazz,
+	    "requestPermission", "(I)I");
 
 	int should_start = 0;
 	VulpiAndroidHandle *reattach = NULL;
@@ -1009,4 +1135,49 @@ int64_t vulpi_android_webview_version(char *buf, int64_t buf_len) {
 	}
 	vulpi_detach_env(did_attach);
 	return rc;
+}
+
+JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnDeepLink(
+    JNIEnv *env, jclass clazz, jstring url) {
+	(void)clazz;
+	if (env == NULL || url == NULL) {
+		return;
+	}
+	char *url_copy = vulpi_dup_jstring(env, url, NULL);
+	if (url_copy == NULL || url_copy[0] == '\0') {
+		free(url_copy);
+		return;
+	}
+	pthread_mutex_lock(&g_jni_mu);
+	VulpiAndroidDeepLinkCallback cb = g_deep_link_cb;
+	void *ctx = g_deep_link_ctx;
+	if (cb == NULL) {
+		free(g_pending_deep_link);
+		g_pending_deep_link = url_copy;
+		pthread_mutex_unlock(&g_jni_mu);
+		return;
+	}
+	pthread_mutex_unlock(&g_jni_mu);
+
+	VulpiGcGuard gc = vulpi_gc_enter();
+	cb(ctx, url_copy);
+	vulpi_gc_leave(gc);
+	free(url_copy);
+}
+
+JNIEXPORT jint JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnBackPressed(
+    JNIEnv *env, jclass clazz) {
+	(void)env;
+	(void)clazz;
+	pthread_mutex_lock(&g_jni_mu);
+	VulpiAndroidBackCallback cb = g_back_cb;
+	void *ctx = g_back_ctx;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (cb == NULL) {
+		return 0;
+	}
+	VulpiGcGuard gc = vulpi_gc_enter();
+	int64_t handled = cb(ctx);
+	vulpi_gc_leave(gc);
+	return handled ? 1 : 0;
 }

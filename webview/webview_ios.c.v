@@ -5,7 +5,7 @@
 module webview
 
 $if ios {
-	#flag ios -framework UIKit -framework WebKit -framework Foundation
+	#flag ios -framework UIKit -framework WebKit -framework Foundation -framework AVFoundation -framework CoreLocation -framework UserNotifications -framework Photos -framework LocalAuthentication
 	#include "@VMODROOT/webview_ios_shim.m"
 
 	fn C.vulpi_ios_set_lifecycle_callback(cb voidptr, ctx voidptr)
@@ -36,4 +36,8 @@ $if ios {
 	fn C.vulpi_ios_dispatch_main(cb voidptr, data voidptr)
 	fn C.vulpi_ios_free_cstr(p &char)
 	fn C.vulpi_ios_os_version(major &int, minor &int, patch &int)
+	fn C.vulpi_ios_set_deep_link_callback(cb voidptr, ctx voidptr)
+	fn C.vulpi_ios_set_status_bar(handle voidptr, style_code int, bg_argb u32, has_bg int, overlay int, visible int)
+	fn C.vulpi_ios_check_permission(kind_code int) int
+	fn C.vulpi_ios_request_permission(kind_code int) int
 }

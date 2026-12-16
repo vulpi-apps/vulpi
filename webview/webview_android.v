@@ -65,6 +65,33 @@ $if android {
 		dispatch_mobile_lifecycle_code(event_code)
 	}
 
+	fn on_android_deep_link(_ctx voidptr, c_url &char) {
+		unsafe {
+			if c_url == nil {
+				return
+			}
+			dispatch_mobile_deep_link(c_url.vstring().clone())
+		}
+	}
+
+	fn apply_android_status_bar(handle voidptr, cfg StatusBarConfig) {
+		if handle == unsafe { nil } {
+			return
+		}
+		mut bg := u32(0)
+		mut has_bg := 0
+		if cfg.background.trim_space() != '' {
+			if parsed := parse_hex_color_argb(cfg.background) {
+				bg = parsed
+				has_bg = 1
+			}
+		}
+		unsafe {
+			C.vulpi_android_set_status_bar(handle, status_bar_style_code(cfg.style),
+				bg, has_bg, if cfg.overlay { 1 } else { 0 }, if cfg.visible { 1 } else { 0 })
+		}
+	}
+
 	fn on_android_bridge_message(user_data voidptr, c_raw &char, raw_len u64, c_origin &char, is_main_frame int) {
 		unsafe {
 			if user_data == nil || c_raw == nil || raw_len > u64(max_int) {
@@ -223,6 +250,11 @@ $if android {
 				}
 			}
 			bridge_ctx.view = handle
+			register_mobile_view_target(view_id, handle, android_eval_script_raw,
+				cfg.url_schemes)
+			C.vulpi_android_set_deep_link_callback(voidptr(on_android_deep_link), nil)
+			apply_android_status_bar(handle, cfg.status_bar)
+			flush_pending_mobile_deep_links(view_id)
 			return AndroidWebView{
 				handle:     handle
 				cfg:        cfg
@@ -367,6 +399,18 @@ $if android {
 		return 'android'
 	}
 
+	// set_status_bar applies status-bar style, background color, overlay, and visibility.
+	pub fn (wv AndroidWebView) set_status_bar(cfg StatusBarConfig) ! {
+		validate_status_bar_config(cfg)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: set_status_bar called on a closed webview'
+			}
+		}
+		apply_android_status_bar(wv.handle, cfg)
+	}
+
 	// close destroys the Java WebView handle and releases the BridgeContext. Idempotent.
 	pub fn (mut wv AndroidWebView) close() {
 		if wv.closed {
@@ -381,6 +425,7 @@ $if android {
 		reg.mu.lock()
 		reg.guards.delete(wv.view_id)
 		reg.mu.unlock()
+		unregister_mobile_view_target(wv.view_id)
 		release_bridge_context(wv.view_id)
 		unsafe {
 			if wv.handle != nil {

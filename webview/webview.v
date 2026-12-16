@@ -156,6 +156,10 @@ pub:
 	// cannot create a user namespace). Default false: the condition is only
 	// logged. Currently checked on Linux; elsewhere the engine is sandboxed.
 	require_sandbox bool
+	// status_bar configures initial mobile status-bar styling and edge-to-edge overlay mode.
+	status_bar StatusBarConfig
+	// url_schemes lists custom deep-link schemes accepted on mobile targets.
+	url_schemes []string
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
@@ -785,6 +789,14 @@ pub fn (cfg Config) validate() ! {
 	}
 	if cfg.url != '' {
 		validate_url_with_schemes(cfg.url, cfg.custom_schemes)!
+	}
+	validate_status_bar_config(cfg.status_bar)!
+	for s in cfg.url_schemes {
+		if !is_valid_custom_scheme(s) {
+			return InvalidConfigError{
+				message: 'webview: invalid url_scheme "${s}"'
+			}
+		}
 	}
 }
 

@@ -240,3 +240,67 @@ fn test_ios_info_plist_materialize_and_ipa_zip_layout() {
 		assert ios_err, 'expected IosBuildError on non-macOS host'
 	}
 }
+
+fn test_mobile_bundler_m2_deep_links_permissions_and_status_bar() ! {
+	cfg := PackageConfig{
+		name:                         'mobileprobe'
+		version:                      '0.18.0'
+		binary:                       'mobileprobe'
+		bundle_id:                    'dev.vulpi.mobileprobe'
+		mobile_url_schemes:           ['vulpiprobe']
+		mobile_permissions:           ['camera', 'microphone', 'geolocation', 'notifications',
+			'photos', 'biometrics', 'haptics']
+		mobile_status_bar_style:      'light'
+		mobile_status_bar_background: '#0f172a'
+		mobile_status_bar_overlay:    true
+		mobile_status_bar_visible:    true
+		mobile_usage_descriptions:    {
+			'NSCameraUsageDescription': 'Custom probe camera description.'
+		}
+	}
+	manifest := cfg.android_manifest_xml()!
+	assert manifest.contains('android.permission.CAMERA')
+	assert manifest.contains('android.permission.RECORD_AUDIO')
+	assert manifest.contains('android.permission.ACCESS_FINE_LOCATION')
+	assert manifest.contains('android.permission.POST_NOTIFICATIONS')
+	assert manifest.contains('android.permission.USE_BIOMETRIC')
+	assert manifest.contains('android.permission.VIBRATE')
+	assert manifest.contains('<data android:scheme="vulpiprobe" />')
+	assert manifest.contains('dev.vulpi.runtime.VulpiFileProvider')
+	assert manifest.contains('dev.vulpi.mobileprobe.vulpi.fileprovider')
+
+	act := vulpi_activity_java()
+	assert act.contains('onNewIntent(')
+	assert act.contains('OnBackInvokedCallback')
+	assert act.contains('nativeOnDeepLink(')
+	assert act.contains('onRequestPermissionsResult(')
+
+	bridge := vulpi_bridge_java()
+	assert bridge.count('@JavascriptInterface') == 1
+	assert !bridge.contains('webView.getUrl()')
+	assert !bridge.contains('wv.getUrl()')
+	assert !bridge.contains('view.getUrl()')
+	assert bridge.contains('setStatusBar(')
+	assert bridge.contains('checkPermission(')
+	assert bridge.contains('requestPermission(')
+	assert bridge.contains('triggerHaptic(')
+	assert bridge.contains('shareContent(')
+	assert bridge.contains('biometricsAvailable(')
+	assert bridge.contains('authenticateBiometric(')
+	assert bridge.contains('mobile:back_pressed')
+
+	fp := vulpi_file_provider_java()
+	assert fp.contains('class VulpiFileProvider extends ContentProvider')
+
+	plist := cfg.ios_info_plist(true)!
+	assert plist.contains('<key>CFBundleURLTypes</key>')
+	assert plist.contains('<string>vulpiprobe</string>')
+	assert plist.contains('<key>UIViewControllerBasedStatusBarAppearance</key>')
+	assert plist.contains('<string>UIStatusBarStyleLightContent</string>')
+	assert plist.contains('<key>NSCameraUsageDescription</key>')
+	assert plist.contains('Custom probe camera description.')
+	assert plist.contains('<key>NSMicrophoneUsageDescription</key>')
+	assert plist.contains('<key>NSLocationWhenInUseUsageDescription</key>')
+	assert plist.contains('<key>NSPhotoLibraryUsageDescription</key>')
+	assert plist.contains('<key>NSFaceIDUsageDescription</key>')
+}

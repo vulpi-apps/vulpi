@@ -66,3 +66,36 @@ fn test_mobile_lifecycle_event_mapping() {
 	assert !mobile_lifecycle_should_shutdown(.on_pause)
 	assert !mobile_lifecycle_should_shutdown(.on_resume)
 }
+
+fn test_mobile_status_bar_and_safe_area_helpers() {
+	assert mobile_back_pressed_event == 'mobile:back_pressed'
+	assert deep_link_new_url_event == 'deep-link://new-url'
+
+	assert parse_mobile_status_bar_style('')! == .auto
+	assert parse_mobile_status_bar_style('light')! == .light
+	assert parse_mobile_status_bar_style('DARK-CONTENT')! == .dark
+	if _ := parse_mobile_status_bar_style('neon') {
+		assert false, 'expected invalid style to fail'
+	}
+
+	validate_mobile_status_bar_config(MobileStatusBarConfig{
+		style:      .dark
+		background: '#0f172a'
+		overlay:    true
+	})!
+	if _ := validate_mobile_status_bar_config(MobileStatusBarConfig{
+		background: 'not-a-color'
+	})
+	{
+		assert false, 'expected invalid color to fail'
+	}
+
+	css := safe_area_insets_css(SafeAreaInsets{
+		top:    47
+		right:  0
+		bottom: 34
+		left:   0
+	})
+	assert css.contains('--vulpi-safe-area-top:47')
+	assert css.contains('--vulpi-safe-area-bottom:34')
+}

@@ -149,9 +149,21 @@ pub:
 	// `myapp`) the package registers with the operating system: Linux
 	// `x-scheme-handler/<scheme>` desktop entry associations (the Exec line
 	// then accepts a URL via `%u`), macOS `CFBundleURLTypes`, and per-user
-	// Windows protocol registration in the installers. Each scheme must be
+	// per-user Windows protocol registration in the installers. Each scheme must be
 	// lower-case, 2 to 64 characters and must not be a reserved scheme.
 	url_schemes []string
+	// mobile_url_schemes lists mobile-specific custom deep-link URL schemes.
+	mobile_url_schemes []string
+	// mobile_status_bar_style sets initial mobile status-bar style (`auto`, `light`, `dark`).
+	mobile_status_bar_style string = 'auto'
+	// mobile_status_bar_background optionally sets the initial mobile status-bar hex color.
+	mobile_status_bar_background string
+	// mobile_status_bar_overlay enables edge-to-edge safe-area overlay on mobile.
+	mobile_status_bar_overlay bool = true
+	// mobile_status_bar_visible controls initial mobile status-bar visibility.
+	mobile_status_bar_visible bool = true
+	// mobile_usage_descriptions overrides iOS `NS*UsageDescription` strings.
+	mobile_usage_descriptions map[string]string
 }
 
 // validate reports whether the package configuration is well formed.
@@ -297,6 +309,19 @@ pub fn (c PackageConfig) validate() ! {
 		|| c.ios_team_id.contains('>') {
 		return error('package ios_team_id is invalid')
 	}
+	for scheme in c.mobile_url_schemes {
+		validate_url_scheme(scheme)!
+	}
+	if c.mobile_status_bar_style.trim_space() != ''
+		&& c.mobile_status_bar_style.trim_space().to_lower() !in ['auto', 'light', 'dark'] {
+		return error('package mobile_status_bar_style "${c.mobile_status_bar_style}" is invalid (want auto, light, or dark)')
+	}
+	if c.mobile_status_bar_background.trim_space() != '' {
+		bg := c.mobile_status_bar_background.trim_space()
+		if !bg.starts_with('#') || bg.len !in [4, 7, 9] {
+			return error('package mobile_status_bar_background "${bg}" must be #RGB, #RRGGBB, or #AARRGGBB')
+		}
+	}
 }
 
 // desktop_entry returns the text of a valid Linux `.desktop` file
@@ -376,6 +401,50 @@ fn (c PackageConfig) macos_url_types_plist() string {
 	lines << '\t\t\t<key>CFBundleURLSchemes</key>'
 	lines << '\t\t\t<array>'
 	for scheme in c.url_schemes {
+		lines << '\t\t\t\t<string>${xml_escape(scheme)}</string>'
+	}
+	lines << '\t\t\t</array>'
+	lines << '\t\t</dict>'
+	lines << '\t</array>'
+	return lines.join('\n')
+}
+
+// effective_mobile_url_schemes returns deduplicated URL schemes configured on mobile or root package config.
+pub fn (c PackageConfig) effective_mobile_url_schemes() []string {
+	mut seen := map[string]bool{}
+	mut out := []string{}
+	for raw in c.url_schemes {
+		s := raw.trim_space().to_lower()
+		if s != '' && s !in seen {
+			seen[s] = true
+			out << s
+		}
+	}
+	for raw in c.mobile_url_schemes {
+		s := raw.trim_space().to_lower()
+		if s != '' && s !in seen {
+			seen[s] = true
+			out << s
+		}
+	}
+	return out
+}
+
+// ios_url_types_plist renders the `CFBundleURLTypes` `<array>` for iOS using
+// `effective_mobile_url_schemes` and `effective_ios_bundle_id`.
+fn (c PackageConfig) ios_url_types_plist(bundle_id string) string {
+	schemes := c.effective_mobile_url_schemes()
+	if schemes.len == 0 {
+		return ''
+	}
+	mut lines := []string{}
+	lines << '<array>'
+	lines << '\t\t<dict>'
+	lines << '\t\t\t<key>CFBundleURLName</key>'
+	lines << '\t\t\t<string>${xml_escape(bundle_id)}</string>'
+	lines << '\t\t\t<key>CFBundleURLSchemes</key>'
+	lines << '\t\t\t<array>'
+	for scheme in schemes {
 		lines << '\t\t\t\t<string>${xml_escape(scheme)}</string>'
 	}
 	lines << '\t\t\t</array>'

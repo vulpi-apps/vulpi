@@ -1,24 +1,28 @@
-// Example mobile-probe verifies real WebviewBackend bridge dispatch for
-// Android, iOS Simulator, iOS device, and desktop targets.
-//
-// It serves `vulpi://app/index.html` and `vulpi://app/probe.js` (strict default CSP, no inline script) that invokes:
-//   - `os.info` (granted for `vulpi://app`)
-//   - `fs.read` (denied by the default deny-by-default PermissionSet)
-//   - `probe.done` (granted for `vulpi://app`), printing `MOBILE_PROBE_BRIDGE_OK`
+// Example mobile-probe verifies real WebviewBackend bridge dispatch, plugin
+// registration, safe-area/status-bar CSS, runtime permission gating, and mobile
+// deep-link forwarding across Android, iOS Simulator, iOS device, and desktop.
 module main
 
 import json2
 import os
 import vulpi.capabilities
 import vulpi.ipc
+import vulpi.plugins.biometrics
+import vulpi.plugins.connectivity
+import vulpi.plugins.haptics
+import vulpi.plugins.hosts
 import vulpi.plugins.osinfo
+import vulpi.plugins.power
+import vulpi.plugins.share
+import vulpi.plugins.storage
 import vulpi.runtime
+import vulpi.webview
 
 const mobile_probe_html = '<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Vulpi Mobile Probe</title>
 </head>
 <body>
@@ -29,13 +33,78 @@ const mobile_probe_html = '<!doctype html>
 </html>'
 
 const mobile_probe_js = 'window.addEventListener("load", async function () {
-  var out = { granted: null, denied: null };
+  var out = {
+    granted: null,
+    denied: null,
+    storage: null,
+    power: null,
+    connectivity: null,
+    perm_denied: null,
+    status_bar: null,
+    haptics: null,
+    can_share: null,
+    biometrics: null,
+    viewport: ""
+  };
+  if (window.__vulpi__ && typeof window.__vulpi__.listen === "function") {
+    window.__vulpi__.listen("deep-link://new-url", function (payload) {
+      var u = payload && typeof payload.url === "string" ? payload.url : String(payload || "");
+      window.__vulpi__.invoke("probe.deeplink", JSON.stringify({ url: u })).catch(function () {});
+    });
+  }
   try {
     var osInfoRes = await window.__vulpi__.invoke("os.info", {});
     out.granted = (typeof osInfoRes === "string") ? osInfoRes : JSON.stringify(osInfoRes);
   } catch (e) {
     out.granted = "ERROR:" + (e && e.message ? e.message : String(e));
   }
+  try {
+    await window.__vulpi__.invoke("storage.set", "probe_key\\nprobe_val");
+    out.storage = await window.__vulpi__.invoke("storage.get", "probe_key");
+  } catch (e) {
+    out.storage = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    out.power = await window.__vulpi__.invoke("power.info", {});
+  } catch (e) {
+    out.power = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    out.connectivity = await window.__vulpi__.invoke("connectivity.info", {});
+  } catch (e) {
+    out.connectivity = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    var permRes = await window.__vulpi__.invoke("permissions.check", { permission: "camera" });
+    var permObj = (typeof permRes === "string") ? JSON.parse(permRes) : permRes;
+    out.perm_denied = permObj && permObj.state ? permObj.state : "";
+  } catch (e) {
+    out.perm_denied = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    out.status_bar = await window.__vulpi__.invoke("window.set_status_bar", { style: "light", background: "#0f172a", overlay: true });
+  } catch (e) {
+    out.status_bar = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    out.haptics = await window.__vulpi__.invoke("haptics.impact", { style: "light" });
+  } catch (e) {
+    out.haptics = "UNSUPPORTED:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    out.can_share = await window.__vulpi__.invoke("share.can_share", {});
+  } catch (e) {
+    out.can_share = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    out.biometrics = await window.__vulpi__.invoke("biometrics.is_available", {});
+  } catch (e) {
+    out.biometrics = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    var meta = document.querySelector("meta[name=\\"viewport\\"]");
+    out.viewport = meta ? String(meta.content || "") : "";
+  } catch (_e) {}
   try {
     out.denied = await window.__vulpi__.invoke("fs.read", { path: "/etc/passwd" });
   } catch (e) {
@@ -51,9 +120,22 @@ const mobile_probe_js = 'window.addEventListener("load", async function () {
 });
 '
 
-// handle_os_info returns host OS metadata as JSON for the granted probe command.
+fn emit_probe_line(line string) {
+	os.fd_write(1, line + '\n')
+	println(line)
+	flush_stdout()
+}
+
 fn handle_os_info(_msg ipc.Message) !string {
 	return json2.encode(osinfo.info())
+}
+
+fn handle_power_info(_msg ipc.Message) !string {
+	return json2.encode(power.info())
+}
+
+fn handle_connectivity_info(_msg ipc.Message) !string {
+	return json2.encode(connectivity.info())
 }
 
 // probe_done records the bridge verification report and prints the probe marker.
@@ -72,25 +154,43 @@ fn probe_done(msg ipc.Message) !string {
 	}
 	result_path := os.join_path(os.temp_dir(), 'vulpi-mobile-probe.json')
 	os.write_file(result_path, msg.payload) or {}
-	// Write directly to fd 1 because V's println on `-os ios` routes via
-	// WrappedNSLog (NSLog) rather than fd 1 captured by `simctl --stdout`.
-	os.fd_write(1, 'MOBILE_PROBE_BRIDGE_OK\nMOBILE_PROBE_PAYLOAD=${msg.payload}\n')
-	println('MOBILE_PROBE_BRIDGE_OK')
-	println('MOBILE_PROBE_PAYLOAD=${msg.payload}')
-	flush_stdout()
+	emit_probe_line('MOBILE_PROBE_BRIDGE_OK')
+	emit_probe_line('MOBILE_PROBE_PAYLOAD=${msg.payload}')
+	return 'ok'
+}
+
+// probe_deeplink records received deep-link URLs and prints the deep-link marker.
+fn probe_deeplink(msg ipc.Message) !string {
+	decoded := json2.decode[json2.Any](msg.payload) or {
+		return error('mobile-probe: invalid probe.deeplink payload: ${err.msg()}')
+	}
+	m := decoded.as_map()
+	url := (m['url'] or { json2.Any('') }).str()
+	if !url.starts_with('vulpiprobe://') {
+		return error('mobile-probe: unexpected deep-link url "${url}"')
+	}
+	emit_probe_line('MOBILE_PROBE_DEEPLINK_OK url=${url}')
 	return 'ok'
 }
 
 // main builds and starts the mobile probe WebviewBackend.
 fn main() {
 	mut perms := capabilities.new_permission_set()
-	for cmd in ['os.info', 'probe.done'] {
+	for cmd in ['os.info', 'storage.set', 'storage.get', 'power.info', 'connectivity.info',
+		'permissions.check', 'window.set_status_bar', 'haptics.impact', 'share.can_share',
+		'biometrics.is_available', 'probe.done', 'probe.deeplink'] {
 		perms.grant(capabilities.Capability{
 			window:  'main'
 			command: cmd
 			scopes:  ['vulpi://app', 'vulpi://']
 		})
 	}
+	dirs := osinfo.standard_dirs()
+	probe_root := os.join_path(if dirs.data_dir != '' { dirs.data_dir } else { os.temp_dir() },
+		'vulpi-mobile-probe')
+	os.mkdir_all(probe_root) or {}
+	mut kv := storage.new_store(os.join_path(probe_root, 'storage')) or { storage.Store{} }
+
 	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
 		window_name:                'main'
 		url:                        'vulpi://app/index.html'
@@ -98,14 +198,61 @@ fn main() {
 		app_id:                     'dev.vulpi.mobileprobe'
 		perms:                      perms
 		exit_on_last_window_closed: true
+		url_schemes:                ['vulpiprobe']
+		status_bar:                 webview.StatusBarConfig{
+			style:      .light
+			background: '#0f172a'
+			overlay:    true
+			visible:    true
+		}
 		assets:                     {
 			'index.html': mobile_probe_html.bytes()
 			'probe.js':   mobile_probe_js.bytes()
 		}
 	}) or { panic(err) }
 
+	mut mob := wb.as_mobile_host()
 	wb.register_command('os.info', handle_os_info)
+	wb.register_command('power.info', handle_power_info)
+	wb.register_command('connectivity.info', handle_connectivity_info)
+	wb.register_command('storage.set', fn [mut kv] (msg ipc.Message) !string {
+		nl := msg.payload.index('\n') or { return error('storage.set requires key\\nvalue') }
+		kv.set(msg.payload[..nl].trim_space(), msg.payload[nl + 1..])!
+		return 'ok'
+	})
+	wb.register_command('storage.get', fn [kv] (msg ipc.Message) !string {
+		return kv.get(msg.payload.trim_space())!
+	})
+	wb.register_command('permissions.check', fn [mut mob] (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		perm := (m['permission'] or { json2.Any('camera') }).str()
+		return json2.encode(mob.check_os_permission(perm)!)
+	})
+	wb.register_command('window.set_status_bar', fn [mut mob] (msg ipc.Message) !string {
+		inp := json2.decode[hosts.MobileStatusBarInput](msg.payload) or {
+			hosts.MobileStatusBarInput{}
+		}
+		mob.set_status_bar(inp)!
+		return 'ok'
+	})
+	wb.register_command('haptics.impact', fn (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		st := haptics.parse_impact_style((m['style'] or { json2.Any('medium') }).str())!
+		haptics.impact(st)!
+		return '{"ok":true}'
+	})
+	wb.register_command('share.can_share', fn (_msg ipc.Message) !string {
+		return json2.encode({
+			'supported': share.can_share()
+		})
+	})
+	wb.register_command('biometrics.is_available', fn (_msg ipc.Message) !string {
+		return json2.encode(biometrics.is_available())
+	})
 	wb.register_command('probe.done', probe_done)
+	wb.register_command('probe.deeplink', probe_deeplink)
 
 	_ = wb.create_window('Vulpi Mobile Probe', 420, 840) or { panic(err) }
 	wb.run() or { panic(err) }

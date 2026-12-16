@@ -200,6 +200,21 @@ pub fn core_command_specs() []ipc.CommandSpec {
 					name: 'cache_dir'
 					kind: .string_type
 				},
+				ipc.FieldSpec{
+					name:     'os_version'
+					kind:     .string_type
+					required: false
+				},
+				ipc.FieldSpec{
+					name:     'device_model'
+					kind:     .string_type
+					required: false
+				},
+				ipc.FieldSpec{
+					name:     'manufacturer'
+					kind:     .string_type
+					required: false
+				},
 			]
 		},
 		ipc.CommandSpec{
@@ -610,6 +625,11 @@ pub fn core_command_specs() []ipc.CommandSpec {
 					name: 'interfaces'
 					kind: .array_type
 				},
+				ipc.FieldSpec{
+					name:     'transport'
+					kind:     .string_type
+					required: false
+				},
 			]
 		},
 		ipc.CommandSpec{
@@ -766,6 +786,7 @@ pub fn core_command_specs() []ipc.CommandSpec {
 	out << dez_core_command_specs()
 	out << track_c_core_command_specs()
 	out << sidecar_core_command_specs()
+	out << mobile_core_command_specs()
 	return out
 }
 
@@ -889,6 +910,20 @@ fn window_core_command_specs() []ipc.CommandSpec {
 		ipc.CommandSpec{ command: 'window.open_devtools', description: 'Open the WebView developer tools inspector.', capability: 'window.open_devtools', payload_format: 'json', output_kind: .string_type },
 		ipc.CommandSpec{ command: 'window.gdk_backend', description: 'Report the active display server backend (`x11`, `wayland`, `macos`, `windows`).', capability: 'window.gdk_backend', payload_format: 'json', output_kind: .string_type },
 		ipc.CommandSpec{ command: 'window.close', description: 'Close and destroy the current or specified native window.', capability: 'window.close', payload_format: 'json', output_kind: .string_type },
+		ipc.CommandSpec{
+			command:        'window.set_status_bar'
+			description:    'Configure mobile status-bar appearance, overlay mode, and visibility.'
+			capability:     'window.set_status_bar'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'window_id', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'style', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'background', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'overlay', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'visible', kind: .bool_type, required: false },
+			]
+			output_kind:    .string_type
+		},
 	]
 }
 
@@ -1016,5 +1051,139 @@ fn dez_core_command_specs() []ipc.CommandSpec {
 		ipc.CommandSpec{ command: 'paths.app_log_dir', description: 'Return the per-application log directory.', capability: 'paths.app_log_dir', payload_format: 'empty', output_kind: .string_type },
 		ipc.CommandSpec{ command: 'paths.home_dir', description: 'Return the current user home directory.', capability: 'paths.home_dir', payload_format: 'empty', output_kind: .string_type },
 		ipc.CommandSpec{ command: 'paths.temp_dir', description: 'Return the OS temporary directory.', capability: 'paths.temp_dir', payload_format: 'empty', output_kind: .string_type },
+	]
+}
+
+// mobile_core_command_specs appends canonical descriptors for mobile permissions,
+// haptics, share, and biometrics commands.
+fn mobile_core_command_specs() []ipc.CommandSpec {
+	perm_fields := [
+		ipc.FieldSpec{ name: 'permission', kind: .string_type },
+		ipc.FieldSpec{ name: 'state', kind: .string_type },
+		ipc.FieldSpec{ name: 'granted', kind: .bool_type },
+		ipc.FieldSpec{ name: 'can_ask_again', kind: .bool_type },
+		ipc.FieldSpec{ name: 'reason', kind: .string_type },
+	]
+	return [
+		ipc.CommandSpec{
+			command:        'permissions.check'
+			description:    'Query capability and OS runtime authorization state for a mobile permission without prompting.'
+			capability:     'permissions.check'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'permission', kind: .string_type },
+			]
+			output_fields:  perm_fields
+		},
+		ipc.CommandSpec{
+			command:        'permissions.query'
+			description:    'Alias for permissions.check querying mobile permission authorization state.'
+			capability:     'permissions.query'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'permission', kind: .string_type },
+			]
+			output_fields:  perm_fields
+		},
+		ipc.CommandSpec{
+			command:        'permissions.request'
+			description:    'Enforce capability policy and request OS runtime authorization for a mobile permission.'
+			capability:     'permissions.request'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'permission', kind: .string_type },
+			]
+			output_fields:  perm_fields
+		},
+		ipc.CommandSpec{
+			command:        'haptics.impact'
+			description:    'Trigger a mobile impact haptic pulse (`light`, `medium`, `heavy`, `soft`, `rigid`).'
+			capability:     'haptics.impact'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'style', kind: .string_type, required: false },
+			]
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        'haptics.notification'
+			description:    'Trigger a mobile semantic notification haptic (`success`, `warning`, `error`).'
+			capability:     'haptics.notification'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'type', kind: .string_type, required: false },
+			]
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        'haptics.selection'
+			description:    'Trigger a subtle selection-change haptic tick.'
+			capability:     'haptics.selection'
+			payload_format: 'empty'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        'haptics.vibrate'
+			description:    'Vibrate the mobile device for a bounded duration in milliseconds.'
+			capability:     'haptics.vibrate'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'duration_ms', kind: .int_type, required: false },
+			]
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        'share.can_share'
+			description:    'Report whether native OS share sheets are supported on the active host.'
+			capability:     'share.can_share'
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'supported', kind: .bool_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'share.share'
+			description:    'Present the native OS share sheet for text, URLs, or app-sandbox files.'
+			capability:     'share.share'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'title', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'text', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'url', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'files', kind: .array_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'shared', kind: .bool_type },
+				ipc.FieldSpec{ name: 'platform', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'biometrics.is_available'
+			description:    'Query device biometric hardware availability and enrollment status.'
+			capability:     'biometrics.is_available'
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'available', kind: .bool_type },
+				ipc.FieldSpec{ name: 'enrolled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'biometry_type', kind: .string_type },
+				ipc.FieldSpec{ name: 'reason', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'biometrics.authenticate'
+			description:    'Prompt for native OS biometric authentication (fail-closed on desktop).'
+			capability:     'biometrics.authenticate'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'reason', kind: .string_type },
+				ipc.FieldSpec{ name: 'allow_device_credential', kind: .bool_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'authenticated', kind: .bool_type },
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'error_code', kind: .string_type },
+				ipc.FieldSpec{ name: 'message', kind: .string_type },
+			]
+		},
 	]
 }
