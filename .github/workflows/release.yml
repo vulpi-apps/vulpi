@@ -349,13 +349,25 @@ jobs:
           v -prod -no-parallel -os linux -arch "$V_ARCH" -o "${work}/vulpi.c" vulpi/cmd/vulpi/
           cd - >/dev/null
 
+          alpine_image=""
+          for candidate in mirror.gcr.io/library/alpine:latest public.ecr.aws/docker/library/alpine:latest alpine:latest; do
+            if docker pull "$candidate" >/dev/null 2>&1; then
+              alpine_image="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$alpine_image" ]]; then
+            echo "::error::Failed to pull Alpine container image from mirror.gcr.io, public.ecr.aws, or Docker Hub" >&2
+            exit 1
+          fi
+
           docker run --rm \
             -v "${work}:/work" \
             -v "${v_root}:${v_root}:ro" \
             -e "V_ROOT=${v_root}" \
             -e "ARCH=${ARCH}" \
             -e "VERSION=${VERSION}" \
-            alpine:latest sh -lc '
+            "$alpine_image" sh -lc '
               set -eu
               apk add --no-cache gcc musl-dev binutils file jq >/dev/null
               mkdir -p /tmp/objs
@@ -414,7 +426,7 @@ jobs:
           docker run --rm \
             -v "${work}/smoke:/smoke:ro" \
             -e "VERSION=${VERSION}" \
-            alpine:latest sh -lc '
+            "$alpine_image" sh -lc '
               set -eu
               apk add --no-cache jq >/dev/null
               ver_out="$(/smoke/vulpi --version)"
