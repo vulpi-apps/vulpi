@@ -7,7 +7,7 @@ fn make_payload(name string) !(string, string) {
 	os.rmdir_all(base) or {}
 	payload := os.join_path(base, 'payload')
 	os.mkdir_all(os.join_path(payload, 'lib'))!
-	os.write_file(os.join_path(payload, 'run.sh'), '#!/bin/sh\necho ok\n')!
+	os.write_file(os.join_path(payload, 'run.exe'), '#!/bin/sh\necho ok\n')!
 	os.write_file(os.join_path(payload, 'lib', 'helper.txt'), 'helper')!
 	return base, payload
 }
@@ -53,7 +53,7 @@ fn test_verify_payload_manifest_detects_tamper_missing_and_extra() {
 	assert extra
 	os.rm(os.join_path(payload, 'extra.js'))!
 
-	os.rm(os.join_path(payload, 'run.sh'))!
+	os.rm(os.join_path(payload, 'run.exe'))!
 	mut missing := false
 	verify_payload_manifest(payload, entries, '') or { missing = true }
 	assert missing
@@ -75,7 +75,7 @@ fn test_register_profile_verifies_payload_manifest() {
 	base, payload := make_payload('register')!
 	defer { os.rmdir_all(base) or {} }
 	manifest, digest := write_manifest(base, payload)!
-	exe := os.join_path(payload, 'run.sh')
+	exe := os.join_path(payload, 'run.exe')
 
 	mut reg := Registry{}
 	reg.register_profile(SidecarProfile{
@@ -111,7 +111,7 @@ fn test_register_profile_verifies_payload_manifest() {
 	assert partial
 
 	// Executable outside the payload directory is refused.
-	outside := os.join_path(base, 'outside.sh')
+	outside := os.join_path(base, 'outside.exe')
 	os.write_file(outside, 'x')!
 	mut outside_failed := false
 	reg.register_profile(SidecarProfile{
@@ -145,7 +145,7 @@ fn test_manifest_inside_payload_dir_is_not_reported_as_unlisted() {
 	mut reg := Registry{}
 	reg.register_profile(SidecarProfile{
 		name:                    'inside'
-		executable:              os.join_path(payload, 'run.sh')
+		executable:              os.join_path(payload, 'run.exe')
 		payload_dir:             payload
 		payload_manifest:        manifest
 		payload_manifest_sha256: digest
