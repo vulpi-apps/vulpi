@@ -312,6 +312,17 @@ pub fn memory_stats() MemoryStats {
 			available_bytes: 0
 		}
 	} $else $if macos {
+		page_size := C.sysconf(C._SC_PAGESIZE)
+		phys_pages := C.sysconf(C._SC_PHYS_PAGES)
+		total := if page_size > 0 && phys_pages > 0 {
+			u64(page_size) * u64(phys_pages)
+		} else {
+			u64(0)
+		}
+		return MemoryStats{
+			total_bytes:     total
+			available_bytes: 0
+		}
 	} $else {
 		return MemoryStats{}
 	}

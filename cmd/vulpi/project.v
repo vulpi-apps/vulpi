@@ -835,31 +835,37 @@ pub fn mobile_package_config_for_project(project_dir string, project_name string
 		cfg.app_id
 	}
 	return bundler.PackageConfig{
-		name:                   project_name.to_lower()
-		version:                ver
-		binary:                 platform_binary_output(project_name, 'release', false)
-		icon:                   icon
-		description:            desc
-		bundle_id:              bid
-		architecture:           cfg.bundle.architecture
-		codesign_identity:      cfg.bundle.codesign_identity
-		entitlements:           cfg.bundle.entitlements
-		resources_dir:          dist_rel
-		resources:              cfg.bundle.resources
-		info_plist_merge:       cfg.bundle.info_plist_merge
-		info_plist_extra:       cfg.bundle.info_plist_extra
-		copyright:              cfg.bundle.copyright
-		adhoc_sign:             cfg.bundle.adhoc_sign
-		mobile_min_sdk:         cfg.mobile.android.min_sdk
-		mobile_target_sdk:      cfg.mobile.android.target_sdk
-		mobile_orientation:     cfg.mobile.orientation
-		mobile_abis:            cfg.mobile.android.abis
-		mobile_permissions:     cfg.mobile.android.permissions
-		android_application_id: cfg.mobile.android.application_id
-		ios_bundle_id:          cfg.mobile.ios.bundle_id
-		ios_deployment_target:  cfg.mobile.ios.deployment_target
-		ios_team_id:            cfg.mobile.ios.team_id
-		dev_cleartext_traffic:  dev_cleartext
+		name:                         project_name.to_lower()
+		version:                      ver
+		binary:                       platform_binary_output(project_name, 'release', false)
+		icon:                         icon
+		description:                  desc
+		bundle_id:                    bid
+		architecture:                 cfg.bundle.architecture
+		codesign_identity:            cfg.bundle.codesign_identity
+		entitlements:                 cfg.bundle.entitlements
+		resources_dir:                dist_rel
+		resources:                    cfg.bundle.resources
+		info_plist_merge:             cfg.bundle.info_plist_merge
+		info_plist_extra:             cfg.bundle.info_plist_extra
+		copyright:                    cfg.bundle.copyright
+		adhoc_sign:                   cfg.bundle.adhoc_sign
+		mobile_min_sdk:               cfg.mobile.android.min_sdk
+		mobile_target_sdk:            cfg.mobile.android.target_sdk
+		mobile_orientation:           cfg.mobile.orientation
+		mobile_abis:                  cfg.mobile.android.abis
+		mobile_permissions:           merge_mobile_permissions(cfg.mobile.permissions, cfg.mobile.android.permissions)
+		mobile_url_schemes:           cfg.mobile.url_schemes
+		mobile_status_bar_style:      cfg.mobile.status_bar.style
+		mobile_status_bar_background: cfg.mobile.status_bar.background
+		mobile_status_bar_overlay:    cfg.mobile.status_bar.overlay
+		mobile_status_bar_visible:    cfg.mobile.status_bar.visible
+		mobile_usage_descriptions:    cfg.mobile.ios.usage_descriptions
+		android_application_id:       cfg.mobile.android.application_id
+		ios_bundle_id:                cfg.mobile.ios.bundle_id
+		ios_deployment_target:        cfg.mobile.ios.deployment_target
+		ios_team_id:                  cfg.mobile.ios.team_id
+		dev_cleartext_traffic:        dev_cleartext
 	}
 }
 

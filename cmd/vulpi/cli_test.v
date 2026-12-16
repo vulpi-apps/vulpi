@@ -1150,3 +1150,19 @@ fn test_release_build_plan_sets_release_define() {
 	dev_plan := make_build_plan_with_options('/tmp/app', 'app', '.', 'dev', 'linux', false)!
 	assert 'vulpi_release' !in dev_plan.build_cmd
 }
+
+fn test_mobile_package_config_propagates_m2_metadata() {
+	repo_root := os.dir(os.dir(os.dir(@FILE)))
+	probe_dir := os.join_path(repo_root, 'examples', 'mobile-probe')
+	assert os.is_file(os.join_path(probe_dir, 'vulpi.config.json'))
+	cfg := load_project_config(probe_dir)!
+	pkg := mobile_package_config_for_project(probe_dir, cfg.name, cfg, false)
+	assert pkg.mobile_url_schemes == ['vulpiprobe']
+	assert pkg.mobile_status_bar_style == 'light'
+	assert pkg.mobile_status_bar_background == '#0f172a'
+	assert pkg.mobile_status_bar_overlay == true
+	assert pkg.mobile_status_bar_visible == true
+	assert 'camera' in pkg.mobile_permissions
+	assert 'notifications' in pkg.mobile_permissions
+	assert pkg.mobile_usage_descriptions['NSCameraUsageDescription'] == 'Mobile probe checks camera permission gating.'
+}
