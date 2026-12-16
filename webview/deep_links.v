@@ -128,6 +128,31 @@ pub fn (inbox DeepLinkInbox) take(route DeepLinkRoute) !DeepLinkDelivery {
 	return DeepLinkDelivery{}
 }
 
+// take_event returns the next URL event or none when the inbox is empty
+// or closed. Unlike take, a URL that does not match route is reported as a
+// rejected event (without echoing it), so a forged URL is observable and
+// cannot silently consume the application's pending flow.
+pub fn (inbox DeepLinkInbox) take_event(route DeepLinkRoute) ?DeepLinkEvent {
+	route.validate() or { return none }
+	if inbox.handle == unsafe { nil } {
+		return none
+	}
+	$if darwin {
+		url := native_deep_link_take(inbox.handle) or { return none }
+		if route.accepts(url) {
+			return DeepLinkEvent{
+				kind: .received
+				url:  url
+			}
+		}
+		return DeepLinkEvent{
+			kind:   .rejected
+			reason: 'invalid_url'
+		}
+	}
+	return none
+}
+
 // close removes the native URL receiver. Idempotent; main thread only.
 pub fn (mut inbox DeepLinkInbox) close() {
 	if inbox.handle == unsafe { nil } {

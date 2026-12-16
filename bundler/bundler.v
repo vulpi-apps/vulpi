@@ -145,6 +145,13 @@ pub:
 	ios_team_id string
 	// dev_cleartext_traffic allows Android cleartext HTTP traffic for local dev HMR only.
 	dev_cleartext_traffic bool
+	// url_schemes lists application-owned custom URL schemes (for example
+	// `myapp`) the package registers with the operating system: Linux
+	// `x-scheme-handler/<scheme>` desktop entry associations (the Exec line
+	// then accepts a URL via `%u`), macOS `CFBundleURLTypes`, and per-user
+	// Windows protocol registration in the installers. Each scheme must be
+	// lower-case, 2 to 64 characters and must not be a reserved scheme.
+	url_schemes []string
 }
 
 // validate reports whether the package configuration is well formed.
@@ -192,6 +199,9 @@ pub fn (c PackageConfig) validate() ! {
 			|| mt.contains('\r') {
 			return error('package mime_type "${mt}" is invalid')
 		}
+	}
+	for scheme in c.url_schemes {
+		validate_url_scheme(scheme)!
 	}
 	if c.icns != '' {
 		validate_relative_path('icns', c.icns)!
@@ -307,16 +317,71 @@ pub fn (c PackageConfig) desktop_entry() !string {
 	if c.description.trim_space() != '' {
 		lines << 'Comment=${c.description}'
 	}
-	lines << 'Exec=${base_name(c.binary)}'
+	if c.url_schemes.len > 0 {
+		lines << 'Exec=${base_name(c.binary)} %u'
+	} else {
+		lines << 'Exec=${base_name(c.binary)}'
+	}
 	if c.icon != '' {
 		lines << 'Icon=${icon_name(c.icon)}'
 	}
 	lines << 'Terminal=false'
 	lines << 'Categories=${cat};'
-	if c.mime_types.len > 0 {
-		lines << 'MimeType=${c.mime_types.join(';')};'
+	mut mimes := c.mime_types.clone()
+	for scheme in c.url_schemes {
+		handler := 'x-scheme-handler/${scheme}'
+		if handler !in mimes {
+			mimes << handler
+		}
+	}
+	if mimes.len > 0 {
+		lines << 'MimeType=${mimes.join(';')};'
 	}
 	return lines.join('\n') + '\n'
+}
+
+// reserved_url_schemes are never registered as application schemes.
+const reserved_url_schemes = ['http', 'https', 'file', 'data', 'javascript', 'about', 'vulpi',
+	'mailto', 'ftp', 'ws', 'wss', 'blob']
+
+// validate_url_scheme checks one custom URL scheme for packaging. The
+// rules match `webview.DeepLinkRoute`, so a declared route can always be
+// registered.
+fn validate_url_scheme(scheme string) ! {
+	if scheme.len < 2 || scheme.len > 64 || scheme[0] < `a` || scheme[0] > `z` {
+		return error('package url_scheme "${scheme}" is invalid (want 2-64 lower-case characters starting with a letter)')
+	}
+	for ch in scheme {
+		if !((ch >= `a` && ch <= `z`) || (ch >= `0` && ch <= `9`) || ch == `+` || ch == `-`
+			|| ch == `.`) {
+			return error('package url_scheme "${scheme}" is invalid (want lower-case letters, digits, "+", "-", ".")')
+		}
+	}
+	if scheme in reserved_url_schemes {
+		return error('package url_scheme "${scheme}" is reserved')
+	}
+}
+
+// macos_url_types_plist renders the `CFBundleURLTypes` value (an `<array>`)
+// for the configured URL schemes, or an empty string when none are set.
+fn (c PackageConfig) macos_url_types_plist() string {
+	if c.url_schemes.len == 0 {
+		return ''
+	}
+	mut lines := []string{}
+	lines << '<array>'
+	lines << '\t\t<dict>'
+	lines << '\t\t\t<key>CFBundleURLName</key>'
+	lines << '\t\t\t<string>${xml_escape(c.effective_bundle_id())}</string>'
+	lines << '\t\t\t<key>CFBundleURLSchemes</key>'
+	lines << '\t\t\t<array>'
+	for scheme in c.url_schemes {
+		lines << '\t\t\t\t<string>${xml_escape(scheme)}</string>'
+	}
+	lines << '\t\t\t</array>'
+	lines << '\t\t</dict>'
+	lines << '\t</array>'
+	return lines.join('\n')
 }
 
 // bundle_plan returns the relative destination files a bundle for
@@ -782,6 +847,10 @@ pub fn (c PackageConfig) info_plist() !string {
 	if c.copyright.trim_space() != '' {
 		lines << '\t<key>NSHumanReadableCopyright</key>'
 		lines << '\t<string>${xml_escape(c.copyright.trim_space())}</string>'
+	}
+	if c.url_schemes.len > 0 {
+		lines << '\t<key>CFBundleURLTypes</key>'
+		lines << '\t${c.macos_url_types_plist()}'
 	}
 	lines << '</dict>'
 	lines << '</plist>'

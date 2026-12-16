@@ -95,12 +95,21 @@ pub fn (c PackageConfig) windows_nsis_script(out_installer string) !string {
 	}
 	lines << '  WriteUninstaller "\$INSTDIR\\Uninstall.exe"'
 	lines << '  CreateShortcut "\$SMPROGRAMS\\${c.name}.lnk" "\$INSTDIR\\${exe}"'
+	for scheme in c.url_schemes {
+		key := 'Software\\Classes\\${scheme}'
+		lines << '  WriteRegStr HKCU "${key}" "" "URL:${c.name}"'
+		lines << '  WriteRegStr HKCU "${key}" "URL Protocol" ""'
+		lines << '  WriteRegStr HKCU "${key}\\shell\\open\\command" "" \'"\$INSTDIR\\${exe}" "%1"\''
+	}
 	lines << 'SectionEnd'
 	lines << 'Section "Uninstall"'
 	lines << '  Delete "\$SMPROGRAMS\\${c.name}.lnk"'
 	lines << '  Delete "\$INSTDIR\\${exe}"'
 	if c.webview2_loader != '' {
 		lines << '  Delete "\$INSTDIR\\WebView2Loader.dll"'
+	}
+	for scheme in c.url_schemes {
+		lines << '  DeleteRegKey HKCU "Software\\Classes\\${scheme}"'
 	}
 	lines << '  Delete "\$INSTDIR\\Uninstall.exe"'
 	lines << '  RMDir "\$INSTDIR"'
@@ -135,6 +144,15 @@ pub fn (c PackageConfig) windows_wix_manifest(upgrade_code string) !string {
 	lines << '            <File Id="AppExe" Source="${xml_escape(exe)}" KeyPath="yes"/>'
 	if c.webview2_loader != '' {
 		lines << '            <File Id="WebView2LoaderDll" Source="WebView2Loader.dll"/>'
+	}
+	for scheme in c.url_schemes {
+		lines << '            <RegistryKey Root="HKCU" Key="Software\\Classes\\${xml_escape(scheme)}">'
+		lines << '              <RegistryValue Type="string" Value="URL:${xml_escape(c.name)}"/>'
+		lines << '              <RegistryValue Name="URL Protocol" Type="string" Value=""/>'
+		lines << '              <RegistryKey Key="shell\\open\\command">'
+		lines << '                <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]${xml_escape(exe)}&quot; &quot;%1&quot;"/>'
+		lines << '              </RegistryKey>'
+		lines << '            </RegistryKey>'
 	}
 	lines << '          </Component>'
 	lines << '        </Directory>'
