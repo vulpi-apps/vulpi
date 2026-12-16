@@ -169,15 +169,27 @@ fn test_asset_registration_records_identity() {
 
 // test_clean_protocol_path_and_range_edges covers hardening edge cases.
 fn test_clean_protocol_path_and_range_edges() {
-	for bad in ['/a/../b', '..', 'a\\b', 'a\0b', '/a/%2e%2e/b', '/a/%2E%2E/b', '/a/%252e%252e/b'] {
+	bad_paths := ['/a/../b', '..', 'a\\b', 'a\0b']
+	bad_encoded := ['/a/%2e%2e/b', '/a/%2E%2E/b', '/a/%252e%252e/b']
+	for bad in bad_paths {
 		if out := clean_protocol_path(bad) {
 			assert !out.split('/').contains('..'), 'unexpected pass for ${bad}'
 			assert !bad.contains('\\') && !bad.contains('\0')
 		}
 	}
-	for bad in ['bytes=0-1,2-3', 'bytes=5-2', 'bytes=-0', 'bytes=', 'bytes=-', 'items=0-1',
-		'bytes=a-b', 'bytes=+1-2', 'bytes=1-2-3', 'bytes=99999999999999999999-',
-		'bytes=0-99999999999999999999999'] {
+	for bad in bad_encoded {
+		if out := clean_protocol_path(bad) {
+			assert !out.split('/').contains('..'), 'unexpected pass for ${bad}'
+		}
+	}
+	bad_ranges_a := ['bytes=0-1,2-3', 'bytes=5-2', 'bytes=-0', 'bytes=', 'bytes=-']
+	bad_ranges_b := ['items=0-1', 'bytes=a-b', 'bytes=+1-2', 'bytes=1-2-3']
+	bad_ranges_c := ['bytes=99999999999999999999-', 'bytes=0-99999999999999999999999']
+	mut bad_ranges := []string{}
+	bad_ranges << bad_ranges_a
+	bad_ranges << bad_ranges_b
+	bad_ranges << bad_ranges_c
+	for bad in bad_ranges {
 		if s, e := parse_byte_range(bad, 100) {
 			// Only the over-large end bound may clamp; nothing may exceed total.
 			assert e < 100 && s <= e, 'range ${bad} yielded ${s}-${e}'
