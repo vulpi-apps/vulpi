@@ -129,8 +129,9 @@ test('exempts protected @medvednikov PRs #6 and #8 completely', () => {
 	}
 });
 
-test('enumerates all 17 canonical vulpi top-level directories including tools and assets', () => {
+test('enumerates all 20 canonical vulpi top-level directories including fuzz, schemas, skills, tools, and assets', () => {
 	for (const dir of [
+		'.clusterfuzzlite',
 		'.github',
 		'assets',
 		'bin',
@@ -139,11 +140,13 @@ test('enumerates all 17 canonical vulpi top-level directories including tools an
 		'cmd',
 		'docs',
 		'examples',
+		'fuzz',
 		'ipc',
 		'platform',
 		'plugins',
 		'runtime',
 		'schemas',
+		'skills',
 		'tools',
 		'updater',
 		'webview',
@@ -154,6 +157,10 @@ test('enumerates all 17 canonical vulpi top-level directories including tools an
 
 	const ok = detectNewTopLevelDirs(
 		[
+			'.clusterfuzzlite/build.sh',
+			'fuzz/origin_fuzz.v',
+			'schemas/v1/vulpi.config.schema.json',
+			'skills/vulpi/SKILL.md',
 			'tools/audit_public_docs.py',
 			'assets/vulpi-logo.svg',
 			'webview/v.mod',
