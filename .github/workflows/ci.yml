@@ -1205,6 +1205,15 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$app_dir"
 
+          data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data 2>/dev/null || true)"
+          probe_json=""
+          deeplink_json=""
+          if [[ -n "$data_dir" ]]; then
+            probe_json="$data_dir/tmp/vulpi-mobile-probe.json"
+            deeplink_json="$data_dir/tmp/vulpi-mobile-deeplink.json"
+            rm -f "$probe_json" "$deeplink_json"
+          fi
+
           stdout_log="$RUNNER_TEMP/ios_sim_stdout.log"
           stderr_log="$RUNNER_TEMP/ios_sim_stderr.log"
           rm -f "$stdout_log" "$stderr_log"
@@ -1212,25 +1221,33 @@ jobs:
             xcrun simctl launch --stdout="$stdout_log" --stderr="$stderr_log" "$udid" dev.vulpi.mobileprobe
 
           for _ in $(seq 1 40); do
-            if grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
+            if [[ -z "$data_dir" ]]; then
+              data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data 2>/dev/null || true)"
+              if [[ -n "$data_dir" ]]; then
+                probe_json="$data_dir/tmp/vulpi-mobile-probe.json"
+                deeplink_json="$data_dir/tmp/vulpi-mobile-deeplink.json"
+              fi
+            fi
+            if [[ -n "$probe_json" && -s "$probe_json" ]] || grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
               break
             fi
             sleep 0.5
           done
-          if grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
+          if [[ -n "$probe_json" && -s "$probe_json" ]] || grep -q "MOBILE_PROBE_BRIDGE_OK" "$stdout_log" 2>/dev/null; then
             xcrun simctl openurl "$udid" "vulpiprobe://ci-check?source=simctl" || echo "simctl openurl failed ($?)" >&2
             for _ in $(seq 1 30); do
-              if grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null; then
+              if [[ -n "$deeplink_json" && -s "$deeplink_json" ]] || grep -q "MOBILE_PROBE_DEEPLINK_OK" "$stdout_log" 2>/dev/null; then
                 break
               fi
               sleep 0.5
             done
           fi
-          data_dir="$(xcrun simctl get_app_container "$udid" dev.vulpi.mobileprobe data 2>/dev/null || true)"
-          probe_json=""
-          if [[ -n "$data_dir" ]]; then
-            probe_json="$data_dir/tmp/vulpi-mobile-probe.json"
-          fi
+          for _ in $(seq 1 60); do
+            if grep -q "headless exit" "$stderr_log" 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
           echo "=== iOS Simulator stdout ==="
           cat "$stdout_log" || true
           echo "=== iOS Simulator stderr ==="

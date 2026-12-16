@@ -169,6 +169,8 @@ fn probe_deeplink(msg ipc.Message) !string {
 	if !url.starts_with('vulpiprobe://') {
 		return error('mobile-probe: unexpected deep-link url "${url}"')
 	}
+	dl_path := os.join_path(os.temp_dir(), 'vulpi-mobile-deeplink.json')
+	os.write_file(dl_path, msg.payload) or {}
 	emit_probe_line('MOBILE_PROBE_DEEPLINK_OK url=${url}')
 	return 'ok'
 }
