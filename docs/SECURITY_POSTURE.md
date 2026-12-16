@@ -130,10 +130,6 @@ is tracked in a public issue and is being addressed; entries are removed as the 
 
 | Limitation | Current behavior | Tracking |
 |:-----------|:-----------------|:---------|
-| **No engine-version floor** | No minimum WebKitGTK / WKWebView / WebView2 version is enforced. The engine patch level depends on the distribution or OS. | [#137](https://github.com/vulpi-apps/vulpi/issues/137) |
-| **DevTools are runtime-gated only** | DevTools are controlled by a runtime flag; they are not removed at compile time. | [#139](https://github.com/vulpi-apps/vulpi/issues/139) |
-| **Deep links are validation-only** | `DeepLinkRoute` validates and delivers launch URLs. It does not register protocol handlers or forward URLs between running instances (see [native_deep_links.md](native_deep_links.md)). | [#140](https://github.com/vulpi-apps/vulpi/issues/140) |
-| **Updater manifest coverage** | The Ed25519 signature covers version, SHA-256 digest and channel. Platform, architecture, download URL and expiry are not signed, so a validly signed manifest for another platform or an old release can be replayed within the digest and anti-downgrade checks ([ADR-0008](adr/0008-signed-updater.md)). | [#141](https://github.com/vulpi-apps/vulpi/issues/141) |
 | **No external audit** | No third-party security audit has been performed (see section 5). | [#142](https://github.com/vulpi-apps/vulpi/issues/142) |
 
 ---

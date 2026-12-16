@@ -4,54 +4,69 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-16
+
 ### Security
 
-- `sidecar`: added optional whole-payload integrity manifests (`payload_dir`, `payload_manifest`,
-  `payload_manifest_sha256`) verified at registration and before every spawn.
-- `paths`/`sidecar`: in release builds `VULPI_RESOURCES_DIR` is only honored when it resolves
-  inside the executable's installation root; debug builds keep the unrestricted override.
-- `updater`: added signed manifest format v2 (`format_version: 2`) whose Ed25519 payload also
-  covers `url`, `platform`, `arch`, `issued_at` and `expires_at`, closing cross-target replay and
-  freeze/replay of stale manifests. New `verify_signed_with`/`VerifyPolicy`,
-  `verify_manifest_json_with`, `sign_manifest_json_with`, `current_platform`/`current_arch`.
-  v1 manifests keep working through the existing functions; `verify_signed_with` rejects them
-  unless `allow_legacy` is set. `vulpi update sign` gained `--manifest-format 2 --ttl`, and
-  `vulpi update verify` gained `--platform`, `--arch`, `--max-validity` and `--require-v2`.
-  ADR 0008 now documents key custody (HSM/KMS or CI OIDC signing).
-- `webview.default_csp_header` no longer allows `'unsafe-inline'` in `script-src`; inline
-  `<script>` blocks and inline event handlers are blocked by default. Apps that still need them
-  can opt out explicitly with `Config.csp = webview.legacy_inline_csp_header` or, better, move
-  scripts to same-origin files or use a nonce/hash policy.
-- Added `webview.Config.trusted_origins` (and `runtime.WebviewBackendConfig.trusted_origins`) so
-  apps that load an `https://` or loopback `http://` origin (for example a local server) also get
-  the effective CSP (injected as a meta policy at document start) and, when `content_rules_json`
-  is empty, `default_child_frame_block_rules_json()`.
-- `webview` (Linux): fixed sub-frame navigations (`<iframe src>`, script-driven frame loads) being
-  reported to `navigation_filter` as `is_main_frame == true`. WebKitGTK only reports a frame name
-  for navigations that target a named frame, so an empty name is no longer treated as proof of the
-  main frame. Unproven navigations are evaluated as both frame kinds and any difference is enforced
-  in the response phase, which WebKit reports reliably. Added `navigation_frame_decision`, unit
-  tests and a live WebKitGTK sub-frame test (`webview/subframe_test.v`).
-- `webview`: the Linux backend now answers every WebKitGTK `permission-request` itself and denies
-  by default. Camera, microphone, screen capture, geolocation, notifications, pointer lock, device
-  info, media key system, and website data access are granted only by an explicit
-  `webview.permission.<kind>` capability for the requesting origin (`Config.permissions`,
-  `Config.permission_window`); a blanket `*` command never grants them.
-- `webview`: added `sandbox_status()` and `Config.require_sandbox` to detect and optionally refuse
-  to start when the WebKitGTK web process sandbox is disabled (the
-  `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` variable, missing or unusable `bwrap`). Documented
-  in `docs/WEBVIEW_SANDBOX_AND_PERMISSIONS.md`.
+- **`asset://` file identity verification (`#145`):** `AssetRegistry` and native protocol handlers
+  verify the opened file descriptor/handle identity (`dev`/`ino` on POSIX, file index on Windows)
+  to prevent TOCTOU swap attacks when serving `asset://` files.
+- **Sidecar whole-payload manifest & release resources-dir guard (`#146`):** `sidecar` added
+  optional whole-payload integrity manifests (`payload_dir`, `payload_manifest`,
+  `payload_manifest_sha256`) verified at registration and before every spawn; in release builds
+  `VULPI_RESOURCES_DIR` is only honored when it resolves inside the executable's installation root.
+- **Default CSP hardening & trusted origins (`#147`):** `webview.default_csp_header` no longer
+  allows `'unsafe-inline'` in `script-src` (explicit opt-out via `legacy_inline_csp_header`);
+  added `webview.Config.trusted_origins` (and `runtime.WebviewBackendConfig.trusted_origins`) for
+  document-start meta CSP and `default_child_frame_block_rules_json()`; updated
+  `examples/mobile-probe` to load `/probe.js` as a same-origin asset.
+- **Linux sub-frame navigation classification (`#148`):** WebKitGTK unproven frame navigations are
+  evaluated as both main-frame and sub-frame and enforced in the response phase via
+  `is_main_frame_main_resource`, with unit tests and live WebKitGTK coverage
+  (`webview/subframe_test.v`).
+- **WebView permissions deny-by-default & WebKit sandbox detection (`#149`):** Linux WebKitGTK
+  denies all `permission-request` prompts by default unless granted via explicit
+  `webview.permission.<kind>` capabilities; added `sandbox_status()` and `Config.require_sandbox`
+  (`docs/WEBVIEW_SANDBOX_AND_PERMISSIONS.md`).
+- **Signed updater manifest v2 (`#151`):** Added `format_version: 2` binding `url`, `platform`,
+  `arch`, `issued_at`, and `expires_at` under the Ed25519 signature (`verify_signed_with`,
+  `VerifyPolicy`, `vulpi update sign --manifest-format 2 --ttl`,
+  `vulpi update verify --platform --arch --max-validity --require-v2`, `ADR-0008` key custody).
+- **Compile-time DevTools strip in release builds (`#153`):** `-prod` or `-d vulpi_release` forces
+  WebView developer tools off regardless of `Config.debug`, makes `open_devtools()` return an
+  error, and compiles native shims with `VULPI_RELEASE`; `vulpi build` (release profile) passes
+  `-d vulpi_release` (`docs/release_builds.md`).
 
 ### Added
 
-- Corpus-seeded property/fuzz tests for the IPC envelope and size caps, `DeepLinkRoute.accepts`,
-  `clean_protocol_path`, `parse_byte_range`, origin matching and capability checks, with a
-  time-boxed `fuzz-properties` CI workflow.
+- **Security governance & posture documentation (`#143`, `#144`):** Added Known Limitations and
+  qualified claims in `docs/SECURITY_POSTURE.md`, expanded `SECURITY.md` disclosure policy, and
+  added `docs/SECURITY_RELEASE_POLICY.md`, `docs/AUDIT_READINESS.md`, and `.github/CODEOWNERS`.
+- **Packaging dispatch automation (`#150`):** `.github/workflows/release.yml` notifies downstream
+  packaging repositories (`homebrew-vulpi`, `scoop-vulpi`, `vulpi-aur`) on new releases.
+- **Deep link registration & single-instance forwarding (`#152`):** `PackageConfig.url_schemes`
+  emits `x-scheme-handler` `.desktop` entries, `CFBundleURLTypes`, and per-user Windows protocol
+  registration (NSIS/WiX); `webview.open_deep_link_listener`, `forward_deep_links`,
+  `forward_startup_links`, and `DeepLinkInbox.take_event` forward URLs over per-user channels
+  (`0600` unix socket with `SO_PEERCRED` on Linux, current-user DACL named pipe on Windows).
+- **WebView engine version gate (`#154`):** `webview.engine_info()` reports system web engine
+  versions (WebKitGTK, WebView2, macOS WKWebView) and `Config.min_engine_version` /
+  `Config.engine_policy` (`warn`, `block_remote`, `refuse`) enforce per-platform default floors
+  (`docs/WEBVIEW_ENGINE_VERSION.md`).
+- **Corpus-seeded parser property fuzzers (`#155`):** Added corpus-seeded property/fuzz tests for
+  IPC envelopes, `DeepLinkRoute.accepts`, `clean_protocol_path`, `parse_byte_range`, origin
+  matching, and capability checks, plus a time-boxed `fuzz-properties` CI workflow.
 
 ### Fixed
 
-- `extract_origin` no longer returns origins built from percent-decoded authorities that contain
-  NUL, whitespace or URL delimiters (for example `https://host%00.test/`); such URLs now fail closed.
+- **Origin parser percent-decoded authority hardening (`#155`):** `extract_origin` rejects
+  percent-decoded authorities containing NUL, whitespace, or URL delimiters (for example
+  `https://host%00.test/`), failing closed.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version (`cmd/vulpi/version.v`) from
+  `0.17.0` to `0.17.1`.
 
 ## [0.17.0] - 2026-12-15
 
