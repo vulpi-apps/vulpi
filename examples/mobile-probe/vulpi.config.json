@@ -2,7 +2,7 @@
   "$schema": "https://vulpi-apps.github.io/schemas/v1/vulpi.config.schema.json",
   "app_id": "dev.vulpi.mobileprobe",
   "name": "mobile_probe",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Vulpi mobile WebviewBackend bridge probe",
   "entry": "main.v",
   "window": {

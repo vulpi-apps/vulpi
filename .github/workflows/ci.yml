@@ -1006,6 +1006,13 @@ jobs:
           	dependencies: []
           }
           EOF
+          python3 - "$proj/vulpi.config.json" "$v_ver" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          cfg = json.loads(p.read_text(encoding="utf-8"))
+          cfg["version"] = sys.argv[2]
+          p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PY
 
           "$RUNNER_TEMP/vulpi-cli" build --target android "$proj"
           apk_path="$proj/target/mobile/android/mobile_probe-release.apk"
@@ -1142,6 +1149,13 @@ jobs:
           	dependencies: []
           }
           EOF
+          python3 - "$proj/vulpi.config.json" "$v_ver" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          cfg = json.loads(p.read_text(encoding="utf-8"))
+          cfg["version"] = sys.argv[2]
+          p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PY
 
           "$RUNNER_TEMP/vulpi-cli" build --target ios-sim "$proj"
           app_dir="$proj/target/mobile/ios-sim/Mobile_probe.app"
