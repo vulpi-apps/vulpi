@@ -490,6 +490,35 @@ $if ios {
 		install_ios_content_rules_wait(wv.handle, rules_json, merge_custom_schemes(wv.cfg))
 	}
 
+	// capture_snapshot captures the live iOS WKWebView viewport as encoded PNG or JPEG bytes.
+	pub fn (wv IosWebView) capture_snapshot(opts SnapshotOptions) ![]u8 {
+		clean := validate_snapshot_options(opts)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: capture_snapshot called on a closed webview'
+			}
+		}
+		fmt_code := if clean.format == .jpeg { 1 } else { 0 }
+		mut raw_ptr := unsafe { nil }
+		mut raw_len := 0
+		ok := unsafe {
+			C.vulpi_ios_capture_snapshot(wv.handle, fmt_code, clean.quality, clean.width,
+				clean.height, &raw_ptr, &raw_len)
+		}
+		if ok == 0 || raw_ptr == unsafe { nil } || raw_len <= 0 {
+			return BackendError{
+				message: 'webview: iOS WKWebView snapshot capture failed'
+			}
+		}
+		mut out := []u8{len: raw_len}
+		unsafe {
+			vmemcpy(out.data, raw_ptr, raw_len)
+			C.vulpi_ios_free_bytes(raw_ptr)
+		}
+		return out
+	}
+
 	// close removes the script message handler, clears delegates, and releases the handle.
 	pub fn (mut wv IosWebView) close() {
 		if wv.closed {

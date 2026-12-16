@@ -112,6 +112,9 @@ pub:
 	// resources lists declarative production resource files and directories
 	// staged into the platform-native resources directory.
 	resources []ResourceEntry
+	// resource_dirs lists declarative directory-tree / sidecar asset directories
+	// staged recursively alongside `resources`.
+	resource_dirs []ResourceEntry
 	// info_plist_merge is an optional relative path to a custom macOS `.plist`
 	// file whose `<dict>` entries are merged into the generated `Info.plist`.
 	info_plist_merge string
@@ -249,6 +252,7 @@ pub fn (c PackageConfig) validate() ! {
 		validate_relative_path('external_bins', eb)!
 	}
 	validate_resource_entries(c.resources)!
+	validate_resource_entries(c.resource_dirs)!
 	if c.info_plist_merge != '' {
 		validate_relative_path('info_plist_merge', c.info_plist_merge)!
 	}
@@ -492,8 +496,9 @@ pub fn (c PackageConfig) materialize_bundle(source_dir string, out_dir string) !
 	}
 	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, base_name(c.binary),
 		'linux', c.architecture)!
-	if c.resources.len > 0 {
-		resolve_resources(source_dir, c.resources, 'linux', c.architecture)!
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'linux', c.architecture)!
 	}
 	entry := c.desktop_entry()!
 	mut written := []string{}
@@ -521,8 +526,8 @@ pub fn (c PackageConfig) materialize_bundle(source_dir string, out_dir string) !
 		}
 		written << rel
 	}
-	if c.resources.len > 0 {
-		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'resources'),
+	if res_entries.len > 0 {
+		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, 'resources'),
 			'resources', 'linux', c.architecture)!
 	}
 	return written
@@ -610,8 +615,9 @@ pub fn (c PackageConfig) materialize_deb_staging(source_dir string, out_dir stri
 	}
 	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, c.name, 'linux',
 		c.architecture)!
-	if c.resources.len > 0 {
-		resolve_resources(source_dir, c.resources, 'linux', c.architecture)!
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'linux', c.architecture)!
 	}
 	entry := c.desktop_entry()!
 	control := c.deb_control()!
@@ -642,8 +648,8 @@ pub fn (c PackageConfig) materialize_deb_staging(source_dir string, out_dir stri
 		}
 		written << rel
 	}
-	if c.resources.len > 0 {
-		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'usr', 'lib',
+	if res_entries.len > 0 {
+		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, 'usr', 'lib',
 			c.name, 'resources'), 'usr/lib/${c.name}/resources', 'linux', c.architecture)!
 	}
 	return written
@@ -789,8 +795,9 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 	}
 	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, exe_name, 'windows',
 		c.architecture)!
-	if c.resources.len > 0 {
-		resolve_resources(source_dir, c.resources, 'windows', c.architecture)!
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'windows', c.architecture)!
 	}
 	mut dpi_xml := ''
 	if c.emit_dpi_manifest {
@@ -830,8 +837,8 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir,
 			'resources', 'dist'), 'resources/dist')!
 	}
-	if c.resources.len > 0 {
-		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'resources'),
+	if res_entries.len > 0 {
+		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, 'resources'),
 			'resources', 'windows', c.architecture)!
 	}
 	return written
@@ -956,8 +963,9 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 	}
 	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, c.name, 'macos',
 		c.architecture)!
-	if c.resources.len > 0 {
-		resolve_resources(source_dir, c.resources, 'macos', c.architecture)!
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'macos', c.architecture)!
 	}
 	plist := c.render_info_plist(source_dir)!
 	mut written := []string{}
@@ -994,11 +1002,24 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir,
 			app, 'Contents', 'Resources', 'dist'), '${app}/Contents/Resources/dist')!
 	}
-	if c.resources.len > 0 {
-		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, app, 'Contents',
+	if res_entries.len > 0 {
+		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, app, 'Contents',
 			'Resources'), '${app}/Contents/Resources', 'macos', c.architecture)!
 	}
 	return written
+}
+
+// effective_resources merges `c.resources` and `c.resource_dirs` into a unified
+// resource entry list for cross-platform staging.
+pub fn (c PackageConfig) effective_resources() []ResourceEntry {
+	mut out := []ResourceEntry{cap: c.resources.len + c.resource_dirs.len}
+	for r in c.resources {
+		out << r
+	}
+	for d in c.resource_dirs {
+		out << d
+	}
+	return out
 }
 
 // macos_external_bin_name strips common target triple suffixes so bundled

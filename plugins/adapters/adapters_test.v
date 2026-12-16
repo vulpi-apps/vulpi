@@ -6,11 +6,14 @@ import net
 import os
 import vulpi.capabilities
 import vulpi.ipc
+import vulpi.plugins.camera
 import vulpi.plugins.confinement
 import vulpi.plugins.fs
+import vulpi.plugins.geolocation
 import vulpi.plugins.hosts
 import vulpi.plugins.http
 import vulpi.plugins.i18n
+import vulpi.plugins.keyboard
 import vulpi.plugins.log
 import vulpi.plugins.oauth
 import vulpi.plugins.opener
@@ -215,21 +218,23 @@ fn test_json_escaping_in_os_info_and_i18n_locale() {
 // test_command_specs_covers_all_non_reserved_plugins verifies TS codegen coverage.
 fn test_command_specs_covers_all_non_reserved_plugins() {
 	specs := command_specs()
-	assert specs.len == 115
+	assert specs.len == 125
 	ts := ipc.generate_typescript_bindings(specs)
 	for expected in ['fsRead', 'fsWrite', 'fsStat', 'storageGet', 'storageSet', 'httpGet', 'httpRequest',
 		'logWrite', 'osInfo', 'i18nLocale', 'i18nNative', 'localhostStatus', 'localhostStart',
 		'localhostStop', 'oauthStart', 'oauthCallback', 'powerInfo', 'connectivityInfo', 'printingPrint',
 		'printingExportPdf', 'processInfo', 'windowSetTitle', 'windowShow', 'windowSetSize',
 		'windowAvailableMonitors', 'windowGdkBackend', 'windowOpenDevtools', 'windowSetStatusBar',
-		'grantCheck', 'assetRegister', 'fsMove', 'fsTree', 'httpRequestV2', 'httpStream', 'httpDownload',
-		'confinementCapabilities', 'openerOpenUrl', 'idleUserIdleMs', 'pathsAppDataDir', 'menuSet',
-		'menuSetAccelerator', 'dialogOpen', 'dialogSave', 'dialogMessage', 'notificationShow',
-		'fileDropDraggedPaths', 'fileDropGrantPaths', 'clipboardReadText', 'secureStorageGet',
-		'windowBoundsCapture', 'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel', 'sidecarList',
-		'permissionsCheck', 'permissionsQuery', 'permissionsRequest', 'hapticsImpact',
+		'webviewCaptureSnapshot', 'grantCheck', 'assetRegister', 'fsMove', 'fsTree', 'httpRequestV2',
+		'httpStream', 'httpDownload', 'confinementCapabilities', 'openerOpenUrl', 'idleUserIdleMs',
+		'pathsAppDataDir', 'menuSet', 'menuSetAccelerator', 'dialogOpen', 'dialogSave', 'dialogMessage',
+		'notificationShow', 'fileDropDraggedPaths', 'fileDropGrantPaths', 'clipboardReadText',
+		'secureStorageGet', 'windowBoundsCapture', 'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel',
+		'sidecarList', 'permissionsCheck', 'permissionsQuery', 'permissionsRequest', 'hapticsImpact',
 		'hapticsNotification', 'hapticsSelection', 'hapticsVibrate', 'shareCanShare', 'shareShare',
-		'biometricsIsAvailable', 'biometricsAuthenticate'] {
+		'biometricsIsAvailable', 'biometricsAuthenticate', 'geolocationGetCurrentPosition',
+		'geolocationWatchPosition', 'geolocationClearWatch', 'keyboardShow', 'keyboardHide',
+		'keyboardSetResizeMode', 'cameraCapturePhoto', 'cameraPickImage', 'cameraScanBarcode'] {
 		assert ts.contains(expected), 'missing TS binding for ${expected}'
 	}
 }
@@ -1416,7 +1421,11 @@ fn test_mobile_adapters_permissions_and_status_bar() ! {
 	for cmd in [command_window_set_status_bar, command_permissions_check, command_permissions_query,
 		command_permissions_request, command_haptics_impact, command_haptics_notification,
 		command_haptics_selection, command_haptics_vibrate, command_share_can_share,
-		command_share_share, command_biometrics_is_available, command_biometrics_authenticate] {
+		command_share_share, command_biometrics_is_available, command_biometrics_authenticate,
+		command_geolocation_get_current_position, command_geolocation_watch_position,
+		command_geolocation_clear_watch, command_keyboard_show, command_keyboard_hide,
+		command_keyboard_set_resize_mode, command_camera_capture_photo, command_camera_pick_image,
+		command_camera_scan_barcode] {
 		mut failed := false
 		denied_router.dispatch(ipc.new_message('m1', cmd, '{}')) or { failed = true }
 		assert failed, 'expected capability denial for ${cmd}'
@@ -1466,4 +1475,207 @@ fn test_mobile_adapters_permissions_and_status_bar() ! {
 	assert host.status_bar_calls.len == 1
 	assert host.status_bar_calls[0].style == 'light'
 	assert host.status_bar_calls[0].background == '#0f172a'
+}
+
+struct CapturedAdapterFrame {
+	channel_id string
+	kind       ipc.ChannelEventKind
+	payload    string
+}
+
+struct TestP1State {
+mut:
+	frames        []CapturedAdapterFrame
+	captured_cb   ?geolocation.WatchCallback
+	watch_cleared bool
+	modes         []keyboard.ResizeMode
+	show_n        int
+	hide_n        int
+}
+
+fn test_mobile_p1_geolocation_keyboard_camera_adapters() ! {
+	root := make_test_root('mobile-p1-adapters')
+	defer { os.rmdir_all(root) or {} }
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+	mut perms := capabilities.new_permission_set()
+	for cmd in [command_geolocation_get_current_position, command_geolocation_watch_position,
+		command_geolocation_clear_watch, command_keyboard_show, command_keyboard_hide,
+		command_keyboard_set_resize_mode, command_camera_capture_photo, command_camera_pick_image,
+		command_camera_scan_barcode] {
+		perms.grant(capabilities.Capability{
+			window:  'main'
+			command: cmd
+			scopes:  ['vulpi://app']
+		})
+	}
+	ads := new_adapters(scoped, mut logger, perms, 'main', 'vulpi://app')
+	mut st := &TestP1State{}
+	ads.set_channel_emitter(fn [mut st] (channel_id string, kind ipc.ChannelEventKind, payload string) {
+		st.frames << CapturedAdapterFrame{
+			channel_id: channel_id
+			kind:       kind
+			payload:    payload
+		}
+	})
+	mut router := ipc.new_router()
+	ads.register_with_specs(mut router)!
+
+	// Mock drivers for deterministic desktop adapter verification
+	geolocation.set_driver_for_test(
+		fn (_ geolocation.PositionOptions) !geolocation.Position {
+			return geolocation.Position{
+				latitude:     -34.6037
+				longitude:    -58.3816
+				accuracy:     4.2
+				timestamp_ms: 1700000001000
+			}
+		},
+		fn [mut st] (_ geolocation.PositionOptions, cb geolocation.WatchCallback) !string {
+			st.captured_cb = cb
+			return 'geo-w-42'
+		},
+		fn [mut st] (wid string) !bool {
+			assert wid == 'geo-w-42'
+			st.watch_cleared = true
+			return true
+		},
+	)
+	defer { geolocation.set_driver_for_test(none, none, none) }
+
+	pos_json := router.dispatch(ipc.new_message('g1', command_geolocation_get_current_position, '{"enable_high_accuracy":true}'))!
+	assert pos_json.contains('-34.6037')
+	assert pos_json.contains('-58.3816')
+
+	watch_json := router.dispatch(ipc.new_message('g2', command_geolocation_watch_position, '{"channel_id":"geo-stream-1","min_distance_m":5.0}'))!
+	assert watch_json.contains('geo-w-42')
+	if cb := st.captured_cb {
+		cb(geolocation.WatchUpdate{
+			watch_id: 'geo-w-42'
+			position: geolocation.Position{
+				latitude:  10.5
+				longitude: 20.25
+			}
+		})
+	} else {
+		assert false, 'expected captured geolocation watch callback'
+	}
+	assert st.frames.any(it.channel_id == 'geo-stream-1' && it.kind == .data
+		&& it.payload.contains('20.25'))
+
+	clear_json := router.dispatch(ipc.new_message('g3', command_geolocation_clear_watch, '{"watch_id":"geo-w-42"}'))!
+	assert clear_json.contains('"cleared":true')
+	assert st.watch_cleared
+	assert st.frames.any(it.channel_id == 'geo-stream-1' && it.kind == .end)
+
+	// Keyboard adapter
+	keyboard.set_driver_for_test(
+		fn [mut st] () ! {
+			st.show_n++
+		},
+		fn [mut st] () ! {
+			st.hide_n++
+		},
+		fn [mut st] (m keyboard.ResizeMode) ! {
+			st.modes << m
+		},
+	)
+	defer { keyboard.set_driver_for_test(none, none, none) }
+	assert router.dispatch(ipc.new_message('k1', command_keyboard_show, ''))! == '{"ok":true}'
+	assert router.dispatch(ipc.new_message('k2', command_keyboard_hide, ''))! == '{"ok":true}'
+	mode_json := router.dispatch(ipc.new_message('k3', command_keyboard_set_resize_mode, '{"mode":"ionic"}'))!
+	assert mode_json.contains('"mode":"ionic"')
+	assert st.show_n == 1
+	assert st.hide_n == 1
+	assert st.modes == [.ionic]
+
+	// Camera adapter
+	camera.set_driver_for_test(
+		fn (opts camera.CaptureOptions) !camera.CaptureResult {
+			assert opts.quality == 75
+			return camera.CaptureResult{
+				assets: [
+					camera.MediaAsset{
+						path:      '/tmp/snap.jpg'
+						mime_type: 'image/jpeg'
+					},
+				]
+			}
+		},
+		fn (_ camera.PickOptions) !camera.CaptureResult {
+			return camera.CaptureResult{
+				cancelled: true
+			}
+		},
+		fn (opts camera.BarcodeOptions) !camera.BarcodeResult {
+			assert 'qr' in opts.formats
+			return camera.BarcodeResult{
+				value:  'vulpi://scan/ok'
+				format: 'qr'
+			}
+		},
+	)
+	defer { camera.set_driver_for_test(none, none, none) }
+	cap_json := router.dispatch(ipc.new_message('c1', command_camera_capture_photo, '{"quality":75}'))!
+	assert cap_json.contains('/tmp/snap.jpg')
+	pick_json := router.dispatch(ipc.new_message('c2', command_camera_pick_image, '{}'))!
+	assert pick_json.contains('"cancelled":true')
+	scan_json := router.dispatch(ipc.new_message('c3', command_camera_scan_barcode, '{"formats":["qr"]}'))!
+	assert scan_json.contains('vulpi://scan/ok')
+}
+
+struct MockSnapshotHost {
+mut:
+	calls []hosts.SnapshotInput
+}
+
+fn (mut h MockSnapshotHost) capture_snapshot(_window_id int, inp hosts.SnapshotInput) !hosts.SnapshotPayload {
+	h.calls << inp
+	raw := [u8(0x89), `P`, `N`, `G`, 0x0d, 0x0a, 0x1a, 0x0a]
+	return hosts.SnapshotPayload{
+		format:    if inp.format in ['jpeg', 'jpg'] { 'jpeg' } else { 'png' }
+		mime_type: if inp.format in ['jpeg', 'jpg'] { 'image/jpeg' } else { 'image/png' }
+		bytes_len: raw.len
+		data_b64:  base64.encode(raw)
+	}
+}
+
+fn test_webview_capture_snapshot_adapter_gating_and_encoding() ! {
+	root := make_test_root('capture-snapshot')
+	defer { os.rmdir_all(root) or {} }
+
+	mut denied_router, _ := make_router(root, capabilities.new_permission_set())!
+	mut denied := false
+	denied_router.dispatch(ipc.new_message('snap0', command_webview_capture_snapshot, '{}')) or {
+		denied = true
+	}
+	assert denied, 'expected capability denial for webview.capture_snapshot'
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_webview_capture_snapshot
+		scopes:  ['vulpi://app']
+	})
+	ads := new_adapters(scoped, mut logger, perms, 'main', 'vulpi://app')
+	mut snap_host := &MockSnapshotHost{}
+	ads.set_snapshot_host(snap_host)
+	mut router := ipc.new_router()
+	ads.register_with_specs(mut router)!
+
+	bad_fmt := router.dispatch(ipc.new_message('snap-bad', command_webview_capture_snapshot, '{"format":"bmp"}')) or {
+		assert err.msg().contains('unsupported snapshot format')
+		out := router.dispatch(ipc.new_message('snap1', command_webview_capture_snapshot, '{"format":"png","width":800,"height":600}'))!
+		assert out.contains('"mime_type":"image/png"')
+		assert out.contains('"bytes_len":8')
+		assert out.contains('iVBORw0KGgo=')
+		assert snap_host.calls.len == 1
+		assert snap_host.calls[0].width == 800
+		return
+	}
+	_ = bad_fmt
+	assert false, 'expected unsupported snapshot format error'
 }

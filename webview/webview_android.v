@@ -411,6 +411,35 @@ $if android {
 		apply_android_status_bar(wv.handle, cfg)
 	}
 
+	// capture_snapshot captures the live Android WebView viewport as encoded PNG or JPEG bytes.
+	pub fn (wv AndroidWebView) capture_snapshot(opts SnapshotOptions) ![]u8 {
+		clean := validate_snapshot_options(opts)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: capture_snapshot called on a closed webview'
+			}
+		}
+		fmt_code := if clean.format == .jpeg { 1 } else { 0 }
+		mut raw_ptr := unsafe { nil }
+		mut raw_len := i64(0)
+		ok := unsafe {
+			C.vulpi_android_capture_snapshot(wv.handle, fmt_code, clean.quality,
+				clean.width, clean.height, &raw_ptr, &raw_len)
+		}
+		if ok == 0 || raw_ptr == unsafe { nil } || raw_len <= 0 {
+			return BackendError{
+				message: 'webview: Android WebView snapshot capture failed'
+			}
+		}
+		mut out := []u8{len: int(raw_len)}
+		unsafe {
+			vmemcpy(out.data, raw_ptr, int(raw_len))
+			C.vulpi_android_free_bytes(raw_ptr)
+		}
+		return out
+	}
+
 	// close destroys the Java WebView handle and releases the BridgeContext. Idempotent.
 	pub fn (mut wv AndroidWebView) close() {
 		if wv.closed {

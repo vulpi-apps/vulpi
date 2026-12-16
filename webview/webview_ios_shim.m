@@ -1624,3 +1624,60 @@ int64_t vulpi_ios_request_permission(int64_t kind_code) {
 		return 4;
 	}
 }
+
+void vulpi_ios_free_bytes(void *ptr) {
+	if (ptr != NULL) free(ptr);
+}
+
+int vulpi_ios_capture_snapshot(void *handle_ptr, int format_code, int quality,
+    int target_w, int target_h, void **out_ptr, int *out_len) {
+	if (out_ptr != NULL) *out_ptr = NULL;
+	if (out_len != NULL) *out_len = 0;
+	VulpiIosHandle *handle = (VulpiIosHandle *)handle_ptr;
+	if (!vulpi_ios_is_handle_alive(handle) || handle->closed || handle->webView == nil
+	    || out_ptr == NULL || out_len == NULL) {
+		return 0;
+	}
+	__block volatile int done = 0;
+	__block NSData *imgData = nil;
+	WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+	if (target_w > 0) {
+		cfg.snapshotWidth = @(target_w);
+	}
+	[handle->webView takeSnapshotWithConfiguration:cfg completionHandler:^(UIImage *image, NSError *error) {
+		if (image != nil && error == nil) {
+			UIImage *workImg = image;
+			if (target_w > 0 && target_h > 0) {
+				UIGraphicsBeginImageContextWithOptions(CGSizeMake(target_w, target_h), NO, 1.0);
+				[image drawInRect:CGRectMake(0, 0, target_w, target_h)];
+				UIImage *resized = UIGraphicsGetImageFromCurrentImageContext();
+				UIGraphicsEndImageContext();
+				if (resized != nil) workImg = resized;
+			}
+			if (format_code == 1) {
+				CGFloat q = (quality >= 1 && quality <= 100) ? ((CGFloat)quality / 100.0) : 0.9;
+				imgData = [UIImageJPEGRepresentation(workImg, q) retain];
+			} else {
+				imgData = [UIImagePNGRepresentation(workImg) retain];
+			}
+		}
+		done = 1;
+	}];
+	[cfg release];
+	vulpi_ios_pump_wait(&done, 10.0);
+	if (!done || imgData == nil || [imgData length] == 0) {
+		[imgData release];
+		return 0;
+	}
+	NSUInteger n = [imgData length];
+	void *buf = malloc((size_t)n);
+	if (buf == NULL) {
+		[imgData release];
+		return 0;
+	}
+	memcpy(buf, [imgData bytes], (size_t)n);
+	[imgData release];
+	*out_ptr = buf;
+	*out_len = (int)n;
+	return 1;
+}

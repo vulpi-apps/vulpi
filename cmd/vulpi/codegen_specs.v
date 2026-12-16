@@ -924,6 +924,25 @@ fn window_core_command_specs() []ipc.CommandSpec {
 			]
 			output_kind:    .string_type
 		},
+		ipc.CommandSpec{
+			command:        'webview.capture_snapshot'
+			description:    'Capture a native PNG or JPEG screenshot of the live WebView viewport.'
+			capability:     'webview.capture_snapshot'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'window_id', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'format', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'quality', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'width', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'height', kind: .int_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'format', kind: .string_type },
+				ipc.FieldSpec{ name: 'mime_type', kind: .string_type },
+				ipc.FieldSpec{ name: 'bytes_len', kind: .int_type },
+				ipc.FieldSpec{ name: 'data_b64', kind: .string_type },
+			]
+		},
 	]
 }
 
@@ -1183,6 +1202,131 @@ fn mobile_core_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
 				ipc.FieldSpec{ name: 'error_code', kind: .string_type },
 				ipc.FieldSpec{ name: 'message', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'geolocation.get_current_position'
+			description:    'Acquire a single geographic coordinate fix from mobile GPS/network location.'
+			capability:     'geolocation.get_current_position'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'enable_high_accuracy', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'maximum_age_ms', kind: .int_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'latitude', kind: .float_type },
+				ipc.FieldSpec{ name: 'longitude', kind: .float_type },
+				ipc.FieldSpec{ name: 'accuracy', kind: .float_type },
+				ipc.FieldSpec{ name: 'altitude', kind: .float_type },
+				ipc.FieldSpec{ name: 'altitude_accuracy', kind: .float_type },
+				ipc.FieldSpec{ name: 'heading', kind: .float_type },
+				ipc.FieldSpec{ name: 'speed', kind: .float_type },
+				ipc.FieldSpec{ name: 'timestamp_ms', kind: .int_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'geolocation.watch_position'
+			description:    'Subscribe to streaming mobile geolocation updates pushed onto an optional IPC channel.'
+			capability:     'geolocation.watch_position'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'channel_id', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'enable_high_accuracy', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'maximum_age_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'min_distance_m', kind: .float_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'watch_id', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'geolocation.clear_watch'
+			description:    'Stop an active mobile geolocation watch subscription by watch_id.'
+			capability:     'geolocation.clear_watch'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'watch_id', kind: .string_type },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cleared', kind: .bool_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'keyboard.show'
+			description:    'Present the mobile soft keyboard.'
+			capability:     'keyboard.show'
+			payload_format: 'empty'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        'keyboard.hide'
+			description:    'Dismiss the mobile soft keyboard.'
+			capability:     'keyboard.hide'
+			payload_format: 'empty'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        'keyboard.set_resize_mode'
+			description:    'Configure soft-keyboard viewport resize mode (native, body, ionic, none).'
+			capability:     'keyboard.set_resize_mode'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'mode', kind: .string_type },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'mode', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'camera.capture_photo'
+			description:    'Capture a photo via the native mobile camera (fail-closed on desktop or permission denial).'
+			capability:     'camera.capture_photo'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'quality', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_width', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_height', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'facing', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'allow_editing', kind: .bool_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'assets', kind: .array_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'camera.pick_image'
+			description:    'Select one or more images from the mobile photo library.'
+			capability:     'camera.pick_image'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'quality', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_width', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_height', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'allow_multiple', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'limit', kind: .int_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'assets', kind: .array_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'camera.scan_barcode'
+			description:    'Scan a QR or barcode using native Android/iOS camera APIs without external CocoaPods.'
+			capability:     'camera.scan_barcode'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'formats', kind: .array_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'facing', kind: .string_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'value', kind: .string_type },
+				ipc.FieldSpec{ name: 'format', kind: .string_type },
 			]
 		},
 	]

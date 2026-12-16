@@ -222,86 +222,166 @@ pub fn run_doctor_for_target(target string) []Check {
 	}
 	checks << check_tool('node', 'node', ['--version'], true)
 	checks << check_tool('npm', 'npm', ['--version'], true)
-	checks << mobile_doctor_checks()
+	checks << mobile_doctor_checks_for_target(target)
 	return checks
 }
 
-// mobile_doctor_checks probes optional Android and iOS mobile SDK toolchains.
-fn mobile_doctor_checks() []Check {
+// mobile_doctor_checks_for_target probes Android and/or iOS mobile SDK toolchains
+// tailored to `target` (`'android'`, `'ios'`, `'ios-sim'`, or all when desktop/empty).
+pub fn mobile_doctor_checks_for_target(target string) []Check {
 	mut out := []Check{}
-	tc := bundler.discover_android_toolchain(34) or { bundler.AndroidToolchain{} }
-	out << Check{
-		name:     'android_sdk'
-		ok:       tc.sdk_root != ''
-		detail:   if tc.sdk_root != '' {
-			tc.sdk_root
+	want_android := target in ['', 'desktop', 'android']
+	want_ios := target in ['', 'desktop', 'ios', 'ios-sim']
+	if want_android {
+		tc := bundler.discover_android_toolchain(34) or { bundler.AndroidToolchain{} }
+		out << Check{
+			name:     'android_sdk'
+			ok:       tc.sdk_root != ''
+			detail:   if tc.sdk_root != '' {
+				tc.sdk_root
+			} else {
+				'ANDROID_SDK_ROOT / ANDROID_HOME not found'
+			}
+			optional: true
+		}
+		out << Check{
+			name:     'android_ndk'
+			ok:       tc.ndk_root != ''
+			detail:   if tc.ndk_root != '' { tc.ndk_root } else { 'ANDROID_NDK_ROOT not found' }
+			optional: true
+		}
+		out << if tc.aapt2 != '' {
+			Check{
+				name:     'aapt2'
+				ok:       true
+				detail:   tc.aapt2
+				optional: true
+			}
 		} else {
-			'ANDROID_SDK_ROOT / ANDROID_HOME not found'
+			check_tool('aapt2', 'aapt2', ['version'], true)
 		}
-		optional: true
-	}
-	out << Check{
-		name:     'android_ndk'
-		ok:       tc.ndk_root != ''
-		detail:   if tc.ndk_root != '' { tc.ndk_root } else { 'ANDROID_NDK_ROOT not found' }
-		optional: true
-	}
-	out << if tc.aapt2 != '' {
-		Check{
-			name:     'aapt2'
-			ok:       true
-			detail:   tc.aapt2
-			optional: true
+		out << if tc.apksigner != '' {
+			Check{
+				name:     'apksigner'
+				ok:       true
+				detail:   tc.apksigner
+				optional: true
+			}
+		} else {
+			check_tool('apksigner', 'apksigner', ['version'], true)
 		}
-	} else {
-		check_tool('aapt2', 'aapt2', ['version'], true)
-	}
-	out << if tc.apksigner != '' {
-		Check{
-			name:     'apksigner'
-			ok:       true
-			detail:   tc.apksigner
-			optional: true
+		adb_chk := if tc.adb != '' {
+			Check{
+				name:     'adb'
+				ok:       true
+				detail:   tc.adb
+				optional: true
+			}
+		} else {
+			check_tool('adb', 'adb', ['version'], true)
 		}
-	} else {
-		check_tool('apksigner', 'apksigner', ['version'], true)
-	}
-	out << if tc.adb != '' {
-		Check{
-			name:     'adb'
-			ok:       true
-			detail:   tc.adb
-			optional: true
+		out << adb_chk
+		if adb_chk.ok {
+			adb_bin := if tc.adb != '' { tc.adb } else { 'adb' }
+			dev_ok, dev_out := run_command([adb_bin, 'devices'])
+			mut ready := 0
+			if dev_ok {
+				for line in dev_out.split('\n') {
+					tr := line.trim_space()
+					if tr != '' && !tr.starts_with('List of devices')
+						&& (tr.ends_with('\tdevice') || tr.ends_with(' device')) {
+						ready++
+					}
+				}
+			}
+			out << Check{
+				name:     'android_devices'
+				ok:       ready > 0
+				detail:   if ready > 0 {
+					'${ready} connected device(s)/emulator(s)'
+				} else {
+					'no connected adb devices'
+				}
+				optional: true
+			}
+		} else {
+			out << Check{
+				name:     'android_devices'
+				ok:       false
+				detail:   'adb unavailable'
+				optional: true
+			}
 		}
-	} else {
-		check_tool('adb', 'adb', ['version'], true)
+		out << check_tool('javac', 'javac', ['-version'], true)
 	}
-	out << check_tool('javac', 'javac', ['-version'], true)
 
-	$if darwin {
-		ios_ok, ios_detail := run_command(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'])
-		out << Check{
-			name:     'ios_sdk'
-			ok:       ios_ok
-			detail:   if ios_ok { ios_detail } else { 'iphoneos SDK not found via xcrun' }
-			optional: true
-		}
-		sim_ok, sim_detail := run_command(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'])
-		out << Check{
-			name:     'ios_sim_sdk'
-			ok:       sim_ok
-			detail:   if sim_ok { sim_detail } else { 'iphonesimulator SDK not found via xcrun' }
-			optional: true
-		}
-		simctl_ok, _ := run_command(['xcrun', 'simctl', 'help'])
-		out << Check{
-			name:     'simctl'
-			ok:       simctl_ok
-			detail:   if simctl_ok { 'xcrun simctl available' } else { 'xcrun simctl unavailable' }
-			optional: true
+	if want_ios {
+		$if darwin {
+			ios_ok, ios_detail := run_command(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'])
+			out << Check{
+				name:     'ios_sdk'
+				ok:       ios_ok
+				detail:   if ios_ok { ios_detail } else { 'iphoneos SDK not found via xcrun' }
+				optional: true
+			}
+			sim_ok, sim_detail := run_command(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'])
+			out << Check{
+				name:     'ios_sim_sdk'
+				ok:       sim_ok
+				detail:   if sim_ok {
+					sim_detail
+				} else {
+					'iphonesimulator SDK not found via xcrun'
+				}
+				optional: true
+			}
+			simctl_ok, _ := run_command(['xcrun', 'simctl', 'help'])
+			out << Check{
+				name:     'simctl'
+				ok:       simctl_ok
+				detail:   if simctl_ok {
+					'xcrun simctl available'
+				} else {
+					'xcrun simctl unavailable'
+				}
+				optional: true
+			}
+		} $else {
+			if target in ['ios', 'ios-sim'] {
+				out << Check{
+					name:     'ios_host_os'
+					ok:       false
+					detail:   'iOS SDK and xcrun simctl require a macOS host'
+					optional: true
+				}
+			}
 		}
 	}
 	return out
+}
+
+// mobile_target_ready returns true when the minimum toolchain checks for a
+// mobile `target` (`android`, `ios`, `ios-sim`) all report `ok`.
+pub fn mobile_target_ready(target string, checks []Check) bool {
+	required_names := match target {
+		'android' { ['v_version', 'android_sdk', 'android_ndk', 'aapt2', 'javac'] }
+		'ios' { ['v_version', 'ios_sdk', 'xcodebuild'] }
+		'ios-sim' { ['v_version', 'ios_sim_sdk', 'simctl'] }
+		else { return doctor_ok(checks) }
+	}
+	for req in required_names {
+		mut found := false
+		for c in checks {
+			if c.name == req && c.ok {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // doctor_ok reports whether every required check passed.
@@ -321,6 +401,19 @@ pub fn doctor_json(checks []Check) string {
 		parts << '{"name":"${json_escape(check.name)}","ok":${check.ok},"optional":${check.optional},"detail":"${json_escape(check.detail)}"}'
 	}
 	return '{"command":"doctor","ok":${doctor_ok(checks)},"checks":[${parts.join(',')}]}'
+}
+
+// doctor_json_for_target renders doctor checks with target and readiness metadata.
+pub fn doctor_json_for_target(target string, checks []Check) string {
+	if target.trim_space() == '' {
+		return doctor_json(checks)
+	}
+	mut parts := []string{}
+	for check in checks {
+		parts << '{"name":"${json_escape(check.name)}","ok":${check.ok},"optional":${check.optional},"detail":"${json_escape(check.detail)}"}'
+	}
+	ready := mobile_target_ready(target, checks)
+	return '{"command":"doctor","target":"${json_escape(target)}","ok":${doctor_ok(checks)},"ready":${ready},"checks":[${parts.join(',')}]}'
 }
 
 // doctor_text renders doctor checks as plain text.

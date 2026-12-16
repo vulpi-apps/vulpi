@@ -54,6 +54,8 @@ pub:
 	dmg_background string
 	// resources lists declarative production resources staged into the bundle.
 	resources []bundler.ResourceEntry
+	// resource_dirs lists declarative directory-tree resources staged recursively into the bundle.
+	resource_dirs []bundler.ResourceEntry
 	// info_plist_merge specifies a relative path to a custom macOS Info.plist merge file.
 	info_plist_merge string
 	// info_plist_extra specifies extra macOS Info.plist key/value pairs.
@@ -327,6 +329,7 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		external_bins:          cfg_str_list(b_map, 'external_bins')
 		dmg_background:         cfg_str(b_map, 'dmg_background')
 		resources:              cfg_resource_entries(b_map, 'resources')
+		resource_dirs:          cfg_resource_entries(b_map, 'resource_dirs')
 		info_plist_merge:       cfg_str(b_map, 'info_plist_merge')
 		info_plist_extra:       cfg_str_map(b_map, 'info_plist_extra')
 		minimum_system_version: cfg_str(b_map, 'minimum_system_version')

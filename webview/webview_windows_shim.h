@@ -161,6 +161,8 @@ void vulpi_wv2_dispatch_main(VulpiWv2DispatchFn fn, void *data);
 
 int vulpi_wv2_bounds_get(void *handle, int *x, int *y, int *w, int *h, int *position);
 int vulpi_wv2_bounds_set(void *handle, int x, int y, int w, int h, int position);
+int vulpi_wv2_capture_snapshot(void *handle, int format_code, int quality, void **out_ptr, int *out_len);
+void vulpi_wv2_free_bytes(void *ptr);
 
 #ifdef __cplusplus
 }

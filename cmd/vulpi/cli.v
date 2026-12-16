@@ -781,7 +781,7 @@ pub fn run_cli(argv []string) int {
 		'doctor' {
 			checks := run_doctor_for_target(parsed.target_os)
 			if parsed.json {
-				println(doctor_json(checks))
+				println(doctor_json_for_target(parsed.target_os, checks))
 			} else {
 				print(doctor_text(checks))
 			}

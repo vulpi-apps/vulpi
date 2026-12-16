@@ -81,7 +81,9 @@ mut:
 	version        string
 	token          string
 	devtools       bool
-	build_seq      int = 1
+	build_seq      int    = 1
+	asset_seq      int    = 1
+	reload_reason  string = 'initial'
 	sha256         string
 	artifact_bytes []u8
 	artifact_name  string
@@ -94,8 +96,8 @@ mut:
 	state &MobileDevState
 }
 
-// MobileDevServer serves `/`, `/install?token=<t>`, `/app.apk`, `/app.ipa`,
-// `/manifest.plist`, and `/status.json` over pure-V `net.http.Server`.
+// MobileDevServer serves `/`, `/install?token=<t>`, `/events`, `/app.apk`,
+// `/app.ipa`, `/manifest.plist`, and `/status.json` over pure-V `net.http.Server`.
 pub struct MobileDevServer {
 pub mut:
 	// cfg holds the initial server configuration.
@@ -318,7 +320,73 @@ pub fn (mut s MobileDevServer) update_artifact(bytes []u8, filename string) {
 	}
 	s.state.sha256 = digest
 	s.state.build_seq++
+	s.state.reload_reason = 'native_rebuild'
 	s.handler.mu.unlock()
+}
+
+// notify_asset_reload increments `asset_seq` and updates `reload_reason`
+// so connected `/events` SSE and `/status.json` clients trigger a WebView reload.
+pub fn (mut s MobileDevServer) notify_asset_reload(reason string) {
+	clean_reason := if reason.trim_space() != '' { reason.trim_space() } else { 'asset_change' }
+	s.handler.mu.@lock()
+	s.state.asset_seq++
+	s.state.reload_reason = clean_reason
+	s.handler.mu.unlock()
+}
+
+// asset_seq returns the current live asset reload sequence counter.
+pub fn (mut s MobileDevServer) asset_seq() int {
+	s.handler.mu.rlock()
+	seq := s.state.asset_seq
+	s.handler.mu.runlock()
+	return seq
+}
+
+// classify_mobile_change inspects snapshot differences between `before` and
+// `after` and returns `'none'`, `'assets'`, or `'native'`.
+pub fn classify_mobile_change(before map[string]string, after map[string]string, asset_dirs []string) string {
+	mut changed := []string{}
+	for path, mtime in after {
+		if path !in before || before[path] != mtime {
+			changed << path
+		}
+	}
+	for path, _ in before {
+		if path !in after {
+			changed << path
+		}
+	}
+	if changed.len == 0 {
+		return 'none'
+	}
+	mut normalized_dirs := ['dist', 'frontend', 'public', 'assets']
+	for d in asset_dirs {
+		clean := d.trim_space().trim_right('/')
+		if clean != '' && clean !in normalized_dirs {
+			normalized_dirs << clean
+		}
+	}
+	for rel in changed {
+		norm := rel.replace('\\', '/').trim_left('./')
+		mut is_asset := false
+		for dir in normalized_dirs {
+			if norm == dir || norm.starts_with('${dir}/') {
+				is_asset = true
+				break
+			}
+		}
+		if !is_asset {
+			lower := norm.to_lower()
+			if lower.ends_with('.html') || lower.ends_with('.css') || lower.ends_with('.js')
+				|| lower.ends_with('.mjs') || lower.ends_with('.svg') {
+				is_asset = true
+			}
+		}
+		if !is_asset {
+			return 'native'
+		}
+	}
+	return 'assets'
 }
 
 // handle serves `/`, `/install`, `/app.apk`, `/app.ipa`, `/manifest.plist`, and `/status.json`.
@@ -339,6 +407,8 @@ pub fn (mut h MobileDevHandler) handle(req http.Request) http.Response {
 		token:          h.state.token
 		devtools:       h.state.devtools
 		build_seq:      h.state.build_seq
+		asset_seq:      h.state.asset_seq
+		reload_reason:  h.state.reload_reason
 		sha256:         h.state.sha256
 		artifact_bytes: h.state.artifact_bytes
 		artifact_name:  h.state.artifact_name
@@ -371,7 +441,7 @@ pub fn (mut h MobileDevHandler) handle(req http.Request) http.Response {
 			)
 		}
 		'/status.json' {
-			body := '{"app_id":"${json_escape(st.app_id)}","version":"${json_escape(st.version)}","target":"${json_escape(st.target)}","build_seq":${st.build_seq},"sha256":"${json_escape(st.sha256)}","devtools":${st.devtools}}'
+			body := '{"app_id":"${json_escape(st.app_id)}","version":"${json_escape(st.version)}","target":"${json_escape(st.target)}","build_seq":${st.build_seq},"asset_seq":${st.asset_seq},"reload_reason":"${json_escape(st.reload_reason)}","sha256":"${json_escape(st.sha256)}","devtools":${st.devtools}}'
 			return http.new_response(
 				status: .ok
 				header: http.new_header(
@@ -379,6 +449,20 @@ pub fn (mut h MobileDevHandler) handle(req http.Request) http.Response {
 					value: 'application/json; charset=utf-8'
 				)
 				body:   body
+			)
+		}
+		'/events' {
+			ev_json := '{"build_seq":${st.build_seq},"asset_seq":${st.asset_seq},"reason":"${json_escape(st.reload_reason)}","target":"${json_escape(st.target)}"}'
+			sse_body := 'id: ${st.build_seq}:${st.asset_seq}\nevent: reload\nretry: 1500\ndata: ${ev_json}\n\n'
+			mut hdr := http.new_header(
+				key:   .content_type
+				value: 'text/event-stream; charset=utf-8'
+			)
+			hdr.add(.cache_control, 'no-cache')
+			return http.new_response(
+				status: .ok
+				header: hdr
+				body:   sse_body
 			)
 		}
 		'/app.apk' {
@@ -480,7 +564,7 @@ fn render_mobile_install_html(st MobileDevState) string {
 		'<h1>${html_escape_text(st.app_name)}</h1>' +
 		'<p>App ID: <code>${html_escape_text(st.app_id)}</code> &middot; Version: <code>${html_escape_text(st.version)}</code> &middot; Build #<span id="seq">${st.build_seq}</span></p>' +
 		'${action_block}${sha_line}' +
-		'<script>(function(){var cur=${st.build_seq};setInterval(function(){fetch("/status.json").then(function(r){return r.json();}).then(function(d){if(d&&d.build_seq>cur){location.reload();}}).catch(function(){});},2500);})();</script>' +
+		'<script>(function(){var curBuild=${st.build_seq},curAsset=${st.asset_seq};function onData(d){if(d&&(d.build_seq>curBuild||d.asset_seq>curAsset)){location.reload();}}if(typeof EventSource!=="undefined"){try{var es=new EventSource("/events");es.addEventListener("reload",function(ev){try{onData(JSON.parse(ev.data));}catch(_e){}});return;}catch(_err){}}setInterval(function(){fetch("/status.json").then(function(r){return r.json();}).then(onData).catch(function(){});},2500);})();</script>' +
 		'</body></html>'
 }
 
@@ -554,11 +638,20 @@ pub fn run_mobile_dev_loop(plan MobileDevPlan, explicit_host string, explicit_po
 	}
 	println('Watching ${plan.project_dir} for changes (Ctrl+C to stop)...')
 
+	mut asset_dirs := ['dist', 'frontend', 'public', 'assets']
+	if cfg.dist_dir != '' && cfg.dist_dir !in asset_dirs {
+		asset_dirs << cfg.dist_dir
+	}
 	mut snap := collect_watch_snapshot(plan.project_dir)
 	for {
 		time.sleep(750 * time.millisecond)
 		next_snap := collect_watch_snapshot(plan.project_dir)
-		if snapshots_changed(snap, next_snap) {
+		kind := classify_mobile_change(snap, next_snap, asset_dirs)
+		if kind == 'assets' {
+			snap = next_snap.clone()
+			srv.notify_asset_reload('asset_change')
+			println('asset change detected; signaling live reload (asset_seq=${srv.asset_seq()})')
+		} else if kind == 'native' {
 			snap = next_snap.clone()
 			println('change detected; rebuilding ${plan.project_name} (${plan.target})...')
 			new_artifact := build_mobile_artifact(mbuild) or {
@@ -568,6 +661,7 @@ pub fn run_mobile_dev_loop(plan MobileDevPlan, explicit_host string, explicit_po
 			artifact_path = new_artifact
 			if plan.target == 'android' {
 				maybe_adb_install(artifact_path)
+				maybe_adb_reverse(srv.bound_port)
 				if bytes := os.read_bytes(artifact_path) {
 					srv.update_artifact(bytes, os.base(artifact_path))
 				}
@@ -618,6 +712,30 @@ fn maybe_adb_install(apk_path string) {
 		}
 	} else if ready > 1 {
 		println('adb: ${ready} devices attached; scan QR or run `adb -s <serial> install -r ${apk_path}`')
+	}
+}
+
+fn maybe_adb_reverse(port int) {
+	if port <= 0 {
+		return
+	}
+	adb := os.find_abs_path_of_executable('adb') or { return }
+	devs := os.exec([adb, 'devices'])
+	if devs.exit_code != 0 {
+		return
+	}
+	mut ready := 0
+	for line in devs.output.split('\n') {
+		trimmed := line.trim_space()
+		if trimmed == '' || trimmed.starts_with('List of devices') {
+			continue
+		}
+		if trimmed.ends_with('\tdevice') || trimmed.ends_with(' device') {
+			ready++
+		}
+	}
+	if ready == 1 {
+		_ = os.exec([adb, 'reverse', 'tcp:${port}', 'tcp:${port}'])
 	}
 }
 

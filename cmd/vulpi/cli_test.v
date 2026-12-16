@@ -1,5 +1,6 @@
 module main
 
+import net.http
 import os
 import vulpi.bundler
 import vulpi.updater
@@ -735,9 +736,9 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 	assert t_rep.findings.any(it.message.contains('externalBin'))
 	assert t_rep.findings.any(it.message.contains('Tauri shell capability'))
 
-	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2 mobile commands (115 total)
+	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2/M4 mobile & snapshot commands (125 total)
 	specs := core_command_specs()
-	assert specs.len == 115
+	assert specs.len == 125
 	ts := generate_codegen_output('ts')
 	assert ts.contains('fsMove') && ts.contains('httpStream') && ts.contains('grantCheck')
 		&& ts.contains('openerOpenUrl') && ts.contains('idleUserIdleMs')
@@ -750,6 +751,8 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 		&& ts.contains('windowSetStatusBar') && ts.contains('permissionsCheck')
 		&& ts.contains('permissionsRequest') && ts.contains('hapticsImpact')
 		&& ts.contains('shareShare') && ts.contains('biometricsAuthenticate')
+		&& ts.contains('geolocationGetCurrentPosition') && ts.contains('keyboardShow')
+		&& ts.contains('cameraCapturePhoto') && ts.contains('webviewCaptureSnapshot')
 }
 
 fn test_linux_release_compiler_overrides() {
@@ -1162,7 +1165,83 @@ fn test_mobile_package_config_propagates_m2_metadata() {
 	assert pkg.mobile_status_bar_background == '#0f172a'
 	assert pkg.mobile_status_bar_overlay == true
 	assert pkg.mobile_status_bar_visible == true
+	assert pkg.mobile_permissions.len > 0
 	assert 'camera' in pkg.mobile_permissions
 	assert 'notifications' in pkg.mobile_permissions
 	assert pkg.mobile_usage_descriptions['NSCameraUsageDescription'] == 'Mobile probe checks camera permission gating.'
+}
+
+fn test_mobile_dev_live_reload_sse_and_doctor_target_json() ! {
+	before := {
+		'main.v':          '10'
+		'dist/index.html': '20'
+		'dist/app.js':     '30'
+	}
+	assert classify_mobile_change(before, before, ['dist']) == 'none'
+	after_asset := {
+		'main.v':          '10'
+		'dist/index.html': '21'
+		'dist/app.js':     '30'
+	}
+	assert classify_mobile_change(before, after_asset, ['dist']) == 'assets'
+	after_native := {
+		'main.v':          '11'
+		'dist/index.html': '21'
+		'dist/app.js':     '30'
+	}
+	assert classify_mobile_change(before, after_native, ['dist']) == 'native'
+
+	mut srv := new_mobile_dev_server(
+		target:         'android'
+		app_name:       'livedemo'
+		app_id:         'dev.vulpi.livedemo'
+		bind_host:      '127.0.0.1'
+		advertise_host: '127.0.0.1'
+		port:           0
+		token:          'tok-sse'
+	)!
+	srv.start()!
+	defer { srv.stop() }
+
+	ev1 := http.get('${srv.url()}/events')!
+	assert ev1.status_code == 200
+	assert ev1.header.get(.content_type) or { '' } == 'text/event-stream; charset=utf-8'
+	assert ev1.body.contains('event: reload')
+	assert ev1.body.contains('"asset_seq":1')
+
+	srv.notify_asset_reload('dist_updated')
+	assert srv.asset_seq() == 2
+	st := http.get('${srv.url()}/status.json')!
+	assert st.body.contains('"asset_seq":2')
+	assert st.body.contains('"reload_reason":"dist_updated"')
+	ev2 := http.get('${srv.url()}/events')!
+	assert ev2.body.contains('"asset_seq":2')
+
+	android_checks := run_doctor_for_target('android')
+	assert android_checks.any(it.name == 'android_sdk')
+	assert android_checks.any(it.name == 'android_devices')
+	a_json := doctor_json_for_target('android', android_checks)
+	assert a_json.contains('"target":"android"')
+	assert a_json.contains('"ready":')
+
+	plugins := official_plugins()
+	assert plugins.any(it.name == 'geolocation')
+	assert plugins.any(it.name == 'keyboard')
+	assert plugins.any(it.name == 'camera')
+
+	// G-22 resource_dirs config parsing & bundle propagation
+	res_root := os.join_path(os.temp_dir(), 'vulpi-cli-resource-dirs-${os.getpid()}')
+	os.rmdir_all(res_root) or {}
+	defer { os.rmdir_all(res_root) or {} }
+	os.mkdir_all(os.join_path(res_root, 'assets', 'fonts'))!
+	os.write_file(os.join_path(res_root, 'v.mod'), "Module {\n\tname: 'resdemo'\n\tversion: '0.2.0'\n}\n")!
+	os.write_file(os.join_path(res_root, 'main.v'), 'module main\nfn main() {}\n')!
+	os.write_file(os.join_path(res_root, 'assets', 'fonts', 'inter.woff2'), 'woff2')!
+	os.write_file(os.join_path(res_root, 'vulpi.config.json'),
+		'{"bundle":{"resource_dirs":[{"src":"assets","dst":"web/assets"}]}}')!
+	bplan := bundle_plan_format(res_root, 'bundle')!
+	assert bplan.resource_dirs.len == 1
+	bcfg := bundle_config(bplan)
+	assert bcfg.effective_resources().len == 1
+	assert bcfg.effective_resources()[0].dst == 'web/assets'
 }

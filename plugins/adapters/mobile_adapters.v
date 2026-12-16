@@ -1,13 +1,16 @@
-// Mobile runtime permissions, haptics, share, and biometrics IPC adapters
-// for `vulpi.plugins.adapters`.
+// Mobile runtime permissions, haptics, share, biometrics, geolocation, keyboard,
+// and camera IPC adapters for `vulpi.plugins.adapters`.
 module adapters
 
 import json2
 import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.biometrics
+import vulpi.plugins.camera
+import vulpi.plugins.geolocation
 import vulpi.plugins.haptics
 import vulpi.plugins.hosts
+import vulpi.plugins.keyboard
 import vulpi.plugins.share
 
 // command_permissions_check is the capability and IPC command name for querying OS permission state.
@@ -42,6 +45,33 @@ pub const command_biometrics_is_available = 'biometrics.is_available'
 
 // command_biometrics_authenticate is the capability and IPC command name for native biometric authentication.
 pub const command_biometrics_authenticate = 'biometrics.authenticate'
+
+// command_geolocation_get_current_position is the capability and IPC command name for a single geolocation fix.
+pub const command_geolocation_get_current_position = 'geolocation.get_current_position'
+
+// command_geolocation_watch_position is the capability and IPC command name for starting a geolocation watch.
+pub const command_geolocation_watch_position = 'geolocation.watch_position'
+
+// command_geolocation_clear_watch is the capability and IPC command name for stopping a geolocation watch.
+pub const command_geolocation_clear_watch = 'geolocation.clear_watch'
+
+// command_keyboard_show is the capability and IPC command name for showing the mobile soft keyboard.
+pub const command_keyboard_show = 'keyboard.show'
+
+// command_keyboard_hide is the capability and IPC command name for hiding the mobile soft keyboard.
+pub const command_keyboard_hide = 'keyboard.hide'
+
+// command_keyboard_set_resize_mode is the capability and IPC command name for configuring soft-keyboard viewport resizing.
+pub const command_keyboard_set_resize_mode = 'keyboard.set_resize_mode'
+
+// command_camera_capture_photo is the capability and IPC command name for capturing a photo with the mobile camera.
+pub const command_camera_capture_photo = 'camera.capture_photo'
+
+// command_camera_pick_image is the capability and IPC command name for picking image(s) from the mobile library.
+pub const command_camera_pick_image = 'camera.pick_image'
+
+// command_camera_scan_barcode is the capability and IPC command name for scanning a QR/barcode with the mobile camera.
+pub const command_camera_scan_barcode = 'camera.scan_barcode'
 
 struct UnboundMobileHost {}
 
@@ -112,6 +142,22 @@ struct BiometricsAuthInput {
 	allow_device_credential bool
 }
 
+struct GeoWatchInput {
+	channel_id           string
+	enable_high_accuracy bool
+	timeout_ms           int = 10000
+	maximum_age_ms       int
+	min_distance_m       f64
+}
+
+struct GeoClearWatchInput {
+	watch_id string
+}
+
+struct KeyboardResizeInput {
+	mode string
+}
+
 // set_mobile_host attaches a runtime `hosts.MobileHost` to `a` (for
 // `window.set_status_bar`, `permissions.*`).
 pub fn (a Adapters) set_mobile_host(host hosts.MobileHost) {
@@ -128,7 +174,8 @@ fn (a Adapters) mobile_host() hosts.MobileHost {
 	return st.mobile_host
 }
 
-// register_mobile_plugins registers `permissions.*`, `haptics.*`, `share.*`, and `biometrics.*` commands.
+// register_mobile_plugins registers `permissions.*`, `haptics.*`, `share.*`,
+// `biometrics.*`, `geolocation.*`, `keyboard.*`, and `camera.*` commands.
 pub fn register_mobile_plugins(mut router ipc.Router, a Adapters) {
 	router.register(command_permissions_check, fn [a] (msg ipc.Message) !string {
 		return a.handle_permissions_check(msg)!
@@ -162,6 +209,33 @@ pub fn register_mobile_plugins(mut router ipc.Router, a Adapters) {
 	})
 	router.register(command_biometrics_authenticate, fn [a] (msg ipc.Message) !string {
 		return a.handle_biometrics_authenticate(msg)!
+	})
+	router.register(command_geolocation_get_current_position, fn [a] (msg ipc.Message) !string {
+		return a.handle_geolocation_get_current_position(msg)!
+	})
+	router.register(command_geolocation_watch_position, fn [a] (msg ipc.Message) !string {
+		return a.handle_geolocation_watch_position(msg)!
+	})
+	router.register(command_geolocation_clear_watch, fn [a] (msg ipc.Message) !string {
+		return a.handle_geolocation_clear_watch(msg)!
+	})
+	router.register(command_keyboard_show, fn [a] (msg ipc.Message) !string {
+		return a.handle_keyboard_show(msg)!
+	})
+	router.register(command_keyboard_hide, fn [a] (msg ipc.Message) !string {
+		return a.handle_keyboard_hide(msg)!
+	})
+	router.register(command_keyboard_set_resize_mode, fn [a] (msg ipc.Message) !string {
+		return a.handle_keyboard_set_resize_mode(msg)!
+	})
+	router.register(command_camera_capture_photo, fn [a] (msg ipc.Message) !string {
+		return a.handle_camera_capture_photo(msg)!
+	})
+	router.register(command_camera_pick_image, fn [a] (msg ipc.Message) !string {
+		return a.handle_camera_pick_image(msg)!
+	})
+	router.register(command_camera_scan_barcode, fn [a] (msg ipc.Message) !string {
+		return a.handle_camera_scan_barcode(msg)!
 	})
 }
 
@@ -348,6 +422,145 @@ pub fn (a Adapters) handle_biometrics_authenticate(msg ipc.Message) !string {
 	return json2.encode(res)
 }
 
+// handle_geolocation_get_current_position handles `geolocation.get_current_position`.
+pub fn (a Adapters) handle_geolocation_get_current_position(msg ipc.Message) !string {
+	a.require_capability(command_geolocation_get_current_position)!
+	opts := geolocation.parse_position_options_json(msg.payload)!
+	pos := geolocation.get_current_position(opts)!
+	return json2.encode(pos)
+}
+
+// handle_geolocation_watch_position handles `geolocation.watch_position`.
+// When `channel_id` is provided in the JSON payload, streaming updates are
+// forwarded onto that IPC channel.
+pub fn (a Adapters) handle_geolocation_watch_position(msg ipc.Message) !string {
+	a.require_capability(command_geolocation_watch_position)!
+	trimmed := msg.payload.trim_space()
+	mut opts := geolocation.PositionOptions{}
+	mut channel_id := ''
+	if trimmed != '' && trimmed != 'null' {
+		inp := json2.decode[GeoWatchInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid geolocation.watch_position JSON: ${err.msg()}')
+		}
+		channel_id = inp.channel_id.trim_space()
+		opts = geolocation.PositionOptions{
+			enable_high_accuracy: inp.enable_high_accuracy
+			timeout_ms:           inp.timeout_ms
+			maximum_age_ms:       inp.maximum_age_ms
+			min_distance_m:       inp.min_distance_m
+		}
+	}
+	mut st := a.state
+	st.mu.lock()
+	emitter := st.channel_emit
+	st.mu.unlock()
+	watch_id := geolocation.watch_position(opts, fn [emitter, channel_id] (upd geolocation.WatchUpdate) {
+		if channel_id == '' {
+			return
+		}
+		encoded := json2.encode(upd)
+		if upd.error != '' {
+			emitter(channel_id, .error, encoded)
+		} else {
+			emitter(channel_id, .data, encoded)
+		}
+	})!
+	if channel_id != '' {
+		st.mu.lock()
+		st.geo_watch_channels[watch_id] = channel_id
+		st.mu.unlock()
+	}
+	return json2.encode({
+		'watch_id': watch_id
+	})
+}
+
+// handle_geolocation_clear_watch handles `geolocation.clear_watch`.
+pub fn (a Adapters) handle_geolocation_clear_watch(msg ipc.Message) !string {
+	a.require_capability(command_geolocation_clear_watch)!
+	trimmed := msg.payload.trim_space()
+	watch_id := if trimmed.starts_with('{') {
+		inp := json2.decode[GeoClearWatchInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid geolocation.clear_watch JSON: ${err.msg()}')
+		}
+		inp.watch_id
+	} else {
+		trimmed
+	}
+	cleared := geolocation.clear_watch(watch_id)!
+	mut st := a.state
+	st.mu.lock()
+	ch_id := st.geo_watch_channels[watch_id.trim_space()] or { '' }
+	if ch_id != '' {
+		st.geo_watch_channels.delete(watch_id.trim_space())
+	}
+	emitter := st.channel_emit
+	st.mu.unlock()
+	if cleared && ch_id != '' {
+		emitter(ch_id, .end, '')
+	}
+	return json2.encode({
+		'cleared': cleared
+	})
+}
+
+// handle_keyboard_show handles `keyboard.show`.
+pub fn (a Adapters) handle_keyboard_show(_msg ipc.Message) !string {
+	a.require_capability(command_keyboard_show)!
+	keyboard.show()!
+	return '{"ok":true}'
+}
+
+// handle_keyboard_hide handles `keyboard.hide`.
+pub fn (a Adapters) handle_keyboard_hide(_msg ipc.Message) !string {
+	a.require_capability(command_keyboard_hide)!
+	keyboard.hide()!
+	return '{"ok":true}'
+}
+
+// handle_keyboard_set_resize_mode handles `keyboard.set_resize_mode`.
+pub fn (a Adapters) handle_keyboard_set_resize_mode(msg ipc.Message) !string {
+	a.require_capability(command_keyboard_set_resize_mode)!
+	trimmed := msg.payload.trim_space()
+	mode_str := if trimmed.starts_with('{') {
+		inp := json2.decode[KeyboardResizeInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid keyboard.set_resize_mode JSON: ${err.msg()}')
+		}
+		inp.mode
+	} else {
+		trimmed
+	}
+	mode := keyboard.parse_resize_mode(mode_str)!
+	keyboard.set_resize_mode(mode)!
+	return json2.encode({
+		'mode': keyboard.resize_mode_name(mode)
+	})
+}
+
+// handle_camera_capture_photo handles `camera.capture_photo`.
+pub fn (a Adapters) handle_camera_capture_photo(msg ipc.Message) !string {
+	a.require_capability(command_camera_capture_photo)!
+	opts := camera.parse_capture_options_json(msg.payload)!
+	res := camera.capture_photo(opts)!
+	return json2.encode(res)
+}
+
+// handle_camera_pick_image handles `camera.pick_image`.
+pub fn (a Adapters) handle_camera_pick_image(msg ipc.Message) !string {
+	a.require_capability(command_camera_pick_image)!
+	opts := camera.parse_pick_options_json(msg.payload)!
+	res := camera.pick_image(opts)!
+	return json2.encode(res)
+}
+
+// handle_camera_scan_barcode handles `camera.scan_barcode`.
+pub fn (a Adapters) handle_camera_scan_barcode(msg ipc.Message) !string {
+	a.require_capability(command_camera_scan_barcode)!
+	opts := camera.parse_barcode_options_json(msg.payload)!
+	res := camera.scan_barcode(opts)!
+	return json2.encode(res)
+}
+
 // mobile_command_specs returns canonical `ipc.CommandSpec` descriptors for
 // `permissions.*`, `haptics.*`, `share.*`, and `biometrics.*`.
 pub fn mobile_command_specs() []ipc.CommandSpec {
@@ -477,6 +690,131 @@ pub fn mobile_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
 				ipc.FieldSpec{ name: 'error_code', kind: .string_type },
 				ipc.FieldSpec{ name: 'message', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_geolocation_get_current_position
+			description:    'Acquire a single geographic coordinate fix from mobile GPS/network location.'
+			capability:     command_geolocation_get_current_position
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'enable_high_accuracy', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'maximum_age_ms', kind: .int_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'latitude', kind: .float_type },
+				ipc.FieldSpec{ name: 'longitude', kind: .float_type },
+				ipc.FieldSpec{ name: 'accuracy', kind: .float_type },
+				ipc.FieldSpec{ name: 'altitude', kind: .float_type },
+				ipc.FieldSpec{ name: 'altitude_accuracy', kind: .float_type },
+				ipc.FieldSpec{ name: 'heading', kind: .float_type },
+				ipc.FieldSpec{ name: 'speed', kind: .float_type },
+				ipc.FieldSpec{ name: 'timestamp_ms', kind: .int_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_geolocation_watch_position
+			description:    'Subscribe to streaming mobile geolocation updates pushed onto an optional IPC channel.'
+			capability:     command_geolocation_watch_position
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'channel_id', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'enable_high_accuracy', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'maximum_age_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'min_distance_m', kind: .float_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'watch_id', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_geolocation_clear_watch
+			description:    'Stop an active mobile geolocation watch subscription by watch_id.'
+			capability:     command_geolocation_clear_watch
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'watch_id', kind: .string_type },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cleared', kind: .bool_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_keyboard_show
+			description:    'Present the mobile soft keyboard.'
+			capability:     command_keyboard_show
+			payload_format: 'empty'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        command_keyboard_hide
+			description:    'Dismiss the mobile soft keyboard.'
+			capability:     command_keyboard_hide
+			payload_format: 'empty'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        command_keyboard_set_resize_mode
+			description:    'Configure soft-keyboard viewport resize mode (native, body, ionic, none).'
+			capability:     command_keyboard_set_resize_mode
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'mode', kind: .string_type },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'mode', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_camera_capture_photo
+			description:    'Capture a photo via the native mobile camera (fail-closed on desktop or permission denial).'
+			capability:     command_camera_capture_photo
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'quality', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_width', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_height', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'facing', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'allow_editing', kind: .bool_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'assets', kind: .array_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_camera_pick_image
+			description:    'Select one or more images from the mobile photo library.'
+			capability:     command_camera_pick_image
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'quality', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_width', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_height', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'allow_multiple', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'limit', kind: .int_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'assets', kind: .array_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_camera_scan_barcode
+			description:    'Scan a QR or barcode using native Android/iOS camera APIs without external CocoaPods.'
+			capability:     command_camera_scan_barcode
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'formats', kind: .array_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'facing', kind: .string_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
+				ipc.FieldSpec{ name: 'value', kind: .string_type },
+				ipc.FieldSpec{ name: 'format', kind: .string_type },
 			]
 		},
 	]

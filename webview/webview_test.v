@@ -784,3 +784,81 @@ fn test_effective_debug_respects_release_guard() {
 fn test_devtools_disabled_error_message() {
 	assert devtools_disabled_error().msg().contains('disabled in release builds')
 }
+
+struct MockSnapshotView {
+mut:
+	closed bool
+	last   SnapshotOptions
+}
+
+fn (v MockSnapshotView) navigate(_url string) ! {}
+
+fn (v MockSnapshotView) load_html(_html string) ! {}
+
+fn (v MockSnapshotView) eval(_js string) ! {}
+
+fn (v MockSnapshotView) set_title(_title string) ! {}
+
+fn (v MockSnapshotView) set_menu(_items []MenuItem) ! {}
+
+fn (v MockSnapshotView) show_context_menu(_items []MenuItem) ! {}
+
+fn (mut v MockSnapshotView) close() {
+	v.closed = true
+}
+
+fn (v &MockSnapshotView) run() {}
+
+fn (v MockSnapshotView) capture_snapshot(opts SnapshotOptions) ![]u8 {
+	_ = opts
+	return [u8(0x89), `P`, `N`, `G`, 0x0d, 0x0a, 0x1a, 0x0a]
+}
+
+struct MockPlainView {
+mut:
+	closed bool
+}
+
+fn (v MockPlainView) navigate(_url string) ! {}
+
+fn (v MockPlainView) load_html(_html string) ! {}
+
+fn (v MockPlainView) eval(_js string) ! {}
+
+fn (v MockPlainView) set_title(_title string) ! {}
+
+fn (v MockPlainView) set_menu(_items []MenuItem) ! {}
+
+fn (v MockPlainView) show_context_menu(_items []MenuItem) ! {}
+
+fn (mut v MockPlainView) close() {
+	v.closed = true
+}
+
+fn (v &MockPlainView) run() {}
+
+fn test_capture_snapshot_options_and_host_dispatch() ! {
+	_ := validate_snapshot_options(SnapshotOptions{})!
+	validate_snapshot_options(SnapshotOptions{ quality: 0 }) or {
+		assert err is InvalidConfigError
+		validate_snapshot_options(SnapshotOptions{ width: -1 }) or {
+			assert err is InvalidConfigError
+			snap := capture_snapshot(MockSnapshotView{}, SnapshotOptions{
+				format:  .png
+				quality: 95
+				width:   640
+				height:  480
+			})!
+			assert snap.len == 8
+			assert snap[0] == 0x89 && snap[1] == `P` && snap[2] == `N` && snap[3] == `G`
+
+			capture_snapshot(MockPlainView{}, SnapshotOptions{}) or {
+				assert err is UnsupportedError
+				return
+			}
+			assert false, 'expected UnsupportedError on view without SnapshotHost'
+		}
+		assert false, 'expected InvalidConfigError for negative width'
+	}
+	assert false, 'expected InvalidConfigError for quality 0'
+}

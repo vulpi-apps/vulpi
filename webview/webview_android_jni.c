@@ -93,6 +93,12 @@ static jobject g_bridge_obj = NULL;
 static jclass g_bridge_cls = NULL;
 static int g_v_main_started = 0;
 
+typedef void (*VulpiGeoWatchNativeCb)(const char *, double, double, double, double, double, double, int64_t, const char *);
+typedef void (*VulpiKeyboardNativeCb)(int, int, int);
+
+static VulpiGeoWatchNativeCb g_geo_watch_cb = NULL;
+static VulpiKeyboardNativeCb g_keyboard_ev_cb = NULL;
+
 static jmethodID g_m_create_webview = NULL;
 static jmethodID g_m_navigate = NULL;
 static jmethodID g_m_eval_js = NULL;
@@ -1180,4 +1186,106 @@ JNIEXPORT jint JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnBackPressed(
 	int64_t handled = cb(ctx);
 	vulpi_gc_leave(gc);
 	return handled ? 1 : 0;
+}
+
+void vulpi_android_register_geo_cb(void *cb) {
+	pthread_mutex_lock(&g_jni_mu);
+	g_geo_watch_cb = (VulpiGeoWatchNativeCb)cb;
+	pthread_mutex_unlock(&g_jni_mu);
+}
+
+void vulpi_android_register_keyboard_cb(void *cb) {
+	pthread_mutex_lock(&g_jni_mu);
+	g_keyboard_ev_cb = (VulpiKeyboardNativeCb)cb;
+	pthread_mutex_unlock(&g_jni_mu);
+}
+
+JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnLocationUpdate(
+    JNIEnv *env, jclass clazz, jstring watch_id, jdouble lat, jdouble lon,
+    jdouble acc, jdouble alt, jdouble bearing, jdouble speed, jlong ts_ms, jstring err_str) {
+	(void)clazz;
+	pthread_mutex_lock(&g_jni_mu);
+	VulpiGeoWatchNativeCb cb = g_geo_watch_cb;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (env == NULL || cb == NULL) {
+		return;
+	}
+	char *wid_copy = vulpi_dup_jstring(env, watch_id, NULL);
+	char *err_copy = vulpi_dup_jstring(env, err_str, NULL);
+	VulpiGcGuard gc = vulpi_gc_enter();
+	cb(wid_copy != NULL ? wid_copy : "", (double)lat, (double)lon, (double)acc,
+	   (double)alt, (double)bearing, (double)speed, (int64_t)ts_ms,
+	   err_copy != NULL ? err_copy : "");
+	vulpi_gc_leave(gc);
+	free(wid_copy);
+	free(err_copy);
+}
+
+JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnKeyboardEvent(
+    JNIEnv *env, jclass clazz, jint visible, jint height_px, jint duration_ms) {
+	(void)env;
+	(void)clazz;
+	pthread_mutex_lock(&g_jni_mu);
+	VulpiKeyboardNativeCb cb = g_keyboard_ev_cb;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (cb == NULL) {
+		return;
+	}
+	VulpiGcGuard gc = vulpi_gc_enter();
+	cb((int)visible, (int)height_px, (int)duration_ms);
+	vulpi_gc_leave(gc);
+}
+
+void vulpi_android_free_bytes(void *ptr) {
+	if (ptr != NULL) {
+		free(ptr);
+	}
+}
+
+int64_t vulpi_android_capture_snapshot(void *handle_ptr, int64_t format_code, int64_t quality,
+    int64_t target_w, int64_t target_h, void **out_ptr, int64_t *out_len) {
+	if (out_ptr != NULL) *out_ptr = NULL;
+	if (out_len != NULL) *out_len = 0;
+	if (handle_ptr == NULL || out_ptr == NULL || out_len == NULL) {
+		return 0;
+	}
+	int did_attach = 0;
+	JNIEnv *env = vulpi_attach_env(&did_attach);
+	if (env == NULL) {
+		return 0;
+	}
+	pthread_mutex_lock(&g_jni_mu);
+	jclass bridge_cls = g_bridge_cls;
+	pthread_mutex_unlock(&g_jni_mu);
+	int64_t rc = 0;
+	if (bridge_cls != NULL) {
+		jmethodID mid = (*env)->GetStaticMethodID(env, bridge_cls, "captureSnapshot", "(JIIII)[B");
+		if (vulpi_clear_jni_exception(env)) {
+			mid = NULL;
+		}
+		if (mid != NULL) {
+			jbyteArray arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, bridge_cls, mid,
+			    (jlong)(uintptr_t)handle_ptr, (jint)format_code, (jint)quality,
+			    (jint)target_w, (jint)target_h);
+			if (!vulpi_clear_jni_exception(env) && arr != NULL) {
+				jsize len = (*env)->GetArrayLength(env, arr);
+				if (len > 0) {
+					void *buf = malloc((size_t)len);
+					if (buf != NULL) {
+						(*env)->GetByteArrayRegion(env, arr, 0, len, (jbyte *)buf);
+						if (!vulpi_clear_jni_exception(env)) {
+							*out_ptr = buf;
+							*out_len = (int64_t)len;
+							rc = 1;
+						} else {
+							free(buf);
+						}
+					}
+				}
+				(*env)->DeleteLocalRef(env, arr);
+			}
+		}
+	}
+	vulpi_detach_env(did_attach);
+	return rc;
 }

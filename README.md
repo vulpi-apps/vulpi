@@ -42,16 +42,18 @@ webview (WebKitGTK 4.1 on Linux, WKWebView on macOS/iOS, WebView2 on Windows,
 
 ## Real Measured Highlights
 
-All numbers below are reproducible measurements from the
-[Vulpi Benchmarks](https://vulpi-apps.github.io/benchmarks/) suite and the
+All numbers below are reproducible CI measurements for Vulpi `v0.17.1` from
+[`vulpi-apps/benchmarks`](https://github.com/vulpi-apps/benchmarks)
+([live dashboard](https://vulpi-apps.github.io/benchmarks/)) and the
 [Dez migration case study](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/):
 
-| Metric                                                                                                |         Vulpi |       Comparison | Highlight                                          |
-|-------------------------------------------------------------------------------------------------------|--------------:|-----------------:|----------------------------------------------------|
-| Minimal release binary                                                                                |  **0.81 MiB** |                — | Tiny native executable, zero bundled browser       |
-| Dev workspace footprint                                                                               |  **1.48 MiB** | Tauri (~984 MiB) | **665× smaller** dev workspace                     |
-| Clean release build time                                                                              |   **16.61 s** | Tauri (~144.5 s) | **8.7× faster** clean release build                |
-| Real-app disk footprint ([Dez](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/)) | **38.92 MiB** | Tauri (6.65 GiB) | **175× less disk** in a real desktop app migration |
+| Metric                                                                                                |         Vulpi |         Comparison | Highlight                                         |
+|-------------------------------------------------------------------------------------------------------|--------------:|-------------------:|---------------------------------------------------|
+| Minimal release binary                                                                                |  **1.02 MiB** | Tauri (3.43 MiB)   | **3.3× smaller** native executable, zero Chromium |
+| Dev workspace footprint                                                                               |  **1.72 MiB** | Tauri (983.6 MiB)  | **573× smaller** dev workspace                    |
+| Clean release build time                                                                              |  **12.977 s** | Tauri (156.315 s)  | **12.0× faster** clean release build              |
+| E2E IPC round-trip latency (p50)                                                                      | **178.57 µs** |                  — | **5,425 ops/s** over typed capability bridge      |
+| Real-app binary ([Dez](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/))         |  **6.14 MiB** | Tauri (16.74 MiB)  | **2.7× smaller** binary & **14.0× less** disk     |
 
 ## Quickstart
 
@@ -186,9 +188,11 @@ ln -s /path/to/vulpi ~/.vmodules/vulpi
 > directory inside the checkout must be re-pointed at the repository root, or replaced
 > by `v install --git` above.
 
-CLI commands: `doctor`, `info`, `capabilities`, `build` (incl. `--target android|ios|ios-sim`),
-`dev` (incl. `--target android|ios|ios-sim` with terminal QR code install server), `check`, and
-`bundle [path]` (bundles a project into `target/bundle/` or `target/mobile/`; `--json` plans).
+CLI commands: `doctor` (including `--target android|ios --json`), `info`, `capabilities`, `build`
+(including `--target android|ios|ios-sim`), `dev` (including `--target android|ios-sim` with QR
+LAN install server and `/events` SSE live reload), `check`, `plugin`, `update`, and `bundle` /
+`package` (with declarative `bundle.resources` and `bundle.resource_dirs` staging across desktop
+and mobile formats).
 
 ## Local Environment (Reference)
 
@@ -293,6 +297,20 @@ have not yet been live GUI verified.
 
 See [Native menus](webview/MENUS.md) for the application and context menu API,
 selection events, limitations, and desktop verification instructions.
+
+### Mobile Capabilities & Native Snapshots
+
+- **Official mobile plugins**: `permissions`, `haptics`, `share`, `biometrics`,
+  `geolocation` (with streaming `watch_position`), `keyboard` (viewport resize modes +
+  `keyboard:will_show`/`keyboard:will_hide`), and `camera` (photo capture, library picker,
+  native QR/barcode scanning without external CocoaPods).
+- **Native viewport snapshots**: `webview.capture_snapshot` (and capability-gated IPC command
+  `webview.capture_snapshot`) captures PNG/JPEG screenshots across WebKitGTK, WKWebView,
+  WebView2, Android WebView, and iOS WKWebView.
+- **Release engineering & crash safety**: declarative `bundle.resource_dirs` staging across
+  Linux (`.deb`, AppImage, `.rpm`, `.tar.gz`), macOS (`.app`, `.dmg`), Windows (NSIS, WiX MSI),
+  Android, and iOS; sanitized `runtime.on_crash` panic & signal envelopes; and Ed25519-signed
+  v2 updater manifests with SHA-256 verification and automatic crash rollback.
 
 ## Architecture & Security
 

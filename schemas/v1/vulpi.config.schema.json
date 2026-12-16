@@ -955,6 +955,33 @@
             }
           ]
         },
+        "resource_dirs": {
+          "description": "Declarative directory-tree resources and sidecar asset directories staged recursively into platform-native bundle resource directories.",
+          "oneOf": [
+            {
+              "type": "array",
+              "default": [],
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "$ref": "#/$defs/resourceEntry"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
         "info_plist_merge": {
           "type": "string",
           "minLength": 1,

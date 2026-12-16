@@ -81,6 +81,8 @@ pub:
 	dmg_background string
 	// resources lists declarative production resource mappings.
 	resources []bundler.ResourceEntry
+	// resource_dirs lists declarative directory-tree resource mappings.
+	resource_dirs []bundler.ResourceEntry
 	// info_plist_merge is the optional custom macOS Info.plist merge path.
 	info_plist_merge string
 	// info_plist_extra maps extra macOS Info.plist keys to values.
@@ -235,6 +237,7 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		external_bins:                proj_cfg.bundle.external_bins
 		dmg_background:               proj_cfg.bundle.dmg_background
 		resources:                    proj_cfg.bundle.resources
+		resource_dirs:                proj_cfg.bundle.resource_dirs
 		info_plist_merge:             proj_cfg.bundle.info_plist_merge
 		info_plist_extra:             proj_cfg.bundle.info_plist_extra
 		minimum_system_version:       proj_cfg.bundle.minimum_system_version
@@ -366,6 +369,7 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		external_bins:                proj_cfg.bundle.external_bins
 		dmg_background:               proj_cfg.bundle.dmg_background
 		resources:                    proj_cfg.bundle.resources
+		resource_dirs:                proj_cfg.bundle.resource_dirs
 		info_plist_merge:             proj_cfg.bundle.info_plist_merge
 		info_plist_extra:             proj_cfg.bundle.info_plist_extra
 		minimum_system_version:       proj_cfg.bundle.minimum_system_version
@@ -438,6 +442,7 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		external_bins:                plan.external_bins
 		dmg_background:               plan.dmg_background
 		resources:                    plan.resources
+		resource_dirs:                plan.resource_dirs
 		info_plist_merge:             plan.info_plist_merge
 		info_plist_extra:             plan.info_plist_extra
 		minimum_system_version:       plan.minimum_system_version

@@ -373,6 +373,48 @@ mut:
 	request_os_permission(kind string) !MobilePermissionStatus
 }
 
+// SnapshotInput parses JSON arguments for `webview.capture_snapshot`.
+pub struct SnapshotInput {
+pub:
+	// window_id selects a target window (`0` selects the primary window).
+	window_id int
+	// format selects `'png'` (default) or `'jpeg'`.
+	format string = 'png'
+	// quality controls JPEG compression quality (`1..100`, default 90).
+	quality int = 90
+	// width optionally scales snapshot width in pixels (`0` = native width).
+	width int
+	// height optionally scales snapshot height in pixels (`0` = native height).
+	height int
+}
+
+// SnapshotPayload holds the base64-encoded image returned by `webview.capture_snapshot`.
+pub struct SnapshotPayload {
+pub:
+	// format is `'png'` or `'jpeg'`.
+	format string
+	// mime_type is `'image/png'` or `'image/jpeg'`.
+	mime_type string
+	// bytes_len is the unencoded image byte length.
+	bytes_len int
+	// data_b64 is the base64-encoded PNG or JPEG image payload.
+	data_b64 string
+}
+
+// SnapshotHost is an optional sub-interface implemented by runtime hosts that
+// support capturing native WebView screenshots (`webview.capture_snapshot`).
+pub interface SnapshotHost {
+mut:
+	// capture_snapshot captures a native screenshot of `window_id`.
+	capture_snapshot(window_id int, inp SnapshotInput) !SnapshotPayload
+}
+
+// SnapshotHostBinder is implemented by adapter sets that accept a `SnapshotHost`.
+pub interface SnapshotHostBinder {
+	// set_snapshot_host attaches a runtime `SnapshotHost`.
+	set_snapshot_host(host SnapshotHost)
+}
+
 // Bindings connects an adapter set to a runtime without importing its implementations.
 pub interface Bindings {
 	set_app_id(app_id string)

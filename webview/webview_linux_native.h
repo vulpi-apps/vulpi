@@ -929,4 +929,90 @@ static int vulpi_gtk_response_frame_info(void *decision_ptr, const char **uri_ou
     return webkit_response_policy_decision_is_main_frame_main_resource(rd) ? 1 : 0;
 }
 
+typedef struct VulpiGtkSnapshotState {
+    int done;
+    int ok;
+    int format_code; /* 0 = png, 1 = jpeg */
+    int quality;
+    int target_w;
+    int target_h;
+    gchar *out_buf;
+    gsize out_len;
+} VulpiGtkSnapshotState;
+
+static void vulpi_gtk_snapshot_ready_cb(GObject *source, GAsyncResult *res, gpointer user_data) {
+    VulpiGtkSnapshotState *st = (VulpiGtkSnapshotState *)user_data;
+    if (st == NULL) return;
+    GError *err = NULL;
+    cairo_surface_t *surf = webkit_web_view_get_snapshot_finish(WEBKIT_WEB_VIEW(source), res, &err);
+    if (err != NULL) {
+        g_error_free(err);
+    }
+    if (surf != NULL) {
+        int sw = cairo_image_surface_get_width(surf);
+        int sh = cairo_image_surface_get_height(surf);
+        if (sw > 0 && sh > 0) {
+            GdkPixbuf *pix = gdk_pixbuf_get_from_surface(surf, 0, 0, sw, sh);
+            if (pix != NULL) {
+                GdkPixbuf *scaled = pix;
+                if (st->target_w > 0 || st->target_h > 0) {
+                    int dw = st->target_w > 0 ? st->target_w : sw;
+                    int dh = st->target_h > 0 ? st->target_h : sh;
+                    if (dw != sw || dh != sh) {
+                        GdkPixbuf *tmp = gdk_pixbuf_scale_simple(pix, dw, dh, GDK_INTERP_BILINEAR);
+                        if (tmp != NULL) {
+                            scaled = tmp;
+                        }
+                    }
+                }
+                gboolean saved = FALSE;
+                GError *save_err = NULL;
+                if (st->format_code == 1) {
+                    char qbuf[16];
+                    snprintf(qbuf, sizeof qbuf, "%d", st->quality > 0 && st->quality <= 100 ? st->quality : 90);
+                    saved = gdk_pixbuf_save_to_buffer(scaled, &st->out_buf, &st->out_len, "jpeg", &save_err, "quality", qbuf, NULL);
+                } else {
+                    saved = gdk_pixbuf_save_to_buffer(scaled, &st->out_buf, &st->out_len, "png", &save_err, NULL);
+                }
+                if (save_err != NULL) g_error_free(save_err);
+                if (saved && st->out_buf != NULL && st->out_len > 0) {
+                    st->ok = 1;
+                }
+                if (scaled != pix) g_object_unref(scaled);
+                g_object_unref(pix);
+            }
+        }
+        cairo_surface_destroy(surf);
+    }
+    st->done = 1;
+}
+
+static int vulpi_gtk_capture_snapshot(void *view_ptr, int format_code, int quality,
+    int target_w, int target_h, void **out_ptr, int *out_len) {
+    if (out_ptr != NULL) *out_ptr = NULL;
+    if (out_len != NULL) *out_len = 0;
+    if (view_ptr == NULL || out_ptr == NULL || out_len == NULL) return 0;
+    VulpiGtkSnapshotState st;
+    memset(&st, 0, sizeof st);
+    st.format_code = format_code;
+    st.quality = quality;
+    st.target_w = target_w;
+    st.target_h = target_h;
+    webkit_web_view_get_snapshot(WEBKIT_WEB_VIEW(view_ptr),
+        WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+        NULL, vulpi_gtk_snapshot_ready_cb, &st);
+    gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    while (!st.done && g_get_monotonic_time() < deadline) {
+        g_main_context_iteration(NULL, FALSE);
+        if (!st.done) g_usleep(1000);
+    }
+    if (!st.done || !st.ok || st.out_buf == NULL || st.out_len == 0) {
+        if (st.out_buf != NULL) g_free(st.out_buf);
+        return 0;
+    }
+    *out_ptr = (void *)st.out_buf;
+    *out_len = (int)st.out_len;
+    return 1;
+}
+
 #endif

@@ -50,5 +50,8 @@ void vulpi_android_dispatch_main(VulpiAndroidDispatchFn fn, void *data);
 void vulpi_android_scheme_reply(void *resp_ctx, int64_t status, const char *reason,
     const char *mime_type, const char *headers_block, const void *body, int64_t body_len);
 int64_t vulpi_android_webview_version(char *buf, int64_t buf_len);
+int64_t vulpi_android_capture_snapshot(void *handle_ptr, int64_t format_code, int64_t quality,
+    int64_t target_w, int64_t target_h, void **out_ptr, int64_t *out_len);
+void vulpi_android_free_bytes(void *ptr);
 
 #endif

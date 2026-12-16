@@ -65,4 +65,10 @@ $if android {
 
 	// vulpi_android_request_permission requests OS runtime permission for `kind_code`.
 	fn C.vulpi_android_request_permission(kind_code int) int
+
+	// vulpi_android_capture_snapshot captures the Android WebView viewport into PNG/JPEG bytes.
+	fn C.vulpi_android_capture_snapshot(handle voidptr, format_code i64, quality i64, target_w i64, target_h i64, out_ptr &voidptr, out_len &i64) i64
+
+	// vulpi_android_free_bytes frees buffers allocated by `vulpi_android_capture_snapshot`.
+	fn C.vulpi_android_free_bytes(ptr voidptr)
 }

@@ -1274,6 +1274,35 @@ pub fn (wv LinuxWebView) install_content_rules(rules_json string) ! {
 		merge_custom_schemes(wv.cfg))!
 }
 
+// capture_snapshot captures the live WebKitGTK viewport as encoded PNG or JPEG bytes.
+pub fn (wv LinuxWebView) capture_snapshot(opts SnapshotOptions) ![]u8 {
+	clean := validate_snapshot_options(opts)!
+	assert_main_thread()!
+	if wv.closed || wv.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: capture_snapshot called on a closed webview'
+		}
+	}
+	fmt_code := if clean.format == .jpeg { 1 } else { 0 }
+	mut raw_ptr := unsafe { nil }
+	mut raw_len := 0
+	ok := unsafe {
+		C.vulpi_gtk_capture_snapshot(wv.view, fmt_code, clean.quality, clean.width,
+			clean.height, &raw_ptr, &raw_len)
+	}
+	if ok == 0 || raw_ptr == unsafe { nil } || raw_len <= 0 {
+		return BackendError{
+			message: 'webview: WebKitGTK snapshot capture failed'
+		}
+	}
+	mut out := []u8{len: raw_len}
+	unsafe {
+		vmemcpy(out.data, raw_ptr, raw_len)
+		C.g_free(raw_ptr)
+	}
+	return out
+}
+
 // close disconnects native signals, unregisters the script handler,
 // releases the BridgeContext from the GC pin registry, destroys the GTK
 // window, and quits the GTK main loop only when the last window closes

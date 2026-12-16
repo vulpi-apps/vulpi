@@ -125,4 +125,10 @@ $if darwin {
 
 	// vulpi_darwin_os_version reports the macOS version that WKWebView tracks.
 	fn C.vulpi_darwin_os_version(major &int, minor &int, patch &int)
+
+	// vulpi_darwin_capture_snapshot captures the WKWebView viewport as PNG/JPEG bytes.
+	fn C.vulpi_darwin_capture_snapshot(handle voidptr, format_code int, quality int, target_w int, target_h int, out_ptr &voidptr, out_len &int) int
+
+	// vulpi_darwin_free_bytes frees buffers returned by `vulpi_darwin_capture_snapshot`.
+	fn C.vulpi_darwin_free_bytes(ptr voidptr)
 }

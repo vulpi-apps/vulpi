@@ -251,10 +251,11 @@ mut:
 	localhost_server         &localhost.Server = unsafe { nil }
 	oauth_flows              map[string]oauth.OAuthFlow
 	print_manager            printing.PrintManager
-	process_tracker          process_info.Tracker        = process_info.new_tracker()
-	window_host              hosts.WindowHost            = UnboundWindowHost{}
-	desktop_host             hosts.DesktopHost           = UnboundDesktopHost{}
-	mobile_host              hosts.MobileHost            = UnboundMobileHost{}
+	process_tracker          process_info.Tracker = process_info.new_tracker()
+	window_host              hosts.WindowHost     = UnboundWindowHost{}
+	desktop_host             hosts.DesktopHost    = UnboundDesktopHost{}
+	mobile_host              hosts.MobileHost     = UnboundMobileHost{}
+	snapshot_host            ?hosts.SnapshotHost
 	grants                   &capabilities.GrantRegistry = capabilities.new_grant_registry()
 	asset_host               hosts.AssetHost             = new_default_asset_host()
 	root_config              fs.RootConfig
@@ -267,6 +268,7 @@ mut:
 	executable_dir           string
 	app_id                   string = 'vulpi'
 	next_bin_seq             u64    = 1
+	geo_watch_channels       map[string]string
 }
 
 // Adapters holds the plugin handles and the capability gate shared by

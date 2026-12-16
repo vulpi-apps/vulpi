@@ -426,3 +426,6 @@ fn C.vulpi_gtk_permission_kind(request voidptr) int
 
 // vulpi_gtk_permission_respond allows (1) or denies (0) the request.
 fn C.vulpi_gtk_permission_respond(request voidptr, allow int)
+
+// vulpi_gtk_capture_snapshot captures the visible WebKitGTK viewport as PNG/JPEG bytes.
+fn C.vulpi_gtk_capture_snapshot(view voidptr, format_code int, quality int, target_w int, target_h int, out_ptr &voidptr, out_len &int) int

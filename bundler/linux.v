@@ -105,7 +105,7 @@ pub fn (c PackageConfig) appimage_apprun() !string {
 	if c.bundle_media_framework {
 		media_exports = 'export LD_LIBRARY_PATH="\$HERE/usr/lib:\${LD_LIBRARY_PATH:-}"\nexport GST_PLUGIN_PATH="\$HERE/usr/lib/gstreamer-1.0"\nexport GST_PLUGIN_SYSTEM_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"\n'
 	}
-	res_dir := if c.resources.len > 0 && c.resources_dir == '' {
+	res_dir := if c.effective_resources().len > 0 && c.resources_dir == '' {
 		'\$HERE/usr/lib/${c.name}/resources'
 	} else {
 		'\$HERE/usr/share/${c.name}/dist'
@@ -180,8 +180,9 @@ pub fn (c PackageConfig) materialize_appdir(source_dir string, out_dir string) !
 	}
 	resolved_bins := resolve_external_bins_for_target(source_dir, c.external_bins, c.name, 'linux',
 		c.architecture)!
-	if c.resources.len > 0 {
-		resolve_resources(source_dir, c.resources, 'linux', c.architecture)!
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'linux', c.architecture)!
 	}
 	apprun := c.appimage_apprun()!
 	entry := c.desktop_entry()!
@@ -227,8 +228,8 @@ pub fn (c PackageConfig) materialize_appdir(source_dir string, out_dir string) !
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir, 'usr',
 			'share', c.name, 'dist'), 'usr/share/${c.name}/dist')!
 	}
-	if c.resources.len > 0 {
-		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, 'usr', 'lib',
+	if res_entries.len > 0 {
+		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, 'usr', 'lib',
 			c.name, 'resources'), 'usr/lib/${c.name}/resources', 'linux', c.architecture)!
 	}
 	if c.bundle_media_framework {
@@ -332,12 +333,26 @@ pub fn (c PackageConfig) rpm_spec() !string {
 		lines << 'mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps'
 		lines << 'cp -a %{_sourcedir}/${icon_base} %{buildroot}/usr/share/icons/hicolor/256x256/apps/${icon_base}'
 	}
+	if c.effective_resources().len > 0 {
+		lines << 'mkdir -p %{buildroot}/usr/lib/${c.name}/resources'
+		lines << 'cp -a %{_sourcedir}/resources/. %{buildroot}/usr/lib/${c.name}/resources/'
+	}
+	if c.resources_dir != '' {
+		lines << 'mkdir -p %{buildroot}/usr/share/${c.name}/dist'
+		lines << 'cp -a %{_sourcedir}/dist/. %{buildroot}/usr/share/${c.name}/dist/'
+	}
 	lines << ''
 	lines << '%files'
 	lines << '/usr/bin/${c.name}'
 	lines << '/usr/share/applications/${c.name}.desktop'
 	if c.icon != '' {
 		lines << '/usr/share/icons/hicolor/256x256/apps/${base_name(c.icon)}'
+	}
+	if c.effective_resources().len > 0 {
+		lines << '/usr/lib/${c.name}/resources'
+	}
+	if c.resources_dir != '' {
+		lines << '/usr/share/${c.name}/dist'
 	}
 	return lines.join('\n') + '\n'
 }
@@ -354,11 +369,15 @@ pub fn (c PackageConfig) rpm_stage_plan() ![]string {
 
 // materialize_rpm_staging writes an `rpmbuild` topdir tree under `out_dir`.
 pub fn (c PackageConfig) materialize_rpm_staging(source_dir string, out_dir string) ![]string {
-	plan := c.rpm_stage_plan()!
+	mut plan := c.rpm_stage_plan()!
 	bin_src := resolve_bundle_source(source_dir, 'binary', c.binary)!
 	mut icon_src := ''
 	if c.icon != '' {
 		icon_src = resolve_bundle_source(source_dir, 'icon', c.icon)!
+	}
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'linux', c.architecture)!
 	}
 	spec := c.rpm_spec()!
 	entry := c.desktop_entry()!
@@ -374,6 +393,14 @@ pub fn (c PackageConfig) materialize_rpm_staging(source_dir string, out_dir stri
 	os.write_file(os.join_path(out_dir, 'SOURCES', '${c.name}.desktop'), entry)!
 	if c.icon != '' {
 		os.cp(icon_src, os.join_path(out_dir, 'SOURCES', base_name(c.icon)))!
+	}
+	if res_entries.len > 0 {
+		plan << stage_resources(source_dir, res_entries, os.join_path(out_dir, 'SOURCES',
+			'resources'), 'SOURCES/resources', 'linux', c.architecture)!
+	}
+	if c.resources_dir != '' {
+		plan << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir, 'SOURCES',
+			'dist'), 'SOURCES/dist')!
 	}
 	return plan
 }
@@ -564,6 +591,11 @@ pub fn (c PackageConfig) build_tar_gz(source_dir string, out_dir string) !string
 	if c.resources_dir != '' {
 		copy_resources_tree(source_dir, c.resources_dir, os.join_path(bundle_dir, 'share',
 			c.name, 'dist'), 'share/${c.name}/dist')!
+	}
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		stage_resources(source_dir, res_entries, os.join_path(bundle_dir, 'resources'),
+			'resources', 'linux', c.architecture)!
 	}
 	os.mkdir_all(out_dir)!
 	file_name := c.tar_gz_file_name()!

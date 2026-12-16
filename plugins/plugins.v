@@ -495,6 +495,8 @@ pub mut:
 	host PluginHost
 	// configs maps plugin names to test config maps.
 	configs map[string]map[string]string
+	// emit_fn optionally captures events emitted by plugins under test.
+	emit_fn ?EventEmitter
 }
 
 // new_plugin_test_harness creates a ready-to-configure `PluginTestHarness`.
@@ -550,6 +552,7 @@ pub fn (mut th PluginTestHarness) start() ! {
 		origin:   th.origin
 		perms:    th.perms
 		configs:  th.configs
+		emit_fn:  th.emit_fn
 	})!
 	th.host.register_commands(mut th.router)!
 }

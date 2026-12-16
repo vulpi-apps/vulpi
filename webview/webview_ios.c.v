@@ -40,4 +40,6 @@ $if ios {
 	fn C.vulpi_ios_set_status_bar(handle voidptr, style_code i64, bg_argb u32, has_bg i64, overlay i64, visible i64)
 	fn C.vulpi_ios_check_permission(kind_code i64) i64
 	fn C.vulpi_ios_request_permission(kind_code i64) i64
+	fn C.vulpi_ios_capture_snapshot(handle voidptr, format_code int, quality int, target_w int, target_h int, out_ptr &voidptr, out_len &int) int
+	fn C.vulpi_ios_free_bytes(ptr voidptr)
 }

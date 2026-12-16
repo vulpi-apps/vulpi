@@ -93,6 +93,11 @@ pub fn (c PackageConfig) windows_nsis_script(out_installer string) !string {
 	if c.emit_dpi_manifest {
 		lines << '  File "${exe}.manifest"'
 	}
+	if c.effective_resources().len > 0 || c.resources_dir != '' {
+		lines << '  SetOutPath "\$INSTDIR\\resources"'
+		lines << '  File /r "resources\\*.*"'
+		lines << '  SetOutPath "\$INSTDIR"'
+	}
 	lines << '  WriteUninstaller "\$INSTDIR\\Uninstall.exe"'
 	lines << '  CreateShortcut "\$SMPROGRAMS\\${c.name}.lnk" "\$INSTDIR\\${exe}"'
 	for scheme in c.url_schemes {
@@ -108,6 +113,9 @@ pub fn (c PackageConfig) windows_nsis_script(out_installer string) !string {
 	if c.webview2_loader != '' {
 		lines << '  Delete "\$INSTDIR\\WebView2Loader.dll"'
 	}
+	if c.effective_resources().len > 0 || c.resources_dir != '' {
+		lines << '  RMDir /r "\$INSTDIR\\resources"'
+	}
 	for scheme in c.url_schemes {
 		lines << '  DeleteRegKey HKCU "Software\\Classes\\${scheme}"'
 	}
@@ -119,6 +127,12 @@ pub fn (c PackageConfig) windows_nsis_script(out_installer string) !string {
 
 // windows_wix_manifest renders a WiX `.wxs` installer XML definition.
 pub fn (c PackageConfig) windows_wix_manifest(upgrade_code string) !string {
+	return c.windows_wix_manifest_for_files(upgrade_code, []string{})
+}
+
+// windows_wix_manifest_for_files renders a WiX `.wxs` installer XML definition
+// including staged resource relative file paths (under `resources/...`).
+pub fn (c PackageConfig) windows_wix_manifest_for_files(upgrade_code string, resource_rel_files []string) !string {
 	c.validate()!
 	if upgrade_code.trim_space() == '' {
 		return error('bundler.windows: WiX upgrade_code must not be empty')
@@ -155,11 +169,29 @@ pub fn (c PackageConfig) windows_wix_manifest(upgrade_code string) !string {
 		lines << '            </RegistryKey>'
 	}
 	lines << '          </Component>'
+	mut res_comp_ids := []string{}
+	if resource_rel_files.len > 0 {
+		lines << '          <Directory Id="RESOURCESDIR" Name="resources">'
+		for idx, rel in resource_rel_files {
+			cid := 'ResComp_${idx}'
+			fid := 'ResFile_${idx}'
+			res_comp_ids << cid
+			lines << '            <Component Id="${cid}" Guid="*">'
+			lines << '              <File Id="${fid}" Source="${xml_escape(rel.replace('/', '\\'))}" KeyPath="yes"/>'
+			lines << '            </Component>'
+		}
+		lines << '          </Directory>'
+	} else if c.effective_resources().len > 0 || c.resources_dir != '' {
+		lines << '          <Directory Id="RESOURCESDIR" Name="resources"/>'
+	}
 	lines << '        </Directory>'
 	lines << '      </Directory>'
 	lines << '    </Directory>'
 	lines << '    <Feature Id="ProductFeature" Title="${xml_escape(c.name)}" Level="1">'
 	lines << '      <ComponentRef Id="MainExecutable"/>'
+	for cid in res_comp_ids {
+		lines << '      <ComponentRef Id="${cid}"/>'
+	}
 	lines << '    </Feature>'
 	lines << '  </Product>'
 	lines << '</Wix>'
@@ -205,8 +237,9 @@ pub fn (c PackageConfig) build_windows_msi(source_dir string, out_dir string, up
 	if os.exists(stage_dir) {
 		os.rmdir_all(stage_dir)!
 	}
-	wxs_text := c.windows_wix_manifest(upgrade_code)!
-	c.materialize_windows_bundle(source_dir, stage_dir)!
+	written := c.materialize_windows_bundle(source_dir, stage_dir)!
+	res_files := written.filter(it.starts_with('resources/'))
+	wxs_text := c.windows_wix_manifest_for_files(upgrade_code, res_files)!
 	wxs_path := os.join_path(stage_dir, 'installer.wxs')
 	os.write_file(wxs_path, wxs_text)!
 	msi_path := os.join_path(os.abs_path(out_dir), c.windows_msi_file_name()!)

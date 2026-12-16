@@ -662,6 +662,34 @@ pub interface ContentRuleHost {
 	install_content_rules(rules_json string) !
 }
 
+// SnapshotFormat selects the encoded image output format for `capture_snapshot`.
+pub enum SnapshotFormat {
+	// png encodes a lossless PNG snapshot.
+	png
+	// jpeg encodes a JPEG snapshot with configurable quality.
+	jpeg
+}
+
+// SnapshotOptions configures a native WebView viewport snapshot.
+pub struct SnapshotOptions {
+pub:
+	// format selects PNG (default) or JPEG output encoding.
+	format SnapshotFormat = .png
+	// quality controls JPEG compression quality (`1..100`, default 90).
+	quality int = 90
+	// width optionally scales the snapshot width in pixels (`0` = native viewport width).
+	width int
+	// height optionally scales the snapshot height in pixels (`0` = native viewport height).
+	height int
+}
+
+// SnapshotHost is an optional sub-interface implemented by backends that
+// support capturing native viewport screenshots (`capture_snapshot`).
+pub interface SnapshotHost {
+	// capture_snapshot renders the live WebView viewport into encoded image bytes.
+	capture_snapshot(opts SnapshotOptions) ![]u8
+}
+
 // UnsupportedError is returned on platforms without a webview backend,
 // or when the native backend is unavailable at build time.
 pub struct UnsupportedError {
@@ -1300,6 +1328,38 @@ pub fn install_content_rules(view WebView, rules_json string) ! {
 	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement ContentRuleHost'
+	}
+}
+
+// validate_snapshot_options validates `opts` bounds and returns normalized options.
+pub fn validate_snapshot_options(opts SnapshotOptions) !SnapshotOptions {
+	if opts.quality < 1 || opts.quality > 100 {
+		return InvalidConfigError{
+			message: 'webview: snapshot quality must be between 1 and 100, got ${opts.quality}'
+		}
+	}
+	if opts.width < 0 || opts.width > 16384 {
+		return InvalidConfigError{
+			message: 'webview: snapshot width must be between 0 and 16384, got ${opts.width}'
+		}
+	}
+	if opts.height < 0 || opts.height > 16384 {
+		return InvalidConfigError{
+			message: 'webview: snapshot height must be between 0 and 16384, got ${opts.height}'
+		}
+	}
+	return opts
+}
+
+// capture_snapshot captures a native screenshot of `view`'s current viewport
+// as encoded PNG or JPEG bytes.
+pub fn capture_snapshot(view WebView, opts SnapshotOptions) ![]u8 {
+	clean := validate_snapshot_options(opts)!
+	if view is SnapshotHost {
+		return view.capture_snapshot(clean)
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement SnapshotHost'
 	}
 }
 

@@ -119,4 +119,10 @@ $if windows {
 	// (UTF-8, NUL-terminated) into `buf`. Returns 0 on success, non-zero when
 	// no runtime or loader is available.
 	fn C.vulpi_wv2_runtime_version(buf &char, buf_len int) int
+
+	// vulpi_wv2_capture_snapshot captures the WebView2 viewport into a PNG or JPEG byte buffer.
+	fn C.vulpi_wv2_capture_snapshot(handle voidptr, format_code int, quality int, out_ptr &voidptr, out_len &int) int
+
+	// vulpi_wv2_free_bytes frees buffers allocated by `vulpi_wv2_capture_snapshot`.
+	fn C.vulpi_wv2_free_bytes(ptr voidptr)
 }

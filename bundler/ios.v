@@ -345,8 +345,9 @@ pub fn (c PackageConfig) materialize_ios_bundle(source_dir string, out_dir strin
 	if c.icon != '' {
 		icon_src = resolve_bundle_source(source_dir, 'icon', c.icon)!
 	}
-	if c.resources.len > 0 {
-		resolve_resources(source_dir, c.resources, 'ios', c.architecture)!
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		resolve_resources(source_dir, res_entries, 'ios', c.architecture)!
 	}
 	mut plist := c.ios_info_plist(is_simulator)!
 	if c.info_plist_merge != '' {
@@ -376,8 +377,8 @@ pub fn (c PackageConfig) materialize_ios_bundle(source_dir string, out_dir strin
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir,
 			app_dir_name, 'dist'), '${app_dir_name}/dist')!
 	}
-	if c.resources.len > 0 {
-		written << stage_resources(source_dir, c.resources, os.join_path(out_dir, app_dir_name,
+	if res_entries.len > 0 {
+		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, app_dir_name,
 			'resources'), '${app_dir_name}/resources', 'ios', c.architecture)!
 	}
 	return written
@@ -634,6 +635,7 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 		...stage_cfg
 		resources_dir: ''
 		resources:     []
+		resource_dirs: []
 	}
 	stage_cfg.materialize_ios_bundle(stage_dir, app_stage_parent, is_simulator)!
 	staged_app := os.join_path(app_stage_parent, c.ios_app_dir_name())
@@ -641,8 +643,9 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 		copy_resources_tree(source_dir, c.resources_dir, os.join_path(staged_app, 'dist'),
 			'${c.ios_app_dir_name()}/dist')!
 	}
-	if c.resources.len > 0 {
-		stage_resources(source_dir, c.resources, os.join_path(staged_app, 'resources'),
+	res_entries := c.effective_resources()
+	if res_entries.len > 0 {
+		stage_resources(source_dir, res_entries, os.join_path(staged_app, 'resources'),
 			'${c.ios_app_dir_name()}/resources', 'ios', c.architecture)!
 	}
 

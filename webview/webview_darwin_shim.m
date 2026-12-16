@@ -1602,3 +1602,77 @@ int vulpi_darwin_bounds_set(void *ptr, int x, int y, int w, int h, int position)
     [window setFrame:desired display:YES];
     return 1;
 }
+
+void vulpi_darwin_free_bytes(void *ptr) {
+    if (ptr != NULL) free(ptr);
+}
+
+int vulpi_darwin_capture_snapshot(void *ptr, int format_code, int quality,
+    int target_w, int target_h, void **out_ptr, int *out_len) {
+    if (out_ptr != NULL) *out_ptr = NULL;
+    if (out_len != NULL) *out_len = 0;
+    VulpiDarwinHandle *handle = (VulpiDarwinHandle *)ptr;
+    if (!handle || handle->closed || handle->webView == nil || out_ptr == NULL || out_len == NULL) {
+        return 0;
+    }
+    if (@available(macOS 10.13, *)) {
+        __block volatile int done = 0;
+        __block NSData *imgData = nil;
+        WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+        if (target_w > 0) {
+            cfg.snapshotWidth = @(target_w);
+        }
+        [handle->webView takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *snapshotImage, NSError *error) {
+            if (snapshotImage != nil && error == nil) {
+                NSImage *workImg = snapshotImage;
+                if (target_w > 0 && target_h > 0) {
+                    NSImage *resized = [[NSImage alloc] initWithSize:NSMakeSize(target_w, target_h)];
+                    [resized lockFocus];
+                    [snapshotImage drawInRect:NSMakeRect(0, 0, target_w, target_h)
+                                     fromRect:NSZeroRect
+                                    operation:NSCompositingOperationCopy
+                                     fraction:1.0];
+                    [resized unlockFocus];
+                    workImg = [resized autorelease];
+                }
+                NSData *tiff = [workImg TIFFRepresentation];
+                if (tiff != nil) {
+                    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
+                    if (rep != nil) {
+                        if (format_code == 1) {
+                            double q = (quality >= 1 && quality <= 100) ? ((double)quality / 100.0) : 0.9;
+                            imgData = [[rep representationUsingType:NSBitmapImageFileTypeJPEG
+                                                         properties:@{NSImageCompressionFactor: @(q)}] retain];
+                        } else {
+                            imgData = [[rep representationUsingType:NSBitmapImageFileTypePNG
+                                                         properties:@{}] retain];
+                        }
+                    }
+                }
+            }
+            done = 1;
+        }];
+        [cfg release];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+        while (!done && [deadline timeIntervalSinceNow] > 0.0) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        if (!done || imgData == nil || [imgData length] == 0) {
+            [imgData release];
+            return 0;
+        }
+        NSUInteger n = [imgData length];
+        void *buf = malloc((size_t)n);
+        if (buf == NULL) {
+            [imgData release];
+            return 0;
+        }
+        memcpy(buf, [imgData bytes], (size_t)n);
+        [imgData release];
+        *out_ptr = buf;
+        *out_len = (int)n;
+        return 1;
+    }
+    return 0;
+}

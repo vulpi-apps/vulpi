@@ -3,6 +3,7 @@
 // desktop applications do not need `$if darwin / windows / linux` casts.
 module runtime
 
+import encoding.base64
 import os
 import sync
 import time
@@ -1498,6 +1499,9 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 	ads.set_window_host(b.as_window_host())
 	ads.set_desktop_host(b.as_desktop_host())
 	ads.set_mobile_host(b.as_mobile_host())
+	if ads is hosts.SnapshotHostBinder {
+		ads.set_snapshot_host(b.as_snapshot_host())
+	}
 	ads.set_binary_store(mut b.binary_store)
 	if !isnil(b.grants) {
 		mut gr := b.grants
@@ -1576,6 +1580,51 @@ pub fn (mut b WebviewBackend) set_title(window_id int, title string) ! {
 	run_on_main_thread(fn [view, title] () ! {
 		view.set_title(title)!
 	})!
+}
+
+// capture_snapshot captures a native screenshot of window `window_id` using
+// the active WebView backend.
+pub fn (mut b WebviewBackend) capture_snapshot(window_id int, opts webview.SnapshotOptions) ![]u8 {
+	_, view := b.get_view(window_id)!
+	clean := webview.validate_snapshot_options(opts)!
+	return call_on_main_thread[[]u8](fn [view, clean] () ![]u8 {
+		return webview.capture_snapshot(view, clean)
+	})
+}
+
+struct WebviewSnapshotHost {
+mut:
+	backend &WebviewBackend
+}
+
+fn (mut h WebviewSnapshotHost) capture_snapshot(window_id int, inp hosts.SnapshotInput) !hosts.SnapshotPayload {
+	fmt_norm := inp.format.trim_space().to_lower()
+	fmt := if fmt_norm in ['jpeg', 'jpg'] {
+		webview.SnapshotFormat.jpeg
+	} else {
+		webview.SnapshotFormat.png
+	}
+	bytes := h.backend.capture_snapshot(window_id, webview.SnapshotOptions{
+		format:  fmt
+		quality: inp.quality
+		width:   inp.width
+		height:  inp.height
+	})!
+	fmt_name := if fmt == .jpeg { 'jpeg' } else { 'png' }
+	mime := if fmt == .jpeg { 'image/jpeg' } else { 'image/png' }
+	return hosts.SnapshotPayload{
+		format:    fmt_name
+		mime_type: mime
+		bytes_len: bytes.len
+		data_b64:  base64.encode(bytes)
+	}
+}
+
+// as_snapshot_host returns a `hosts.SnapshotHost` backed by this `WebviewBackend`.
+pub fn (mut b WebviewBackend) as_snapshot_host() hosts.SnapshotHost {
+	return WebviewSnapshotHost{
+		backend: b
+	}
 }
 
 // navigate validates against manifest/remote policy and navigates `window_id`.

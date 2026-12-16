@@ -2309,3 +2309,104 @@ extern "C" int vulpi_wv2_run_tray(void *handle_ptr, const char *icon_name,
     tray_remove(handle);
     return 1;
 }
+
+class VulpiCapturePreviewHandler final : public ICoreWebView2CapturePreviewCompletedHandler {
+    std::atomic<long> ref_{1};
+    bool *done_;
+    HRESULT *hr_out_;
+public:
+    VulpiCapturePreviewHandler(bool *done, HRESULT *hr_out) : done_(done), hr_out_(hr_out) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (!ppv) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2CapturePreviewCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2CapturePreviewCompletedHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref_;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode) override {
+        if (hr_out_) *hr_out_ = errorCode;
+        if (done_) *done_ = true;
+        return S_OK;
+    }
+};
+
+extern "C" void vulpi_wv2_free_bytes(void *ptr) {
+    if (ptr != nullptr) std::free(ptr);
+}
+
+extern "C" int vulpi_wv2_capture_snapshot(void *handle_ptr, int format_code, int quality,
+                                          void **out_ptr, int *out_len) {
+    if (out_ptr) *out_ptr = nullptr;
+    if (out_len) *out_len = 0;
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (!handle || handle->closed || !handle->webview || !out_ptr || !out_len) return 0;
+    (void)quality;
+    IStream *stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || stream == nullptr) {
+        return 0;
+    }
+    bool done = false;
+    HRESULT cb_hr = E_FAIL;
+    auto *cb = new VulpiCapturePreviewHandler(&done, &cb_hr);
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT fmt = (format_code == 1)
+        ? COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
+        : COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
+    HRESULT hr = handle->webview->CapturePreview(fmt, stream, cb);
+    cb->Release();
+    if (FAILED(hr)) {
+        stream->Release();
+        return 0;
+    }
+    ULONGLONG start = GetTickCount64();
+    while (!done && (GetTickCount64() - start) < 10000ULL) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!done) Sleep(2);
+    }
+    if (!done || FAILED(cb_hr)) {
+        stream->Release();
+        return 0;
+    }
+    STATSTG stat{};
+    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME)) || stat.cbSize.QuadPart == 0
+        || stat.cbSize.QuadPart > 64ULL * 1024ULL * 1024ULL) {
+        stream->Release();
+        return 0;
+    }
+    ULONG size = static_cast<ULONG>(stat.cbSize.QuadPart);
+    LARGE_INTEGER zero{};
+    stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+    void *buf = std::malloc(size);
+    if (!buf) {
+        stream->Release();
+        return 0;
+    }
+    ULONG read_total = 0;
+    while (read_total < size) {
+        ULONG chunk = 0;
+        if (FAILED(stream->Read(static_cast<char *>(buf) + read_total, size - read_total, &chunk)) || chunk == 0) {
+            break;
+        }
+        read_total += chunk;
+    }
+    stream->Release();
+    if (read_total == 0) {
+        std::free(buf);
+        return 0;
+    }
+    *out_ptr = buf;
+    *out_len = static_cast<int>(read_total);
+    return 1;
+}

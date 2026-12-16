@@ -140,6 +140,24 @@ pub fn official_plugins() []OfficialPluginInfo {
 			npm_package: '@vulpi-apps/plugin-biometrics'
 			description: 'Mobile biometric availability and OS authentication prompts'
 		},
+		OfficialPluginInfo{
+			name:        'geolocation'
+			module_path: 'vulpi.plugins.geolocation'
+			npm_package: '@vulpi-apps/plugin-geolocation'
+			description: 'Mobile GPS and network geolocation queries and streaming watches'
+		},
+		OfficialPluginInfo{
+			name:        'keyboard'
+			module_path: 'vulpi.plugins.keyboard'
+			npm_package: '@vulpi-apps/plugin-keyboard'
+			description: 'Mobile soft-keyboard visibility control, resize modes, and height events'
+		},
+		OfficialPluginInfo{
+			name:        'camera'
+			module_path: 'vulpi.plugins.camera'
+			npm_package: '@vulpi-apps/plugin-camera'
+			description: 'Mobile photo capture, library picker, and native QR/barcode scanning'
+		},
 	]
 }
 

@@ -257,3 +257,52 @@ fn test_macos_plist_merge_and_codesign_args() {
 	}
 	assert bad_err.contains('<dict>')
 }
+
+fn test_resource_dirs_stage_across_rpm_nsis_msi_tarball_deb_macos() ! {
+	root := make_bundler_test_dir('resource-dirs')!
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'src')
+	os.mkdir_all(os.join_path(src, 'build'))!
+	os.mkdir_all(os.join_path(src, 'models', 'en'))!
+	os.write_file(os.join_path(src, 'build', 'app'), 'elf-or-bin')!
+	os.write_file(os.join_path(src, 'models', 'en', 'weights.bin'), 'model-bytes')!
+
+	cfg := PackageConfig{
+		name:          'resapp'
+		version:       '1.0.0'
+		binary:        'build/app'
+		resource_dirs: [ResourceEntry{
+			src: 'models'
+			dst: 'ml/models'
+		}]
+	}
+
+	// RPM spec + staging
+	rpm_spec_txt := cfg.rpm_spec()!
+	assert rpm_spec_txt.contains('/usr/lib/resapp/resources')
+	rpm_out := os.join_path(root, 'rpm-out')
+	rpm_written := cfg.materialize_rpm_staging(src, rpm_out)!
+	assert 'SOURCES/resources/ml/models/en/weights.bin' in rpm_written
+	assert os.read_file(os.join_path(rpm_out, 'SOURCES', 'resources', 'ml', 'models', 'en',
+		'weights.bin'))! == 'model-bytes'
+
+	// Tarball
+	tar_out := os.join_path(root, 'tar-out')
+	tar_file := cfg.build_tar_gz(src, tar_out)!
+	assert os.is_file(tar_file)
+	assert os.is_file(os.join_path(tar_out, 'tar-stage', 'resapp', 'resources', 'ml', 'models',
+		'en', 'weights.bin'))
+
+	// Windows bundle + NSIS + WiX MSI
+	win_out := os.join_path(root, 'win-out')
+	win_written := cfg.materialize_windows_bundle(src, win_out)!
+	assert 'resources/ml/models/en/weights.bin' in win_written
+	nsi := cfg.windows_nsis_script('setup.exe')!
+	assert nsi.contains('File /r "resources\\*.*"')
+	assert nsi.contains('RMDir /r "\$INSTDIR\\resources"')
+	wxs := cfg.windows_wix_manifest_for_files('12345678-1234-1234-1234-123456789012',
+		win_written.filter(it.starts_with('resources/')))!
+	assert wxs.contains('<Directory Id="RESOURCESDIR" Name="resources">')
+	assert wxs.contains('resources\\ml\\models\\en\\weights.bin')
+	assert wxs.contains('<ComponentRef Id="ResComp_0"/>')
+}

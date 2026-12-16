@@ -79,6 +79,9 @@ pub const command_window_close = 'window.close'
 // command_window_set_status_bar is the capability and IPC command name for mobile status-bar styling.
 pub const command_window_set_status_bar = 'window.set_status_bar'
 
+// command_webview_capture_snapshot is the capability and IPC command name for capturing a native viewport screenshot.
+pub const command_webview_capture_snapshot = 'webview.capture_snapshot'
+
 // WindowSizePayload is the JSON-serializable dimensions payload (`inner_size` / `outer_size`).
 pub type WindowSizePayload = hosts.WindowSizePayload
 
@@ -246,6 +249,21 @@ pub fn (a Adapters) set_window_host(host hosts.WindowHost) {
 	st.window_host = host
 }
 
+// set_snapshot_host attaches a runtime `SnapshotHost` to serve `webview.capture_snapshot`.
+pub fn (a Adapters) set_snapshot_host(host hosts.SnapshotHost) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.snapshot_host = host
+}
+
+fn (a Adapters) snapshot_host() ?hosts.SnapshotHost {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	return st.snapshot_host
+}
+
 // window_host returns a copy of the bound `WindowHost` handle.
 fn (a Adapters) window_host() hosts.WindowHost {
 	mut st := a.state
@@ -339,6 +357,9 @@ pub fn register_window(mut router ipc.Router, a Adapters) {
 	})
 	router.register(command_window_set_status_bar, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_set_status_bar(msg)!
+	})
+	router.register(command_webview_capture_snapshot, fn [a] (msg ipc.Message) !string {
+		return a.handle_webview_capture_snapshot(msg)!
 	})
 }
 
@@ -577,6 +598,31 @@ pub fn (a Adapters) handle_window_set_status_bar(msg ipc.Message) !string {
 	return 'ok'
 }
 
+// handle_webview_capture_snapshot handles `webview.capture_snapshot`.
+pub fn (a Adapters) handle_webview_capture_snapshot(msg ipc.Message) !string {
+	a.require_capability(command_webview_capture_snapshot)!
+	trimmed := msg.payload.trim_space()
+	inp := if trimmed == '' || trimmed == 'null' {
+		hosts.SnapshotInput{}
+	} else {
+		json2.decode[hosts.SnapshotInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid webview.capture_snapshot JSON: ${err.msg()}')
+		}
+	}
+	fmt := inp.format.trim_space().to_lower()
+	if fmt !in ['', 'png', 'jpeg', 'jpg'] {
+		return error('vulpi.plugins.adapters: unsupported snapshot format "${inp.format}" (want png or jpeg)')
+	}
+	if inp.quality < 1 || inp.quality > 100 {
+		return error('vulpi.plugins.adapters: snapshot quality must be between 1 and 100, got ${inp.quality}')
+	}
+	if mut host := a.snapshot_host() {
+		res := host.capture_snapshot(inp.window_id, inp)!
+		return json2.encode(res)
+	}
+	return error('vulpi.plugins.adapters: no SnapshotHost attached')
+}
+
 // window_command_specs returns canonical `ipc.CommandSpec` entries for all
 // `window.*` core commands.
 pub fn window_command_specs() []ipc.CommandSpec {
@@ -800,6 +846,25 @@ pub fn window_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'visible', kind: .bool_type, required: false },
 			]
 			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
+			command:        command_webview_capture_snapshot
+			description:    'Capture a native PNG or JPEG screenshot of the live WebView viewport.'
+			capability:     command_webview_capture_snapshot
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'window_id', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'format', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'quality', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'width', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'height', kind: .int_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'format', kind: .string_type },
+				ipc.FieldSpec{ name: 'mime_type', kind: .string_type },
+				ipc.FieldSpec{ name: 'bytes_len', kind: .int_type },
+				ipc.FieldSpec{ name: 'data_b64', kind: .string_type },
+			]
 		},
 	]
 }

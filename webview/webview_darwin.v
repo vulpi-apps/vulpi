@@ -813,6 +813,35 @@ $if darwin {
 		install_darwin_content_rules_wait(wv.handle, rules_json, merge_custom_schemes(wv.cfg))
 	}
 
+	// capture_snapshot captures the live WKWebView viewport as encoded PNG or JPEG bytes.
+	pub fn (wv DarwinWebView) capture_snapshot(opts SnapshotOptions) ![]u8 {
+		clean := validate_snapshot_options(opts)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: capture_snapshot called on a closed webview'
+			}
+		}
+		fmt_code := if clean.format == .jpeg { 1 } else { 0 }
+		mut raw_ptr := unsafe { nil }
+		mut raw_len := 0
+		ok := unsafe {
+			C.vulpi_darwin_capture_snapshot(wv.handle, fmt_code, clean.quality, clean.width,
+				clean.height, &raw_ptr, &raw_len)
+		}
+		if ok == 0 || raw_ptr == unsafe { nil } || raw_len <= 0 {
+			return BackendError{
+				message: 'webview: WKWebView snapshot capture failed'
+			}
+		}
+		mut out := []u8{len: raw_len}
+		unsafe {
+			vmemcpy(out.data, raw_ptr, raw_len)
+			C.vulpi_darwin_free_bytes(raw_ptr)
+		}
+		return out
+	}
+
 	// close destroys the shim handle, clears the BridgeContext registry
 	// entry, and stops the run loop only on the last window. Idempotent.
 	pub fn (mut wv DarwinWebView) close() {
