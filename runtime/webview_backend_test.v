@@ -265,17 +265,19 @@ fn test_webview_backend_wires_desktop_host_and_full_track_c_and_dez_shutdown() {
 	wb.bind_window_adapters(ads)
 	ads.register_with_specs(mut wb.router)!
 
-	assert wb.router.specs().len == 115
+	assert wb.router.specs().len == 125
 	for cmd in [adapters.command_menu_set, adapters.command_dialog_open,
 		adapters.command_notification_show, adapters.command_file_drop_dragged_paths,
 		adapters.command_file_drop_grant_paths, adapters.command_clipboard_read_text,
 		adapters.command_secure_storage_get, adapters.command_window_bounds_capture,
 		adapters.command_sidecar_run, adapters.command_sidecar_write_stdin,
 		adapters.command_sidecar_cancel, adapters.command_sidecar_list,
-		adapters.command_window_set_status_bar, adapters.command_permissions_check,
-		adapters.command_permissions_query, adapters.command_permissions_request,
-		adapters.command_haptics_impact, adapters.command_share_can_share,
-		adapters.command_biometrics_is_available] {
+		adapters.command_window_set_status_bar, adapters.command_webview_capture_snapshot,
+		adapters.command_permissions_check, adapters.command_permissions_query,
+		adapters.command_permissions_request, adapters.command_haptics_impact,
+		adapters.command_share_can_share, adapters.command_biometrics_is_available,
+		adapters.command_geolocation_get_current_position, adapters.command_keyboard_show,
+		adapters.command_camera_capture_photo] {
 		assert wb.router.has_handler(cmd)
 		_ = wb.router.get_spec(cmd)!
 	}

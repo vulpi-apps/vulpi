@@ -15,10 +15,12 @@ static inline void vulpi_camera_copy_jstr(JNIEnv *env, jstring js, char *dst, in
 	if (js == NULL) return;
 	const char *utf = (*env)->GetStringUTFChars(env, js, NULL);
 	if (utf != NULL) {
-		size_t n = strlen(utf);
-		if (n >= (size_t)cap) n = (size_t)cap - 1;
-		memcpy(dst, utf, n);
-		dst[n] = '\0';
+		int i = 0;
+		while (i + 1 < cap && utf[i] != '\0') {
+			dst[i] = utf[i];
+			i++;
+		}
+		dst[i] = '\0';
 		(*env)->ReleaseStringUTFChars(env, js, utf);
 	}
 }

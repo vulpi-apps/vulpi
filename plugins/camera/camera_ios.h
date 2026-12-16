@@ -100,10 +100,12 @@ static inline void vulpi_cam_copy_str(NSString *s, char *dst, int cap) {
 	if (s == nil) return;
 	const char *u = [s UTF8String];
 	if (u == NULL) return;
-	size_t n = strlen(u);
-	if (n >= (size_t)cap) n = (size_t)cap - 1;
-	memcpy(dst, u, n);
-	dst[n] = '\0';
+	int i = 0;
+	while (i + 1 < cap && u[i] != '\0') {
+		dst[i] = u[i];
+		i++;
+	}
+	dst[i] = '\0';
 }
 
 static inline int vulpi_camera_ios_capture(int quality, int front, int allow_edit,

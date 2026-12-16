@@ -2388,7 +2388,7 @@ extern "C" int vulpi_wv2_capture_snapshot(void *handle_ptr, int format_code, int
     ULONG size = static_cast<ULONG>(stat.cbSize.QuadPart);
     LARGE_INTEGER zero{};
     stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-    void *buf = std::malloc(size);
+    void *buf = std::calloc(size, 1);
     if (!buf) {
         stream->Release();
         return 0;

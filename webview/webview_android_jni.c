@@ -1270,7 +1270,7 @@ int64_t vulpi_android_capture_snapshot(void *handle_ptr, int64_t format_code, in
 			if (!vulpi_clear_jni_exception(env) && arr != NULL) {
 				jsize len = (*env)->GetArrayLength(env, arr);
 				if (len > 0) {
-					void *buf = malloc((size_t)len);
+					void *buf = calloc((size_t)len, 1);
 					if (buf != NULL) {
 						(*env)->GetByteArrayRegion(env, arr, 0, len, (jbyte *)buf);
 						if (!vulpi_clear_jni_exception(env)) {

@@ -1663,12 +1663,12 @@ int vulpi_darwin_capture_snapshot(void *ptr, int format_code, int quality,
             return 0;
         }
         NSUInteger n = [imgData length];
-        void *buf = malloc((size_t)n);
+        void *buf = calloc((size_t)n, 1);
         if (buf == NULL) {
             [imgData release];
             return 0;
         }
-        memcpy(buf, [imgData bytes], (size_t)n);
+        [imgData getBytes:buf length:n];
         [imgData release];
         *out_ptr = buf;
         *out_len = (int)n;
