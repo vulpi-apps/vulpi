@@ -18,7 +18,7 @@ typedef struct VulpiSidecarFileStat {
 	int is_reg;
 } VulpiSidecarFileStat;
 
-static int vulpi_sidecar_open_nofollow_stat(const char *path, VulpiSidecarFileStat *out) {
+static int vulpi_sidecar_payload_open_nofollow(const char *path, VulpiSidecarFileStat *out) {
 	if (!path || !out) {
 		errno = EINVAL;
 		return -1;
@@ -57,9 +57,9 @@ static int vulpi_sidecar_open_nofollow_stat(const char *path, VulpiSidecarFileSt
 	return fd;
 }
 
-static int64_t vulpi_sidecar_read_fd(int fd, void *buf, size_t len) {
+static int64_t vulpi_sidecar_payload_read_fd(int fd, void *buf, uint64_t len) {
 	for (;;) {
-		ssize_t n = read(fd, buf, len);
+		ssize_t n = read(fd, buf, (size_t)len);
 		if (n < 0 && errno == EINTR) {
 			continue;
 		}
@@ -67,7 +67,7 @@ static int64_t vulpi_sidecar_read_fd(int fd, void *buf, size_t len) {
 	}
 }
 
-static void vulpi_sidecar_close_fd(int fd) {
+static void vulpi_sidecar_payload_close_fd(int fd) {
 	if (fd >= 0) {
 		close(fd);
 	}

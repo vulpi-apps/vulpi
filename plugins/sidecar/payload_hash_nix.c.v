@@ -18,17 +18,17 @@ $if linux || macos {
 		is_reg   int
 	}
 
-	fn C.vulpi_sidecar_open_nofollow_stat(path &char, out &C.VulpiSidecarFileStat) int
-	fn C.vulpi_sidecar_read_fd(fd int, buf voidptr, len usize) i64
-	fn C.vulpi_sidecar_close_fd(fd int)
+	fn C.vulpi_sidecar_payload_open_nofollow(path &char, out &C.VulpiSidecarFileStat) int
+	fn C.vulpi_sidecar_payload_read_fd(fd int, buf voidptr, len u64) i64
+	fn C.vulpi_sidecar_payload_close_fd(fd int)
 
 	fn verify_file_sha256_platform(path string, expected string) ! {
 		mut st := C.VulpiSidecarFileStat{}
-		fd := C.vulpi_sidecar_open_nofollow_stat(path.str, &st)
+		fd := C.vulpi_sidecar_payload_open_nofollow(path.str, &st)
 		if fd < 0 {
 			return error('sidecar: cannot open regular file without following symlinks: "${path}"')
 		}
-		defer { C.vulpi_sidecar_close_fd(fd) }
+		defer { C.vulpi_sidecar_payload_close_fd(fd) }
 		ident := FileIdentity{
 			dev:      st.dev
 			inode:    st.inode
@@ -42,7 +42,7 @@ $if linux || macos {
 		mut h := sha256.new()
 		mut buf := []u8{len: 65536}
 		for {
-			n := C.vulpi_sidecar_read_fd(fd, voidptr(buf.data), usize(buf.len))
+			n := C.vulpi_sidecar_payload_read_fd(fd, voidptr(buf.data), u64(buf.len))
 			if n < 0 {
 				return error('sidecar: error reading file for SHA-256 check: "${path}"')
 			}
