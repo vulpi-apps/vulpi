@@ -47,4 +47,7 @@ $if android {
 
 	// vulpi_android_scheme_reply copies a resolved custom-scheme response back to JNI.
 	fn C.vulpi_android_scheme_reply(resp_ctx voidptr, status int, reason &char, mime_type &char, headers_block &char, body voidptr, body_len int)
+
+	// vulpi_android_webview_version writes the installed Android WebView version into `buf`.
+	fn C.vulpi_android_webview_version(buf &char, buf_len i64) i64
 }

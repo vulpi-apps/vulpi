@@ -29,7 +29,7 @@ pub enum EnginePolicy {
 // EngineVersion describes the web engine backing a WebView.
 pub struct EngineVersion {
 pub:
-	// engine is `webkitgtk`, `webview2`, or `wkwebview`.
+	// engine is `webkitgtk`, `webview2`, `wkwebview`, `android_webview`, or `ios_wkwebview`.
 	engine string
 	// major, minor, micro and patch are the numeric version components.
 	// Components absent from the platform version are zero. On macOS the
@@ -98,21 +98,25 @@ pub fn (e EngineTooOldError) code() int {
 	return 5
 }
 
-// default floors for each engine. They are deliberately conservative so the
-// default does not strand mainstream LTS distributions; apps that render
-// remote content should raise them (see docs/SECURITY_POSTURE.md).
-const default_min_webkitgtk = '2.44.0'
-const default_min_webview2 = '120.0.0.0'
-const default_min_wkwebview = '12.0.0'
+// default floors for each engine. They enforce modern, non-EOL security
+// baselines while still allowing per-app overrides via `Config.min_engine_version`
+// (see docs/SECURITY_POSTURE.md).
+const default_min_webkitgtk = '2.46.0'
+const default_min_webview2 = '130.0.0.0'
+const default_min_wkwebview = '13.0.0'
+const default_min_android_webview = '130.0.0.0'
+const default_min_ios_wkwebview = '16.0.0'
 
 // default_min_engine_version returns the documented default minimum for
-// `engine` (`webkitgtk`, `webview2`, or `wkwebview`), or '' for an unknown
-// engine.
+// `engine` (`webkitgtk`, `webview2`, `wkwebview`, `android_webview`, or
+// `ios_wkwebview`), or '' for an unknown engine.
 pub fn default_min_engine_version(engine string) string {
 	return match engine {
 		'webkitgtk' { default_min_webkitgtk }
 		'webview2' { default_min_webview2 }
 		'wkwebview' { default_min_wkwebview }
+		'android_webview' { default_min_android_webview }
+		'ios_wkwebview' { default_min_ios_wkwebview }
 		else { '' }
 	}
 }
@@ -243,9 +247,13 @@ fn apply_engine_policy(cfg Config, info EngineInfo) !(Config, string) {
 }
 
 // platform_engine_version dispatches to the backend probe for this platform.
-// Android, iOS, and unsupported platforms expose no engine version.
+// Unsupported platforms expose no engine version.
 fn platform_engine_version() ?EngineVersion {
-	$if linux {
+	$if android {
+		return android_engine_version()
+	} $else $if ios {
+		return ios_engine_version()
+	} $else $if linux {
 		return linux_engine_version()
 	} $else $if windows {
 		return windows_engine_version()

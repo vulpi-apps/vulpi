@@ -144,16 +144,36 @@ pub fn (e SandboxError) code() int {
 	return 5
 }
 
-// enforce_sandbox_policy logs a warning to stderr when the sandbox is
-// disabled and returns SandboxError when `require` is set.
-fn enforce_sandbox_policy(status SandboxStatus, require bool) ! {
+// sandbox_bypass_env_detected reports whether `status` recorded an explicit
+// `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` bypass.
+fn sandbox_bypass_env_detected(status SandboxStatus) bool {
+	for reason in status.reasons {
+		if reason.contains(sandbox_disable_env) {
+			return true
+		}
+	}
+	return false
+}
+
+// enforce_sandbox_policy_for_build logs a warning to stderr when the sandbox
+// is disabled and returns `SandboxError` when `require` is set or when an
+// explicit `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS` bypass is detected in a
+// release build (`is_release == true`).
+fn enforce_sandbox_policy_for_build(status SandboxStatus, require bool, is_release bool) ! {
 	if status.state != .disabled {
 		return
 	}
 	eprintln('vulpi: warning: ${status.summary()}')
-	if require {
+	if require || (is_release && sandbox_bypass_env_detected(status)) {
 		return SandboxError{
 			message: 'webview: refusing to start: ${status.summary()}'
 		}
 	}
+}
+
+// enforce_sandbox_policy logs a warning to stderr when the sandbox is
+// disabled and returns SandboxError when `require` is set or when an explicit
+// sandbox bypass environment variable is set in a release build.
+fn enforce_sandbox_policy(status SandboxStatus, require bool) ! {
+	enforce_sandbox_policy_for_build(status, require, release_build())!
 }

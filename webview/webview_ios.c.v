@@ -35,4 +35,5 @@ $if ios {
 	fn C.vulpi_ios_destroy(handle voidptr)
 	fn C.vulpi_ios_dispatch_main(cb voidptr, data voidptr)
 	fn C.vulpi_ios_free_cstr(p &char)
+	fn C.vulpi_ios_os_version(major &int, minor &int, patch &int)
 }

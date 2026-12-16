@@ -43,3 +43,34 @@ fn devtools_disabled_error() IError {
 		message: 'webview: developer tools are disabled in release builds'
 	}
 }
+
+// hardened_release_defaults returns a copy of `base` with Vulpi's hardened
+// production security profile enabled: DevTools and WebDriver automation off,
+// remote navigation / insecure HTTP / subframe bridge injection disabled,
+// strict default CSP installed when `base.csp` is empty, `require_sandbox`
+// enabled, speculative preconnect and WebRTC disabled, and `engine_policy`
+// upgraded from `.warn` to `.refuse` (preserving `.block_remote` if chosen).
+pub fn hardened_release_defaults(base Config) Config {
+	return Config{
+		...base
+		debug:                   false
+		allow_subframe_origins:  []string{}
+		navigation_allowlist:    []string{}
+		allow_remote_navigation: false
+		allow_insecure_http:     false
+		csp:                     if base.csp.trim_space() != '' {
+			base.csp
+		} else {
+			default_csp_header
+		}
+		automation:              false
+		disable_link_preconnect: true
+		disable_webrtc:          true
+		engine_policy:           if base.engine_policy == .warn {
+			EnginePolicy.refuse
+		} else {
+			base.engine_policy
+		}
+		require_sandbox:         true
+	}
+}

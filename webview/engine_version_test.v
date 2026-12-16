@@ -43,11 +43,46 @@ fn test_engine_version_compare_orders_numerically() {
 
 // test_default_floor_is_defined_for_every_engine checks the documented floors.
 fn test_default_floor_is_defined_for_every_engine() {
-	for e in ['webkitgtk', 'webview2', 'wkwebview'] {
+	for e in ['webkitgtk', 'webview2', 'wkwebview', 'android_webview', 'ios_wkwebview'] {
 		assert default_min_engine_version(e) != ''
 		parse_engine_version(e, default_min_engine_version(e))!
 	}
 	assert default_min_engine_version('nope') == ''
+}
+
+// test_default_floors_reject_eol_engines verifies that outdated desktop and
+// mobile engines are rejected under the default floors when policy is refuse.
+fn test_default_floors_reject_eol_engines() {
+	cfg := Config{
+		engine_policy: .refuse
+	}
+	old_cases := [
+		info_for('webkitgtk', '2.44.0'),
+		info_for('webview2', '120.0.0.0'),
+		info_for('wkwebview', '12.7.6'),
+		info_for('android_webview', '120.0.6099.144'),
+		info_for('ios_wkwebview', '15.8.2'),
+	]
+	for old in old_cases {
+		mut refused := false
+		apply_engine_policy(cfg, old) or {
+			refused = true
+			assert err is EngineTooOldError
+		}
+		assert refused, 'expected EngineTooOldError for ${old.version.engine} ${old.version.raw}'
+	}
+
+	modern_cases := [
+		info_for('webkitgtk', '2.46.0'),
+		info_for('webview2', '130.0.2849.46'),
+		info_for('wkwebview', '13.0.0'),
+		info_for('android_webview', '130.0.6723.58'),
+		info_for('ios_wkwebview', '16.0.0'),
+	]
+	for ok in modern_cases {
+		_, warning := apply_engine_policy(cfg, ok)!
+		assert warning == '', 'unexpected warning for ${ok.version.engine} ${ok.version.raw}'
+	}
 }
 
 // test_policy_passes_when_engine_is_new_enough checks no change or warning.

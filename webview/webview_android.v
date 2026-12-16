@@ -400,4 +400,15 @@ $if android {
 			C.vulpi_android_run(wv.handle)
 		}
 	}
+
+	// android_engine_version returns the installed Android System WebView version.
+	fn android_engine_version() ?EngineVersion {
+		mut buf := [64]u8{}
+		rc := unsafe { C.vulpi_android_webview_version(&char(&buf[0]), 64) }
+		if rc != 0 {
+			return none
+		}
+		raw := unsafe { cstring_to_vstring(&char(&buf[0])) }
+		return parse_engine_version('android_webview', raw) or { return none }
+	}
 }

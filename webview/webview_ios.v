@@ -480,4 +480,23 @@ $if ios {
 			C.vulpi_ios_run(wv.handle)
 		}
 	}
+
+	// ios_engine_version returns the iOS OS version, which determines the
+	// WKWebView (WebKit) patch level.
+	fn ios_engine_version() ?EngineVersion {
+		mut major := 0
+		mut minor := 0
+		mut patch := 0
+		unsafe { C.vulpi_ios_os_version(&major, &minor, &patch) }
+		if major == 0 {
+			return none
+		}
+		return EngineVersion{
+			engine: 'ios_wkwebview'
+			major:  major
+			minor:  minor
+			micro:  patch
+			raw:    '${major}.${minor}.${patch}'
+		}
+	}
 }

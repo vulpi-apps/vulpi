@@ -131,9 +131,10 @@ pub:
 	// built-in custom-scheme or `about:blank` allowances accept it.
 	navigation_filter NavigationFilterFn = unsafe { nil }
 	// min_engine_version is the oldest acceptable system web engine as a
-	// dotted version (WebKitGTK `2.44.0`, WebView2 `120.0.0.0`, macOS OS
-	// version `12.0.0`). Empty selects the documented per-platform default
-	// floor (`default_min_engine_version`); `0` disables the check.
+	// dotted version (WebKitGTK `2.46.0`, WebView2 `130.0.0.0`, macOS OS
+	// version `13.0.0`, Android WebView `130.0.0.0`, iOS `16.0.0`). Empty
+	// selects the documented per-platform default floor
+	// (`default_min_engine_version`); `0` disables the check.
 	min_engine_version string
 	// engine_policy selects what `create` does when the engine is older than
 	// `min_engine_version`: warn (default), block_remote, or refuse.

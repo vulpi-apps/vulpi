@@ -1133,3 +1133,10 @@ void vulpi_ios_dispatch_main(VulpiIosDispatchFn fn, void *data) {
 		fn(data);
 	});
 }
+
+void vulpi_ios_os_version(int *major, int *minor, int *patch) {
+	NSOperatingSystemVersion v = [[NSProcessInfo processInfo] operatingSystemVersion];
+	if (major != NULL) *major = (int)v.majorVersion;
+	if (minor != NULL) *minor = (int)v.minorVersion;
+	if (patch != NULL) *patch = (int)v.patchVersion;
+}

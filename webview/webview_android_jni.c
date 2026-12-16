@@ -955,3 +955,53 @@ JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeEvalResult(
 	free(res_copy);
 	free(err_copy);
 }
+
+int64_t vulpi_android_webview_version(char *buf, int64_t buf_len) {
+	if (buf == NULL || buf_len <= 1) {
+		return -1;
+	}
+	buf[0] = '\0';
+	int did_attach = 0;
+	JNIEnv *env = vulpi_attach_env(&did_attach);
+	if (env == NULL) {
+		return -1;
+	}
+	int64_t rc = -1;
+	jclass wv_cls = (*env)->FindClass(env, "android/webkit/WebView");
+	if (wv_cls != NULL) {
+		jmethodID mid = (*env)->GetStaticMethodID(
+		    env, wv_cls, "getCurrentWebViewPackage", "()Landroid/content/pm/PackageInfo;");
+		if (mid != NULL) {
+			jobject pkg = (*env)->CallStaticObjectMethod(env, wv_cls, mid);
+			if (pkg != NULL && !(*env)->ExceptionCheck(env)) {
+				jclass pkg_cls = (*env)->GetObjectClass(env, pkg);
+				if (pkg_cls != NULL) {
+					jfieldID fid = (*env)->GetFieldID(env, pkg_cls, "versionName", "Ljava/lang/String;");
+					if (fid != NULL) {
+						jstring jver = (jstring)(*env)->GetObjectField(env, pkg, fid);
+						if (jver != NULL) {
+							const char *utf = (*env)->GetStringUTFChars(env, jver, NULL);
+							if (utf != NULL) {
+								size_t n = strlen(utf);
+								if (n > 0 && (int64_t)n < buf_len) {
+									memcpy(buf, utf, n + 1);
+									rc = 0;
+								}
+								(*env)->ReleaseStringUTFChars(env, jver, utf);
+							}
+							(*env)->DeleteLocalRef(env, jver);
+						}
+					}
+					(*env)->DeleteLocalRef(env, pkg_cls);
+				}
+				(*env)->DeleteLocalRef(env, pkg);
+			}
+		}
+		(*env)->DeleteLocalRef(env, wv_cls);
+	}
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+	}
+	vulpi_detach_env(did_attach);
+	return rc;
+}
