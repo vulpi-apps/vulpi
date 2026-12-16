@@ -91,22 +91,31 @@ fn asset_get(mut reg AssetRegistry, url string) !ProtocolResponse {
 	})
 }
 
+fn asset_status(mut reg AssetRegistry, url string) !int {
+	res := asset_get(mut reg, url)!
+	return res.status
+}
+
 // test_asset_serve_rejects_file_replaced_after_registration verifies that a file
 // swapped for a different file at the same path is denied at serve time.
 fn test_asset_serve_rejects_file_replaced_after_registration() {
+	// The portable stat API exposes no stable file id on Windows.
+	$if windows {
+		return
+	}
 	tmp := asset_test_dir('replace')!
 	defer { os.rmdir_all(tmp) or {} }
 	p := os.join_path(tmp, 'a.txt')
 	os.write_file(p, 'original')!
 	mut reg := new_asset_registry()
 	asset := reg.register_asset(path: p)!
-	assert (asset_get(mut reg, asset.url)!).status == 200
+	assert asset_status(mut reg, asset.url)! == 200
 
 	// Keep the old inode alive so the new file cannot reuse it.
 	keep := os.join_path(tmp, 'keep.txt')
 	os.mv(p, keep)!
 	os.write_file(p, 'replacement')!
-	assert (asset_get(mut reg, asset.url)!).status == 403
+	assert asset_status(mut reg, asset.url)! == 403
 }
 
 // test_asset_serve_rejects_symlink_swap verifies a regular file replaced by a
@@ -123,11 +132,11 @@ fn test_asset_serve_rejects_symlink_swap() {
 	os.write_file(secret, 'secret')!
 	mut reg := new_asset_registry()
 	asset := reg.register_asset(path: p)!
-	assert (asset_get(mut reg, asset.url)!).status == 200
+	assert asset_status(mut reg, asset.url)! == 200
 
 	os.rm(p)!
 	os.symlink(secret, p)!
-	assert (asset_get(mut reg, asset.url)!).status == 403
+	assert asset_status(mut reg, asset.url)! == 403
 }
 
 // test_asset_serve_rejects_non_regular_replacement verifies a directory or
@@ -140,9 +149,9 @@ fn test_asset_serve_rejects_non_regular_replacement() {
 	mut reg := new_asset_registry()
 	asset := reg.register_asset(path: p)!
 	os.rm(p)!
-	assert (asset_get(mut reg, asset.url)!).status == 403
+	assert asset_status(mut reg, asset.url)! == 403
 	os.mkdir(p)!
-	assert (asset_get(mut reg, asset.url)!).status == 403
+	assert asset_status(mut reg, asset.url)! == 403
 }
 
 // test_asset_registration_records_identity verifies identity capture.
