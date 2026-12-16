@@ -4,6 +4,44 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-16
+
+### Added
+
+- **Mobile Core Parity (`#174`, `#157`–`#162`):**
+  - Safe-area CSS variables (`--vulpi-safe-area-{top,right,bottom,left}`), `viewport-fit=cover`
+    injection, `mobile.status_bar` schema (`schemas/v1/vulpi.config.schema.json`), and
+    `window.set_status_bar` adapter command across Android/iOS/window/bundler.
+  - Deny-by-default mobile OS runtime permissions bridge (`webview/permissions.{v,c.v}`,
+    `permissions.check`/`query`/`request`), Android `AndroidManifest.xml` permissions, and iOS
+    `Info.plist` `NS*UsageDescription` generation.
+  - Native Android JNI and iOS UIKit/Foundation/Network backends for `plugins/osinfo`,
+    `plugins/power`, and `plugins/connectivity`.
+  - Mobile deep-link intents (`deep-link://new-url` via `onNewIntent` and
+    `UIWindowSceneDelegate`/`openURL`), Android hardware back button (`mobile:back_pressed` with
+    WebView `goBack()` fallback), and `asset://` HTTP 206 `Range` + `BinaryStore` parity tests.
+  - P0 cross-platform mobile plugins `plugins/haptics`, `plugins/share`, and `plugins/biometrics`
+    wired into `plugins/adapters` and `cmd/vulpi/codegen_specs.v` with `PluginTestHarness` tests.
+  - Expanded `examples/mobile-probe` and `mobile-android` (`ubuntu-24.04` APK/JNI/manifest/signer)
+    and `mobile-ios` (`macos-26` `simctl` E2E bridge + deep-link launch) CI verification.
+
+### Security
+
+- **Modernized WebView Engine Floors & Hardened Release Profile (`#173`):** Updated per-platform
+  default minimum engine floors (`webview/engine_version.v`), added `webview/release_build.v`
+  hardened release security profile, and extended `sandbox.v` and mobile engine checks.
+
+### Performance
+
+- **Sidecar Manifest Digest Caching & TOCTOU Hardening (`#172`):** Cached verified payload manifest
+  digests (`plugins/sidecar/payload_manifest.v`, `profile.v`) to avoid redundant spawn re-hashing
+  and hardened file descriptor/handle checks on POSIX and Windows (`FILE_FLAG_OPEN_REPARSE_POINT`).
+
+### Changed
+
+- Bumped root module version (`v.mod`) and single-source CLI version (`cmd/vulpi/version.v`) from
+  `0.17.1` to `0.18.0`.
+
 ## [0.17.1] - 2026-12-16
 
 ### Security
