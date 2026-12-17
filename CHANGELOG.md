@@ -4,6 +4,47 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-17
+
+### Added
+
+- **Pre-Probe, CLI & Configuration (`#181`):**
+  - Preserved parent `os.environ()` in `vulpi dev` with `build.beforeDevCommand` process-group
+    spawning, dev URL readiness polling, and signal/WebDriver graceful shutdown hooks.
+  - Expanded `vulpi.config.json` and `schemas/v1/vulpi.config.schema.json` with `data_dir`,
+    `cache_dir`, `icon`, `csp: false` (`csp_disabled`), `allow_devtools_release`,
+    `require_sandbox`, `min_engine_version`, `engine_policy`, `bridge_main_frame_only`,
+    `allowed_schemes`, and `visible`, plus `window.is_visible` and `MonitorInfo.work_area` (`126`
+    `CommandSpec` entries).
+- **IPC, Streaming Channels & Binary Transfers (`#181`):**
+  - Added configurable `DispatchQueue` workers/capacity, non-blocking `AsyncHandler`
+    (`register_async`), worker `defer` slot safety, `maxPayloadBytes` bridge limits, and
+    compile-time `-d vulpi_allow_devtools` DevTools opt-in (`effective_debug_for_config`).
+  - Added one-shot `BinaryStore` consumption (`put_one_shot`, `get_or_consume`), raw
+    `POST`/`PUT` `vulpi://ipc-bin/__invoke/<cmd>` gated by `Origin`, `PermissionSet`, optional
+    `X-Vulpi-Frame-Token`, and `max_payload_bytes` (`413`) with `501` envelope fallback, plus
+    `emit_channel_raw`, binary channel frames, JS throw isolation, and bounded `stale_channels`
+    generation checks (`err_stale_page`).
+- **Schemes, Assets & Security Guards (`#181`):**
+  - Added explicit `set_csp_disabled`, RFC 9110 `206` byte-range streaming across `vulpi://` and
+    `asset://`, main-frame-only bridge injection, `GuardStatus` probes (`disable_webrtc`,
+    `disable_link_preconnect`, content rules), `on_page_load`, and `on_close_requested` veto
+    callbacks across Linux, macOS, Windows, Android, and iOS.
+- **Native Desktop, HTTP/1.1 Transport & Confinement (`#181`):**
+  - Added `MonitorInfo.work_area` across desktop platforms, `window.is_visible`, native handle
+    accessors (`native_window`, `native_webview`), expanded menu roles, `AboutOptions`, coordinate
+    `menu.popup`, notification activation events, `simulate_file_drop`, POSIX backslash safety in
+    `GrantRegistry` (`clean_grant_path`), and multi-root `fs`/`opener` enforcement.
+  - Added pure-V HTTP/1.1 connection pooling, `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` + `CONNECT`,
+    cookie jar, redirects, gzip/deflate, multipart, streaming downloads with SSRF guards, and OS
+    native TLS root store verification (`plugins/http`), alongside expanded `plugins/confinement`
+    and `plugins/sidecar` runtime controls.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.19.0`
+  to `0.20.0`.
+
 ## [0.19.0] - 2026-12-16
 
 ### Added
