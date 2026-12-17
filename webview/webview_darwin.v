@@ -858,6 +858,11 @@ $if darwin {
 		}
 	}
 
+	// content_size returns the WKWebView viewport size in physical pixels.
+	pub fn (wv DarwinWebView) content_size() !WindowSize {
+		return wv.inner_size()
+	}
+
 	// outer_size returns the NSWindow frame size in physical pixels.
 	pub fn (wv DarwinWebView) outer_size() !WindowSize {
 		assert_main_thread()!

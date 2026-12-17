@@ -715,6 +715,13 @@ fn (v TestTrackAMockView) page_generation() u64 {
 	return v.state.gen
 }
 
+fn (v TestTrackAMockView) content_size() !webview.WindowSize {
+	return webview.WindowSize{
+		width:  800
+		height: 575
+	}
+}
+
 fn (v TestTrackAMockView) available_monitors() ![]webview.MonitorInfo {
 	return [
 		webview.MonitorInfo{
@@ -824,10 +831,12 @@ fn test_webview_backend_generation_channels_emit0_handles_visibility_and_file_dr
 	wb.page_generations[1] = 1
 	wb.mu.unlock()
 
-	// NAT-22, NAT-28, NAT-29, SCH-15, NAT-1
+	// NAT-22, NAT-28, NAT-29, SCH-15, NAT-1, v0.20.1 content_size
 	assert wb.is_window_visible(0)!
 	assert wb.native_window(0)! == unsafe { voidptr(0x1111) }
 	assert wb.native_webview(0)! == unsafe { voidptr(0x2222) }
+	content_sz := wb.window_content_size(0)!
+	assert content_sz.width == 800 && content_sz.height == 575
 	mut wh := wb.as_window_host()
 	pm := wh.primary_monitor(0)!
 	assert pm.work_area.y == 32

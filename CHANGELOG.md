@@ -4,6 +4,26 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-17
+
+### Fixed
+
+- **Linux `inner_size`/`set_size` Menu Bar Round-Trip Symmetry:** Restored
+  `vulpi_gtk_get_geometry` `iw`/`ih` to `gtk_window_get_size` on Linux WebKitGTK while keeping
+  `gdk_window_get_frame_extents` for `outer_size`/`outer_position`, eliminating the `-25px`
+  menubars asymmetry when resizing windows with an active `GtkMenuBar`.
+
+### Added
+
+- **WebView `content_size` Provider & Backend Helper:** Added `webview.ContentSizeProvider`
+  (`content_size() !WindowSize`), `webview.view_content_size`, `vulpi_gtk_get_content_size`,
+  platform `content_size()` methods on Linux/macOS/Windows WebViews, and
+  `WebviewBackend.window_content_size(window_id)`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` to `0.20.1`.
+
 ## [0.20.0] - 2026-12-17
 
 ### Added

@@ -599,6 +599,10 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 			mut sf := 0.0
 			C.vulpi_gtk_get_geometry(nil, nil, &iw, &ih, &ow, &oh, &ox, &oy, &sf)
 			assert iw == 0 && ih == 0 && sf == 1.0
+			mut cw := 0
+			mut ch := 0
+			C.vulpi_gtk_get_content_size(nil, nil, &cw, &ch)
+			assert cw == 0 && ch == 0
 		}
 		if !has_display() {
 			return
@@ -675,6 +679,52 @@ fn test_linux_settings_harden_and_hidden_geometry() ! {
 		in_after := wv.inner_size()!
 		assert in_after.width == int(620.0 * sf)
 		assert in_after.height == int(400.0 * sf)
+		cs_hidden := view_content_size(wv)!
+		assert cs_hidden.width == in_after.width
+		assert cs_hidden.height == in_after.height
+
+		// Realized/visible window with menu bar installed and set_size(620, 400)
+		// must report exact 620x400 round-trip inner_size while content_size reflects
+		// the realized WebView widget allocation.
+		mut wv_vis := new_linux_webview(Config{
+			app_id:                  'dev.vulpi.geomvis'
+			title:                   'GeomVisible'
+			url:                     'about:blank'
+			width:                   620
+			height:                  400
+			visible:                 true
+			disable_link_preconnect: true
+			disable_webrtc:          true
+		}) or {
+			if err is NoDisplayError {
+				return
+			}
+			return error('expected visible webview creation, got ${err}')
+		}
+		defer { wv_vis.close() }
+		wv_vis.set_menu(menu)!
+		wv_vis.set_size(620, 400, true)!
+		for _ in 0 .. 20 {
+			unsafe {
+				if !C.g_main_context_iteration(nil, false) {
+					break
+				}
+			}
+		}
+		vis_sf := wv_vis.scale_factor()!
+		vis_in := wv_vis.inner_size()!
+		assert vis_in.width == int(620.0 * vis_sf)
+		assert vis_in.height == int(400.0 * vis_sf)
+		vis_content := view_content_size(wv_vis)!
+		mut cw_vis := 0
+		mut ch_vis := 0
+		unsafe {
+			C.vulpi_gtk_get_content_size(wv_vis.window, wv_vis.view, &cw_vis, &ch_vis)
+		}
+		assert vis_content.width == cw_vis
+		assert vis_content.height == ch_vis
+		assert vis_content.width == vis_in.width
+		assert vis_content.height > 0 && vis_content.height <= vis_in.height
 
 		// Verify dlopen fallback actually disabled LinkPreconnect / LinkPreconnectEarlyHints / WebRTC.
 		unsafe {

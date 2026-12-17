@@ -445,8 +445,11 @@ fn C.vulpi_gtk_set_size(window voidptr, w int, h int, logical int)
 // vulpi_gtk_set_position moves `window` in logical or physical pixels.
 fn C.vulpi_gtk_set_position(window voidptr, x int, y int, logical int)
 
-// vulpi_gtk_get_geometry reads physical viewport size, frame size, position, and scale.
+// vulpi_gtk_get_geometry reads physical window inner size, frame size, position, and scale.
 fn C.vulpi_gtk_get_geometry(window voidptr, view voidptr, inner_w &int, inner_h &int, outer_w &int, outer_h &int, outer_x &int, outer_y &int, scale &f64)
+
+// vulpi_gtk_get_content_size reads the realized WebKitWebView viewport size in physical pixels.
+fn C.vulpi_gtk_get_content_size(window voidptr, view voidptr, cw &int, ch &int)
 
 // vulpi_gtk_monitor_count returns the number of monitors on the display.
 fn C.vulpi_gtk_monitor_count(window voidptr) int

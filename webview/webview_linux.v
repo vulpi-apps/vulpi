@@ -1580,6 +1580,25 @@ pub fn (wv LinuxWebView) inner_size() !WindowSize {
 	}
 }
 
+// content_size returns the realized WebKitWebView viewport size in physical pixels,
+// excluding any packed GTK menu bar (falling back to the window size when unrealized).
+pub fn (wv LinuxWebView) content_size() !WindowSize {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: content_size called on a closed webview'
+		}
+	}
+	mut cw, mut ch := 0, 0
+	unsafe {
+		C.vulpi_gtk_get_content_size(wv.window, wv.view, &cw, &ch)
+	}
+	return WindowSize{
+		width:  cw
+		height: ch
+	}
+}
+
 // outer_size returns the GTK window outer frame size in physical pixels.
 pub fn (wv LinuxWebView) outer_size() !WindowSize {
 	assert_main_thread()!

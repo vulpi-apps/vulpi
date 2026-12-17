@@ -1309,6 +1309,15 @@ pub fn (mut b WebviewBackend) window_inner_size(window_id int) !webview.WindowSi
 	})
 }
 
+// window_content_size returns `window_id`'s WebView content viewport size in
+// physical pixels (which may differ from `window_inner_size` when a native menu bar is active).
+pub fn (mut b WebviewBackend) window_content_size(window_id int) !webview.WindowSize {
+	_, view := b.get_view(window_id)!
+	return call_on_main_thread[webview.WindowSize](fn [view] () !webview.WindowSize {
+		return webview.view_content_size(view)
+	})
+}
+
 // window_outer_size returns `window_id`'s outer frame size in physical pixels.
 pub fn (mut b WebviewBackend) window_outer_size(window_id int) !webview.WindowSize {
 	_, view := b.get_view(window_id)!

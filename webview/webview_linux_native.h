@@ -903,6 +903,7 @@ static void vulpi_gtk_set_position(void *win_ptr, int x, int y, int logical) {
 
 static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, int *inner_h,
     int *outer_w, int *outer_h, int *outer_x, int *outer_y, double *out_scale) {
+    (void)view_ptr;
     *inner_w = 0;
     *inner_h = 0;
     *outer_w = 0;
@@ -931,14 +932,6 @@ static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, 
                 oy = ext.y;
             }
         }
-        if (view_ptr != NULL && gtk_widget_get_realized(GTK_WIDGET(view_ptr))) {
-            GtkAllocation alloc;
-            gtk_widget_get_allocation(GTK_WIDGET(view_ptr), &alloc);
-            if (alloc.width > 1 && alloc.height > 1) {
-                iw = alloc.width;
-                ih = alloc.height;
-            }
-        }
     }
     *inner_w = (int)((double)iw * scale);
     *inner_h = (int)((double)ih * scale);
@@ -946,6 +939,27 @@ static void vulpi_gtk_get_geometry(void *win_ptr, void *view_ptr, int *inner_w, 
     *outer_h = (int)((double)oh * scale);
     *outer_x = (int)((double)ox * scale);
     *outer_y = (int)((double)oy * scale);
+}
+
+static void vulpi_gtk_get_content_size(void *win_ptr, void *view_ptr, int *cw, int *ch) {
+    *cw = 0;
+    *ch = 0;
+    if (win_ptr == NULL) return;
+    double scale = vulpi_gtk_scale_factor(win_ptr);
+    int w = 0, h = 0;
+    gtk_window_get_size(GTK_WINDOW(win_ptr), &w, &h);
+    GtkWidget *win_widget = GTK_WIDGET(win_ptr);
+    if (gtk_widget_get_realized(win_widget) && gtk_widget_get_visible(win_widget) &&
+        view_ptr != NULL && gtk_widget_get_realized(GTK_WIDGET(view_ptr))) {
+        GtkAllocation alloc;
+        gtk_widget_get_allocation(GTK_WIDGET(view_ptr), &alloc);
+        if (alloc.width > 1 && alloc.height > 1) {
+            w = alloc.width;
+            h = alloc.height;
+        }
+    }
+    *cw = (int)((double)w * scale);
+    *ch = (int)((double)h * scale);
 }
 
 static int vulpi_gtk_monitor_count(void *win_ptr) {

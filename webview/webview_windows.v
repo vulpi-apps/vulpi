@@ -786,6 +786,11 @@ $if windows {
 		}
 	}
 
+	// content_size returns the WebView2 client viewport size in physical pixels.
+	pub fn (wv WindowsWebView) content_size() !WindowSize {
+		return wv.inner_size()
+	}
+
 	// outer_size returns the Win32 window frame size in physical pixels.
 	pub fn (wv WindowsWebView) outer_size() !WindowSize {
 		assert_main_thread()!

@@ -949,6 +949,13 @@ pub interface PageGenerationProvider {
 	page_generation() u64
 }
 
+// ContentSizeProvider is an optional sub-interface implemented by backends
+// that expose the WebView content widget allocation separately from `inner_size()`.
+pub interface ContentSizeProvider {
+	// content_size returns the WebView content viewport size in physical pixels.
+	content_size() !WindowSize
+}
+
 // UnsupportedError is returned on platforms without a webview backend,
 // or when the native backend is unavailable at build time.
 pub struct UnsupportedError {
@@ -1561,6 +1568,15 @@ pub fn view_inner_size(view WebView) !WindowSize {
 	return UnsupportedError{
 		message: 'webview: backend does not implement WindowControlHost'
 	}
+}
+
+// view_content_size returns `view`'s WebView content viewport size in physical pixels,
+// falling back to `view_inner_size` when `ContentSizeProvider` is not implemented.
+pub fn view_content_size(view WebView) !WindowSize {
+	if view is ContentSizeProvider {
+		return view.content_size()
+	}
+	return view_inner_size(view)
 }
 
 // view_outer_size returns `view`'s outer frame size in physical pixels.
