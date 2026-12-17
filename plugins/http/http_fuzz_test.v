@@ -84,6 +84,8 @@ fn test_fuzz_http_url_and_header_validation() {
 	for _ in 0 .. 250 {
 		raw := prng.next_str(128)
 		_ = client.validate_url(raw) or { '' }
+		_ = parse_http_url(raw, true) or { ParsedHttpUrl{} }
+		_, _, _, _ := parse_response_head(raw.bytes(), 64) or { 0, '', [][2]string{}, map[string]string{} }
 		_ = parse_method(raw) or { HttpMethod.get }
 		validate_headers({
 			raw: raw

@@ -13,8 +13,11 @@ pub const command_ipc_bin = 'ipc.bin'
 // ipc_bin_prefix is the custom-protocol URI prefix for binary payloads.
 pub const ipc_bin_prefix = 'vulpi://ipc-bin/'
 
-// default_max_binary_bytes is the default cap on a binary payload: 16 MiB.
+// default_max_binary_bytes is the default cap on a binary envelope payload: 16 MiB.
 pub const default_max_binary_bytes = 16 * 1024 * 1024
+
+// default_max_binary_store_bytes is the default `BinaryStore` capacity for runtime backends: 64 MiB.
+pub const default_max_binary_store_bytes = 64 * 1024 * 1024
 
 // default_binary_chunk_bytes is the default chunk size for binary splits: 64 KiB.
 pub const default_binary_chunk_bytes = 64 * 1024
@@ -56,6 +59,24 @@ pub:
 	id string
 	// mime_type describes the binary content (for example `application/octet-stream`).
 	mime_type string = 'application/octet-stream'
+	// data holds the raw binary bytes.
+	data []u8
+	// headers holds optional metadata headers associated with the binary transfer.
+	headers map[string]string
+}
+
+// BinaryRequest represents a decoded binary IPC request carrying optional
+// metadata headers and JSON-encoded `args` alongside the raw binary payload.
+pub struct BinaryRequest {
+pub:
+	// id correlates the binary request.
+	id string
+	// mime_type describes the binary content.
+	mime_type string = 'application/octet-stream'
+	// headers holds optional string metadata headers (`X-Vulpi-*`, etc.).
+	headers map[string]string
+	// args_json holds the JSON-encoded `args` or `meta` object if provided.
+	args_json string
 	// data holds the raw binary bytes.
 	data []u8
 }
@@ -196,6 +217,34 @@ pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
 		return error('ipc: invalid binary envelope JSON: ${err.msg()}')
 	}
 	return decode_binary_payload(env, limit)
+}
+
+// decode_binary_request decodes a binary envelope along with optional `headers`
+// and `args` / `meta` JSON metadata fields.
+pub fn decode_binary_request(raw string, max_bytes int) !BinaryRequest {
+	payload := decode_binary_envelope(raw, max_bytes)!
+	mut headers := map[string]string{}
+	mut args_json := ''
+	if decoded := json2.decode[json2.Any](raw) {
+		obj := decoded.as_map()
+		if hdr_any := obj['headers'] {
+			for k, v in hdr_any.as_map() {
+				headers[k] = v.str()
+			}
+		}
+		if args_any := obj['args'] {
+			args_json = json2.encode(args_any)
+		} else if meta_any := obj['meta'] {
+			args_json = json2.encode(meta_any)
+		}
+	}
+	return BinaryRequest{
+		id:        payload.id
+		mime_type: payload.mime_type
+		headers:   headers
+		args_json: args_json
+		data:      payload.data
+	}
 }
 
 fn decode_binary_payload(env BinaryEnvelope, limit int) !BinaryPayload {
@@ -439,6 +488,7 @@ mut:
 	// Keep the first transfer inline. An empty id marks a vacant slot.
 	first       BinaryPayload
 	entries     map[string]BinaryPayload
+	one_shot    map[string]bool
 	total_bytes int
 }
 
@@ -462,12 +512,26 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
 		return error('ipc: unsafe binary store id "${payload.id}"')
 	}
-	s.store_payload(payload)!
+	s.store_payload(payload, false)!
+	return ipc_bin_prefix + payload.id
+}
+
+// put_one_shot stores `payload` under `payload.id` marked for one-shot
+// consumption (evicted automatically on first `get_or_consume` or `consume`).
+pub fn (mut s BinaryStore) put_one_shot(payload BinaryPayload) !string {
+	if payload.id.trim_space() == '' {
+		return error('ipc: binary store id must not be empty')
+	}
+	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
+		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
+		return error('ipc: unsafe binary store id "${payload.id}"')
+	}
+	s.store_payload(payload, true)!
 	return ipc_bin_prefix + payload.id
 }
 
 // Keep URI allocation outside the write lock.
-fn (mut s BinaryStore) store_payload(payload BinaryPayload) ! {
+fn (mut s BinaryStore) store_payload(payload BinaryPayload, is_one_shot bool) ! {
 	s.mu.lock()
 	defer { s.mu.unlock() }
 	// Refill a vacant slot only when the map is empty so an id can
@@ -489,6 +553,11 @@ fn (mut s BinaryStore) store_payload(payload BinaryPayload) ! {
 	} else {
 		s.entries[payload.id] = payload
 	}
+	if is_one_shot {
+		s.one_shot[payload.id] = true
+	} else {
+		s.one_shot.delete(payload.id)
+	}
 	s.total_bytes = remaining + payload.data.len
 }
 
@@ -509,6 +578,25 @@ pub fn (mut s BinaryStore) take(id string) !BinaryPayload {
 	return s.remove_locked(id) or { return error('ipc: unknown binary payload "${id}"') }
 }
 
+// consume returns and removes the binary payload stored at `id` (one-shot alias for `take`).
+pub fn (mut s BinaryStore) consume(id string) !BinaryPayload {
+	return s.take(id)
+}
+
+// get_or_consume removes and returns the payload if it was stored via `put_one_shot`,
+// otherwise returns a copy without removing it.
+pub fn (mut s BinaryStore) get_or_consume(id string) !BinaryPayload {
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	if id != '' && id in s.one_shot {
+		return s.remove_locked(id) or { return error('ipc: unknown binary payload "${id}"') }
+	}
+	if id != '' && id == s.first.id {
+		return s.first
+	}
+	return s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
+}
+
 // delete removes any entry stored at `id`.
 pub fn (mut s BinaryStore) delete(id string) {
 	s.mu.lock()
@@ -517,6 +605,7 @@ pub fn (mut s BinaryStore) delete(id string) {
 }
 
 fn (mut s BinaryStore) remove_locked(id string) ?BinaryPayload {
+	s.one_shot.delete(id)
 	if id != '' && id == s.first.id {
 		payload := s.first
 		s.first = BinaryPayload{}

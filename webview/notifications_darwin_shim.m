@@ -7,6 +7,7 @@ typedef void (*VulpiDarwinNotifActivatedFn)(const char *id, const char *action, 
 static VulpiDarwinNotifActivatedFn g_darwin_notif_cb = NULL;
 static void *g_darwin_notif_focus_window = NULL;
 static char g_darwin_notif_app_name[128] = "Vulpi";
+static char g_darwin_notif_click_actions[256] = "default";
 
 void vulpi_notification_set_activated_cb(void *cb) {
 	g_darwin_notif_cb = (VulpiDarwinNotifActivatedFn)cb;
@@ -14,6 +15,29 @@ void vulpi_notification_set_activated_cb(void *cb) {
 
 void vulpi_notification_set_focus_window(void *win) {
 	g_darwin_notif_focus_window = win;
+}
+
+void vulpi_notification_set_click_actions(const char *actions_csv) {
+	const char *val = (actions_csv != NULL && actions_csv[0] != '\0') ? actions_csv : "default";
+	snprintf(g_darwin_notif_click_actions, sizeof(g_darwin_notif_click_actions), "%s", val);
+}
+
+static int vulpi_darwin_action_matches(const char *filter_csv, const char *action) {
+	const char *act = (action != NULL && action[0] != '\0') ? action : "default";
+	const char *csv = (filter_csv != NULL && filter_csv[0] != '\0') ? filter_csv : "default";
+	if (strcmp(csv, "*") == 0) return 1;
+	const char *p = csv;
+	while (*p) {
+		const char *comma = strchr(p, ',');
+		size_t len = comma ? (size_t)(comma - p) : strlen(p);
+		if (len == 1 && p[0] == '*') return 1;
+		if (len > 0 && strlen(act) == len && strncmp(p, act, len) == 0) {
+			return 1;
+		}
+		if (!comma) break;
+		p = comma + 1;
+	}
+	return 0;
 }
 
 void vulpi_notification_set_app_name(const char *app_name) {
@@ -58,24 +82,29 @@ void vulpi_notification_get_app_name(char *buf, int cap) {
 		actRaw = @"default";
 	}
 	NSString *actCopy = [actRaw copy];
+	NSString *filterCopy = [[NSString stringWithUTF8String:g_darwin_notif_click_actions] copy];
 	dispatch_async(dispatch_get_main_queue(), ^{
-		NSApplication *app = [NSApplication sharedApplication];
-		[app activateIgnoringOtherApps:YES];
-		NSWindow *win = (g_darwin_notif_focus_window != NULL)
-		    ? (NSWindow *)g_darwin_notif_focus_window
-		    : [app mainWindow];
-		if (win == nil && app.windows.count > 0) {
-			win = app.windows[0];
-		}
-		if (win != nil) {
-			[win makeKeyAndOrderFront:nil];
-		}
-		if (g_darwin_notif_cb != NULL) {
-			g_darwin_notif_cb([identCopy UTF8String] ?: "",
-			    [actCopy UTF8String] ?: "default", "");
+		const char *actStr = [actCopy UTF8String] ?: "default";
+		const char *filterStr = [filterCopy UTF8String] ?: "default";
+		if (vulpi_darwin_action_matches(filterStr, actStr)) {
+			NSApplication *app = [NSApplication sharedApplication];
+			[app activateIgnoringOtherApps:YES];
+			NSWindow *win = (g_darwin_notif_focus_window != NULL)
+			    ? (NSWindow *)g_darwin_notif_focus_window
+			    : [app mainWindow];
+			if (win == nil && app.windows.count > 0) {
+				win = app.windows[0];
+			}
+			if (win != nil) {
+				[win makeKeyAndOrderFront:nil];
+			}
+			if (g_darwin_notif_cb != NULL) {
+				g_darwin_notif_cb([identCopy UTF8String] ?: "", actStr, "");
+			}
 		}
 		[identCopy release];
 		[actCopy release];
+		[filterCopy release];
 	});
 	completionHandler();
 }

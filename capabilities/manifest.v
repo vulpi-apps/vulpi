@@ -28,6 +28,16 @@ pub:
 	expires i64
 	// effect is `allow` (default) or `deny`.
 	effect string = 'allow'
+	// allowed_roots restricts named filesystem roots for `opener.*` or `fs.*` rules.
+	allowed_roots []string
+	// allowed_paths restricts path scopes for `opener.open_path` / `opener.reveal_in_dir`.
+	allowed_paths []string
+	// allowed_url_schemes restricts URL schemes for `opener.open_url`.
+	allowed_url_schemes []string
+	// allowed_url_hosts restricts exact hostnames for `opener.open_url`.
+	allowed_url_hosts []string
+	// require_grant requires an explicit `GrantRegistry` grant for named-root access.
+	require_grant bool
 }
 
 // WindowManifest describes a window entry and its window-scoped rules.
@@ -69,6 +79,42 @@ pub:
 	csp string
 }
 
+// OpenerPolicy configures per-command allowlists for `opener.*` operations
+// (`opener.open_url`, `opener.open_path`, `opener.reveal_in_dir`).
+pub struct OpenerPolicy {
+pub:
+	// allowed_roots restricts named filesystem roots permitted for opener paths.
+	allowed_roots []string
+	// allowed_paths restricts relative or canonical path prefixes permitted for opener paths.
+	allowed_paths []string
+	// allowed_url_schemes restricts URL schemes permitted for `opener.open_url`.
+	allowed_url_schemes []string
+	// allowed_url_hosts restricts exact hostnames permitted for `opener.open_url`.
+	allowed_url_hosts []string
+}
+
+// FsPolicy configures filesystem path scopes and explicit named-root grant
+// controls parsed from the `fs` manifest section.
+pub struct FsPolicy {
+pub:
+	// scopes holds declared filesystem path scopes.
+	scopes []string
+	// paths holds additional declared filesystem path scopes.
+	paths []string
+	// require_grant_for_named_roots enforces dynamic `GrantRegistry` checks
+	// for all named-root operations when true.
+	require_grant_for_named_roots bool
+	// allow_named_root_writes permits writes inside named roots without a dynamic
+	// `GrantRegistry` grant unless overridden by `read_only_roots` or `grant_required_roots`.
+	allow_named_root_writes bool
+	// writable_roots lists named roots explicitly permitted for writes.
+	writable_roots []string
+	// read_only_roots lists named roots restricted to read-only access.
+	read_only_roots []string
+	// grant_required_roots lists named roots that always require a dynamic `GrantRegistry` grant.
+	grant_required_roots []string
+}
+
 // ManifestConfig represents a parsed `vulpi.config.json` or
 // `vulpi.capabilities.json` capability manifest.
 pub struct ManifestConfig {
@@ -95,6 +141,10 @@ pub:
 	path_scopes []string
 	// remote holds the remote-content and navigation policy.
 	remote RemoteContentPolicy
+	// opener holds global opener scope restrictions.
+	opener OpenerPolicy
+	// fs holds explicit filesystem scope and named-root grant controls.
+	fs FsPolicy
 }
 
 // load_manifest_json parses `raw` JSON (`vulpi.config.json` or
@@ -192,16 +242,11 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 
 	mut path_scopes := json_str_list(root, 'path_scopes')
 	path_scopes << json_str_list(cap_section, 'path_scopes')
-	if fs_any := cap_section['fs'] {
-		fs_map := fs_any.as_map()
-		path_scopes << json_str_list(fs_map, 'scopes')
-		path_scopes << json_str_list(fs_map, 'paths')
-	} else if fs_root_any := root['fs'] {
-		fs_map := fs_root_any.as_map()
-		path_scopes << json_str_list(fs_map, 'scopes')
-		path_scopes << json_str_list(fs_map, 'paths')
-	}
+	fs_policy := parse_fs_policy(root, cap_section)
+	path_scopes << fs_policy.scopes
+	path_scopes << fs_policy.paths
 
+	opener_policy := parse_opener_policy(root, cap_section)
 	remote := parse_remote_policy(root, cap_section, allowed_origins)
 
 	cfg := ManifestConfig{
@@ -216,6 +261,8 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 		http_allowed_hosts: dedup_strings(http_hosts)
 		path_scopes:        dedup_strings(path_scopes)
 		remote:             remote
+		opener:             opener_policy
+		fs:                 fs_policy
 	}
 	cfg.validate()!
 	return cfg
@@ -250,6 +297,8 @@ pub fn (m ManifestConfig) validate() ! {
 	for nav in m.remote.navigation_allowlist {
 		validate_navigation_entry(nav)!
 	}
+	validate_opener_policy(m.opener)!
+	validate_fs_policy(m.fs)!
 }
 
 // to_permission_set compiles the manifest rules into a deny-by-default
@@ -379,6 +428,105 @@ pub fn (m ManifestConfig) is_navigation_allowed(url string) bool {
 	return false
 }
 
+// opener_policy_for resolves the merged `OpenerPolicy` applicable to
+// `command` and `window`, combining top-level `m.opener` with matching
+// `allow` rules.
+pub fn (m ManifestConfig) opener_policy_for(command string, window string) OpenerPolicy {
+	mut roots := m.opener.allowed_roots.clone()
+	mut paths := m.opener.allowed_paths.clone()
+	mut schemes := m.opener.allowed_url_schemes.clone()
+	mut hosts := m.opener.allowed_url_hosts.clone()
+	for r in m.allow {
+		if opener_rule_matches(r, command, window) {
+			roots << r.allowed_roots
+			paths << r.allowed_paths
+			schemes << r.allowed_url_schemes
+			hosts << r.allowed_url_hosts
+		}
+	}
+	for w in m.windows {
+		if w.id != '*' && window != '' && window != '*' && w.id != window {
+			continue
+		}
+		for r in w.allow {
+			mut eff_win := r.window
+			if eff_win == '' || eff_win == '*' {
+				eff_win = w.id
+			}
+			if opener_rule_matches_window(r, command, window, eff_win) {
+				roots << r.allowed_roots
+				paths << r.allowed_paths
+				schemes << r.allowed_url_schemes
+				hosts << r.allowed_url_hosts
+			}
+		}
+	}
+	return OpenerPolicy{
+		allowed_roots:       dedup_strings(roots)
+		allowed_paths:       dedup_strings(paths)
+		allowed_url_schemes: dedup_strings(schemes)
+		allowed_url_hosts:   dedup_strings(hosts)
+	}
+}
+
+// is_fs_root_writable reports whether named root `root_name` allows writes
+// according to `m.fs`.
+pub fn (m ManifestConfig) is_fs_root_writable(root_name string) bool {
+	norm := normalize_root_token(root_name)
+	if norm == '' {
+		return false
+	}
+	for ro in m.fs.read_only_roots {
+		if normalize_root_token(ro) == norm {
+			return false
+		}
+	}
+	for rw in m.fs.writable_roots {
+		if normalize_root_token(rw) == norm {
+			return true
+		}
+	}
+	return m.fs.allow_named_root_writes
+}
+
+// fs_root_requires_grant reports whether `root_name` requires a dynamic
+// `GrantRegistry` check under `m.fs` (for read or write access).
+pub fn (m ManifestConfig) fs_root_requires_grant(root_name string, is_write bool) bool {
+	if m.fs.require_grant_for_named_roots {
+		return true
+	}
+	norm := normalize_root_token(root_name)
+	for gr in m.fs.grant_required_roots {
+		if normalize_root_token(gr) == norm {
+			return true
+		}
+	}
+	if is_write && !m.is_fs_root_writable(root_name) {
+		return true
+	}
+	return false
+}
+
+fn opener_rule_matches(r PermissionRule, command string, window string) bool {
+	return opener_rule_matches_window(r, command, window, r.window)
+}
+
+fn opener_rule_matches_window(r PermissionRule, command string, window string, rule_window string) bool {
+	if r.effect == 'deny' {
+		return false
+	}
+	w_ok := rule_window == '' || rule_window == '*' || window == '' || window == '*'
+		|| rule_window == window
+	if !w_ok {
+		return false
+	}
+	return r.command == command || r.command == 'opener.*' || r.command == '*'
+}
+
+fn normalize_root_token(raw string) string {
+	return raw.trim_space().to_lower().replace('_', '').replace('-', '')
+}
+
 // rule_to_capability converts a `PermissionRule` into a `Capability`.
 fn rule_to_capability(r PermissionRule, default_origins []string, default_paths []string) Capability {
 	mut scopes := []string{}
@@ -410,6 +558,74 @@ fn validate_rule(r PermissionRule) ! {
 	}
 	for p in r.paths {
 		clean_path(p)!
+	}
+	for p in r.allowed_paths {
+		clean_path(p)!
+	}
+	for rt in r.allowed_roots {
+		validate_root_name(rt)!
+	}
+	for sc in r.allowed_url_schemes {
+		validate_url_scheme(sc)!
+	}
+	for h in r.allowed_url_hosts {
+		validate_http_host(h)!
+	}
+}
+
+// validate_root_name checks a named filesystem root entry for structural safety.
+fn validate_root_name(root_name string) ! {
+	trimmed := root_name.trim_space()
+	if trimmed == '' || trimmed.contains('\0') || trimmed.contains('/') || trimmed.contains('\\')
+		|| trimmed.contains('..') || trimmed.contains(' ') {
+		return error('capabilities: invalid filesystem root name "${root_name}"')
+	}
+}
+
+// validate_url_scheme checks a URL scheme allowlist entry for structural safety.
+fn validate_url_scheme(scheme string) ! {
+	trimmed := scheme.trim_space().to_lower()
+	if trimmed == '' || trimmed.contains('\0') || trimmed.contains('://') || trimmed.contains(':')
+		|| trimmed.contains('/') || trimmed.contains(' ') {
+		return error('capabilities: invalid URL scheme "${scheme}"')
+	}
+	if trimmed in ['javascript', 'data', 'vbscript'] {
+		return error('capabilities: dangerous URL scheme "${scheme}" is forbidden')
+	}
+}
+
+// validate_opener_policy validates an `OpenerPolicy` configuration.
+fn validate_opener_policy(p OpenerPolicy) ! {
+	for rt in p.allowed_roots {
+		validate_root_name(rt)!
+	}
+	for path in p.allowed_paths {
+		clean_path(path)!
+	}
+	for sc in p.allowed_url_schemes {
+		validate_url_scheme(sc)!
+	}
+	for h in p.allowed_url_hosts {
+		validate_http_host(h)!
+	}
+}
+
+// validate_fs_policy validates an `FsPolicy` configuration.
+fn validate_fs_policy(f FsPolicy) ! {
+	for p in f.scopes {
+		clean_path(p)!
+	}
+	for p in f.paths {
+		clean_path(p)!
+	}
+	for rt in f.writable_roots {
+		validate_root_name(rt)!
+	}
+	for rt in f.read_only_roots {
+		validate_root_name(rt)!
+	}
+	for rt in f.grant_required_roots {
+		validate_root_name(rt)!
 	}
 }
 
@@ -493,29 +709,44 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 				scopes := json_str_list(obj, 'scopes')
 				paths := json_str_list(obj, 'paths')
 				origins := json_str_list(obj, 'origins')
+				allowed_roots := json_str_list(obj, 'allowed_roots')
+				allowed_paths := json_str_list(obj, 'allowed_paths')
+				allowed_url_schemes := json_str_list(obj, 'allowed_url_schemes')
+				allowed_url_hosts := json_str_list(obj, 'allowed_url_hosts')
+				require_grant := json_bool(obj, 'require_grant')
 				exp := json_i64(obj, 'expires')
 				cmds := json_str_list(obj, 'commands')
 				if cmds.len > 0 {
 					for c in cmds {
 						out << PermissionRule{
-							window:  win
-							command: c
-							scopes:  scopes
-							paths:   paths
-							origins: origins
-							expires: exp
-							effect:  eff
+							window:              win
+							command:             c
+							scopes:              scopes
+							paths:               paths
+							origins:             origins
+							expires:             exp
+							effect:              eff
+							allowed_roots:       allowed_roots
+							allowed_paths:       allowed_paths
+							allowed_url_schemes: allowed_url_schemes
+							allowed_url_hosts:   allowed_url_hosts
+							require_grant:       require_grant
 						}
 					}
 				} else {
 					out << PermissionRule{
-						window:  win
-						command: json_str(obj, 'command')
-						scopes:  scopes
-						paths:   paths
-						origins: origins
-						expires: exp
-						effect:  eff
+						window:              win
+						command:             json_str(obj, 'command')
+						scopes:              scopes
+						paths:               paths
+						origins:             origins
+						expires:             exp
+						effect:              eff
+						allowed_roots:       allowed_roots
+						allowed_paths:       allowed_paths
+						allowed_url_schemes: allowed_url_schemes
+						allowed_url_hosts:   allowed_url_hosts
+						require_grant:       require_grant
 					}
 				}
 			}
@@ -525,6 +756,47 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 		}
 	}
 	return out
+}
+
+// parse_fs_policy extracts filesystem scope and named-root grant controls.
+fn parse_fs_policy(root map[string]json2.Any, cap map[string]json2.Any) FsPolicy {
+	mut fmap := map[string]json2.Any{}
+	if v := cap['fs'] {
+		fmap = v.as_map()
+	} else if v := root['fs'] {
+		fmap = v.as_map()
+	}
+	if fmap.len == 0 {
+		return FsPolicy{}
+	}
+	return FsPolicy{
+		scopes:                        dedup_strings(json_str_list(fmap, 'scopes'))
+		paths:                         dedup_strings(json_str_list(fmap, 'paths'))
+		require_grant_for_named_roots: json_bool(fmap, 'require_grant_for_named_roots')
+		allow_named_root_writes:       json_bool(fmap, 'allow_named_root_writes')
+		writable_roots:                dedup_strings(json_str_list(fmap, 'writable_roots'))
+		read_only_roots:               dedup_strings(json_str_list(fmap, 'read_only_roots'))
+		grant_required_roots:          dedup_strings(json_str_list(fmap, 'grant_required_roots'))
+	}
+}
+
+// parse_opener_policy extracts global opener scope restrictions.
+fn parse_opener_policy(root map[string]json2.Any, cap map[string]json2.Any) OpenerPolicy {
+	mut omap := map[string]json2.Any{}
+	if v := cap['opener'] {
+		omap = v.as_map()
+	} else if v := root['opener'] {
+		omap = v.as_map()
+	}
+	if omap.len == 0 {
+		return OpenerPolicy{}
+	}
+	return OpenerPolicy{
+		allowed_roots:       dedup_strings(json_str_list(omap, 'allowed_roots'))
+		allowed_paths:       dedup_strings(json_str_list(omap, 'allowed_paths'))
+		allowed_url_schemes: dedup_strings(json_str_list(omap, 'allowed_url_schemes'))
+		allowed_url_hosts:   dedup_strings(json_str_list(omap, 'allowed_url_hosts'))
+	}
 }
 
 // parse_remote_policy extracts remote-content & navigation rules.

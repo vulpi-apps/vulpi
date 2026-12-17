@@ -202,7 +202,70 @@
           }
         },
         "csp": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "enum": [false]
+            },
+            {
+              "enum": [null]
+            }
+          ],
+          "description": "Content-Security-Policy header enforced across local/remote frames, or `false`/`null` to disable default CSP injection."
+        },
+        "data_dir": {
+          "type": "string",
+          "description": "Override for the persistent WebView data directory."
+        },
+        "cache_dir": {
+          "type": "string",
+          "description": "Override for the WebView cache directory."
+        },
+        "user_data_folder": {
+          "type": "string",
+          "description": "Override for the WebView2 / WebView user data directory."
+        },
+        "allow_devtools_release": {
+          "type": "boolean",
+          "default": false,
+          "description": "Permit developer tools when built with `-d vulpi_allow_devtools`."
+        },
+        "require_sandbox": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fail WebView creation when OS web process sandboxing is unavailable."
+        },
+        "min_engine_version": {
+          "type": "string",
+          "description": "Minimum acceptable system web engine dotted version (or `0` to disable check)."
+        },
+        "engine_policy": {
+          "type": "string",
+          "enum": ["warn", "block_remote", "refuse"],
+          "default": "warn",
+          "description": "Action taken when the system web engine is older than `min_engine_version`."
+        },
+        "strict_guards": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fail WebView creation if requested security guards (WebRTC, link preconnect, content rules) are unsupported."
+        },
+        "bridge_main_frame_only": {
+          "type": "boolean",
+          "default": true,
+          "description": "Restrict native bridge handler registration and script injection to the top-level main frame."
+        },
+        "allowed_schemes": {
+          "type": "array",
+          "default": [],
+          "description": "Additional app-registered URI schemes allowed by navigation policy.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "disable_webrtc": {
           "type": "boolean",
@@ -290,7 +353,19 @@
       }
     },
     "csp": {
-      "type": "string"
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean",
+          "enum": [false]
+        },
+        {
+          "enum": [null]
+        }
+      ],
+      "description": "Content-Security-Policy header, or `false`/`null` to disable default CSP injection."
     },
     "remote": {
       "$ref": "#/$defs/remotePolicy"
@@ -423,8 +498,53 @@
       "additionalProperties": false,
       "properties": {
         "csp": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "enum": [false]
+            },
+            {
+              "enum": [null]
+            }
+          ],
+          "description": "Content-Security-Policy header enforced across local/remote frames, or `false`/`null` to disable default CSP injection."
+        },
+        "allow_devtools_release": {
+          "type": "boolean",
+          "default": false,
+          "description": "Permit developer tools when built with `-d vulpi_allow_devtools`."
+        },
+        "require_sandbox": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fail WebView creation when OS web process sandboxing is unavailable."
+        },
+        "min_engine_version": {
           "type": "string",
-          "description": "Content-Security-Policy header enforced across local/remote frames."
+          "description": "Minimum acceptable system web engine dotted version (or `0` to disable check)."
+        },
+        "engine_policy": {
+          "type": "string",
+          "enum": ["warn", "block_remote", "refuse"],
+          "default": "warn",
+          "description": "Action taken when the system web engine is older than `min_engine_version`."
+        },
+        "bridge_main_frame_only": {
+          "type": "boolean",
+          "default": true,
+          "description": "Restrict native bridge handler registration and script injection to the top-level main frame."
+        },
+        "allowed_schemes": {
+          "type": "array",
+          "default": [],
+          "description": "Additional app-registered URI schemes allowed by navigation policy.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "capabilities_file": {
           "type": "string",
@@ -751,6 +871,27 @@
         "url": {
           "type": "string",
           "default": "vulpi://app/index.html"
+        },
+        "icon": {
+          "type": "string",
+          "description": "Relative path to the window icon image file."
+        },
+        "user_data_folder": {
+          "type": "string",
+          "description": "Override for the WebView user data directory."
+        },
+        "data_dir": {
+          "type": "string",
+          "description": "Override for the persistent WebView data directory."
+        },
+        "cache_dir": {
+          "type": "string",
+          "description": "Override for the WebView cache directory."
+        },
+        "allow_devtools_release": {
+          "type": "boolean",
+          "default": false,
+          "description": "Permit developer tools when built with `-d vulpi_allow_devtools`."
         }
       }
     },
@@ -1159,6 +1300,27 @@
         "url": {
           "type": "string"
         },
+        "visible": {
+          "type": "boolean",
+          "default": true
+        },
+        "icon": {
+          "type": "string",
+          "description": "Relative path to the window icon image file."
+        },
+        "user_data_folder": {
+          "type": "string"
+        },
+        "data_dir": {
+          "type": "string"
+        },
+        "cache_dir": {
+          "type": "string"
+        },
+        "allow_devtools_release": {
+          "type": "boolean",
+          "default": false
+        },
         "origins": {
           "type": "array",
           "default": [],
@@ -1278,7 +1440,18 @@
           }
         },
         "csp": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "boolean",
+              "enum": [false]
+            },
+            {
+              "enum": [null]
+            }
+          ]
         },
         "disable_webrtc": {
           "type": "boolean",

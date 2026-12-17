@@ -21,37 +21,42 @@ $if linux || macos {
 	@[typedef]
 	struct C.VulpiSidecarNixSpawnCfg {
 	mut:
-		exec_path            &char
-		argv                 &&char
-		envp                 &&char
-		working_dir          &char
-		isolate_pgid         int
-		close_fds            int
-		mandatory            int
-		rlimit_as            u64
-		rlimit_data          u64
-		rlimit_nofile        u64
-		rlimit_nproc         u64
-		rlimit_cpu           u64
-		apply_landlock       int
-		landlock_abi         int
-		allow_network        int
-		deny_symlinks        int
-		ll_read_paths        &&char
-		ll_read_len          int
-		ll_write_paths       &&char
-		ll_write_len         int
-		ll_owned_write_paths &&char
-		ll_owned_write_len   int
-		ll_append_paths      &&char
-		ll_append_len        int
-		ll_exec_paths        &&char
-		ll_exec_len          int
-		net_ports            &u16
-		net_ports_len        int
-		apply_seccomp        int
-		seccomp_insns        &C.VulpiSidecarBpfInsn
-		seccomp_len          int
+		exec_path             &char
+		argv                  &&char
+		envp                  &&char
+		working_dir           &char
+		isolate_pgid          int
+		close_fds             int
+		mandatory             int
+		rlimit_as             u64
+		rlimit_data           u64
+		rlimit_nofile         u64
+		rlimit_nproc          u64
+		rlimit_cpu            u64
+		apply_landlock        int
+		landlock_abi          int
+		allow_network         int
+		deny_symlinks         int
+		ll_read_paths         &&char
+		ll_read_len           int
+		ll_write_paths        &&char
+		ll_write_len          int
+		ll_owned_write_paths  &&char
+		ll_owned_write_len    int
+		ll_append_paths       &&char
+		ll_append_len         int
+		ll_exec_paths         &&char
+		ll_exec_len           int
+		net_ports             &u16
+		net_ports_len         int
+		apply_seccomp         int
+		seccomp_insns         &C.VulpiSidecarBpfInsn
+		seccomp_len           int
+		isolate_ipc           int
+		allow_read_dir_on_lib int
+		kill_on_parent_exit   int
+		pre_exec_fn           voidptr
+		pre_exec_ctx          voidptr
 	}
 
 	@[typedef]
@@ -63,11 +68,14 @@ $if linux || macos {
 		stdout_fd int
 		stderr_fd int
 		err_msg   [256]u8
+		warn_msg  [512]u8
 	}
 
 	fn C.vulpi_sidecar_spawn_nix(cfg &C.VulpiSidecarNixSpawnCfg, out &C.VulpiSidecarNixSpawnResult) int
 	fn C.vulpi_sidecar_write_fd(fd int, buf voidptr, len uint) int
+	fn C.vulpi_sidecar_write_fd_cancellable(fd int, buf voidptr, len uint, cancelled &int, out_errno &int) int
 	fn C.vulpi_sidecar_read_fd(fd int, buf voidptr, cap uint) int
+	fn C.vulpi_sidecar_read_fd_cancellable(fd int, buf voidptr, cap uint, stop_flag &int) int
 	fn C.vulpi_sidecar_wait_pid(pid int, exit_code &int, term_signal &int) int
 	fn C.close(fd int) int
 	fn C.kill(pid i32, sig int) int
@@ -164,7 +172,6 @@ $if linux || macos {
 			lines << '(import "system.sb")'
 		}
 		lines << [
-			'(allow process-exec (literal "/usr/bin/env"))',
 			'(allow process-fork)',
 			'(allow process-info* (target self))',
 			'(allow signal (target self))',
@@ -173,7 +180,8 @@ $if linux || macos {
 			'(allow file-read-metadata)',
 			'(allow file-map-executable)',
 			'(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
-			'(allow file-read* (literal "/") (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/usr/bin") (subpath "/bin") (subpath "/Library") (subpath "/private/var/db") (subpath "/private/etc") (subpath "/dev"))',
+			'(allow file-read* file-write* (literal "/dev/null"))',
+			'(allow file-read* (literal "/") (literal "/dev") (literal "/dev/random") (literal "/dev/urandom") (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/Library/Preferences") (subpath "/private/var/db") (literal "/private/etc/localtime") (subpath "/private/etc/ssl"))',
 		]
 		for p in policy.read_paths {
 			append_seatbelt_path_rule(mut lines, 'file-read*', p)
@@ -224,6 +232,12 @@ $if linux || macos {
 	// child process, enforces Landlock/Seccomp/rlimits/setpgid/Seatbelt, and
 	// returns open pipe handles for non-blocking streaming I/O.
 	fn platform_spawn_confined(cfg SpawnProcessConfig) !SpawnedChild {
+		return platform_spawn_confined_nix(cfg, false, unsafe { nil }, unsafe { nil })
+	}
+
+	// platform_spawn_confined_nix extends `platform_spawn_confined` with POSIX-only
+	// `PR_SET_PDEATHSIG` and async-signal-safe C `pre_exec_fn` hooks.
+	fn platform_spawn_confined_nix(cfg SpawnProcessConfig, kill_on_parent_exit bool, pre_exec_fn voidptr, pre_exec_ctx voidptr) !SpawnedChild {
 		mut target_exec := cfg.executable
 		mut full_argv := [cfg.executable]
 		full_argv << cfg.args
@@ -271,8 +285,14 @@ $if linux || macos {
 		}
 		if cfg.allow_system_runtime && enable_landlock {
 			$if linux {
-				append_existing_paths(['/lib', '/lib64', '/usr/lib', '/usr/lib64', '/etc/ld.so.cache',
-					'/etc/ld.so.conf', '/etc/ld.so.conf.d', '/dev/null', '/dev/zero', '/dev/urandom'], mut ll_read)
+				// CONF-10: Keep /lib* in ll_exec only (no READ_DIR unless opted in),
+				// grant /dev/null RW via ll_write, /dev/urandom RO via ll_read, omit /dev/zero.
+				append_existing_paths(['/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d',
+					'/dev/urandom'], mut ll_read)
+				append_existing_paths(['/dev/null'], mut ll_write)
+				if policy.allow_read_dir_on_lib {
+					append_existing_paths(['/lib', '/lib64', '/usr/lib', '/usr/lib64'], mut ll_read)
+				}
 				append_existing_paths(['/lib', '/lib64', '/usr/lib', '/usr/lib64'], mut ll_exec)
 			}
 		}
@@ -330,53 +350,62 @@ $if linux || macos {
 
 		mut net_ports := policy.allowed_tcp_ports.clone()
 		c_cfg := C.VulpiSidecarNixSpawnCfg{
-			exec_path:            &char(target_exec.str)
-			argv:                 unsafe { &&char(argv_c.data) }
-			envp:                 unsafe { &&char(envp_c.data) }
-			working_dir:          if cfg.working_dir != '' {
+			exec_path:             &char(target_exec.str)
+			argv:                  unsafe { &&char(argv_c.data) }
+			envp:                  unsafe { &&char(envp_c.data) }
+			working_dir:           if cfg.working_dir != '' {
 				&char(cfg.working_dir.str)
 			} else {
 				unsafe { &char(nil) }
 			}
-			isolate_pgid:         if policy.isolate_process_group { 1 } else { 0 }
-			close_fds:            if policy.close_inherited_fds { 1 } else { 0 }
-			mandatory:            if policy.mandatory { 1 } else { 0 }
-			rlimit_as:            policy.max_memory_bytes
-			rlimit_data:          policy.max_data_bytes
-			rlimit_nofile:        policy.max_open_files
-			rlimit_nproc:         policy.max_processes
-			rlimit_cpu:           policy.max_cpu_seconds
-			apply_landlock:       if enable_landlock && caps.landlock_fs { 1 } else { 0 }
-			landlock_abi:         caps.landlock_abi
-			allow_network:        if policy.allow_network { 1 } else { 0 }
-			deny_symlinks:        if policy.deny_symlinks { 1 } else { 0 }
-			ll_read_paths:        unsafe { &&char(ll_read_c.data) }
-			ll_read_len:          ll_read.len
-			ll_write_paths:       unsafe { &&char(ll_write_c.data) }
-			ll_write_len:         ll_write.len
-			ll_owned_write_paths: unsafe { &&char(ll_owned_c.data) }
-			ll_owned_write_len:   policy.owned_write_paths.len
-			ll_append_paths:      unsafe { &&char(ll_append_c.data) }
-			ll_append_len:        policy.append_create_paths.len
-			ll_exec_paths:        unsafe { &&char(ll_exec_c.data) }
-			ll_exec_len:          ll_exec.len
-			net_ports:            if net_ports.len > 0 {
+			isolate_pgid:          if policy.isolate_process_group { 1 } else { 0 }
+			close_fds:             if policy.close_inherited_fds { 1 } else { 0 }
+			mandatory:             if policy.mandatory { 1 } else { 0 }
+			rlimit_as:             policy.max_memory_bytes
+			rlimit_data:           policy.max_data_bytes
+			rlimit_nofile:         policy.max_open_files
+			rlimit_nproc:          policy.max_processes
+			rlimit_cpu:            policy.max_cpu_seconds
+			apply_landlock:        if enable_landlock && caps.landlock_fs { 1 } else { 0 }
+			landlock_abi:          caps.landlock_abi
+			allow_network:         if policy.allow_network { 1 } else { 0 }
+			deny_symlinks:         if policy.deny_symlinks { 1 } else { 0 }
+			ll_read_paths:         unsafe { &&char(ll_read_c.data) }
+			ll_read_len:           ll_read.len
+			ll_write_paths:        unsafe { &&char(ll_write_c.data) }
+			ll_write_len:          ll_write.len
+			ll_owned_write_paths:  unsafe { &&char(ll_owned_c.data) }
+			ll_owned_write_len:    policy.owned_write_paths.len
+			ll_append_paths:       unsafe { &&char(ll_append_c.data) }
+			ll_append_len:         policy.append_create_paths.len
+			ll_exec_paths:         unsafe { &&char(ll_exec_c.data) }
+			ll_exec_len:           ll_exec.len
+			net_ports:             if net_ports.len > 0 {
 				unsafe { &u16(net_ports.data) }
 			} else {
 				unsafe { &u16(nil) }
 			}
-			net_ports_len:        net_ports.len
-			apply_seccomp:        apply_seccomp
-			seccomp_insns:        if bpf_insns.len > 0 {
+			net_ports_len:         net_ports.len
+			apply_seccomp:         apply_seccomp
+			seccomp_insns:         if bpf_insns.len > 0 {
 				unsafe { &C.VulpiSidecarBpfInsn(bpf_insns.data) }
 			} else {
 				unsafe { &C.VulpiSidecarBpfInsn(nil) }
 			}
-			seccomp_len:          bpf_insns.len
+			seccomp_len:           bpf_insns.len
+			isolate_ipc:           if policy.isolate_ipc { 1 } else { 0 }
+			allow_read_dir_on_lib: if policy.allow_read_dir_on_lib { 1 } else { 0 }
+			kill_on_parent_exit:   if kill_on_parent_exit { 1 } else { 0 }
+			pre_exec_fn:           pre_exec_fn
+			pre_exec_ctx:          pre_exec_ctx
 		}
 
 		mut res := C.VulpiSidecarNixSpawnResult{}
 		rc := unsafe { C.vulpi_sidecar_spawn_nix(&c_cfg, &res) }
+		warn_str := unsafe { cstring_to_vstring(&char(&res.warn_msg[0])) }
+		if warn_str != '' {
+			eprintln('vulpi.plugins.sidecar: warning: ${warn_str}')
+		}
 		if rc != 0 {
 			err_str := unsafe { cstring_to_vstring(&char(&res.err_msg[0])) }
 			return error(if err_str != '' {
@@ -395,12 +424,26 @@ $if linux || macos {
 	}
 
 	fn platform_write_pipe(child &SpawnedChild, data []u8) !int {
+		return platform_write_pipe_cancellable(child, data, unsafe { nil })
+	}
+
+	fn platform_write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &int) !int {
 		if data.len == 0 {
 			return 0
 		}
-		n := unsafe { C.vulpi_sidecar_write_fd(child.stdin_fd, data.data, uint(data.len)) }
+		mut err_no := 0
+		n := unsafe {
+			C.vulpi_sidecar_write_fd_cancellable(child.stdin_fd, data.data, uint(data.len),
+				cancelled, &err_no)
+		}
+		if n == -3 {
+			return error('vulpi.plugins.sidecar: stdin write cancelled')
+		}
+		if n == -2 {
+			return error('vulpi.plugins.sidecar: stdin pipe closed (EPIPE)')
+		}
 		if n < 0 {
-			return error('vulpi.plugins.sidecar: stdin pipe write failed')
+			return error('vulpi.plugins.sidecar: stdin pipe write failed (${os.posix_get_error_msg(err_no)})')
 		}
 		return n
 	}
@@ -409,8 +452,22 @@ $if linux || macos {
 		return unsafe { C.vulpi_sidecar_read_fd(child.stdout_fd, buf.data, uint(buf.len)) }
 	}
 
+	fn platform_read_stdout_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) int {
+		return unsafe {
+			C.vulpi_sidecar_read_fd_cancellable(child.stdout_fd, buf.data, uint(buf.len),
+				stop_flag)
+		}
+	}
+
 	fn platform_read_stderr(child &SpawnedChild, mut buf []u8) int {
 		return unsafe { C.vulpi_sidecar_read_fd(child.stderr_fd, buf.data, uint(buf.len)) }
+	}
+
+	fn platform_read_stderr_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) int {
+		return unsafe {
+			C.vulpi_sidecar_read_fd_cancellable(child.stderr_fd, buf.data, uint(buf.len),
+				stop_flag)
+		}
 	}
 
 	fn platform_close_stdin(mut child SpawnedChild) {

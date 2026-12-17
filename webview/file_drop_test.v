@@ -62,4 +62,21 @@ fn test_grant_dropped_paths_and_dragged_pasteboard() {
 
 	// Headless / idle drag pasteboard returns safely without crashing.
 	_ = dragged_file_paths()
+
+	$if linux {
+		mut dummy_ctx := &BridgeContext{
+			router: unsafe { nil }
+		}
+		emit_file_drop_event(dummy_ctx, FileDropEvent{
+			kind:  .enter
+			paths: [file_path, drop_dir]
+			x:     10.0
+			y:     20.0
+		})
+		assert dragged_file_paths() == [file_path, drop_dir]
+		emit_file_drop_event(dummy_ctx, FileDropEvent{
+			kind: .leave
+		})
+		assert dragged_file_paths().len == 0
+	}
 }

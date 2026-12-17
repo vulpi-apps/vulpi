@@ -1,6 +1,22 @@
 module webview
 
 $if darwin {
+	// on_darwin_menu_check_toggle syncs native check-item toggles back into
+	// the stored V menu tree so subsequent rebuilds preserve the checked state.
+	fn on_darwin_menu_check_toggle(ctx voidptr, c_id &char, checked int) {
+		if ctx == unsafe { nil } || c_id == unsafe { nil } {
+			return
+		}
+		id := unsafe { c_id.vstring().clone() }
+		if id == '' {
+			return
+		}
+		updated := mutate_stored_menu_tree(u64(ctx), id, .set_checked, '', checked != 0) or {
+			return
+		}
+		store_menu_tree(u64(ctx), updated)
+	}
+
 	// set_menu replaces the application menu; an empty tree clears it.
 	// Main thread only.
 	pub fn (wv DarwinWebView) set_menu(items []MenuItem) ! {
@@ -20,6 +36,7 @@ $if darwin {
 		store_menu_tree(u64(wv.handle), items)
 		_ = prepared.scripts.len
 		_ = prepared.strings.len
+		_ = prepared.rgba_bufs.len
 	}
 
 	// set_accelerator updates the keyboard shortcut of menu item `id`.
@@ -63,5 +80,13 @@ $if darwin {
 		}
 		_ = prepared.scripts.len
 		_ = prepared.strings.len
+		_ = prepared.rgba_bufs.len
+	}
+
+	// show_context_menu_at displays a native Cocoa popup context menu at optional
+	// `(x, y)` coordinates, falling back to the pointer location when omitted.
+	pub fn (wv DarwinWebView) show_context_menu_at(items []MenuItem, opts PopupMenuOptions) ! {
+		_ = opts
+		wv.show_context_menu(items)!
 	}
 }

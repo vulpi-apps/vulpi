@@ -57,6 +57,19 @@ pub:
 
 // convert_file_src converts a local filesystem path into a custom-scheme URL
 // (`<protocol>://localhost/<encoded-segments>`) matching `@vulpi-apps/api`.
+fn is_windows_asset_path(p string) bool {
+	$if windows {
+		return true
+	}
+	if p.len >= 2 && p[1] == `:` && p[0].is_letter() {
+		return true
+	}
+	return p.starts_with('\\\\')
+}
+
+// convert_file_src converts a local filesystem path into a canonical
+// `asset://localhost/...` (or custom `protocol://localhost/...`) URL,
+// encoding each segment with `encodeURIComponent` semantics and rejecting `..`.
 pub fn convert_file_src(file_path string, protocol string) !string {
 	trimmed := file_path.trim_space()
 	if trimmed == '' {
@@ -73,7 +86,7 @@ pub fn convert_file_src(file_path string, protocol string) !string {
 	if !is_valid_custom_scheme(scheme) || scheme == 'vulpi' {
 		return error('webview.asset: invalid or forbidden asset protocol "${protocol}"')
 	}
-	norm := trimmed.replace('\\', '/')
+	norm := if is_windows_asset_path(trimmed) { trimmed.replace('\\', '/') } else { trimmed }
 	mut encoded := []string{}
 	for seg in norm.split('/') {
 		if seg == '' || seg == '.' {
@@ -110,6 +123,23 @@ fn encode_uri_component(s string) string {
 	return out.bytestr()
 }
 
+// AssetRegistryConfig parameterizes `AssetRegistry` directory-grant policy.
+pub struct AssetRegistryConfig {
+pub:
+	// allow_dotfiles permits serving dotfiles (filenames starting with `.`)
+	// when resolved through a directory grant.
+	allow_dotfiles bool
+	// follow_symlinks allows resolving symlinked files inside granted folders
+	// as long as their canonical target also satisfies the grant.
+	follow_symlinks bool
+	// missing_status sets the HTTP status returned when a file inside a granted
+	// folder does not exist (default `404`).
+	missing_status int = 404
+	// sniff_mime enables magic-byte MIME sniffing fallback when the path
+	// extension yields `application/octet-stream`.
+	sniff_mime bool = true
+}
+
 // AssetRegistry manages explicitly registered local file assets (`asset://`)
 // with optional `GrantRegistry` backing, expiration, and TOCTOU checks.
 @[heap]
@@ -121,6 +151,22 @@ mut:
 	grants        &capabilities.GrantRegistry = unsafe { nil }
 	require_grant bool
 	next_id       u64 = 1
+	cfg           AssetRegistryConfig
+}
+
+// new_asset_registry_with_config allocates an `AssetRegistry` using `cfg`.
+pub fn new_asset_registry_with_config(cfg AssetRegistryConfig) &AssetRegistry {
+	return &AssetRegistry{
+		mu:  sync.new_rwmutex()
+		cfg: cfg
+	}
+}
+
+// set_config updates the directory-grant policy configuration on `a`.
+pub fn (mut a AssetRegistry) set_config(cfg AssetRegistryConfig) {
+	a.mu.lock()
+	defer { a.mu.unlock() }
+	a.cfg = cfg
 }
 
 // new_asset_registry allocates an empty `AssetRegistry`.
@@ -279,7 +325,12 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 	} else {
 		default_asset_scheme
 	}
-	decoded_path := decode_asset_uri_path(req.path) or {
+	raw_target_path := if req.uri.trim_space() != '' {
+		extract_raw_asset_uri_path(req.uri) or { req.path }
+	} else {
+		req.path
+	}
+	decoded_path := decode_asset_uri_path(raw_target_path) or {
 		return asset_error_response(403, 'Forbidden', 'Unsafe asset path')
 	}
 	lookup_url := convert_file_src(decoded_path, scheme) or {
@@ -288,6 +339,7 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 	a.mu.rlock()
 	entry_opt := if e := a.assets[lookup_url] { ?ScopedAsset(e) } else { none }
 	grants := a.grants
+	cfg := a.cfg
 	a.mu.runlock()
 
 	if entry := entry_opt {
@@ -313,22 +365,49 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 			return asset_error_response(403, 'Forbidden',
 				'Asset target modified or symlink swapped')
 		}
-		return stream_protocol_file_with_method(entry.file_path, entry.mime_type, req.method,
-			req.effective_range(), {
-				'Access-Control-Allow-Origin': '*'
-			})
+		mut hdrs := {
+			'Access-Control-Allow-Origin': '*'
+		}
+		mime := if entry.mime_type != '' {
+			entry.mime_type
+		} else if cfg.sniff_mime {
+			sniff_mime_type_for_file(entry.file_path)
+		} else {
+			mime_type_for_path(entry.file_path)
+		}
+		return file_response_with_policy(entry.file_path, mime,
+			req.method.trim_space().to_upper() == 'HEAD', req.effective_range(), mut hdrs, true)
 	}
 
 	// Fallback: check dynamic directory/file grant when GrantRegistry is attached.
+	// Grant check precedes existence check so missing files inside a granted
+	// folder yield `cfg.missing_status` (`404`) rather than `403`.
 	if grants != unsafe { nil } {
 		mut g_ref := unsafe { grants }
 		cleaned := capabilities.clean_grant_path(decoded_path) or {
 			return asset_error_response(403, 'Forbidden', 'Denied')
 		}
 		if g_ref.check_at(cleaned, .read, '', now_unix) {
-			real_fp := os.real_path(cleaned)
-			if real_fp != '' && os.is_file(real_fp)
-				&& g_ref.check_at(real_fp, .read, '', now_unix) {
+			if !cfg.allow_dotfiles && os.base(decoded_path).starts_with('.') {
+				return asset_error_response(403, 'Forbidden', 'Dotfile access denied')
+			}
+			if !os.exists(decoded_path) {
+				status := if cfg.missing_status > 0 { cfg.missing_status } else { 404 }
+				reason := if status == 404 { 'Not Found' } else { 'Forbidden' }
+				return asset_error_response(status, reason, 'Asset not found')
+			}
+			if !cfg.follow_symlinks && os.is_link(decoded_path) {
+				return asset_error_response(403, 'Forbidden', 'Symlink access denied')
+			}
+			real_fp := os.real_path(decoded_path)
+			if real_fp == '' {
+				status := if cfg.missing_status > 0 { cfg.missing_status } else { 404 }
+				return asset_error_response(status, 'Not Found', 'Asset not found')
+			}
+			if os.is_dir(real_fp) {
+				return asset_error_response(403, 'Forbidden', 'Directory access denied')
+			}
+			if os.is_file(real_fp) && g_ref.check_at(real_fp, .read, '', now_unix) {
 				// Same-path identity: the opened file must be the one just resolved.
 				info := os.stat(real_fp) or {
 					return asset_error_response(403, 'Forbidden', 'Denied')
@@ -337,10 +416,17 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 					return asset_error_response(403, 'Forbidden',
 						'Asset target modified or symlink swapped')
 				}
-				return stream_protocol_file_with_method(real_fp, '', req.method,
-					req.effective_range(), {
-						'Access-Control-Allow-Origin': '*'
-					})
+				mut hdrs := {
+					'Access-Control-Allow-Origin': '*'
+				}
+				mime := if cfg.sniff_mime {
+					sniff_mime_type_for_file(real_fp)
+				} else {
+					mime_type_for_path(real_fp)
+				}
+				return file_response_with_policy(real_fp, mime,
+					req.method.trim_space().to_upper() == 'HEAD', req.effective_range(), mut hdrs,
+					true)
 			}
 		}
 	}
@@ -356,9 +442,31 @@ pub fn (mut a AssetRegistry) install(mut reg ProtocolRegistry, scheme string) ! 
 	} else {
 		scheme.trim_space().to_lower()
 	}
-	reg.register_scheme_handler(target_scheme, fn [mut a] (req ProtocolRequest) !ProtocolResponse {
+	reg.register_scheme_handler_with_options(target_scheme, fn [mut a] (req ProtocolRequest) !ProtocolResponse {
 		return a.resolve_request(req)
+	}, CustomSchemeOptions{
+		allow_raw_uri: true
 	})!
+}
+
+fn extract_raw_asset_uri_path(uri string) ?string {
+	trimmed := uri.trim_space()
+	idx := trimmed.index('://') or { return none }
+	rest := trimmed[idx + 3..]
+	mut slash := rest.index_u8(`/`)
+	if slash < 0 {
+		return none
+	}
+	mut path := rest[slash..]
+	q := path.index_u8(`?`)
+	if q >= 0 {
+		path = path[..q]
+	}
+	h := path.index_u8(`#`)
+	if h >= 0 {
+		path = path[..h]
+	}
+	return path
 }
 
 // revoke_all clears every registered asset from `a`.
@@ -387,13 +495,34 @@ fn decode_asset_uri_path(raw_path string) !string {
 	if trimmed == '' || trimmed.contains('\0') {
 		return error('empty or null asset path')
 	}
+	$if windows {
+		mut segs := []string{}
+		for raw_seg in trimmed.replace('\\', '/').split('/') {
+			if raw_seg == '' || raw_seg == '.' {
+				continue
+			}
+			un := urllib.path_unescape(raw_seg) or { raw_seg }
+			if un == '..' || un.contains('/') || un.contains('\\') || un.contains('\0') {
+				return error('traversal in asset path')
+			}
+			segs << un
+		}
+		if segs.len == 0 {
+			return error('empty asset path')
+		}
+		if segs[0].len == 2 && segs[0][1] == `:` {
+			return segs.join('/')
+		}
+		return '/${segs.join('/')}'
+	}
 	mut segs := []string{}
-	for raw_seg in trimmed.replace('\\', '/').split('/') {
+	for raw_seg in trimmed.split('/') {
 		if raw_seg == '' || raw_seg == '.' {
 			continue
 		}
 		un := urllib.path_unescape(raw_seg) or { raw_seg }
-		if un == '..' || un.contains('/') || un.contains('\\') || un.contains('\0') {
+		// On POSIX, `%5C` (`\`) is a valid literal filename byte, never a separator.
+		if un == '..' || un.contains('/') || un.contains('\0') {
 			return error('traversal in asset path')
 		}
 		segs << un
@@ -401,7 +530,6 @@ fn decode_asset_uri_path(raw_path string) !string {
 	if segs.len == 0 {
 		return error('empty asset path')
 	}
-	// Windows drive path (`C:/...`) vs POSIX absolute path (`/...`).
 	if segs[0].len == 2 && segs[0][1] == `:` {
 		return segs.join('/')
 	}

@@ -1,5 +1,6 @@
 module http
 
+import compress.gzip
 import encoding.base64
 import net
 import os
@@ -487,4 +488,388 @@ fn test_download_direct_to_disk_and_inline() {
 	}, scoped, 'sub/should_not_exist.bin', none) or { bad_ct = true }
 	assert bad_ct
 	assert !scoped.exists('sub/should_not_exist.bin')
+}
+
+fn test_http_1_through_14_pure_v_transport_and_proxy() {
+	// HTTP-1: Generic-bridge opt-ins (allow_plain_http, strip_url_fragment, OPTIONS)
+	// while preserving zero-value deny-by-default HttpClient{}.
+	mut default_denied := false
+	HttpClient{
+		allowed_hosts: ['example.com']
+		fetch:         fake_ok
+	}.get('http://example.com/x') or { default_denied = true }
+	assert default_denied
+
+	// HTTP-1, HTTP-5, HTTP-6, HTTP-11, HTTP-12: Real loopback HTTP/1.1 server
+	mut ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { ln.close() or {} }
+	port := ln.addr()!.port()!
+
+	gz_payload := gzip.compress('hello-compressed-world'.bytes())!
+	req_records := chan string{cap: 16}
+
+	spawn fn (mut l net.TcpListener, gz []u8, recs chan string) {
+		for {
+			mut conn := l.accept() or { return }
+			conn.set_read_timeout(2 * time.second)
+			conn.set_write_timeout(2 * time.second)
+			mut raw_req := []u8{cap: 4096}
+			mut tmp := []u8{len: 2048}
+			for {
+				n := conn.read(mut tmp) or { break }
+				if n <= 0 {
+					break
+				}
+				raw_req << tmp[..n]
+				if raw_req.len >= 4 && find_header_end(raw_req) != none {
+					break
+				}
+			}
+			head_str := raw_req.bytestr()
+			if head_str == '' {
+				conn.close() or {}
+				continue
+			}
+			recs <- head_str
+			first_line := head_str.all_before('\r\n')
+			if first_line.contains('/many-headers') {
+				mut sb := 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n'
+				for i in 0 .. 120 {
+					sb += 'X-Custom-${i}: val-${i}\r\n'
+				}
+				sb += '\r\nok'
+				conn.write_string(sb) or {}
+			} else if first_line.contains('/gzip') {
+				mut hdr := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${gz.len}\r\nConnection: close\r\n\r\n'
+				conn.write_string(hdr) or {}
+				conn.write(gz) or {}
+			} else if first_line.contains('/multi-cookie') {
+				conn.write_string('HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
+			} else if first_line.contains('/stale-post') {
+				// Read any body briefly then close immediately so next pooled POST sees stale EOF.
+				conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\npong') or {}
+				conn.close() or {}
+				continue
+			} else if first_line.contains('/keepalive') {
+				conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nka') or {}
+				// Keep open for second request on same connection!
+				mut tmp2 := []u8{len: 2048}
+				n2 := conn.read(mut tmp2) or { 0 }
+				if n2 > 0 {
+					recs <- tmp2[..n2].bytestr()
+					conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nka2') or {}
+				}
+			} else if first_line.contains('/head-delay') {
+				conn.write_string('HTTP/1.1 200 OK\r\nX-Before-Body: early\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n') or {}
+				time.sleep(70 * time.millisecond)
+				conn.write_string('5\r\nchunk\r\n0\r\n\r\n') or {}
+			} else if first_line.contains('/stall') {
+				conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n') or {}
+				time.sleep(3 * time.second)
+			} else if first_line.contains('/trickle') {
+				conn.write_string('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n') or {}
+				for _ in 0 .. 20 {
+					conn.write_string('1\r\nx\r\n') or { break }
+					time.sleep(40 * time.millisecond)
+				}
+				conn.write_string('0\r\n\r\n') or {}
+			} else {
+				conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
+			}
+			conn.close() or {}
+		}
+	}(mut ln, gz_payload, req_records)
+
+	client := HttpClient{
+		allow_plain_http:   true
+		allow_public_hosts: true
+		allowed_hosts:      ['127.0.0.1']
+		strip_url_fragment: true
+		timeout_ms:         3000
+	}
+
+	// HTTP-1 & HTTP-6 & HTTP-12: Verbatim query, fragment stripped, no forced User-Agent / Content-Length: 0 on GET.
+	r_ver := client.request(RequestOptions{
+		method:      .get
+		url:         'http://127.0.0.1:${port}/a%2Fb/c%20d?c=x%20y&e=&r=%7E&q=a%2bb&flag#dropme'
+		raw_headers: [
+			['X-Multi', 'one']!,
+			['X-Multi', 'two']!,
+		]
+	})!
+	assert r_ver.status_code == 200
+	wire1 := <-req_records
+	assert wire1.starts_with('GET /a%2Fb/c%20d?c=x%20y&e=&r=%7E&q=a%2bb&flag HTTP/1.1\r\n')
+	assert !wire1.contains('#dropme')
+	assert !wire1.to_lower().contains('user-agent:')
+	assert !wire1.to_lower().contains('content-length:')
+	assert wire1.contains('X-Multi: one\r\n') && wire1.contains('X-Multi: two\r\n')
+
+	// OPTIONS method supported
+	r_opt := client.request(RequestOptions{
+		method: parse_method('OPTIONS')!
+		url:    'http://127.0.0.1:${port}/opt'
+	})!
+	assert r_opt.status_code == 200
+	wire_opt := <-req_records
+	assert wire_opt.starts_with('OPTIONS /opt HTTP/1.1\r\n')
+
+	// HTTP-5: >50 headers (120 headers) succeed by default, fail when capped at 60.
+	r_many := client.request(RequestOptions{
+		url: 'http://127.0.0.1:${port}/many-headers'
+	})!
+	assert r_many.headers['x-custom-119'] == 'val-119'
+	_ = <-req_records
+
+	mut hdr_cap_failed := false
+	client.request(RequestOptions{
+		url:                  'http://127.0.0.1:${port}/many-headers'
+		max_response_headers: 60
+	}) or { hdr_cap_failed = err.msg().contains('max_response_headers') }
+	assert hdr_cap_failed
+	_ = <-req_records
+
+	// HTTP-11: auto_decompress strips content-encoding & content-length; raw_compressed keeps both.
+	r_gz := client.request(RequestOptions{
+		url: 'http://127.0.0.1:${port}/gzip'
+	})!
+	assert r_gz.body == 'hello-compressed-world'
+	assert 'content-encoding' !in r_gz.headers
+	assert 'content-length' !in r_gz.headers
+	_ = <-req_records
+
+	r_raw_gz := client.request(RequestOptions{
+		url:            'http://127.0.0.1:${port}/gzip'
+		raw_compressed: true
+	})!
+	assert r_raw_gz.body.bytes() == gz_payload
+	assert r_raw_gz.headers['content-encoding'] == 'gzip'
+	_ = <-req_records
+
+	// HTTP-12: multi-value response Set-Cookie preserved in raw_headers.
+	r_mc := client.request(RequestOptions{
+		url: 'http://127.0.0.1:${port}/multi-cookie'
+	})!
+	set_cookies := r_mc.raw_headers.filter(it[0] == 'set-cookie')
+	assert set_cookies.len == 2
+	assert set_cookies[0][1] == 'a=1' && set_cookies[1][1] == 'b=2'
+	_ = <-req_records
+
+	// HTTP-7: Pool reuse + stale half-closed pooled connection discard before POST.
+	ka1 := client.request(RequestOptions{
+		url: 'http://127.0.0.1:${port}/keepalive'
+	})!
+	assert ka1.body == 'ka'
+	ka2 := client.request(RequestOptions{
+		url: 'http://127.0.0.1:${port}/keepalive'
+	})!
+	assert ka2.body == 'ka2'
+	_ = <-req_records
+	_ = <-req_records
+
+	p1 := client.request(RequestOptions{
+		method: .post
+		url:    'http://127.0.0.1:${port}/stale-post'
+		body:   'one'
+	})!
+	assert p1.body == 'pong'
+	_ = <-req_records
+	time.sleep(20 * time.millisecond)
+	p2 := client.request(RequestOptions{
+		method: .post
+		url:    'http://127.0.0.1:${port}/stale-post'
+		body:   'two'
+	})!
+	assert p2.body == 'pong'
+	_ = <-req_records
+
+	// HTTP-9: Stream delivers populated headers BEFORE body chunks arrive.
+	mut mgr := new_stream_manager()
+	mut head_t := i64(0)
+	mut chunk_t := i64(0)
+	mut saw_early_hdr := false
+	head_t_ptr := &head_t
+	chunk_t_ptr := &chunk_t
+	early_ptr := &saw_early_hdr
+	client.stream(mut mgr, 's-head', RequestOptions{
+		url: 'http://127.0.0.1:${port}/head-delay'
+	}, fn [head_t_ptr, chunk_t_ptr, early_ptr] (ev HttpStreamEvent) {
+		now_ms := time.now().unix_milli()
+		unsafe {
+			if ev.kind == .headers {
+				*head_t_ptr = now_ms
+				if ev.headers['x-before-body'] == 'early' {
+					*early_ptr = true
+				}
+			} else if ev.kind == .chunk && *chunk_t_ptr == 0 {
+				*chunk_t_ptr = now_ms
+			}
+		}
+	})!
+	assert saw_early_hdr
+	assert chunk_t - head_t >= 45
+	_ = <-req_records
+
+	// HTTP-2: Stalled stream cancel shuts down active socket immediately.
+	t_cancel_start := time.now()
+	spawn fn (mut m StreamManager) {
+		time.sleep(70 * time.millisecond)
+		m.cancel('s-stall')
+	}(mut mgr)
+	mut stall_cancelled := false
+	client.stream(mut mgr, 's-stall', RequestOptions{
+		url:        'http://127.0.0.1:${port}/stall'
+		timeout_ms: 8000
+	}, fn (_ev HttpStreamEvent) {}) or { stall_cancelled = true }
+	cancel_elapsed := (time.now() - t_cancel_start).milliseconds()
+	assert stall_cancelled
+	assert cancel_elapsed < 1000, 'stalled cancel took ${cancel_elapsed}ms'
+	_ = <-req_records
+
+	// HTTP-3: Whole-request timeout ends slow trickle response at deadline.
+	t_trickle := time.now()
+	mut trickle_timed_out := false
+	client.request(RequestOptions{
+		url:        'http://127.0.0.1:${port}/trickle'
+		timeout_ms: 150
+	}) or { trickle_timed_out = err.msg().contains('timed out') }
+	trickle_elapsed := (time.now() - t_trickle).milliseconds()
+	assert trickle_timed_out
+	assert trickle_elapsed < 1000
+	_ = <-req_records
+}
+
+fn test_http_4_10_13_14_15_proxy_redirects_ipv6_and_tls_errors() {
+	// HTTP-14 & HTTP-15: TLS error mapping and system CA bundle loader.
+	assert format_tls_error(error_with_code('failed', -9984)).contains('TLS certificate verification failed')
+	assert format_tls_error(error_with_code('failed', -29184)).contains('EOF')
+	_, _ = resolve_system_ca_bundle()!
+
+	// HTTP-4: NO_PROXY CIDR/domain/port matching & local HTTP proxy absolute-form request.
+	assert matches_no_proxy('10.20.30.40', 443, '10.0.0.0/8')
+	assert matches_no_proxy('api.internal.corp', 8080, '.internal.corp:8080')
+	assert !matches_no_proxy('api.internal.corp', 443, '.internal.corp:8080')
+	assert matches_no_proxy('::1', 11434, '::1/128')
+
+	mut proxy_ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { proxy_ln.close() or {} }
+	proxy_port := proxy_ln.addr()!.port()!
+	proxy_hits := chan string{cap: 4}
+	spawn fn (mut l net.TcpListener, hits chan string) {
+		mut conn := l.accept() or { return }
+		defer { conn.close() or {} }
+		mut buf := []u8{len: 2048}
+		n := conn.read(mut buf) or { 0 }
+		if n > 0 {
+			hits <- buf[..n].bytestr()
+		}
+		conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-proxy') or {}
+	}(mut proxy_ln, proxy_hits)
+
+	old_http_proxy := os.getenv('HTTP_PROXY')
+	old_no_proxy := os.getenv('NO_PROXY')
+	defer {
+		if old_http_proxy == '' {
+			os.unsetenv('HTTP_PROXY')
+		} else {
+			os.setenv('HTTP_PROXY', old_http_proxy, true)
+		}
+		if old_no_proxy == '' {
+			os.unsetenv('NO_PROXY')
+		} else {
+			os.setenv('NO_PROXY', old_no_proxy, true)
+		}
+	}
+	os.setenv('HTTP_PROXY', 'http://127.0.0.1:${proxy_port}', true)
+	os.unsetenv('NO_PROXY')
+
+	proxy_client := HttpClient{
+		allow_plain_http:    true
+		allow_public_hosts:  true
+		use_system_proxy:    true
+		allow_private_proxy: true
+		allowed_hosts:       ['example.com']
+		disable_keep_alive:  true
+		resolve_host:        fn (_h string) ![]string {
+			return ['93.184.216.34']
+		}
+	}
+	pr_resp := proxy_client.request(RequestOptions{
+		url: 'http://example.com/hello?a=1%202'
+	})!
+	assert pr_resp.body == 'via-proxy'
+	proxy_wire := <-proxy_hits
+	assert proxy_wire.starts_with('GET http://example.com/hello?a=1%202 HTTP/1.1\r\n')
+
+	// HTTP-10: Redirect rules (cross-origin strips Authorization/Cookie/Proxy-Authorization,
+	// 302 POST->GET, 307 preserves POST, max_redirects=10).
+	mut seen_hdrs := []map[string]string{cap: 4}
+	mut seen_methods := []HttpMethod{cap: 4}
+	hdrs_ptr := &seen_hdrs
+	methods_ptr := &seen_methods
+	redir_c := HttpClient{
+		allowed_hosts: ['a.example.com', 'b.example.com']
+		request_fn:    fn [hdrs_ptr, methods_ptr] (opts RequestOptions, _limit int) !HttpResponse {
+			unsafe {
+				(*hdrs_ptr) << opts.headers.clone()
+				(*methods_ptr) << opts.method
+			}
+			if opts.url.starts_with('https://a.example.com') {
+				return HttpResponse{
+					status_code: 302
+					headers:     {
+						'location': 'https://b.example.com/next'
+					}
+				}
+			}
+			return HttpResponse{
+				status_code: 200
+				body:        'ok:${opts.body}'
+			}
+		}
+	}
+	r_red := redir_c.request_v2(RequestOptions{
+		method:          .post
+		url:             'https://a.example.com/start'
+		headers:         {
+			'Authorization':       'Bearer tok'
+			'Cookie':              'sid=secret'
+			'Proxy-Authorization': 'Basic xyz'
+			'X-Trace':             'keep-me'
+		}
+		body:            'post-body'
+		redirect_policy: .follow
+	})!
+	assert r_red.body == 'ok:'
+	assert seen_methods == [HttpMethod.post, HttpMethod.get]
+	assert 'Cookie' !in seen_hdrs[1]
+	assert 'Proxy-Authorization' !in seen_hdrs[1]
+	assert 'Authorization' !in seen_hdrs[1]
+	assert seen_hdrs[1]['X-Trace'] == 'keep-me'
+
+	// HTTP-13: Bracketed IPv6 literal URL over real IPv6 loopback listener (when available).
+	if mut v6_ln := net.listen_tcp(.ip6, '[::1]:0') {
+		defer { v6_ln.close() or {} }
+		v6_port := v6_ln.addr()!.port()!
+		v6_wire := chan string{cap: 1}
+		spawn fn (mut l net.TcpListener, out chan string) {
+			mut c := l.accept() or { return }
+			defer { c.close() or {} }
+			mut b := []u8{len: 2048}
+			n := c.read(mut b) or { 0 }
+			if n > 0 {
+				out <- b[..n].bytestr()
+			}
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nipv6') or {}
+		}(mut v6_ln, v6_wire)
+
+		v6_client := HttpClient{
+			allowed_hosts: ['[::1]']
+		}
+		v6_resp := v6_client.get('http://[::1]:${v6_port}/v6?k=1%202')!
+		assert v6_resp == 'ipv6'
+		w6 := <-v6_wire
+		assert w6.contains('Host: [::1]:${v6_port}\r\n')
+		assert w6.starts_with('GET /v6?k=1%202 HTTP/1.1\r\n')
+	}
 }

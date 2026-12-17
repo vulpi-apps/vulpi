@@ -5,6 +5,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +23,8 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
+
+typedef int (*VulpiSidecarPreExecFn)(void *ctx);
 
 typedef struct VulpiSidecarBpfInsn {
 	uint16_t code;
@@ -61,6 +65,11 @@ typedef struct VulpiSidecarNixSpawnCfg {
 	int apply_seccomp;
 	const VulpiSidecarBpfInsn *seccomp_insns;
 	int seccomp_len;
+	int isolate_ipc;
+	int allow_read_dir_on_lib;
+	int kill_on_parent_exit;
+	VulpiSidecarPreExecFn pre_exec_fn;
+	void *pre_exec_ctx;
 } VulpiSidecarNixSpawnCfg;
 
 typedef struct VulpiSidecarNixSpawnResult {
@@ -70,18 +79,83 @@ typedef struct VulpiSidecarNixSpawnResult {
 	int stdout_fd;
 	int stderr_fd;
 	char err_msg[256];
+	char warn_msg[512];
 } VulpiSidecarNixSpawnResult;
 
-static void vulpi_sidecar_report_err(int fd, const char *msg) {
-	if (fd < 0 || msg == NULL) {
+typedef struct VulpiSidecarChildMsg {
+	uint8_t kind; /* 1 = warning, 2 = fatal */
+	int32_t err_no;
+	char prefix[96];
+	char detail[256];
+} VulpiSidecarChildMsg;
+
+static pthread_once_t g_vulpi_sidecar_sigpipe_once = PTHREAD_ONCE_INIT;
+
+static void vulpi_sidecar_ignore_sigpipe_once(void) {
+	struct sigaction cur;
+	if (sigaction(SIGPIPE, NULL, &cur) == 0 && cur.sa_handler == SIG_DFL) {
+		struct sigaction ign;
+		memset(&ign, 0, sizeof(ign));
+		ign.sa_handler = SIG_IGN;
+		sigemptyset(&ign.sa_mask);
+		sigaction(SIGPIPE, &ign, NULL);
+	}
+}
+
+static void vulpi_sidecar_copy_str(char *dst, size_t cap, const char *src) {
+	if (cap == 0) {
 		return;
 	}
-	size_t len = 0;
-	while (len < 250 && msg[len] != '\0') {
-		len++;
+	if (src == NULL) {
+		dst[0] = '\0';
+		return;
 	}
-	ssize_t _ignored = write(fd, msg, len);
-	(void)_ignored;
+	size_t i = 0;
+	while (i + 1 < cap && src[i] != '\0') {
+		dst[i] = src[i];
+		i++;
+	}
+	dst[i] = '\0';
+}
+
+static void vulpi_sidecar_send_msg(int fd, uint8_t kind, int err_no, const char *prefix, const char *detail) {
+	if (fd < 0) {
+		return;
+	}
+	VulpiSidecarChildMsg msg;
+	memset(&msg, 0, sizeof(msg));
+	msg.kind = kind;
+	msg.err_no = (int32_t)err_no;
+	vulpi_sidecar_copy_str(msg.prefix, sizeof(msg.prefix), prefix);
+	vulpi_sidecar_copy_str(msg.detail, sizeof(msg.detail), detail);
+	const char *p = (const char *)&msg;
+	size_t off = 0;
+	while (off < sizeof(msg)) {
+		ssize_t n = write(fd, p + off, sizeof(msg) - off);
+		if (n > 0) {
+			off += (size_t)n;
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else {
+			break;
+		}
+	}
+}
+
+static void vulpi_sidecar_reset_child_signals(void) {
+	sigset_t empty_set;
+	sigemptyset(&empty_set);
+	sigprocmask(SIG_SETMASK, &empty_set, NULL);
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_DFL;
+	sigemptyset(&sa.sa_mask);
+	for (int sig = 1; sig < 32; sig++) {
+		if (sig == SIGKILL || sig == SIGSTOP) {
+			continue;
+		}
+		sigaction(sig, &sa, NULL);
+	}
 }
 
 static int vulpi_sidecar_set_cloexec(int fd) {
@@ -90,6 +164,14 @@ static int vulpi_sidecar_set_cloexec(int fd) {
 		return -1;
 	}
 	return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
+static int vulpi_sidecar_set_nonblock(int fd) {
+	int flags = fcntl(fd, F_GETFL);
+	if (flags < 0) {
+		return -1;
+	}
+	return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
 static void vulpi_sidecar_close_extra_fds(int keep_fd) {
@@ -113,7 +195,15 @@ static void vulpi_sidecar_close_extra_fds(int keep_fd) {
 	}
 	for (int fd = 3; fd < (int)max_fd; fd++) {
 		if (fd != keep_fd) {
+#if defined(__APPLE__)
+			/* CONF-13: On Darwin, mark FD_CLOEXEC rather than closing guarded fds. */
+			int flags = fcntl(fd, F_GETFD);
+			if (flags >= 0 && !(flags & FD_CLOEXEC)) {
+				fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+			}
+#else
 			close(fd);
+#endif
 		}
 	}
 }
@@ -160,19 +250,28 @@ static uint64_t vulpi_sidecar_ll_fs_mask(int abi) {
 	if (abi >= 5) {
 		mask |= (1ULL << 15);
 	}
+	if (abi >= 9) {
+		mask |= (1ULL << 16); /* LANDLOCK_ACCESS_FS_RESOLVE_UNIX */
+	}
 	return mask;
 }
 
-static int vulpi_sidecar_ll_add_path(int ruleset_fd, const char *path, uint64_t rights, int abi) {
+static int vulpi_sidecar_ll_add_path(int ruleset_fd, const char *path, uint64_t rights, int abi, int *out_errno) {
+	if (out_errno != NULL) {
+		*out_errno = 0;
+	}
 	if (path == NULL || path[0] == '\0') {
+		if (out_errno != NULL) *out_errno = EINVAL;
 		return -1;
 	}
 	int fd = open(path, O_PATH | O_CLOEXEC);
 	if (fd < 0) {
+		if (out_errno != NULL) *out_errno = errno;
 		return -1;
 	}
 	struct stat st;
 	if (fstat(fd, &st) != 0) {
+		if (out_errno != NULL) *out_errno = errno;
 		close(fd);
 		return -1;
 	}
@@ -180,7 +279,7 @@ static int vulpi_sidecar_ll_add_path(int ruleset_fd, const char *path, uint64_t 
 	if (!S_ISDIR(st.st_mode)) {
 		uint64_t dir_only = (1ULL << 3) | (1ULL << 4) | (1ULL << 5) | (1ULL << 6) | (1ULL << 7) |
 							(1ULL << 8) | (1ULL << 9) | (1ULL << 10) | (1ULL << 11) | (1ULL << 12) |
-							(1ULL << 13);
+							(1ULL << 13) | (1ULL << 16);
 		effective &= ~dir_only;
 	}
 	if (effective == 0) {
@@ -191,36 +290,61 @@ static int vulpi_sidecar_ll_add_path(int ruleset_fd, const char *path, uint64_t 
 	attr.allowed_access = effective;
 	attr.parent_fd = (int32_t)fd;
 	long rc = syscall(445 /* __NR_landlock_add_rule */, (long)ruleset_fd, 1L, &attr, 0L);
+	int saved_err = errno;
 	close(fd);
-	return rc == 0 ? 0 : -1;
+	if (rc != 0) {
+		if (out_errno != NULL) *out_errno = saved_err;
+		return -1;
+	}
+	return 0;
+}
+
+static int vulpi_sidecar_ll_apply_list(int ruleset_fd, const char *const *paths, int len, uint64_t rights, int abi, int mandatory, const char *fail_prefix, const char *warn_prefix, int err_fd) {
+	for (int i = 0; i < len; i++) {
+		int rule_err = 0;
+		if (vulpi_sidecar_ll_add_path(ruleset_fd, paths[i], rights, abi, &rule_err) != 0) {
+			if (mandatory) {
+				vulpi_sidecar_send_msg(err_fd, 2, rule_err, fail_prefix, paths[i]);
+				return -1;
+			}
+			vulpi_sidecar_send_msg(err_fd, 1, rule_err, warn_prefix, paths[i]);
+		}
+	}
+	return 0;
 }
 
 static int vulpi_sidecar_apply_landlock_child(const VulpiSidecarNixSpawnCfg *cfg, int err_fd) {
 	int abi = cfg->landlock_abi;
 	if (abi < 1) {
 		if (cfg->mandatory) {
-			vulpi_sidecar_report_err(err_fd, "confinement: Landlock ABI < 1");
+			vulpi_sidecar_send_msg(err_fd, 2, ENOSYS, "confinement: Landlock ABI < 1", NULL);
 			return -1;
 		}
+		vulpi_sidecar_send_msg(err_fd, 1, ENOSYS, "confinement: Landlock unsupported by kernel", NULL);
 		return 0;
 	}
 	uint64_t attr[3];
 	attr[0] = vulpi_sidecar_ll_fs_mask(abi);
+	if (!cfg->isolate_ipc) {
+		attr[0] &= ~(1ULL << 16);
+	}
 	attr[1] = 0;
 	attr[2] = 0;
 	if (abi >= 4 && (!cfg->allow_network || cfg->net_ports_len > 0)) {
 		attr[1] = (1ULL << 0) | (1ULL << 1);
 	}
-	if (abi >= 6) {
+	if (abi >= 6 && cfg->isolate_ipc) {
 		attr[2] = (1ULL << 0) | (1ULL << 1);
 	}
 	size_t attr_size = abi >= 6 ? 24 : (abi >= 4 ? 16 : 8);
 	int ruleset_fd = (int)syscall(444 /* __NR_landlock_create_ruleset */, attr, attr_size, 0UL);
 	if (ruleset_fd < 0) {
+		int e = errno;
 		if (cfg->mandatory) {
-			vulpi_sidecar_report_err(err_fd, "confinement: landlock_create_ruleset failed");
+			vulpi_sidecar_send_msg(err_fd, 2, e, "confinement: landlock_create_ruleset failed", NULL);
 			return -1;
 		}
+		vulpi_sidecar_send_msg(err_fd, 1, e, "confinement: landlock_create_ruleset skipped", NULL);
 		return 0;
 	}
 	uint64_t read_rights = (1ULL << 2) | (1ULL << 3);
@@ -232,80 +356,51 @@ static int vulpi_sidecar_apply_landlock_child(const VulpiSidecarNixSpawnCfg *cfg
 	uint64_t owned_write_rights = read_rights | (1ULL << 1) | (1ULL << 4) | (1ULL << 5) |
 								  (1ULL << 7) | (1ULL << 8) | (1ULL << 14);
 	uint64_t append_rights = read_rights | (1ULL << 1) | (1ULL << 8) | (1ULL << 14);
-	uint64_t exec_rights = read_rights | (1ULL << 0);
+	/* CONF-10: exec_rights grants READ_FILE | EXECUTE (no READ_DIR unless explicitly enabled). */
+	uint64_t exec_rights = (1ULL << 0) | (1ULL << 2);
+	if (cfg->allow_read_dir_on_lib) {
+		exec_rights |= (1ULL << 3);
+	}
 
-	for (int i = 0; i < cfg->ll_read_len; i++) {
-		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_read_paths[i], read_rights, abi) != 0) {
-			close(ruleset_fd);
-			if (cfg->mandatory) {
-				vulpi_sidecar_report_err(err_fd, "confinement: landlock read rule failed");
-				return -1;
-			}
-			return 0;
-		}
+	if (vulpi_sidecar_ll_apply_list(ruleset_fd, cfg->ll_read_paths, cfg->ll_read_len, read_rights, abi, cfg->mandatory,
+			"confinement: landlock read rule failed", "confinement: skipped landlock read rule", err_fd) != 0 ||
+		vulpi_sidecar_ll_apply_list(ruleset_fd, cfg->ll_write_paths, cfg->ll_write_len, write_rights, abi, cfg->mandatory,
+			"confinement: landlock write rule failed", "confinement: skipped landlock write rule", err_fd) != 0 ||
+		vulpi_sidecar_ll_apply_list(ruleset_fd, cfg->ll_owned_write_paths, cfg->ll_owned_write_len, owned_write_rights, abi, cfg->mandatory,
+			"confinement: landlock owned write rule failed", "confinement: skipped landlock owned write rule", err_fd) != 0 ||
+		vulpi_sidecar_ll_apply_list(ruleset_fd, cfg->ll_append_paths, cfg->ll_append_len, append_rights, abi, cfg->mandatory,
+			"confinement: landlock append rule failed", "confinement: skipped landlock append rule", err_fd) != 0 ||
+		vulpi_sidecar_ll_apply_list(ruleset_fd, cfg->ll_exec_paths, cfg->ll_exec_len, exec_rights, abi, cfg->mandatory,
+			"confinement: landlock exec rule failed", "confinement: skipped landlock exec rule", err_fd) != 0) {
+		close(ruleset_fd);
+		return -1;
 	}
-	for (int i = 0; i < cfg->ll_write_len; i++) {
-		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_write_paths[i], write_rights, abi) != 0) {
-			close(ruleset_fd);
-			if (cfg->mandatory) {
-				vulpi_sidecar_report_err(err_fd, "confinement: landlock write rule failed");
-				return -1;
-			}
-			return 0;
-		}
-	}
-	for (int i = 0; i < cfg->ll_owned_write_len; i++) {
-		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_owned_write_paths[i], owned_write_rights, abi) != 0) {
-			close(ruleset_fd);
-			if (cfg->mandatory) {
-				vulpi_sidecar_report_err(err_fd, "confinement: landlock owned write rule failed");
-				return -1;
-			}
-			return 0;
-		}
-	}
-	for (int i = 0; i < cfg->ll_append_len; i++) {
-		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_append_paths[i], append_rights, abi) != 0) {
-			close(ruleset_fd);
-			if (cfg->mandatory) {
-				vulpi_sidecar_report_err(err_fd, "confinement: landlock append rule failed");
-				return -1;
-			}
-			return 0;
-		}
-	}
-	for (int i = 0; i < cfg->ll_exec_len; i++) {
-		if (vulpi_sidecar_ll_add_path(ruleset_fd, cfg->ll_exec_paths[i], exec_rights, abi) != 0) {
-			close(ruleset_fd);
-			if (cfg->mandatory) {
-				vulpi_sidecar_report_err(err_fd, "confinement: landlock exec rule failed");
-				return -1;
-			}
-			return 0;
-		}
-	}
+
 	if (abi >= 4 && cfg->allow_network && cfg->net_ports_len > 0) {
 		for (int i = 0; i < cfg->net_ports_len; i++) {
 			VulpiLlNetPortAttr np;
 			np.allowed_access = (1ULL << 0) | (1ULL << 1);
 			np.port = (uint64_t)cfg->net_ports[i];
 			if (syscall(445 /* __NR_landlock_add_rule */, (long)ruleset_fd, 2L, &np, 0L) != 0) {
-				close(ruleset_fd);
+				int e = errno;
 				if (cfg->mandatory) {
-					vulpi_sidecar_report_err(err_fd, "confinement: landlock net rule failed");
+					close(ruleset_fd);
+					vulpi_sidecar_send_msg(err_fd, 2, e, "confinement: landlock net rule failed", NULL);
 					return -1;
 				}
-				return 0;
+				vulpi_sidecar_send_msg(err_fd, 1, e, "confinement: skipped landlock net rule", NULL);
 			}
 		}
 	}
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
 		syscall(446 /* __NR_landlock_restrict_self */, (long)ruleset_fd, 0UL) != 0) {
+		int e = errno;
 		close(ruleset_fd);
 		if (cfg->mandatory) {
-			vulpi_sidecar_report_err(err_fd, "confinement: landlock_restrict_self failed");
+			vulpi_sidecar_send_msg(err_fd, 2, e, "confinement: landlock_restrict_self failed", NULL);
 			return -1;
 		}
+		vulpi_sidecar_send_msg(err_fd, 1, e, "confinement: landlock_restrict_self skipped", NULL);
 		return 0;
 	}
 	close(ruleset_fd);
@@ -317,20 +412,24 @@ static int vulpi_sidecar_apply_seccomp_child(const VulpiSidecarNixSpawnCfg *cfg,
 		return 0;
 	}
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+		int e = errno;
 		if (cfg->mandatory) {
-			vulpi_sidecar_report_err(err_fd, "confinement: PR_SET_NO_NEW_PRIVS failed");
+			vulpi_sidecar_send_msg(err_fd, 2, e, "confinement: PR_SET_NO_NEW_PRIVS failed", NULL);
 			return -1;
 		}
+		vulpi_sidecar_send_msg(err_fd, 1, e, "confinement: PR_SET_NO_NEW_PRIVS skipped", NULL);
 		return 0;
 	}
 	struct sock_fprog prog;
 	prog.len = (unsigned short)cfg->seccomp_len;
 	prog.filter = (struct sock_filter *)cfg->seccomp_insns;
 	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) != 0) {
+		int e = errno;
 		if (cfg->mandatory) {
-			vulpi_sidecar_report_err(err_fd, "confinement: PR_SET_SECCOMP failed");
+			vulpi_sidecar_send_msg(err_fd, 2, e, "confinement: PR_SET_SECCOMP failed", NULL);
 			return -1;
 		}
+		vulpi_sidecar_send_msg(err_fd, 1, e, "confinement: PR_SET_SECCOMP skipped", NULL);
 		return 0;
 	}
 	return 0;
@@ -338,6 +437,7 @@ static int vulpi_sidecar_apply_seccomp_child(const VulpiSidecarNixSpawnCfg *cfg,
 #endif
 
 static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSidecarNixSpawnResult *out) {
+	pthread_once(&g_vulpi_sidecar_sigpipe_once, vulpi_sidecar_ignore_sigpipe_once);
 	memset(out, 0, sizeof(*out));
 	out->stdin_fd = -1;
 	out->stdout_fd = -1;
@@ -362,6 +462,7 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 	vulpi_sidecar_set_cloexec(exec_p[0]);
 	vulpi_sidecar_set_cloexec(exec_p[1]);
 
+	pid_t parent_pid = getpid();
 	pid_t pid = fork();
 	if (pid < 0) {
 		snprintf(out->err_msg, sizeof(out->err_msg), "sidecar: fork failed (%d)", errno);
@@ -373,7 +474,18 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 	}
 
 	if (pid == 0) {
-		signal(SIGPIPE, SIG_DFL);
+		/* CONF-4 & CONF-14: strictly async-signal-safe child setup before execve. */
+		vulpi_sidecar_reset_child_signals();
+#if defined(__linux__)
+		if (cfg->kill_on_parent_exit) {
+			prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+			if (getppid() != parent_pid) {
+				_exit(127);
+			}
+		}
+#else
+		(void)parent_pid;
+#endif
 		close(in_p[1]);
 		close(out_p[0]);
 		close(err_p[0]);
@@ -391,7 +503,7 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 
 		if (dup2(in_p[0], STDIN_FILENO) < 0 || dup2(out_p[1], STDOUT_FILENO) < 0 ||
 			dup2(err_p[1], STDERR_FILENO) < 0) {
-			vulpi_sidecar_report_err(exec_fd, "sidecar: dup2 stdio failed");
+			vulpi_sidecar_send_msg(exec_fd, 2, errno, "sidecar: dup2 stdio failed", NULL);
 			_exit(127);
 		}
 		if (in_p[0] > 2) close(in_p[0]);
@@ -400,7 +512,7 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 
 		if (cfg->isolate_pgid) {
 			if (setpgid(0, 0) != 0 && errno != EPERM && cfg->mandatory) {
-				vulpi_sidecar_report_err(exec_fd, "confinement: setpgid failed");
+				vulpi_sidecar_send_msg(exec_fd, 2, errno, "confinement: setpgid failed", NULL);
 				_exit(127);
 			}
 		}
@@ -411,7 +523,7 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 
 		if (cfg->working_dir != NULL && cfg->working_dir[0] != '\0') {
 			if (chdir(cfg->working_dir) != 0) {
-				vulpi_sidecar_report_err(exec_fd, "sidecar: chdir working_dir failed");
+				vulpi_sidecar_send_msg(exec_fd, 2, errno, "sidecar: chdir working_dir failed", cfg->working_dir);
 				_exit(127);
 			}
 		}
@@ -424,8 +536,15 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 			 vulpi_sidecar_apply_rlimit(RLIMIT_NPROC, cfg->rlimit_nproc) != 0 ||
 			 vulpi_sidecar_apply_rlimit(RLIMIT_CPU, cfg->rlimit_cpu) != 0) &&
 			cfg->mandatory) {
-			vulpi_sidecar_report_err(exec_fd, "confinement: setrlimit failed");
+			vulpi_sidecar_send_msg(exec_fd, 2, errno, "confinement: setrlimit failed", NULL);
 			_exit(127);
+		}
+
+		if (cfg->pre_exec_fn != NULL) {
+			if (cfg->pre_exec_fn(cfg->pre_exec_ctx) != 0) {
+				vulpi_sidecar_send_msg(exec_fd, 2, errno, "sidecar: pre_exec_fn failed", NULL);
+				_exit(127);
+			}
 		}
 
 #if defined(__linux__)
@@ -442,9 +561,7 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 #endif
 
 		execve(cfg->exec_path, cfg->argv, cfg->envp);
-		char errbuf[128];
-		snprintf(errbuf, sizeof(errbuf), "sidecar: execve failed (errno=%d)", errno);
-		vulpi_sidecar_report_err(exec_fd, errbuf);
+		vulpi_sidecar_send_msg(exec_fd, 2, errno, "sidecar: execve failed", cfg->exec_path);
 		_exit(127);
 	}
 
@@ -459,15 +576,59 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 	vulpi_sidecar_set_cloexec(in_p[1]);
 	vulpi_sidecar_set_cloexec(out_p[0]);
 	vulpi_sidecar_set_cloexec(err_p[0]);
+	vulpi_sidecar_set_nonblock(in_p[1]);
+	vulpi_sidecar_set_nonblock(out_p[0]);
+	vulpi_sidecar_set_nonblock(err_p[0]);
 
-	char err_read[256];
-	size_t err_total = 0;
+	int has_fatal = 0;
+	size_t warn_off = 0;
+	VulpiSidecarChildMsg cmsg;
+	char *raw_ptr = (char *)&cmsg;
+	size_t raw_off = 0;
 	for (;;) {
-		ssize_t n = read(exec_p[0], err_read + err_total, sizeof(err_read) - 1 - err_total);
+		ssize_t n = read(exec_p[0], raw_ptr + raw_off, sizeof(cmsg) - raw_off);
 		if (n > 0) {
-			err_total += (size_t)n;
-			if (err_total >= sizeof(err_read) - 1) {
-				break;
+			raw_off += (size_t)n;
+			if (raw_off == sizeof(cmsg)) {
+				cmsg.prefix[sizeof(cmsg.prefix) - 1] = '\0';
+				cmsg.detail[sizeof(cmsg.detail) - 1] = '\0';
+				if (cmsg.kind == 2) {
+					has_fatal = 1;
+					if (cmsg.detail[0] != '\0' && cmsg.err_no != 0) {
+						snprintf(out->err_msg, sizeof(out->err_msg), "%s '%s' (errno=%d: %s)",
+							cmsg.prefix, cmsg.detail, (int)cmsg.err_no, strerror((int)cmsg.err_no));
+					} else if (cmsg.detail[0] != '\0') {
+						snprintf(out->err_msg, sizeof(out->err_msg), "%s '%s'",
+							cmsg.prefix, cmsg.detail);
+					} else if (cmsg.err_no != 0) {
+						snprintf(out->err_msg, sizeof(out->err_msg), "%s (errno=%d: %s)",
+							cmsg.prefix, (int)cmsg.err_no, strerror((int)cmsg.err_no));
+					} else {
+						snprintf(out->err_msg, sizeof(out->err_msg), "%s", cmsg.prefix);
+					}
+				} else if (cmsg.kind == 1 && warn_off + 2 < sizeof(out->warn_msg)) {
+					int w = 0;
+					if (cmsg.detail[0] != '\0' && cmsg.err_no != 0) {
+						w = snprintf(out->warn_msg + warn_off, sizeof(out->warn_msg) - warn_off,
+							"%s%s '%s' (errno=%d: %s)", warn_off > 0 ? "; " : "",
+							cmsg.prefix, cmsg.detail, (int)cmsg.err_no, strerror((int)cmsg.err_no));
+					} else if (cmsg.detail[0] != '\0') {
+						w = snprintf(out->warn_msg + warn_off, sizeof(out->warn_msg) - warn_off,
+							"%s%s '%s'", warn_off > 0 ? "; " : "", cmsg.prefix, cmsg.detail);
+					} else {
+						w = snprintf(out->warn_msg + warn_off, sizeof(out->warn_msg) - warn_off,
+							"%s%s", warn_off > 0 ? "; " : "", cmsg.prefix);
+					}
+					if (w > 0) {
+						size_t add = (size_t)w;
+						if (warn_off + add >= sizeof(out->warn_msg)) {
+							warn_off = sizeof(out->warn_msg) - 1;
+						} else {
+							warn_off += add;
+						}
+					}
+				}
+				raw_off = 0;
 			}
 		} else if (n < 0 && errno == EINTR) {
 			continue;
@@ -477,9 +638,7 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 	}
 	close(exec_p[0]);
 
-	if (err_total > 0) {
-		err_read[err_total] = '\0';
-		snprintf(out->err_msg, sizeof(out->err_msg), "%s", err_read);
+	if (has_fatal) {
 		int st = 0;
 		waitpid(pid, &st, 0);
 		close(in_p[1]);
@@ -499,35 +658,83 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 	return 0;
 }
 
-static int vulpi_sidecar_write_fd(int fd, const void *buf, size_t len) {
+static int vulpi_sidecar_write_fd_cancellable(int fd, const void *buf, size_t len, volatile int *cancelled, int *out_errno) {
+	pthread_once(&g_vulpi_sidecar_sigpipe_once, vulpi_sidecar_ignore_sigpipe_once);
+	if (out_errno != NULL) {
+		*out_errno = 0;
+	}
 	if (fd < 0 || (buf == NULL && len > 0)) {
+		if (out_errno != NULL) *out_errno = EINVAL;
 		return -1;
 	}
 	size_t off = 0;
 	while (off < len) {
+		if (cancelled != NULL && __atomic_load_n(cancelled, __ATOMIC_ACQUIRE) != 0) {
+			if (out_errno != NULL) *out_errno = ECANCELED;
+			return -3;
+		}
 		ssize_t n = write(fd, (const char *)buf + off, len - off);
 		if (n > 0) {
 			off += (size_t)n;
 		} else if (n < 0 && errno == EINTR) {
 			continue;
+		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			struct pollfd pfd;
+			pfd.fd = fd;
+			pfd.events = POLLOUT;
+			pfd.revents = 0;
+			int pr = poll(&pfd, 1, 20);
+			if (pr < 0 && errno != EINTR) {
+				if (out_errno != NULL) *out_errno = errno;
+				return -1;
+			}
+			continue;
 		} else {
-			return -1;
+			int e = errno;
+			if (out_errno != NULL) *out_errno = e;
+			return e == EPIPE ? -2 : -1;
 		}
 	}
 	return (int)off;
 }
 
-static int vulpi_sidecar_read_fd(int fd, void *buf, size_t cap) {
+static int vulpi_sidecar_write_fd(int fd, const void *buf, size_t len) {
+	int e = 0;
+	return vulpi_sidecar_write_fd_cancellable(fd, buf, len, NULL, &e);
+}
+
+static int vulpi_sidecar_read_fd_cancellable(int fd, void *buf, size_t cap, volatile int *stop_flag) {
 	if (fd < 0 || buf == NULL || cap == 0) {
 		return -1;
 	}
 	for (;;) {
+		if (stop_flag != NULL && __atomic_load_n(stop_flag, __ATOMIC_ACQUIRE) != 0) {
+			return 0;
+		}
 		ssize_t n = read(fd, buf, cap);
-		if (n < 0 && errno == EINTR) {
+		if (n >= 0) {
+			return (int)n;
+		}
+		if (errno == EINTR) {
 			continue;
 		}
-		return (int)n;
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			struct pollfd pfd;
+			pfd.fd = fd;
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+			int pr = poll(&pfd, 1, 25);
+			if (pr < 0 && errno != EINTR) {
+				return -1;
+			}
+			continue;
+		}
+		return -1;
 	}
+}
+
+static int vulpi_sidecar_read_fd(int fd, void *buf, size_t cap) {
+	return vulpi_sidecar_read_fd_cancellable(fd, buf, cap, NULL);
 }
 
 static int vulpi_sidecar_wait_pid(int pid, int *exit_code, int *term_signal) {

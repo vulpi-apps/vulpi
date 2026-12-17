@@ -287,7 +287,14 @@ $if android {
 
 	// navigate loads `url` in the Android WebView.
 	pub fn (wv AndroidWebView) navigate(url string) ! {
-		validate_url_with_schemes(url, wv.cfg.custom_schemes)!
+		mut nav_schemes := merge_custom_schemes(wv.cfg)
+		for s in wv.cfg.allowed_schemes {
+			n := s.trim_space().to_lower()
+			if n != '' && n !in nav_schemes {
+				nav_schemes << n
+			}
+		}
+		validate_url_with_schemes(url, nav_schemes)!
 		assert_main_thread()!
 		if wv.closed || wv.handle == unsafe { nil } {
 			return BackendError{
@@ -438,6 +445,40 @@ $if android {
 			C.vulpi_android_free_bytes(raw_ptr)
 		}
 		return out
+	}
+
+	// native_window_handle returns nil on Android (no desktop window handle).
+	pub fn (wv AndroidWebView) native_window_handle() voidptr {
+		_ = wv
+		return unsafe { nil }
+	}
+
+	// native_webview_handle returns the underlying opaque Android WebView handle.
+	pub fn (wv AndroidWebView) native_webview_handle() voidptr {
+		if wv.closed {
+			return unsafe { nil }
+		}
+		return wv.handle
+	}
+
+	// guard_status returns the hardening guard status for the Android WebView.
+	pub fn (wv AndroidWebView) guard_status() GuardStatus {
+		return GuardStatus{
+			disable_webrtc_active:     wv.cfg.disable_webrtc
+			disable_preconnect_active: wv.cfg.disable_link_preconnect
+			content_rules_active:      effective_content_rules_json(wv.cfg).trim_space() != ''
+		}
+	}
+
+	// is_visible reports whether the Android WebView has not been closed.
+	pub fn (wv AndroidWebView) is_visible() bool {
+		return !wv.closed && wv.handle != unsafe { nil }
+	}
+
+	// page_generation returns the current page generation counter (0 if untracked).
+	pub fn (wv AndroidWebView) page_generation() u64 {
+		_ = wv
+		return 0
 	}
 
 	// close destroys the Java WebView handle and releases the BridgeContext. Idempotent.

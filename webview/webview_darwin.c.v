@@ -17,7 +17,13 @@ $if darwin {
 	fn C.vulpi_darwin_scheme_headers(mime_type &char, block &char) voidptr
 	fn C.vulpi_darwin_add_header(headers voidptr, name &char, name_len u64, value &char, value_len u64)
 
-	// vulpi_darwin_scheme_reply completes a WKURLSchemeTask synchronously.
+	// vulpi_darwin_scheme_request_headers iterates incoming HTTP headers on a task.
+	fn C.vulpi_darwin_scheme_request_headers(task_ptr voidptr, cb voidptr, ctx voidptr)
+
+	// vulpi_darwin_scheme_request_body copies incoming request body bytes (`vulpi_darwin_free_bytes`).
+	fn C.vulpi_darwin_scheme_request_body(task_ptr voidptr, out_len &int) voidptr
+
+	// vulpi_darwin_scheme_reply completes a WKURLSchemeTask (sync or async).
 	fn C.vulpi_darwin_scheme_reply(task_ptr voidptr, status int, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial int, body voidptr, body_len int)
 
 	// vulpi_darwin_scheme_fail fails a WKURLSchemeTask with an error message.
@@ -26,6 +32,9 @@ $if darwin {
 	// vulpi_darwin_create builds the NSWindow/WKWebView pair, registers
 	// the bridge handler, custom scheme handlers, and navigation delegate.
 	fn C.vulpi_darwin_create(title &char, width int, height int, bridge_script &char, handler_name &char, custom_schemes_csv &char, min_width int, min_height int, resizable int, drag_drop_enabled int, debug int, visible int, exit_on_last int, allow_subframes int, automation int, disable_preconnect int, disable_webrtc int, max_payload_bytes int, callback voidptr, scheme_cb voidptr, nav_cb voidptr, geo_cb voidptr, dnd_cb voidptr, ctx voidptr) voidptr
+
+	// vulpi_darwin_create_ex builds the NSWindow/WKWebView pair with extended options.
+	fn C.vulpi_darwin_create_ex(title &char, width int, height int, bridge_script &char, handler_name &char, custom_schemes_csv &char, data_dir &char, min_width int, min_height int, resizable int, drag_drop_enabled int, debug int, allow_devtools_release int, visible int, exit_on_last int, allow_subframes int, automation int, disable_preconnect int, disable_webrtc int, graceful_signal_quit int, max_payload_bytes int, callback voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &int, ctx voidptr) voidptr
 
 	// vulpi_darwin_install_content_rules compiles and installs a WKContentRuleList asynchronously.
 	fn C.vulpi_darwin_install_content_rules(handle voidptr, identifier &char, rules_json &char, cb voidptr, user_data voidptr)
@@ -102,8 +111,35 @@ $if darwin {
 	// vulpi_darwin_monitor_at reads monitor metadata at index `idx`.
 	fn C.vulpi_darwin_monitor_at(idx int, x &int, y &int, w &int, h &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
 
+	// vulpi_darwin_monitor_at_ex reads monitor geometry and work area metadata at index `idx`.
+	fn C.vulpi_darwin_monitor_at_ex(idx int, x &int, y &int, w &int, h &int, wx &int, wy &int, ww &int, wh &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+
 	// vulpi_darwin_open_devtools enables and opens the WebKit inspector.
 	fn C.vulpi_darwin_open_devtools(handle voidptr)
+
+	// vulpi_darwin_open_devtools_ex enables/opens the inspector honoring `allow_in_release`.
+	fn C.vulpi_darwin_open_devtools_ex(handle voidptr, allow_in_release int)
+
+	// vulpi_darwin_native_window returns the underlying NSWindow pointer.
+	fn C.vulpi_darwin_native_window(handle voidptr) voidptr
+
+	// vulpi_darwin_native_webview returns the underlying WKWebView pointer.
+	fn C.vulpi_darwin_native_webview(handle voidptr) voidptr
+
+	// vulpi_darwin_is_visible reports whether the NSWindow is currently visible (1/0).
+	fn C.vulpi_darwin_is_visible(handle voidptr) int
+
+	// vulpi_darwin_set_app_icon_file updates NSApp application icon from an image file.
+	fn C.vulpi_darwin_set_app_icon_file(path &char)
+
+	// vulpi_darwin_set_app_icon_rgba updates NSApp application icon from RGBA pixels.
+	fn C.vulpi_darwin_set_app_icon_rgba(rgba &u8, w int, h int)
+
+	// vulpi_darwin_menu_popup_at shows a Cocoa popup menu optionally at (x, y) and evaluates `closed_script` after dismissal.
+	fn C.vulpi_darwin_menu_popup_at(handle voidptr, entries voidptr, count int, has_pos int, x f64, y f64, closed_script &char) int
+
+	// vulpi_darwin_set_menu_hooks registers the check-toggle sync callback and popup-closed JS emitter.
+	fn C.vulpi_darwin_set_menu_hooks(handle voidptr, check_fn voidptr, check_ctx voidptr, closed_script &char)
 
 	// vulpi_darwin_is_closed reports the handle closed flag (1/0).
 	fn C.vulpi_darwin_is_closed(handle voidptr) int

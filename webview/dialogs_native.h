@@ -505,10 +505,24 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
             gtk_file_chooser_set_filename(chooser, default_path);
         } else {
             gchar *dir = g_path_get_dirname(default_path);
-            if (dir && g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+            if (dir && strcmp(dir, ".") != 0 && g_file_test(dir, G_FILE_TEST_IS_DIR)) {
                 gtk_file_chooser_set_current_folder(chooser, dir);
+            } else if (kind == 1) {
+                const char *doc_dir = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+                const char *fallback = (doc_dir && *doc_dir && g_file_test(doc_dir, G_FILE_TEST_IS_DIR))
+                    ? doc_dir : g_get_home_dir();
+                if (fallback && *fallback && g_file_test(fallback, G_FILE_TEST_IS_DIR)) {
+                    gtk_file_chooser_set_current_folder(chooser, fallback);
+                }
             }
             g_free(dir);
+        }
+    } else if (kind == 1) {
+        const char *doc_dir = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+        const char *fallback = (doc_dir && *doc_dir && g_file_test(doc_dir, G_FILE_TEST_IS_DIR))
+            ? doc_dir : g_get_home_dir();
+        if (fallback && *fallback && g_file_test(fallback, G_FILE_TEST_IS_DIR)) {
+            gtk_file_chooser_set_current_folder(chooser, fallback);
         }
     }
     if (kind == 1 && default_name && *default_name) {

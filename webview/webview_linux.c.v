@@ -203,6 +203,9 @@ fn C.vulpi_linux_run_tray(window voidptr, icon_name &char, tooltip &char) int
 // g_malloc allocates `n_bytes` from GLib's allocator.
 fn C.g_malloc(n_bytes u64) voidptr
 
+// g_object_ref increments one GObject reference.
+fn C.g_object_ref(object voidptr) voidptr
+
 // g_object_unref drops one GObject reference.
 fn C.g_object_unref(object voidptr)
 
@@ -327,20 +330,48 @@ fn C.vulpi_gtk_scheme_request_method(request voidptr) &char
 // vulpi_gtk_scheme_request_header returns one request header value for `request`.
 fn C.vulpi_gtk_scheme_request_header(request voidptr, name &char) &char
 
+// vulpi_gtk_scheme_request_headers iterates all incoming headers via `fn_cb`.
+fn C.vulpi_gtk_scheme_request_headers(request voidptr, fn_cb voidptr, user_data voidptr)
+
+// vulpi_gtk_scheme_request_body reads the HTTP request body stream into a GLib buffer (`g_free`).
+fn C.vulpi_gtk_scheme_request_body(request voidptr, out_len &int) voidptr
+
+// vulpi_gtk_scheme_request_view returns the borrowed WebKitWebView for `request`.
+fn C.vulpi_gtk_scheme_request_view(request voidptr) voidptr
+
+// vulpi_gtk_set_prgname sets the GLib program name if unset or default.
+fn C.vulpi_gtk_set_prgname(app_id &char)
+
+// vulpi_gtk_create_web_context creates a custom WebKitWebContext with `data_dir` / `cache_dir`.
+fn C.vulpi_gtk_create_web_context(data_dir &char, cache_dir &char) voidptr
+
+// vulpi_gtk_new_view_with_context creates a WebKitWebView on `ctx` with optional automation.
+fn C.vulpi_gtk_new_view_with_context(ctx voidptr, controlled_by_automation int) voidptr
+
+// vulpi_gtk_idle_add schedules `fn_cb(user_data)` on the GTK main loop.
+fn C.vulpi_gtk_idle_add(fn_cb voidptr, user_data voidptr) u32
+
+// vulpi_gtk_connect_view_close connects `WebKitWebView::close` to `gtk_window_close`.
+fn C.vulpi_gtk_connect_view_close(view voidptr, win voidptr) u64
+
 // vulpi_gtk_set_automation_allowed enables WebDriver automation on `ctx`.
 fn C.vulpi_gtk_set_automation_allowed(ctx voidptr, allowed int)
 
 // vulpi_gtk_new_automation_view constructs a WebKitWebView with `is-controlled-by-automation` set.
 fn C.vulpi_gtk_new_automation_view(ctx voidptr) voidptr
 
-// vulpi_gtk_register_automation_view registers `view` on `ctx` for `create-web-view`.
+// vulpi_gtk_register_automation_view registers `view` on `ctx` for WebDriver lifecycle.
 fn C.vulpi_gtk_register_automation_view(ctx voidptr, view voidptr, app_name &char)
+
+// vulpi_gtk_register_automation_window associates `win` with `ctx` for WebDriver shutdown.
+fn C.vulpi_gtk_register_automation_window(ctx voidptr, win voidptr)
 
 // vulpi_gtk_is_controlled_by_automation reports whether `view` allows WebDriver control.
 fn C.vulpi_gtk_is_controlled_by_automation(view voidptr) int
 
-// vulpi_gtk_settings_harden applies LinkPreconnect and WebRTC hardening toggles.
-fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect int, disable_webrtc int)
+// vulpi_gtk_settings_harden applies LinkPreconnect and WebRTC hardening toggles
+// and returns a bitmask (`1` = preconnect disabled, `2` = webrtc disabled).
+fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect int, disable_webrtc int) int
 
 // vulpi_gtk_feature_enabled queries a WebKitSettings feature toggle (1=on, 0=off, -1=unavailable).
 fn C.vulpi_gtk_feature_enabled(settings voidptr, feature_name &char) int
@@ -350,6 +381,27 @@ fn C.vulpi_gtk_dns_prefetch_enabled(settings voidptr) int
 
 // vulpi_gtk_open_devtools enables developer extras and shows the WebKit inspector.
 fn C.vulpi_gtk_open_devtools(view voidptr)
+
+// vulpi_gtk_open_devtools_ex enables developer extras honoring `allow_in_release`.
+fn C.vulpi_gtk_open_devtools_ex(view voidptr, allow_in_release int)
+
+// vulpi_gtk_connect_load_changed connects WebKitWebView::load-changed to `fn_cb`.
+fn C.vulpi_gtk_connect_load_changed(view voidptr, fn_cb voidptr, user_data voidptr) u64
+
+// vulpi_gtk_install_unix_signal_quit installs GLib Unix signal handlers for SIGINT/SIGTERM/SIGHUP.
+fn C.vulpi_gtk_install_unix_signal_quit(fn_cb voidptr, user_data voidptr)
+
+// vulpi_gtk_is_visible reports whether `window` is currently visible (1/0).
+fn C.vulpi_gtk_is_visible(window voidptr) int
+
+// vulpi_gtk_window_close_now calls `gtk_window_close` on `window`.
+fn C.vulpi_gtk_window_close_now(window voidptr)
+
+// vulpi_gtk_set_window_icon_file sets window icon from `path`.
+fn C.vulpi_gtk_set_window_icon_file(window voidptr, path &char) int
+
+// vulpi_gtk_set_window_icon_rgba sets window icon from RGBA pixels.
+fn C.vulpi_gtk_set_window_icon_rgba(window voidptr, rgba &u8, w int, h int) int
 
 // vulpi_gtk_drag_drop_set toggles GTK drag destination acceptance on `view`.
 fn C.vulpi_gtk_drag_drop_set(view voidptr, enabled int)
@@ -396,8 +448,8 @@ fn C.vulpi_gtk_get_geometry(window voidptr, view voidptr, inner_w &int, inner_h 
 // vulpi_gtk_monitor_count returns the number of monitors on the display.
 fn C.vulpi_gtk_monitor_count(window voidptr) int
 
-// vulpi_gtk_monitor_at reads monitor `idx` metadata into output buffers.
-fn C.vulpi_gtk_monitor_at(window voidptr, idx int, x &int, y &int, w &int, h &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+// vulpi_gtk_monitor_at reads monitor `idx` geometry and workarea metadata into output buffers.
+fn C.vulpi_gtk_monitor_at(window voidptr, idx int, x &int, y &int, w &int, h &int, wx &int, wy &int, ww &int, wh &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
 
 // vulpi_gtk_gdk_backend_name returns `'wayland'`, `'x11'`, or `''`.
 fn C.vulpi_gtk_gdk_backend_name(window voidptr) &char

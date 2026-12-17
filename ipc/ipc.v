@@ -40,11 +40,59 @@ pub:
 
 // Handler handles one IPC message and returns its string result.
 // Returning an error propagates the failure to the dispatcher.
+// Note: V does not provide `recover()` for `panic()` inside native workers;
+// handlers must return `!string` errors instead of panicking.
 pub type Handler = fn (msg Message) !string
+
+// AsyncReply delivers the result or error of an asynchronous `AsyncHandler`
+// back to the IPC dispatcher (`err_msg == ''` means success).
+pub type AsyncReply = fn (result string, err_msg string)
+
+// AsyncHandler handles an IPC message asynchronously without holding a
+// `DispatchQueue` worker thread. The handler may invoke `reply` immediately
+// or later from any thread/callback; duplicate replies are ignored.
+pub type AsyncHandler = fn (msg Message, reply AsyncReply)
+
+// BinaryHandler handles an IPC message and returns raw binary bytes.
+// When a `BinaryStore` is attached to the router, the result is stored under a
+// one-shot `vulpi://ipc-bin/<token>` URI; otherwise a `BinaryEnvelope` is returned.
+pub type BinaryHandler = fn (msg Message) ![]u8
 
 // AsyncCallback receives the outcome of an asynchronous dispatch.
 // When `err_msg` is empty, `result` holds the handler return value.
 pub type AsyncCallback = fn (id string, result string, err_msg string)
+
+enum DispatchKind {
+	sync
+	async
+	binary
+}
+
+struct DispatchTarget {
+	kind           DispatchKind
+	sync_handler   Handler       = unsafe { nil }
+	async_handler  AsyncHandler  = unsafe { nil }
+	binary_handler BinaryHandler = unsafe { nil }
+	binary_store   &BinaryStore  = unsafe { nil }
+	binary_seq     u64
+}
+
+@[heap]
+struct AsyncReplyOnce {
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	replied bool
+}
+
+fn (mut o AsyncReplyOnce) try_claim() bool {
+	o.mu.lock()
+	defer { o.mu.unlock() }
+	if o.replied {
+		return false
+	}
+	o.replied = true
+	return true
+}
 
 // PendingMeta holds timing metadata for a tracked pending request.
 struct PendingMeta {
@@ -74,6 +122,10 @@ struct RouterState {
 mut:
 	mu              &sync.RwMutex = sync.new_rwmutex()
 	handlers        map[string]Handler
+	async_handlers  map[string]AsyncHandler
+	binary_handlers map[string]BinaryHandler
+	binary_store    &BinaryStore = unsafe { nil }
+	binary_seq      u64
 	pending         map[string]Message
 	pending_meta    map[string]PendingMeta
 	cancelled       map[string]int
@@ -110,6 +162,8 @@ mut:
 	jobs        chan DispatchJob
 	workers     []thread
 	worker_tids []u64
+	worker_num  int
+	queue_cap   int
 	in_flight   int
 	mu          &sync.Mutex = sync.new_mutex()
 	closed      bool
@@ -172,6 +226,39 @@ pub fn (mut r Router) register(command string, handler Handler) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.handlers[command] = handler
+	st.async_handlers.delete(command)
+	st.binary_handlers.delete(command)
+}
+
+// register_async registers an asynchronous `AsyncHandler` for `command`,
+// replacing any previous sync, async, or binary handler under `command`.
+pub fn (mut r Router) register_async(command string, handler AsyncHandler) {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.async_handlers[command] = handler
+	st.handlers.delete(command)
+	st.binary_handlers.delete(command)
+}
+
+// register_binary registers a `BinaryHandler` returning raw `[]u8` for `command`,
+// replacing any previous sync, async, or binary handler under `command`.
+pub fn (mut r Router) register_binary(command string, handler BinaryHandler) {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.binary_handlers[command] = handler
+	st.handlers.delete(command)
+	st.async_handlers.delete(command)
+}
+
+// attach_binary_store attaches `store` to `r` so `register_binary` handlers
+// store results under one-shot `vulpi://ipc-bin/<token>` entries.
+pub fn (mut r Router) attach_binary_store(mut store BinaryStore) {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.binary_store = unsafe { &store }
 }
 
 // unregister removes the handler for `command`, if one is registered.
@@ -181,32 +268,134 @@ pub fn (mut r Router) unregister(command string) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.handlers.delete(command)
+	st.async_handlers.delete(command)
+	st.binary_handlers.delete(command)
 }
 
-// has_handler reports whether a handler is registered for `command`.
+// has_handler reports whether a sync, async, or binary handler is registered for `command`.
 pub fn (r Router) has_handler(command string) bool {
 	mut st := r.ensure_state()
 	st.mu.rlock()
 	defer { st.mu.runlock() }
-	return command in st.handlers
+	return command in st.handlers || command in st.async_handlers || command in st.binary_handlers
 }
 
-// lookup_handler returns the handler for `command` and checks whether
-// `id` has been cancelled, releasing the lock before invocation.
-fn (r Router) lookup_handler(id string, command string) !Handler {
+// has_async_handler reports whether an `AsyncHandler` is registered for `command`.
+pub fn (r Router) has_async_handler(command string) bool {
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	return command in st.async_handlers
+}
+
+// has_binary_handler reports whether a `BinaryHandler` is registered for `command`.
+pub fn (r Router) has_binary_handler(command string) bool {
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	return command in st.binary_handlers
+}
+
+// lookup_dispatch_target resolves the handler kind and metadata for `command`
+// while verifying `id` is not cancelled, releasing the lock before invocation.
+fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget {
 	if command == '' {
 		return error('ipc: empty command')
 	}
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	if id != '' && id in st.cancelled {
 		return error('ipc: request "${id}" was cancelled')
 	}
-	handler := st.handlers[command] or {
-		return error('ipc: unknown command "${command}"')
+	if h := st.handlers[command] {
+		return DispatchTarget{
+			kind:         .sync
+			sync_handler: h
+		}
 	}
-	return handler
+	if ah := st.async_handlers[command] {
+		return DispatchTarget{
+			kind:          .async
+			async_handler: ah
+		}
+	}
+	if bh := st.binary_handlers[command] {
+		st.binary_seq++
+		return DispatchTarget{
+			kind:           .binary
+			binary_handler: bh
+			binary_store:   st.binary_store
+			binary_seq:     st.binary_seq
+		}
+	}
+	return error('ipc: unknown command "${command}"')
+}
+
+fn invoke_binary_target(target DispatchTarget, msg Message) !string {
+	bytes := target.binary_handler(msg)!
+	token := 'res-${target.binary_seq}'
+	if target.binary_store != unsafe { nil } {
+		mut store := unsafe { target.binary_store }
+		uri := store.put_one_shot(BinaryPayload{
+			id:        token
+			mime_type: 'application/octet-stream'
+			data:      bytes
+		})!
+		return '{"__vulpi_bin_uri":"${uri}","bytes":${bytes.len}}'
+	}
+	return encode_binary_envelope(BinaryPayload{
+		id:        if msg.id.trim_space() != '' { msg.id } else { token }
+		mime_type: 'application/octet-stream'
+		data:      bytes
+	})
+}
+
+fn invoke_async_target_blocking(handler AsyncHandler, msg Message, timeout_ms i64) !string {
+	ch := chan DispatchResult{cap: 1}
+	mut once := &AsyncReplyOnce{}
+	handler(msg, fn [mut once, ch] (result string, err_msg string) {
+		if !once.try_claim() {
+			return
+		}
+		ch <- DispatchResult{
+			ok:      err_msg == ''
+			result:  result
+			err_msg: err_msg
+		}
+	})
+	mut outcome := DispatchResult{}
+	if timeout_ms <= 0 {
+		outcome = <-ch
+	} else {
+		mut timed_out := false
+		select {
+			got := <-ch {
+				outcome = got
+			}
+			timeout_ms * time.millisecond {
+				timed_out = true
+			}
+		}
+		if timed_out {
+			once.try_claim()
+			return error('ipc: request "${msg.id}" timed out after ${timeout_ms}ms')
+		}
+	}
+	if !outcome.ok {
+		return error(outcome.err_msg)
+	}
+	return outcome.result
+}
+
+// dispatch_binary invokes the `BinaryHandler` registered for `msg.command`
+// and returns its raw binary byte slice directly.
+pub fn (r Router) dispatch_binary(msg Message) ![]u8 {
+	target := r.lookup_dispatch_target(msg.id, msg.command)!
+	if target.kind != .binary {
+		return error('ipc: command "${msg.command}" is not registered as a binary handler')
+	}
+	return target.binary_handler(msg)
 }
 
 // dispatch invokes the handler registered for `msg.command` and returns
@@ -214,8 +403,12 @@ fn (r Router) lookup_handler(id string, command string) !Handler {
 // request id, or an unknown command, and it propagates any error
 // returned by the handler.
 pub fn (r Router) dispatch(msg Message) !string {
-	handler := r.lookup_handler(msg.id, msg.command)!
-	return handler(msg)
+	target := r.lookup_dispatch_target(msg.id, msg.command)!
+	match target.kind {
+		.sync { return target.sync_handler(msg) }
+		.binary { return invoke_binary_target(target, msg) }
+		.async { return invoke_async_target_blocking(target.async_handler, msg, 0) }
+	}
 }
 
 // dispatch_with_timeout invokes the handler for `msg.command` with a
@@ -223,17 +416,36 @@ pub fn (r Router) dispatch(msg Message) !string {
 // timer). On timeout or cancellation, any pending entry for `msg.id` is
 // evicted so `pending` cannot leak.
 pub fn (r Router) dispatch_with_timeout(msg Message, timeout_ms i64) !string {
-	handler := r.lookup_handler(msg.id, msg.command)!
+	target := r.lookup_dispatch_target(msg.id, msg.command)!
+	if target.kind == .async {
+		res := invoke_async_target_blocking(target.async_handler, msg, timeout_ms) or {
+			r.evict_pending(msg.id)
+			return err
+		}
+		if msg.id != '' && r.is_cancelled(msg.id) {
+			r.evict_pending(msg.id)
+			return error('ipc: request "${msg.id}" was cancelled')
+		}
+		return res
+	}
 	if timeout_ms <= 0 {
-		res := handler(msg)!
+		res := if target.kind == .binary {
+			invoke_binary_target(target, msg)!
+		} else {
+			target.sync_handler(msg)!
+		}
 		if msg.id != '' && r.is_cancelled(msg.id) {
 			return error('ipc: request "${msg.id}" was cancelled')
 		}
 		return res
 	}
 	ch := chan DispatchResult{cap: 1}
-	spawn fn (h Handler, m Message, out chan DispatchResult) {
-		res := h(m) or {
+	spawn fn (t DispatchTarget, m Message, out chan DispatchResult) {
+		res := if t.kind == .binary {
+			invoke_binary_target(t, m)
+		} else {
+			t.sync_handler(m)
+		} or {
 			out <- DispatchResult{
 				ok:      false
 				err_msg: err.msg()
@@ -244,7 +456,7 @@ pub fn (r Router) dispatch_with_timeout(msg Message, timeout_ms i64) !string {
 			ok:     true
 			result: res
 		}
-	}(handler, msg, ch)
+	}(target, msg, ch)
 	mut timed_out := false
 	mut outcome := DispatchResult{}
 	select {
@@ -269,9 +481,32 @@ pub fn (r Router) dispatch_with_timeout(msg Message, timeout_ms i64) !string {
 	return outcome.result
 }
 
-// dispatch_async runs `dispatch_with_timeout` on a background thread and
-// delivers the result or error string to `cb`.
+// dispatch_async runs `msg` asynchronously and delivers the result or error string to `cb`.
+// `AsyncHandler` targets run without spawning an extra blocking thread when `timeout_ms <= 0`.
 pub fn (r Router) dispatch_async(msg Message, timeout_ms i64, cb AsyncCallback) {
+	if target := r.lookup_dispatch_target(msg.id, msg.command) {
+		if target.kind == .async && timeout_ms <= 0 {
+			mut once := &AsyncReplyOnce{}
+			rt := r
+			msg_id := msg.id
+			target.async_handler(msg, fn [mut once, cb, msg_id, rt] (result string, err_msg string) {
+				if !once.try_claim() {
+					return
+				}
+				if msg_id != '' && rt.is_cancelled(msg_id) {
+					rt.evict_pending(msg_id)
+					if cb != unsafe { nil } {
+						cb(msg_id, '', 'ipc: request "${msg_id}" was cancelled')
+					}
+					return
+				}
+				if cb != unsafe { nil } {
+					cb(msg_id, result, err_msg)
+				}
+			})
+			return
+		}
+	}
 	router_copy := r
 	spawn fn (rt Router, m Message, t_ms i64, callback AsyncCallback) {
 		res := rt.dispatch_with_timeout(m, t_ms) or {
@@ -300,11 +535,133 @@ pub fn new_dispatch_queue(router Router, workers int, queue_cap int) !&DispatchQ
 		router:      router
 		jobs:        chan DispatchJob{cap: queue_cap}
 		worker_tids: []u64{len: workers, init: 0}
+		worker_num:  workers
+		queue_cap:   queue_cap
 	}
 	for i in 0 .. workers {
 		q.workers << spawn dispatch_worker(mut q, i)
 	}
 	return q
+}
+
+// worker_count returns the configured number of dispatch worker threads.
+pub fn (q &DispatchQueue) worker_count() int {
+	return q.worker_num
+}
+
+// queue_capacity returns the configured capacity of the dispatch job queue.
+pub fn (q &DispatchQueue) queue_capacity() int {
+	return q.queue_cap
+}
+
+// in_flight_count returns the number of jobs currently executing on worker slots.
+pub fn (q &DispatchQueue) in_flight_count() int {
+	mut mq := unsafe { q }
+	mq.mu.lock()
+	defer { mq.mu.unlock() }
+	return mq.in_flight
+}
+
+fn (mut q DispatchQueue) finish_in_flight() {
+	q.mu.lock()
+	if q.in_flight > 0 {
+		q.in_flight--
+	}
+	q.mu.unlock()
+}
+
+fn run_dispatch_job(mut q DispatchQueue, router Router, job DispatchJob) {
+	q.mu.lock()
+	q.in_flight++
+	q.mu.unlock()
+	defer {
+		q.finish_in_flight()
+	}
+	target := router.lookup_dispatch_target(job.msg.id, job.msg.command) or {
+		if job.cb != unsafe { nil } {
+			job.cb(job.msg.id, '', err.msg())
+		}
+		return
+	}
+	if target.kind == .async {
+		mut once := &AsyncReplyOnce{}
+		cb := job.cb
+		msg_id := job.msg.id
+		if job.timeout_ms <= 0 {
+			target.async_handler(job.msg, fn [mut once, cb, msg_id, router] (result string, err_msg string) {
+				if !once.try_claim() {
+					return
+				}
+				if msg_id != '' && router.is_cancelled(msg_id) {
+					router.evict_pending(msg_id)
+					if cb != unsafe { nil } {
+						cb(msg_id, '', 'ipc: request "${msg_id}" was cancelled')
+					}
+					return
+				}
+				if cb != unsafe { nil } {
+					cb(msg_id, result, err_msg)
+				}
+			})
+			return
+		}
+		ch := chan DispatchResult{cap: 1}
+		t_ms := job.timeout_ms
+		target.async_handler(job.msg, fn [mut once, ch] (result string, err_msg string) {
+			if !once.try_claim() {
+				return
+			}
+			ch <- DispatchResult{
+				ok:      err_msg == ''
+				result:  result
+				err_msg: err_msg
+			}
+		})
+		spawn fn [mut once, ch, cb, msg_id, router, t_ms] () {
+			mut timed_out := false
+			mut outcome := DispatchResult{}
+			select {
+				got := <-ch {
+					outcome = got
+				}
+				t_ms * time.millisecond {
+					timed_out = true
+				}
+			}
+			if timed_out {
+				once.try_claim()
+				router.evict_pending(msg_id)
+				if cb != unsafe { nil } {
+					cb(msg_id, '', 'ipc: request "${msg_id}" timed out after ${t_ms}ms')
+				}
+				return
+			}
+			if msg_id != '' && router.is_cancelled(msg_id) {
+				router.evict_pending(msg_id)
+				if cb != unsafe { nil } {
+					cb(msg_id, '', 'ipc: request "${msg_id}" was cancelled')
+				}
+				return
+			}
+			if cb != unsafe { nil } {
+				if outcome.ok {
+					cb(msg_id, outcome.result, '')
+				} else {
+					cb(msg_id, '', outcome.err_msg)
+				}
+			}
+		}()
+		return
+	}
+	res := router.dispatch_with_timeout(job.msg, job.timeout_ms) or {
+		if job.cb != unsafe { nil } {
+			job.cb(job.msg.id, '', err.msg())
+		}
+		return
+	}
+	if job.cb != unsafe { nil } {
+		job.cb(job.msg.id, res, '')
+	}
 }
 
 // dispatch_worker consumes queued IPC jobs until `jobs` closes or a stop sentinel arrives.
@@ -322,28 +679,7 @@ fn dispatch_worker(mut q DispatchQueue, worker_idx int) {
 		if job.stop {
 			return
 		}
-		q.mu.lock()
-		q.in_flight++
-		q.mu.unlock()
-		res := router.dispatch_with_timeout(job.msg, job.timeout_ms) or {
-			if job.cb != unsafe { nil } {
-				job.cb(job.msg.id, '', err.msg())
-			}
-			q.mu.lock()
-			if q.in_flight > 0 {
-				q.in_flight--
-			}
-			q.mu.unlock()
-			continue
-		}
-		if job.cb != unsafe { nil } {
-			job.cb(job.msg.id, res, '')
-		}
-		q.mu.lock()
-		if q.in_flight > 0 {
-			q.in_flight--
-		}
-		q.mu.unlock()
+		run_dispatch_job(mut q, router, job)
 	}
 }
 

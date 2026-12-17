@@ -15,12 +15,9 @@ fn test_notification_rejects_empty_title() {
 	assert false
 }
 
-fn test_notification_rejects_empty_body() {
-	NotificationOptions{ title: 'title' }.validate() or {
-		assert err is InvalidConfigError
-		return
-	}
-	assert false
+fn test_notification_allows_empty_body() {
+	NotificationOptions{ title: 'title', body: '' }.validate()!
+	NotificationOptions{ title: 'title', body: '   ' }.validate()!
 }
 
 fn test_notification_rejects_nul() {
@@ -34,15 +31,24 @@ fn test_notification_rejects_nul() {
 	assert false
 }
 
-fn test_notification_rejects_oversized_body() {
-	NotificationOptions{
-		title: 'Vulpi'
-		body:  'a'.repeat(4097)
-	}.validate() or {
-		assert err is InvalidConfigError
-		return
+fn test_notification_truncates_oversized_utf8_title_and_body() {
+	// 4-byte emoji repeated so truncation falls near multi-byte boundaries.
+	long_title := '🦊'.repeat(80) // 320 bytes > 256
+	long_body := 'café 🦊 '.repeat(600) // > 4096 bytes
+	opts := NotificationOptions{
+		title: long_title
+		body:  long_body
 	}
-	assert false
+	opts.validate()!
+	norm := opts.normalized()
+	assert norm.title.len <= 256
+	assert norm.title.len % 4 == 0
+	assert norm.body.len <= 4096
+	assert truncate_utf8('abc🦊', 5) == 'abc'
+	assert truncate_utf8('éé', 3) == 'é'
+	assert truncate_utf8('hello', 10) == 'hello'
+	assert encode_click_actions_csv([]) == 'default'
+	assert encode_click_actions_csv(['default', 'Open']) == 'default,Open'
 }
 
 fn test_notification_closed_ticket_has_no_state() {

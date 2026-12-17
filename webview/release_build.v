@@ -12,7 +12,7 @@
 //     sources, so the capability cannot be re-enabled at runtime.
 module webview
 
-$if prod || vulpi_release ? {
+$if (prod || vulpi_release ?) && !vulpi_allow_devtools ? {
 	#flag -DVULPI_RELEASE=1
 }
 
@@ -26,15 +26,32 @@ pub fn release_build() bool {
 }
 
 // devtools_allowed reports whether developer tools may be enabled at all.
-// It is always false in a release build.
+// It is false in release builds unless explicitly opted in at compile time
+// with `-d vulpi_allow_devtools`.
 pub fn devtools_allowed() bool {
+	$if vulpi_allow_devtools ? {
+		return true
+	}
 	return !release_build()
 }
 
 // effective_debug returns the debug setting that backends must apply:
-// the requested value in development builds, always false in release builds.
+// the requested value in development builds (or opted-in `-d vulpi_allow_devtools`
+// builds), always false in standard release builds.
 pub fn effective_debug(requested bool) bool {
 	return requested && devtools_allowed()
+}
+
+// effective_debug_for_config returns the debug setting that backends must apply
+// for `cfg`, honoring `cfg.allow_devtools_release` when devtools are compiled in.
+pub fn effective_debug_for_config(cfg Config) bool {
+	if !devtools_allowed() {
+		return false
+	}
+	if release_build() {
+		return cfg.debug || cfg.allow_devtools_release
+	}
+	return cfg.debug
 }
 
 // devtools_disabled_error is returned by `open_devtools` in release builds.
@@ -72,5 +89,8 @@ pub fn hardened_release_defaults(base Config) Config {
 			base.engine_policy
 		}
 		require_sandbox:         true
+		allow_devtools_release:  false
+		csp_disabled:            false
+		bridge_main_frame_only:  true
 	}
 }

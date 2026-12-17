@@ -340,3 +340,58 @@ fn test_cross_platform_stat_lstat_unicode_and_atomic_overwrite() {
 		assert sp_link.is_file
 	}
 }
+
+fn test_multi_root_fs_policy_enforcement() ! {
+	base := make_test_root('fs_policy')
+	app_data := os.join_path(base, 'app_data')
+	app_cache := os.join_path(base, 'app_cache')
+	app_config := os.join_path(base, 'app_config')
+	os.mkdir_all(app_data)!
+	os.mkdir_all(app_cache)!
+	os.mkdir_all(app_config)!
+	defer {
+		os.rmdir_all(base) or {}
+	}
+
+	os.write_file(os.join_path(app_data, 'seed.txt'), 'seed')!
+
+	// Enforced empty FsPolicy denies ungranted named-root writes, permits reads.
+	mut reg := capabilities.new_grant_registry()
+	mut mr_default := new_multi_root_fs(RootConfig{
+		app_id:            'vulpi_test'
+		app_dir:           app_data
+		app_data_dir:      app_data
+		app_cache_dir:     app_cache
+		app_config_dir:    app_config
+		enforce_fs_policy: true
+	})
+	mr_default.attach_grants(reg)
+
+	mut ungranted_write_denied := false
+	mr_default.copy_between('AppData', 'seed.txt', 'AppCache', 'out.txt', 'wv-1') or {
+		ungranted_write_denied = true
+	}
+	assert ungranted_write_denied
+
+	// Granting the destination path allows the named-root write.
+	_ = reg.grant(capabilities.GrantRequest{
+		path:       os.join_path(app_cache, 'out.txt')
+		mode:       .write
+		webview_id: 'wv-1'
+	})!
+	mr_default.copy_between('AppData', 'seed.txt', 'AppCache', 'out.txt', 'wv-1')!
+	assert mr_default.fs_for('AppCache')!.read('out.txt')! == 'seed'
+
+	// Explicit writable_roots + read_only_roots enforcement.
+	mr_default.attach_policy(capabilities.FsPolicy{
+		writable_roots:  ['AppCache']
+		read_only_roots: ['AppConfig']
+	})
+	mr_default.resolve_access('AppCache', 'direct.txt', .write, 'wv-1')!
+
+	mut ro_denied := false
+	mr_default.resolve_access('AppConfig', 'locked.txt', .write, 'wv-1') or {
+		ro_denied = true
+	}
+	assert ro_denied
+}

@@ -545,3 +545,110 @@ fn test_binary_envelope_blank_mime_defaults_to_octet_stream() {
 	})!
 	assert wire == '{"id":"blob","mime_type":"application/octet-stream","total_bytes":1,"data_b64":"AA=="}'
 }
+
+fn test_async_handler_frees_dispatch_worker_immediately() {
+	mut router := new_router()
+	started := chan string{cap: 6}
+	release := chan bool{cap: 6}
+	router.register_async('slow.async', fn [started, release] (msg Message, reply AsyncReply) {
+		started <- msg.id
+		spawn fn [msg, reply, release] () {
+			_ = <-release
+			reply('async:${msg.payload}', '')
+			// Duplicate replies must be safely ignored.
+			reply('duplicate', 'err')
+		}()
+	})
+	assert router.has_handler('slow.async')
+	assert router.has_async_handler('slow.async')
+
+	// Only 1 worker thread, yet 4 async requests can be active concurrently
+	// because the async handler frees the worker immediately.
+	mut q := new_dispatch_queue(router, 1, 8)!
+	assert q.worker_count() == 1
+	assert q.queue_capacity() == 8
+	defer { q.close() }
+
+	done := chan string{cap: 4}
+	for i in 0 .. 4 {
+		q.submit(new_message('ar-${i}', 'slow.async', '${i}'), 0, fn [done] (id string, res string, err_msg string) {
+			done <- '${id}=${res}:${err_msg}'
+		})!
+	}
+	for _ in 0 .. 4 {
+		select {
+			_ := <-started {
+			}
+			2000 * time.millisecond {
+				assert false, 'async handler blocked dispatch worker'
+			}
+		}
+	}
+	for _ in 0 .. 4 {
+		release <- true
+	}
+	mut got := []string{}
+	for _ in 0 .. 4 {
+		got << <-done
+	}
+	got.sort()
+	assert got == ['ar-0=async:0:', 'ar-1=async:1:', 'ar-2=async:2:', 'ar-3=async:3:']
+	assert q.in_flight_count() == 0
+}
+
+fn test_dispatch_queue_releases_slot_on_handler_error() {
+	mut router := new_router()
+	router.register('fail', fail_handler)
+	mut q := new_dispatch_queue(router, 1, 4)!
+	defer { q.close() }
+	done := chan string{cap: 2}
+	q.submit(new_message('e-1', 'fail', ''), 200, fn [done] (id string, _res string, err_msg string) {
+		done <- '${id}:${err_msg}'
+	})!
+	q.submit(new_message('e-2', 'missing', ''), 200, fn [done] (id string, _res string, err_msg string) {
+		done <- '${id}:${err_msg}'
+	})!
+	first := <-done
+	second := <-done
+	assert first.contains('handler failed')
+	assert second.contains('unknown command')
+	time.sleep(10 * time.millisecond)
+	assert q.in_flight_count() == 0
+}
+
+fn test_register_binary_one_shot_store_and_metadata_headers() {
+	mut store := new_binary_store(default_max_binary_store_bytes)
+	mut router := new_router()
+	router.attach_binary_store(mut store)
+	router.register_binary('bytes.echo', fn (msg Message) ![]u8 {
+		return msg.payload.bytes()
+	})
+	assert router.has_handler('bytes.echo')
+	assert router.has_binary_handler('bytes.echo')
+
+	raw_direct := router.dispatch_binary(new_message('b-1', 'bytes.echo', 'raw-ok'))!
+	assert raw_direct == 'raw-ok'.bytes()
+
+	uri_json := router.dispatch(new_message('b-2', 'bytes.echo', 'one-shot'))!
+	assert uri_json.contains('"__vulpi_bin_uri":"vulpi://ipc-bin/res-')
+	assert uri_json.contains('"bytes":8')
+	token := uri_json.all_after('vulpi://ipc-bin/').all_before('"')
+	got := store.get_or_consume(token)!
+	assert got.data == 'one-shot'.bytes()
+	assert store.total_bytes_used() == 0
+
+	// Second consume fails because one-shot entry was evicted on first read.
+	mut missing := false
+	store.consume(token) or { missing = true }
+	assert missing
+
+	// decode_binary_request extracts optional headers and args metadata cleanly.
+	req_json := '{"id":"r1","mime_type":"image/png","total_bytes":3,"data_b64":"YWJj","headers":{"X-Root":"app","X-Path":"a.png"},"args":{"overwrite":true}}'
+	req := decode_binary_request(req_json, 1024)!
+	assert req.id == 'r1'
+	assert req.mime_type == 'image/png'
+	assert req.data == 'abc'.bytes()
+	assert req.headers['X-Root'] == 'app'
+	assert req.headers['X-Path'] == 'a.png'
+	assert req.args_json.contains('"overwrite":true')
+}

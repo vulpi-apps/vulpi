@@ -265,7 +265,7 @@ fn test_webview_backend_wires_desktop_host_and_full_track_c_and_dez_shutdown() {
 	wb.bind_window_adapters(ads)
 	ads.register_with_specs(mut wb.router)!
 
-	assert wb.router.specs().len == 125
+	assert wb.router.specs().len == 126
 	for cmd in [adapters.command_menu_set, adapters.command_dialog_open,
 		adapters.command_notification_show, adapters.command_file_drop_dragged_paths,
 		adapters.command_file_drop_grant_paths, adapters.command_clipboard_read_text,
@@ -670,4 +670,210 @@ fn test_webview_backend_destroy_window_from_dispatch_queue_runs_cleanup_without_
 	assert got_done == 'ok:', 'expected window.close_self to complete without deadlock, got ${got_done}'
 	assert got_cleanup, 'expected on_cleanup hooks to run on destroy_window from DispatchQueue'
 	assert wb.queue == unsafe { nil }
+}
+
+@[heap]
+struct TestTrackAMockState {
+mut:
+	evals       []string
+	visible     bool    = true
+	gen         u64     = 1
+	win_handle  voidptr = unsafe { voidptr(0x1111) }
+	view_handle voidptr = unsafe { voidptr(0x2222) }
+}
+
+struct TestTrackAMockView {
+	state &TestTrackAMockState = &TestTrackAMockState{}
+}
+
+fn (v TestTrackAMockView) navigate(_url string) ! {}
+
+fn (v TestTrackAMockView) eval(js string) ! {
+	mut st := v.state
+	st.evals << js
+}
+
+fn (v TestTrackAMockView) set_title(_title string) ! {}
+
+fn (v TestTrackAMockView) set_menu(_items []webview.MenuItem) ! {}
+
+fn (v TestTrackAMockView) show_context_menu(_items []webview.MenuItem) ! {}
+
+fn (v TestTrackAMockView) native_window_handle() voidptr {
+	return v.state.win_handle
+}
+
+fn (v TestTrackAMockView) native_webview_handle() voidptr {
+	return v.state.view_handle
+}
+
+fn (v TestTrackAMockView) is_visible() bool {
+	return v.state.visible
+}
+
+fn (v TestTrackAMockView) page_generation() u64 {
+	return v.state.gen
+}
+
+fn (v TestTrackAMockView) available_monitors() ![]webview.MonitorInfo {
+	return [
+		webview.MonitorInfo{
+			name:         'DP-1'
+			width:        1920
+			height:       1080
+			scale_factor: 1.0
+			is_primary:   true
+			work_area:    webview.MonitorWorkArea{
+				x:      0
+				y:      32
+				width:  1920
+				height: 1048
+			}
+		},
+	]
+}
+
+fn (v TestTrackAMockView) primary_monitor() !webview.MonitorInfo {
+	mons := v.available_monitors()!
+	return mons[0]
+}
+
+fn (mut v TestTrackAMockView) close() {}
+
+fn test_webview_backend_forwards_pre3_fields_and_capacity_limits() ! {
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: 'webview.permission.camera'
+		scopes:  ['vulpi://app']
+	})
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		url:                     'vulpi://app/'
+		async_workers:           2
+		ipc_queue_cap:           128
+		ipc_bin_max_bytes:       32 * 1024 * 1024
+		require_sandbox:         true
+		min_engine_version:      '2.48.0'
+		engine_policy:           .refuse
+		permissions:             perms
+		permission_window:       'custom-win'
+		data_dir:                '/tmp/vulpi-data'
+		cache_dir:               '/tmp/vulpi-cache'
+		allow_devtools_release:  true
+		csp_disabled:            true
+		strict_guards:           true
+		bridge_main_frame_only:  false
+		allowed_schemes:         ['mailto', 'dezapp']
+		icon_rgba:               [u8(1), 2, 3, 255]
+		icon_width:              1
+		icon_height:             1
+		graceful_signal_quit:    false
+		graceful_webdriver_quit: false
+	})!
+	defer {
+		if wb.queue != unsafe { nil } {
+			wb.queue.close()
+			wb.queue = unsafe { nil }
+		}
+	}
+	assert wb.queue.worker_count() == 2
+	assert wb.queue.queue_capacity() == 128
+	assert wb.binary_store.max_total_bytes == 32 * 1024 * 1024
+	wv_cfg := wb.build_webview_config('App', 800, 600)
+	assert wv_cfg.require_sandbox
+	assert wv_cfg.min_engine_version == '2.48.0'
+	assert wv_cfg.engine_policy == .refuse
+	assert wv_cfg.permission_window == 'custom-win'
+	assert wv_cfg.data_dir == '/tmp/vulpi-data'
+	assert wv_cfg.cache_dir == '/tmp/vulpi-cache'
+	assert wv_cfg.allow_devtools_release
+	assert wv_cfg.csp_disabled
+	assert wv_cfg.strict_guards
+	assert !wv_cfg.bridge_main_frame_only
+	assert wv_cfg.allowed_schemes == ['mailto', 'dezapp']
+	assert wv_cfg.icon_rgba == [u8(1), 2, 3, 255]
+	assert !wv_cfg.graceful_signal_quit
+	assert !wv_cfg.graceful_webdriver_quit
+	wv_cfg.validate()!
+}
+
+fn test_webview_backend_generation_channels_emit0_handles_visibility_and_file_drop() ! {
+	webview.reset_dispatcher()
+	webview.record_main_thread(true)
+	defer { webview.reset_dispatcher() }
+
+	root := os.join_path(os.temp_dir(), 'vulpi_rt_tracka_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	drop_file := os.join_path(root, 'test.txt')
+	os.write_file(drop_file, 'hi')!
+
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		url:        'vulpi://app/'
+		automation: true
+	})!
+	mock_view := TestTrackAMockView{}
+	wb.mu.lock()
+	wb.views[1] = webview.WebView(mock_view)
+	wb.windows[1] = window.new_window(window.WindowConfig{
+		title:  'Mock'
+		width:  800
+		height: 600
+	})!
+	wb.page_generations[1] = 1
+	wb.mu.unlock()
+
+	// NAT-22, NAT-28, NAT-29, SCH-15, NAT-1
+	assert wb.is_window_visible(0)!
+	assert wb.native_window(0)! == unsafe { voidptr(0x1111) }
+	assert wb.native_webview(0)! == unsafe { voidptr(0x2222) }
+	mut wh := wb.as_window_host()
+	pm := wh.primary_monitor(0)!
+	assert pm.work_area.y == 32
+	assert pm.work_area.height == 1048
+	wb.emit_event(0, 'ping', '{"ok":true}')!
+	assert mock_view.state.evals.len == 1
+	assert mock_view.state.evals[0].contains('window.__vulpi__.emit("ping"')
+
+	// NAT-27 simulate_file_drop in automation mode
+	wb.simulate_file_drop(0, [drop_file], 12.0, 24.0)!
+	consumed := wb.consume_dropped_paths('main', [drop_file])!
+	assert consumed.len == 1
+	assert mock_view.state.evals.any(it.contains('file_drop:event'))
+
+	// IPC-5 emit_channel_raw & emit_channel_bytes + IPC-9 channel_seqs cleanup on .end
+	wb.emit_channel_raw(0, 'ch-raw', .data, '{"z":1,"a":2}')!
+	assert mock_view.state.evals.last().contains('{"z":1,"a":2}')
+	wb.emit_channel_bytes('ch-bin', [u8(1), 2, 3])!
+	assert mock_view.state.evals.last().contains('"kind":"bytes"')
+	assert mock_view.state.evals.last().contains('"data_b64":"AQID"')
+	assert 'ch-bin' in wb.channel_seqs
+	wb.emit_channel_end(0, 'ch-bin', '')!
+	assert 'ch-bin' !in wb.channel_seqs
+	wb.emit_channel(0, 'ch-err-clean', .data, '{"ok":true}')!
+	assert 'ch-err-clean' in wb.channel_seqs
+	wb.emit_channel_error(0, 'ch-err-clean', 'stream failed')!
+	assert 'ch-err-clean' !in wb.channel_seqs
+
+	// IPC-7 / IPC-8 page_generation advance on .committed invalidates old channel
+	assert wb.page_generation(0)! == 1
+	seen_gen := chan u64{cap: 1}
+	wb.handle_page_load_event(1, webview.PageLoadEvent{
+		url:        'vulpi://app/next.html'
+		phase:      .committed
+		generation: 2
+	}, fn [seen_gen] (_wid int, ev webview.PageLoadEvent) {
+		seen_gen <- ev.generation
+	})
+	got_gen := <-seen_gen
+	assert got_gen == 2
+	assert wb.page_generation(0)! == 2
+	assert 'ch-raw' !in wb.channel_seqs
+
+	mut stale_err := false
+	wb.emit_channel_with_generation(0, 1, 'ch-stale', .data, '{}') or {
+		stale_err = err.msg().contains('err_stale_page')
+	}
+	assert stale_err
 }

@@ -198,3 +198,52 @@ fn test_clean_protocol_path_and_range_edges() {
 	parse_byte_range('bytes=0-1', 0) or { return }
 	assert false, 'range on empty resource must fail'
 }
+
+fn test_asset_registry_posix_backslash_missing_404_and_dotfiles_symlinks() ! {
+	$if windows {
+		return
+	}
+	tmp := asset_test_dir('sch7_8_16')!
+	defer { os.rmdir_all(tmp) or {} }
+
+	mut grants := capabilities.new_grant_registry()
+	_ := grants.grant(path: tmp, mode: .dir_read, webview_id: '')!
+
+	// SCH-8: Missing file inside a granted folder returns 404 (not 403).
+	mut reg := new_asset_registry()
+	reg.attach_grants(grants, true)
+	missing_url := convert_file_src(os.join_path(tmp, 'does-not-exist.txt'), 'asset')!
+	missing_resp := asset_get(mut reg, missing_url)!
+	assert missing_resp.status == 404
+
+	// SCH-7: `%5C` (`\`) in POSIX filename is preserved, not treated as traversal/separator.
+	bs_path := '${tmp}/foo\\bar.txt'
+	os.write_file(bs_path, 'backslash-ok')!
+	bs_url := convert_file_src(bs_path, 'asset')!
+	assert bs_url.contains('foo%5Cbar.txt')
+	bs_resp := asset_get(mut reg, bs_url)!
+	assert bs_resp.status == 200
+	assert bs_resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+
+	// SCH-16: dotfiles & symlinks parameterized by AssetRegistryConfig.
+	dot_path := os.join_path(tmp, '.hidden.txt')
+	os.write_file(dot_path, 'secret-dot')!
+	dot_url := convert_file_src(dot_path, 'asset')!
+	assert asset_status(mut reg, dot_url)! == 403
+
+	sym_target := os.join_path(tmp, 'real.txt')
+	os.write_file(sym_target, 'real-target')!
+	sym_path := os.join_path(tmp, 'link.txt')
+	os.symlink(sym_target, sym_path)!
+	sym_url := convert_file_src(sym_path, 'asset')!
+	assert asset_status(mut reg, sym_url)! == 403
+
+	reg.set_config(AssetRegistryConfig{
+		allow_dotfiles:  true
+		follow_symlinks: true
+		missing_status:  404
+		sniff_mime:      true
+	})
+	assert asset_status(mut reg, dot_url)! == 200
+	assert asset_status(mut reg, sym_url)! == 200
+}

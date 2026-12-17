@@ -1,5 +1,6 @@
 module webview
 
+import os
 import vulpi.capabilities
 
 fn test_dialog_defaults() {
@@ -87,4 +88,63 @@ fn test_message_dialog_validation_and_grant_helper() {
 	issued := grants.grant_dialog_paths(['/tmp/out.mp3'], .read_write, 'main', false)!
 	assert issued.len == 1
 	assert grants.check('/tmp/out.mp3', .write, 'main')
+}
+
+fn test_save_dialog_default_dir_and_test_overrides() {
+	assert resolve_save_dialog_dir('', '/home/u/Documents', '/home/u') == '/home/u/Documents'
+	assert resolve_save_dialog_dir('', '', '/home/u') == '/home/u'
+	assert resolve_save_dialog_dir('/tmp/exports', '/home/u/Documents', '/home/u') == '/tmp/exports'
+	assert default_save_dialog_dir() != ''
+
+	// Release builds without automation must ignore test dialog overrides.
+	assert !dialog_test_mode_allowed_with(false, false, '', '')
+	assert dialog_test_mode_allowed_with(false, true, '', '')
+	assert dialog_test_mode_allowed_with(false, false, '1', '')
+	assert dialog_test_mode_allowed_with(false, false, '', 'true')
+	assert dialog_test_mode_allowed_with(true, false, '', '')
+
+	old_resp := os.getenv('VULPI_TEST_DIALOG_RESPONSE')
+	defer {
+		if old_resp == '' {
+			os.unsetenv('VULPI_TEST_DIALOG_RESPONSE')
+		} else {
+			os.setenv('VULPI_TEST_DIALOG_RESPONSE', old_resp, true)
+		}
+		set_dialog_test_hook(none)
+		set_message_dialog_test_hook(none)
+	}
+
+	os.setenv('VULPI_TEST_DIALOG_RESPONSE', '/tmp/mock-save.mp4', true)
+	res := pick_path(DialogOptions{ kind: .save_file, default_name: 'out.mp4' })!
+	assert !res.cancelled
+	assert res.path == '/tmp/mock-save.mp4'
+	assert res.paths == ['/tmp/mock-save.mp4']
+
+	os.setenv('VULPI_TEST_DIALOG_RESPONSE', 'cancel', true)
+	cancelled := pick_path(DialogOptions{ kind: .open_file })!
+	assert cancelled.cancelled
+	assert cancelled.path == ''
+
+	os.setenv('VULPI_TEST_DIALOG_RESPONSE', '["/tmp/a.txt","/tmp/b.txt"]', true)
+	multi := pick_path(DialogOptions{ kind: .open_file, multiple: true })!
+	assert multi.paths == ['/tmp/a.txt', '/tmp/b.txt']
+
+	os.setenv('VULPI_TEST_DIALOG_RESPONSE', 'yes', true)
+	msg_res := show_message_dialog(MessageDialogOptions{
+		kind:    .confirm
+		buttons: .yes_no
+		title:   'Confirm'
+		message: 'Proceed?'
+	})!
+	assert msg_res.confirmed
+	assert msg_res.button == 'yes'
+
+	set_dialog_test_hook(DialogTestHook(fn (opts DialogOptions) !DialogResult {
+		return DialogResult{
+			path:  '/tmp/hook-${opts.default_name}'
+			paths: ['/tmp/hook-${opts.default_name}']
+		}
+	}))
+	hooked := pick_path(DialogOptions{ kind: .save_file, default_name: 'clip.wav' })!
+	assert hooked.path == '/tmp/hook-clip.wav'
 }

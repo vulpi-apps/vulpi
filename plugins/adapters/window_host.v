@@ -22,6 +22,9 @@ pub const command_window_focus = 'window.focus'
 // command_window_is_focused is the capability and IPC command name for focus queries.
 pub const command_window_is_focused = 'window.is_focused'
 
+// command_window_is_visible is the capability and IPC command name for visibility queries.
+pub const command_window_is_visible = 'window.is_visible'
+
 // command_window_set_size is the capability and IPC command name for resizing a window.
 pub const command_window_set_size = 'window.set_size'
 
@@ -146,6 +149,10 @@ pub:
 // to serve `window.*` IPC commands without cyclic imports into `vulpi.webview`.
 pub type WindowHost = hosts.WindowHost
 
+// WindowVisibilityHost is implemented by runtime hosts that support querying
+// native window visibility without modifying the base `WindowHost` interface.
+pub type WindowVisibilityHost = hosts.WindowVisibilityHost
+
 // UnboundWindowHost is the default WindowHost when no runtime backend is bound.
 struct UnboundWindowHost {}
 
@@ -249,6 +256,21 @@ pub fn (a Adapters) set_window_host(host hosts.WindowHost) {
 	st.window_host = host
 }
 
+// set_window_visibility_host attaches a `WindowVisibilityHost` to serve `window.is_visible`.
+pub fn (a Adapters) set_window_visibility_host(host hosts.WindowVisibilityHost) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.window_visibility_host = host
+}
+
+fn (a Adapters) window_visibility_host() ?hosts.WindowVisibilityHost {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	return st.window_visibility_host
+}
+
 // set_snapshot_host attaches a runtime `SnapshotHost` to serve `webview.capture_snapshot`.
 pub fn (a Adapters) set_snapshot_host(host hosts.SnapshotHost) {
 	mut st := a.state
@@ -300,6 +322,9 @@ pub fn register_window(mut router ipc.Router, a Adapters) {
 	})
 	router.register(command_window_is_focused, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_is_focused(msg)!
+	})
+	router.register(command_window_is_visible, fn [a] (msg ipc.Message) !string {
+		return a.handle_window_is_visible(msg)!
 	})
 	router.register(command_window_set_size, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_set_size(msg)!
@@ -411,6 +436,22 @@ pub fn (a Adapters) handle_window_is_focused(msg ipc.Message) !string {
 	mut host := a.window_host()
 	focused := host.is_window_focused(id)!
 	return if focused { 'true' } else { 'false' }
+}
+
+// handle_window_is_visible handles `window.is_visible`.
+pub fn (a Adapters) handle_window_is_visible(msg ipc.Message) !string {
+	a.require_capability(command_window_is_visible)!
+	id := parse_window_id(msg.payload)!
+	if mut vh := a.window_visibility_host() {
+		vis := vh.is_window_visible(id)!
+		return if vis { 'true' } else { 'false' }
+	}
+	mut host := a.window_host()
+	if mut host is hosts.WindowVisibilityHost {
+		vis := host.is_window_visible(id)!
+		return if vis { 'true' } else { 'false' }
+	}
+	return error('vulpi.plugins.adapters: WindowHost does not implement WindowVisibilityHost')
 }
 
 // handle_window_set_size handles `window.set_size`.
@@ -668,6 +709,13 @@ pub fn window_command_specs() []ipc.CommandSpec {
 			output_kind:    .bool_type
 		},
 		ipc.CommandSpec{
+			command:        command_window_is_visible
+			description:    'Report whether the native window is currently visible.'
+			capability:     command_window_is_visible
+			payload_format: 'json'
+			output_kind:    .bool_type
+		},
+		ipc.CommandSpec{
 			command:         command_window_set_size
 			description:     'Resize the native window in logical or physical pixels.'
 			capability:      command_window_set_size
@@ -810,6 +858,7 @@ pub fn window_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'height', kind: .int_type },
 				ipc.FieldSpec{ name: 'scale_factor', kind: .float_type },
 				ipc.FieldSpec{ name: 'is_primary', kind: .bool_type },
+				ipc.FieldSpec{ name: 'work_area', kind: .object_type },
 			]
 		},
 		ipc.CommandSpec{

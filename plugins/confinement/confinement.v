@@ -73,6 +73,12 @@ pub:
 	// strict_seccomp enables full syscall hardening (`AF_UNIX`, `io_uring_setup` -> `ENOSYS`,
 	// metadata/xattr/SysV IPC/POSIX MQ/keyrings/pgid/prlimit64 guards).
 	strict_seccomp bool
+	// deny_unix_sockets blocks `socket(AF_UNIX, ...)` even when `strict_seccomp` is false.
+	deny_unix_sockets bool
+	// allow_read_dir_on_lib permits `LANDLOCK_ACCESS_FS_READ_DIR` on `exec_paths` (false by default).
+	allow_read_dir_on_lib bool
+	// isolate_ipc enables Landlock ABI >= 6 scoping (`ABSTRACT_UNIX_SOCKET`, `SIGNAL`) and ABI >= 9 `RESOLVE_UNIX`.
+	isolate_ipc bool = true
 	// isolate_process_group places the process in its own process group / Job Object.
 	isolate_process_group bool = true
 	// close_inherited_fds closes non-stdio file descriptors (>= 3) before running.

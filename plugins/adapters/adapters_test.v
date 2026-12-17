@@ -41,21 +41,21 @@ fn grant_all() capabilities.PermissionSet {
 		command_oauth_callback, command_power_info, command_connectivity_info, command_printing_print,
 		command_printing_export_pdf, command_process_info, command_window_set_title,
 		command_window_show, command_window_hide, command_window_focus, command_window_is_focused,
-		command_window_set_size, command_window_set_position, command_window_maximize,
-		command_window_unmaximize, command_window_minimize, command_window_is_maximized,
-		command_window_is_minimized, command_window_is_fullscreen, command_window_set_fullscreen,
-		command_window_inner_size, command_window_outer_size, command_window_outer_position,
-		command_window_scale_factor, command_window_available_monitors, command_window_primary_monitor,
-		command_window_open_devtools, command_window_gdk_backend, command_window_close,
-		command_grant_check, command_grant_list, command_grant_revoke, command_asset_register,
-		command_asset_revoke, command_fs_move, command_fs_tree, command_fs_canonical_path,
-		command_fs_temp_folders, command_fs_export_file, command_http_request_v2, command_http_stream,
-		command_http_cancel, command_http_download, command_confinement_capabilities,
-		command_opener_open_url, command_opener_open_path, command_opener_reveal_in_dir,
-		command_idle_user_idle_ms, command_paths_resolve_resource, command_paths_resource_dir,
-		command_paths_executable_dir, command_paths_app_data_dir, command_paths_app_config_dir,
-		command_paths_app_cache_dir, command_paths_app_log_dir, command_paths_home_dir,
-		command_paths_temp_dir] {
+		command_window_is_visible, command_window_set_size, command_window_set_position,
+		command_window_maximize, command_window_unmaximize, command_window_minimize,
+		command_window_is_maximized, command_window_is_minimized, command_window_is_fullscreen,
+		command_window_set_fullscreen, command_window_inner_size, command_window_outer_size,
+		command_window_outer_position, command_window_scale_factor, command_window_available_monitors,
+		command_window_primary_monitor, command_window_open_devtools, command_window_gdk_backend,
+		command_window_close, command_grant_check, command_grant_list, command_grant_revoke,
+		command_asset_register, command_asset_revoke, command_fs_move, command_fs_tree,
+		command_fs_canonical_path, command_fs_temp_folders, command_fs_export_file,
+		command_http_request_v2, command_http_stream, command_http_cancel, command_http_download,
+		command_confinement_capabilities, command_opener_open_url, command_opener_open_path,
+		command_opener_reveal_in_dir, command_idle_user_idle_ms, command_paths_resolve_resource,
+		command_paths_resource_dir, command_paths_executable_dir, command_paths_app_data_dir,
+		command_paths_app_config_dir, command_paths_app_cache_dir, command_paths_app_log_dir,
+		command_paths_home_dir, command_paths_temp_dir] {
 		perms.grant(capabilities.Capability{
 			window:  'main'
 			command: command
@@ -218,23 +218,24 @@ fn test_json_escaping_in_os_info_and_i18n_locale() {
 // test_command_specs_covers_all_non_reserved_plugins verifies TS codegen coverage.
 fn test_command_specs_covers_all_non_reserved_plugins() {
 	specs := command_specs()
-	assert specs.len == 125
+	assert specs.len == 126
 	ts := ipc.generate_typescript_bindings(specs)
 	for expected in ['fsRead', 'fsWrite', 'fsStat', 'storageGet', 'storageSet', 'httpGet', 'httpRequest',
 		'logWrite', 'osInfo', 'i18nLocale', 'i18nNative', 'localhostStatus', 'localhostStart',
 		'localhostStop', 'oauthStart', 'oauthCallback', 'powerInfo', 'connectivityInfo', 'printingPrint',
-		'printingExportPdf', 'processInfo', 'windowSetTitle', 'windowShow', 'windowSetSize',
-		'windowAvailableMonitors', 'windowGdkBackend', 'windowOpenDevtools', 'windowSetStatusBar',
-		'webviewCaptureSnapshot', 'grantCheck', 'assetRegister', 'fsMove', 'fsTree', 'httpRequestV2',
-		'httpStream', 'httpDownload', 'confinementCapabilities', 'openerOpenUrl', 'idleUserIdleMs',
-		'pathsAppDataDir', 'menuSet', 'menuSetAccelerator', 'dialogOpen', 'dialogSave', 'dialogMessage',
-		'notificationShow', 'fileDropDraggedPaths', 'fileDropGrantPaths', 'clipboardReadText',
-		'secureStorageGet', 'windowBoundsCapture', 'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel',
-		'sidecarList', 'permissionsCheck', 'permissionsQuery', 'permissionsRequest', 'hapticsImpact',
-		'hapticsNotification', 'hapticsSelection', 'hapticsVibrate', 'shareCanShare', 'shareShare',
-		'biometricsIsAvailable', 'biometricsAuthenticate', 'geolocationGetCurrentPosition',
-		'geolocationWatchPosition', 'geolocationClearWatch', 'keyboardShow', 'keyboardHide',
-		'keyboardSetResizeMode', 'cameraCapturePhoto', 'cameraPickImage', 'cameraScanBarcode'] {
+		'printingExportPdf', 'processInfo', 'windowSetTitle', 'windowShow', 'windowIsVisible',
+		'windowSetSize', 'windowAvailableMonitors', 'windowGdkBackend', 'windowOpenDevtools',
+		'windowSetStatusBar', 'webviewCaptureSnapshot', 'grantCheck', 'assetRegister', 'fsMove',
+		'fsTree', 'httpRequestV2', 'httpStream', 'httpDownload', 'confinementCapabilities',
+		'openerOpenUrl', 'idleUserIdleMs', 'pathsAppDataDir', 'menuSet', 'menuSetAccelerator',
+		'dialogOpen', 'dialogSave', 'dialogMessage', 'notificationShow', 'fileDropDraggedPaths',
+		'fileDropGrantPaths', 'clipboardReadText', 'secureStorageGet', 'windowBoundsCapture',
+		'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel', 'sidecarList', 'permissionsCheck',
+		'permissionsQuery', 'permissionsRequest', 'hapticsImpact', 'hapticsNotification',
+		'hapticsSelection', 'hapticsVibrate', 'shareCanShare', 'shareShare', 'biometricsIsAvailable',
+		'biometricsAuthenticate', 'geolocationGetCurrentPosition', 'geolocationWatchPosition',
+		'geolocationClearWatch', 'keyboardShow', 'keyboardHide', 'keyboardSetResizeMode',
+		'cameraCapturePhoto', 'cameraPickImage', 'cameraScanBarcode'] {
 		assert ts.contains(expected), 'missing TS binding for ${expected}'
 	}
 }
@@ -253,18 +254,19 @@ fn test_denied_by_default_fails() {
 		command_power_info, command_connectivity_info, command_printing_print,
 		command_printing_export_pdf, command_process_info, command_window_set_title,
 		command_window_show, command_window_hide, command_window_focus, command_window_is_focused,
-		command_window_set_size, command_window_set_position, command_window_maximize,
-		command_window_unmaximize, command_window_minimize, command_window_is_maximized,
-		command_window_is_minimized, command_window_is_fullscreen, command_window_set_fullscreen,
-		command_window_inner_size, command_window_outer_size, command_window_outer_position,
-		command_window_scale_factor, command_window_available_monitors, command_window_primary_monitor,
-		command_window_open_devtools, command_window_gdk_backend, command_window_close]
+		command_window_is_visible, command_window_set_size, command_window_set_position,
+		command_window_maximize, command_window_unmaximize, command_window_minimize,
+		command_window_is_maximized, command_window_is_minimized, command_window_is_fullscreen,
+		command_window_set_fullscreen, command_window_inner_size, command_window_outer_size,
+		command_window_outer_position, command_window_scale_factor, command_window_available_monitors,
+		command_window_primary_monitor, command_window_open_devtools, command_window_gdk_backend,
+		command_window_close]
 	payloads := ['a.txt', 'a.txt\nx', '', 'a.txt', 'd', 'a.txt', 'a.txt\nb.txt', 'a.txt',
 		'{"path":"a.txt","data_b64":""}', 'hello', '', 'theme', 'theme\ndark', 'theme', 'theme',
 		'', '', '', 'https://example.com/', '{"method":"POST","url":"https://example.com/"}', '',
 		'{}', '', '{}', '{"state":"s"}', '', '', '{}', '{"output_path":"a.pdf"}', '', '{"title":"x"}',
-		'', '', '', '', '{"width":800,"height":600}', '{"x":0,"y":0}', '', '', '', '', '', '',
-		'{"fullscreen":true}', '', '', '', '', '', '', '', '', '']
+		'', '', '', '', '', '{"width":800,"height":600}', '{"x":0,"y":0}', '', '', '', '', '',
+		'', '{"fullscreen":true}', '', '', '', '', '', '', '', '', '']
 	for i, command in commands {
 		payload := payloads[i]
 		router.dispatch(ipc.new_message('1', command, payload)) or {
@@ -504,6 +506,10 @@ fn (mut m MockWindowHost) is_window_focused(_id int) !bool {
 	return m.focused
 }
 
+fn (mut m MockWindowHost) is_window_visible(_id int) !bool {
+	return m.shown
+}
+
 fn (mut m MockWindowHost) set_window_size(_id int, w int, h int, _l bool) ! {
 	m.width = w
 	m.height = h
@@ -635,6 +641,7 @@ fn test_window_adapters_granted_and_denied() {
 	assert empty_title_failed
 	assert router.dispatch(ipc.new_message('w1', command_window_show, ''))! == 'ok'
 	assert host.shown
+	assert router.dispatch(ipc.new_message('w1v', command_window_is_visible, ''))! == 'true'
 	assert router.dispatch(ipc.new_message('w2', command_window_focus, ''))! == 'ok'
 	assert router.dispatch(ipc.new_message('w3', command_window_is_focused, ''))! == 'true'
 	assert router.dispatch(ipc.new_message('w4', command_window_set_size, '{"width":900,"height":650,"logical":true}'))! == 'ok'
@@ -938,6 +945,12 @@ fn (mut m MockDesktopHost) menu_set(items []hosts.DesktopMenuItem) ! {
 
 fn (mut m MockDesktopHost) menu_popup(items []hosts.DesktopMenuItem) ! {
 	m.calls << 'menu_popup:${items.len}'
+}
+
+fn (mut m MockDesktopHost) menu_popup_at(items []hosts.DesktopMenuItem, x ?f64, y ?f64) ! {
+	xv := int(x or { -1.0 })
+	yv := int(y or { -1.0 })
+	m.calls << 'menu_popup_at:${items.len}:${xv},${yv}'
 }
 
 fn (mut m MockDesktopHost) menu_set_accelerator(id string, accel string) ! {
@@ -1678,4 +1691,75 @@ fn test_webview_capture_snapshot_adapter_gating_and_encoding() ! {
 	}
 	_ = bad_fmt
 	assert false, 'expected unsupported snapshot format error'
+}
+
+fn test_track_c2_adapter_policies_popup_coords_and_resource_dir() ! {
+	dir := make_test_root('track-c2-policies')
+	defer { os.rmdir_all(dir) or {} }
+	app_data := os.join_path(dir, 'app_data')
+	app_cache := os.join_path(dir, 'app_cache')
+	res_dir := os.join_path(dir, 'bundle', 'resources')
+	os.mkdir_all(app_data)!
+	os.mkdir_all(app_cache)!
+	os.mkdir_all(res_dir)!
+	os.write_file(os.join_path(app_data, 'ok.txt'), 'ok')!
+	os.write_file(os.join_path(res_dir, 'asset.txt'), 'bundled')!
+
+	scoped := fs.new_scoped_fs(dir)!
+	mut logger := log.new_logger(.info)
+	mut perms := grant_all()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_menu_popup
+	})
+	mut ads := new_adapters(scoped, mut logger, perms, 'main', '')
+
+	mut desk := &MockDesktopHost{}
+	ads.set_desktop_host(desk)
+	ads.set_resource_dir(res_dir)
+
+	mut st := ads.state
+	st.mu.lock()
+	st.root_config.app_dir = app_data
+	st.root_config.app_data_dir = app_data
+	st.root_config.app_cache_dir = app_cache
+	st.root_config.resource_dir = res_dir
+	st.mu.unlock()
+
+	ads.set_opener_dispatch(fn (_action opener.OpenerAction, _target string, _open_with string) ! {})
+	ads.set_opener_policy(capabilities.OpenerPolicy{
+		allowed_url_schemes: ['https']
+		allowed_url_hosts:   ['docs.example.com']
+		allowed_roots:       ['AppData']
+	})
+	ads.set_fs_policy(capabilities.FsPolicy{
+		read_only_roots: ['AppCache']
+		writable_roots:  ['AppData']
+	})
+
+	mut router := ipc.new_router()
+	ads.register(mut router)
+
+	// 1. menu.popup with explicit (x, y) routes through DesktopMenuPopupHost.
+	assert router.dispatch(ipc.new_message('mp1', command_menu_popup, '{"items":[{"id":"cut","label":"Cut"}],"x":120,"y":240}'))! == 'ok'
+	assert 'menu_popup_at:1:120,240' in desk.calls
+
+	// 2. OpenerPolicy enforced across opener.* IPC commands.
+	assert router.dispatch(ipc.new_message('op1', command_opener_open_url, '{"url":"https://docs.example.com/a"}'))! == 'ok'
+	mut url_blocked := false
+	router.dispatch(ipc.new_message('op2', command_opener_open_url, '{"url":"https://evil.example.net/"}')) or {
+		url_blocked = true
+	}
+	assert url_blocked
+
+	// 3. FsPolicy enforced via MultiRootFs for named-root writes.
+	mut ro_blocked := false
+	router.dispatch(ipc.new_message('fs1', command_fs_copy, '{"root":"AppData","dst_root":"AppCache","src":"ok.txt","dst":"copy.txt"}')) or {
+		ro_blocked = true
+	}
+	assert ro_blocked
+
+	// 4. paths.resolve_resource uses the initialized/configured resource_dir.
+	resolved := router.dispatch(ipc.new_message('p1', command_paths_resolve_resource, '{"path":"asset.txt"}'))!
+	assert resolved == os.join_path(res_dir, 'asset.txt')
 }

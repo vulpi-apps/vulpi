@@ -86,6 +86,7 @@ const landlock_fs_make_sym = u64(1) << 12
 const landlock_fs_refer = u64(1) << 13
 const landlock_fs_truncate = u64(1) << 14
 const landlock_fs_ioctl_dev = u64(1) << 15
+const landlock_fs_resolve_unix = u64(1) << 16
 
 const landlock_net_bind_tcp = u64(1) << 0
 const landlock_net_connect_tcp = u64(1) << 1
@@ -98,6 +99,7 @@ const bpf_ret = u16(0x06)
 const bpf_w = u16(0x00)
 const bpf_abs = u16(0x20)
 const bpf_jeq = u16(0x10)
+const bpf_jge = u16(0x30)
 const bpf_k = u16(0x00)
 
 const seccomp_ret_kill_process = u32(0x80000000)
@@ -283,22 +285,30 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		enosys_syscalls << nr_io_uring_setup
 	}
 
-	mut denied_domains := []u32{}
-	if policy.deny_raw_sockets {
-		denied_domains << u32(C.AF_PACKET)
-	}
-	if !policy.allow_network {
-		denied_domains << [
-			u32(C.AF_INET),
-			u32(C.AF_INET6),
-			u32(C.AF_NETLINK),
-		]
-	}
-	if policy.strict_seccomp {
-		denied_domains << u32(C.AF_UNIX)
+	// CONF-1: Use an explicit allowlist of socket domains whenever any socket
+	// restriction is active (no network, deny raw sockets, strict seccomp, or
+	// deny unix sockets). All unlisted families (AF_SMC, AF_VSOCK, AF_PACKET, etc.)
+	// return EPERM while preserving socketpair(AF_UNIX, ...).
+	restrict_sockets := !policy.allow_network || policy.deny_raw_sockets
+		|| policy.strict_seccomp || policy.deny_unix_sockets
+	mut allowed_domains := []u32{}
+	if restrict_sockets {
+		if !policy.strict_seccomp && !policy.deny_unix_sockets {
+			allowed_domains << u32(C.AF_UNIX)
+		}
+		if policy.allow_network {
+			allowed_domains << u32(C.AF_INET)
+			allowed_domains << u32(C.AF_INET6)
+			if !policy.strict_seccomp {
+				allowed_domains << u32(C.AF_NETLINK)
+			}
+		}
+		if allowed_domains.len == 0 {
+			blocked_syscalls << u32(C.SYS_socket)
+		}
 	}
 
-	mut prog := []SeccompInstruction{cap: 80}
+	mut prog := []SeccompInstruction{cap: 96}
 	// 1. Validate architecture.
 	if arch != 0 {
 		prog << SeccompInstruction{
@@ -322,17 +332,34 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		code: bpf_ld | bpf_w | bpf_abs
 		k:    seccomp_data_nr_offset
 	}
+	$if amd64 {
+		// CONF-3: Reject x32 ABI syscall numbers (nr >= 0x40000000) on x86_64.
+		prog << SeccompInstruction{
+			code: bpf_jmp | bpf_jge | bpf_k
+			jt:   0
+			jf:   1
+			k:    u32(0x40000000)
+		}
+		prog << SeccompInstruction{
+			code: bpf_ret | bpf_k
+			k:    seccomp_ret_kill_process
+		}
+	}
 
 	// Calculate offset of terminal return statements at the tail.
 	// Layout after syscall load:
 	//   - blocked_syscalls checks (each jumps jt->deny_eperm if eq, jf->next)
 	//   - enosys_syscalls checks (each jumps jt->deny_enosys if eq, jf->next)
-	//   - optional socket domain guard
+	//   - optional socket domain allowlist guard (3 + allowed_domains.len)
 	//   - optional SYS_prlimit64 arg0 == 0 guard
 	//   - allow_stmt
 	//   - deny_eperm
 	//   - optional deny_enosys
-	socket_guard_len := if denied_domains.len > 0 { 2 + denied_domains.len } else { 0 }
+	socket_guard_len := if restrict_sockets && allowed_domains.len > 0 {
+		3 + allowed_domains.len
+	} else {
+		0
+	}
 	prlimit_guard_len := if policy.strict_seccomp { 3 } else { 0 }
 	for i, nr in blocked_syscalls {
 		rem_blocked := blocked_syscalls.len - 1 - i
@@ -356,13 +383,13 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		}
 	}
 
-	// 3. Optional SYS_socket domain checks.
-	if denied_domains.len > 0 {
-		// If syscall != SYS_socket, skip to next guard/allow (`jt: 0, jf: 1 + denied_domains.len`).
+	// 3. Optional SYS_socket domain allowlist checks.
+	if restrict_sockets && allowed_domains.len > 0 {
+		// If syscall != SYS_socket, skip past ld arg0, allowed checks, and ret EPERM.
 		prog << SeccompInstruction{
 			code: bpf_jmp | bpf_jeq | bpf_k
 			jt:   0
-			jf:   u8(1 + denied_domains.len)
+			jf:   u8(2 + allowed_domains.len)
 			k:    u32(C.SYS_socket)
 		}
 		// Load socket domain (arg0 low 32 bits).
@@ -370,15 +397,18 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 			code: bpf_ld | bpf_w | bpf_abs
 			k:    seccomp_data_arg0_lo_offset
 		}
-		for i, dom in denied_domains {
-			rem_dom := denied_domains.len - 1 - i
-			is_last := i == denied_domains.len - 1
+		for i, dom in allowed_domains {
+			rem_dom := allowed_domains.len - 1 - i
 			prog << SeccompInstruction{
 				code: bpf_jmp | bpf_jeq | bpf_k
-				jt:   u8(rem_dom + prlimit_guard_len + 1)
-				jf:   if is_last { u8(prlimit_guard_len) } else { u8(0) }
+				jt:   u8(rem_dom + 1 + prlimit_guard_len)
+				jf:   0
 				k:    dom
 			}
+		}
+		prog << SeccompInstruction{
+			code: bpf_ret | bpf_k
+			k:    seccomp_ret_errno | u32(C.EPERM)
 		}
 	}
 
@@ -432,11 +462,14 @@ fn landlock_fs_mask_for_abi(abi int) u64 {
 	if abi >= 5 {
 		mask |= landlock_fs_ioctl_dev
 	}
+	if abi >= 9 {
+		mask |= landlock_fs_resolve_unix
+	}
 	return mask
 }
 
 // landlock_dir_only_rights lists FS flags valid only on directories.
-const landlock_dir_only_mask = landlock_fs_read_dir | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_char | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_make_sock | landlock_fs_make_fifo | landlock_fs_make_block | landlock_fs_make_sym | landlock_fs_refer
+const landlock_dir_only_mask = landlock_fs_read_dir | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_char | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_make_sock | landlock_fs_make_fifo | landlock_fs_make_block | landlock_fs_make_sym | landlock_fs_refer | landlock_fs_resolve_unix
 
 // add_landlock_path_rule opens `path` with O_PATH and registers `rights`.
 fn add_landlock_path_rule(ruleset_fd i32, path string, rights u64, abi int) ! {
@@ -481,11 +514,11 @@ fn apply_landlock(policy ConfinementPolicy, abi int) ! {
 		net_mask = landlock_net_bind_tcp | landlock_net_connect_tcp
 	}
 	mut scope_mask := u64(0)
-	if abi >= 6 {
+	if abi >= 6 && policy.isolate_ipc {
 		scope_mask = landlock_scope_abstract_unix_socket | landlock_scope_signal
 	}
 	mut attr := [3]u64{}
-	attr[0] = fs_mask
+	attr[0] = if policy.isolate_ipc { fs_mask } else { fs_mask & ~landlock_fs_resolve_unix }
 	attr[1] = net_mask
 	attr[2] = scope_mask
 	attr_size := if abi >= 6 {
@@ -510,22 +543,50 @@ fn apply_landlock(policy ConfinementPolicy, abi int) ! {
 	}
 	owned_write_rights := (read_rights | landlock_fs_write_file | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_truncate) & ~special_and_sym
 	append_create_rights := landlock_fs_read_file | landlock_fs_read_dir | landlock_fs_write_file | landlock_fs_make_reg | landlock_fs_truncate
-	mut exec_rights := read_rights | landlock_fs_execute
+	mut exec_rights := landlock_fs_read_file | landlock_fs_execute
+	if policy.allow_read_dir_on_lib {
+		exec_rights |= landlock_fs_read_dir
+	}
 
 	for p in policy.read_paths {
-		add_landlock_path_rule(ruleset_fd, p, read_rights, abi)!
+		add_landlock_path_rule(ruleset_fd, p, read_rights, abi) or {
+			if policy.mandatory {
+				return err
+			}
+			eprintln('vulpi.plugins.confinement: warning: skipping read rule: ${err.msg()}')
+		}
 	}
 	for p in policy.write_paths {
-		add_landlock_path_rule(ruleset_fd, p, write_rights, abi)!
+		add_landlock_path_rule(ruleset_fd, p, write_rights, abi) or {
+			if policy.mandatory {
+				return err
+			}
+			eprintln('vulpi.plugins.confinement: warning: skipping write rule: ${err.msg()}')
+		}
 	}
 	for p in policy.owned_write_paths {
-		add_landlock_path_rule(ruleset_fd, p, owned_write_rights, abi)!
+		add_landlock_path_rule(ruleset_fd, p, owned_write_rights, abi) or {
+			if policy.mandatory {
+				return err
+			}
+			eprintln('vulpi.plugins.confinement: warning: skipping owned_write rule: ${err.msg()}')
+		}
 	}
 	for p in policy.append_create_paths {
-		add_landlock_path_rule(ruleset_fd, p, append_create_rights, abi)!
+		add_landlock_path_rule(ruleset_fd, p, append_create_rights, abi) or {
+			if policy.mandatory {
+				return err
+			}
+			eprintln('vulpi.plugins.confinement: warning: skipping append_create rule: ${err.msg()}')
+		}
 	}
 	for p in policy.exec_paths {
-		add_landlock_path_rule(ruleset_fd, p, exec_rights, abi)!
+		add_landlock_path_rule(ruleset_fd, p, exec_rights, abi) or {
+			if policy.mandatory {
+				return err
+			}
+			eprintln('vulpi.plugins.confinement: warning: skipping exec rule: ${err.msg()}')
+		}
 	}
 	if abi >= 4 && policy.allow_network && policy.allowed_tcp_ports.len > 0 {
 		for port in policy.allowed_tcp_ports {

@@ -18,6 +18,12 @@ pub const max_cancel_tombstones = 16
 // max_completed_history bounds retained exit records so memory remains bounded.
 const max_completed_history = 64
 
+// default_drain_timeout_ms bounds pipe draining after child exit, timeout, or cancel.
+const default_drain_timeout_ms = 250
+
+// default_shutdown_timeout_ms bounds `SidecarManager.shutdown()` wait time.
+const default_shutdown_timeout_ms = 3000
+
 // stream_read_chunk_bytes sets the per-read pipe chunk size (16 KiB).
 const stream_read_chunk_bytes = 16384
 
@@ -92,6 +98,18 @@ pub:
 	// close_stdin_on_spawn closes the child stdin pipe immediately after launch
 	// to deliver immediate EOF for non-interactive commands.
 	close_stdin_on_spawn bool
+	// kill_pgid_on_exit terminates the child's process group after normal exit
+	// (default true) so detached grandchildren cannot outlive the run.
+	kill_pgid_on_exit bool = true
+	// kill_on_parent_exit installs Linux `PR_SET_PDEATHSIG` (`SIGKILL`) on the child.
+	kill_on_parent_exit bool
+	// drain_timeout_ms bounds pipe draining after exit, timeout, or cancel (default 250ms).
+	drain_timeout_ms int = default_drain_timeout_ms
+	// pre_exec_fn optionally specifies an async-signal-safe C hook (`int fn(void *ctx)`)
+	// invoked in the POSIX child before Landlock/Seccomp/execve.
+	pre_exec_fn voidptr = unsafe { nil }
+	// pre_exec_ctx is passed as the opaque context pointer to `pre_exec_fn`.
+	pre_exec_ctx voidptr = unsafe { nil }
 }
 
 // SidecarExitResult summarizes a completed, cancelled, or timed-out sidecar run.
@@ -136,9 +154,11 @@ pub:
 
 @[heap]
 struct ActiveRun {
-	run_id     string
-	channel_id string
-	command    string
+	run_id            string
+	channel_id        string
+	command           string
+	kill_pgid_on_exit bool = true
+	drain_timeout_ms  int  = default_drain_timeout_ms
 mut:
 	child           SpawnedChild
 	max_output      u64
@@ -147,6 +167,8 @@ mut:
 	stdin_closed    bool
 	exited          bool
 	cancelled       bool
+	cancel_flag     int
+	stop_read_flag  int
 	timed_out       bool
 	output_exceeded bool
 	bytes_stdout    u64
@@ -344,7 +366,7 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 		}
 	}
 
-	child := platform_spawn_confined(SpawnProcessConfig{
+	spawn_cfg := SpawnProcessConfig{
 		executable:            prof.executable
 		args:                  argv
 		env:                   env
@@ -352,15 +374,28 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 		confinement:           policy
 		mandatory_confinement: prof.mandatory_confinement
 		allow_system_runtime:  prof.allow_system_runtime
-	})!
+	}
+	child := $if linux || macos {
+		platform_spawn_confined_nix(spawn_cfg, opts.kill_on_parent_exit, opts.pre_exec_fn,
+			opts.pre_exec_ctx)!
+	} $else {
+		platform_spawn_confined(spawn_cfg)!
+	}
 
+	drain_ms := if opts.drain_timeout_ms > 0 {
+		opts.drain_timeout_ms
+	} else {
+		default_drain_timeout_ms
+	}
 	mut run := &ActiveRun{
-		run_id:       run_id
-		channel_id:   channel_id
-		command:      name
-		child:        child
-		max_output:   max_out
-		stdin_closed: opts.close_stdin_on_spawn
+		run_id:            run_id
+		channel_id:        channel_id
+		command:           name
+		kill_pgid_on_exit: opts.kill_pgid_on_exit
+		drain_timeout_ms:  drain_ms
+		child:             child
+		max_output:        max_out
+		stdin_closed:      opts.close_stdin_on_spawn
 	}
 	if opts.close_stdin_on_spawn {
 		platform_close_stdin(mut run.child)
@@ -417,15 +452,39 @@ fn build_clean_env_with_overrides(profile SidecarProfile, env_override map[strin
 	return out
 }
 
+fn write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &int) !int {
+	$if linux || macos {
+		return platform_write_pipe_cancellable(child, data, cancelled)
+	} $else {
+		return platform_write_pipe(child, data)
+	}
+}
+
+fn read_stdout_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) int {
+	$if linux || macos {
+		return platform_read_stdout_cancellable(child, mut buf, stop_flag)
+	} $else {
+		return platform_read_stdout(child, mut buf)
+	}
+}
+
+fn read_stderr_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) int {
+	$if linux || macos {
+		return platform_read_stderr_cancellable(child, mut buf, stop_flag)
+	} $else {
+		return platform_read_stderr(child, mut buf)
+	}
+}
+
 fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &ipc.Channel, done_ch chan bool) {
 	defer { done_ch <- true }
 	mut buf := []u8{len: stream_read_chunk_bytes}
 	kind := if is_stdout { SidecarEventKind.stdout } else { SidecarEventKind.stderr }
 	for {
 		n := if is_stdout {
-			platform_read_stdout(&run.child, mut buf)
+			read_stdout_cancellable(&run.child, mut buf, &run.stop_read_flag)
 		} else {
-			platform_read_stderr(&run.child, mut buf)
+			read_stderr_cancellable(&run.child, mut buf, &run.stop_read_flag)
 		}
 		if n <= 0 {
 			break
@@ -513,6 +572,30 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 	}
 }
 
+fn wait_pipe_done_until(ch chan bool, deadline time.Time) bool {
+	rem := deadline - time.now()
+	if rem <= 0 {
+		select {
+			_ := <-ch {
+				return true
+			}
+			else {
+				return false
+			}
+		}
+		return false
+	}
+	select {
+		_ := <-ch {
+			return true
+		}
+		rem {
+			return false
+		}
+	}
+	return false
+}
+
 fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int, emit SidecarEmitFn, out_done chan bool, err_done chan bool) {
 	wait_ch := chan ChildWaitOutcome{cap: 1}
 	spawn fn (child SpawnedChild, out chan ChildWaitOutcome) {
@@ -525,38 +608,94 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 		out <- outcome
 	}(run.child, wait_ch)
 
+	drain_dur := i64(if run.drain_timeout_ms > 0 {
+		run.drain_timeout_ms
+	} else {
+		default_drain_timeout_ms
+	}) * time.millisecond
 	mut outcome := ChildWaitOutcome{}
 	mut timed_out := false
+
 	if timeout_ms > 0 {
+		deadline := time.now().add(i64(timeout_ms) * time.millisecond)
 		select {
 			res := <-wait_ch {
 				outcome = res
 			}
 			timeout_ms * time.millisecond {
 				timed_out = true
-				run.io_mu.lock()
-				run.timed_out = true
-				run.io_mu.unlock()
-				platform_terminate_tree(&run.child) or {}
-				if emit != unsafe { nil } {
-					emit(SidecarStreamEvent{
-						run_id:     run.run_id
-						channel_id: run.channel_id
-						command:    run.command
-						kind:       .error
-						message:    'sidecar timed out after ${timeout_ms}ms'
-						code:       'timeout'
-					})
-				}
-				outcome = <-wait_ch
 			}
+		}
+		if !timed_out {
+			// Wait for both pipes within the overall timeout deadline.
+			out_ok := wait_pipe_done_until(out_done, deadline)
+			err_ok := if out_ok { wait_pipe_done_until(err_done, deadline) } else { false }
+			if !out_ok || !err_ok {
+				timed_out = true
+			}
+		}
+		if timed_out {
+			run.io_mu.lock()
+			run.timed_out = true
+			run.io_mu.unlock()
+			run.cancel_flag = 1
+			platform_terminate_tree(&run.child) or {}
+			if emit != unsafe { nil } {
+				emit(SidecarStreamEvent{
+					run_id:     run.run_id
+					channel_id: run.channel_id
+					command:    run.command
+					kind:       .error
+					message:    'sidecar timed out after ${timeout_ms}ms'
+					code:       'timeout'
+				})
+			}
+			drain_deadline := time.now().add(drain_dur)
+			rem_w := drain_deadline - time.now()
+			if rem_w > 0 {
+				select {
+					res := <-wait_ch {
+						outcome = res
+					}
+					rem_w {
+						outcome = ChildWaitOutcome{
+							exit_code: -1
+						}
+					}
+				}
+			}
+			if !wait_pipe_done_until(out_done, drain_deadline)
+				|| !wait_pipe_done_until(err_done, drain_deadline) {
+				run.stop_read_flag = 1
+				_ = wait_pipe_done_until(out_done, time.now().add(100 * time.millisecond))
+				_ = wait_pipe_done_until(err_done, time.now().add(100 * time.millisecond))
+			}
+		} else if run.kill_pgid_on_exit {
+			// CONF-5: Terminate any background grandchildren in the process group on normal exit.
+			platform_terminate_tree(&run.child) or {}
 		}
 	} else {
 		outcome = <-wait_ch
+		if run.kill_pgid_on_exit {
+			// Bounded pipe drain after child exit before terminating lingering grandchildren.
+			drain_deadline := time.now().add(drain_dur)
+			out_ok := wait_pipe_done_until(out_done, drain_deadline)
+			err_ok := if out_ok { wait_pipe_done_until(err_done, drain_deadline) } else { false }
+			platform_terminate_tree(&run.child) or {}
+			if !out_ok || !err_ok {
+				final_drain := time.now().add(drain_dur)
+				if !wait_pipe_done_until(out_done, final_drain)
+					|| !wait_pipe_done_until(err_done, final_drain) {
+					run.stop_read_flag = 1
+					_ = wait_pipe_done_until(out_done, time.now().add(100 * time.millisecond))
+					_ = wait_pipe_done_until(err_done, time.now().add(100 * time.millisecond))
+				}
+			}
+		} else {
+			_ = <-out_done
+			_ = <-err_done
+		}
 	}
-
-	_ = <-out_done
-	_ = <-err_done
 
 	run.stdin_mu.lock()
 	run.exited = true
@@ -636,10 +775,10 @@ pub fn (mut m SidecarManager) write_stdin(run_id string, data []u8) !int {
 
 	run.stdin_mu.lock()
 	defer { run.stdin_mu.unlock() }
-	if run.exited || run.stdin_closed {
+	if run.exited || run.stdin_closed || run.cancel_flag != 0 {
 		return error('vulpi.plugins.sidecar: stdin is already closed for "${run_id}"')
 	}
-	return platform_write_pipe(&run.child, data)
+	return write_pipe_cancellable(&run.child, data, &run.cancel_flag)
 }
 
 // close_stdin closes an active sidecar's standard input pipe so EOF is delivered.
@@ -670,13 +809,15 @@ pub fn (mut m SidecarManager) cancel_run(run_id string) bool {
 		run.io_mu.lock()
 		run.cancelled = true
 		run.io_mu.unlock()
+		// CONF-8: Signal cancellation and terminate the child tree BEFORE acquiring
+		// `stdin_mu`, so a blocked `write_stdin` wakes immediately without deadlock.
+		run.cancel_flag = 1
+		platform_terminate_tree(&run.child) or {}
 
 		run.stdin_mu.lock()
 		run.stdin_closed = true
 		platform_close_stdin(mut run.child)
 		run.stdin_mu.unlock()
-
-		platform_terminate_tree(&run.child) or {}
 		return true
 	}
 	if id in m.completed {
@@ -741,9 +882,17 @@ pub fn (mut m SidecarManager) cancel_all() {
 	}
 }
 
-// shutdown cancels all active sidecar process trees and waits for their
-// supervisor/reader goroutines to finish releasing OS handles.
+// shutdown cancels all active sidecar process trees and waits up to 3000ms
+// for their supervisor/reader goroutines to finish releasing OS handles.
 pub fn (mut m SidecarManager) shutdown() {
+	m.shutdown_with_timeout(default_shutdown_timeout_ms) or {}
+}
+
+// shutdown_with_timeout cancels all active sidecar process trees and waits up
+// to `timeout_ms` milliseconds across all active runs before returning an error
+// if any runs fail to drain in time.
+pub fn (mut m SidecarManager) shutdown_with_timeout(timeout_ms int) ! {
+	limit_ms := if timeout_ms > 0 { timeout_ms } else { default_shutdown_timeout_ms }
 	m.mu.lock()
 	mut runs := []&ActiveRun{cap: m.active.len}
 	for _, run in m.active {
@@ -753,8 +902,30 @@ pub fn (mut m SidecarManager) shutdown() {
 	for run in runs {
 		m.cancel_run(run.run_id)
 	}
+	deadline := time.now().add(i64(limit_ms) * time.millisecond)
+	mut timed_out_ids := []string{}
 	for run in runs {
-		_ = m.wait_run(run.run_id) or { SidecarExitResult{} }
+		rem := deadline - time.now()
+		if rem <= 0 {
+			timed_out_ids << run.run_id
+			continue
+		}
+		select {
+			res := <-run.done_ch {
+				select {
+					run.done_ch <- res {
+					}
+					else {
+					}
+				}
+			}
+			rem {
+				timed_out_ids << run.run_id
+			}
+		}
+	}
+	if timed_out_ids.len > 0 {
+		return error('vulpi.plugins.sidecar: shutdown timed out after ${limit_ms}ms waiting for: ${timed_out_ids.join(', ')}')
 	}
 }
 

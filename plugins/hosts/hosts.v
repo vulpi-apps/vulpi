@@ -23,6 +23,20 @@ pub:
 	y int
 }
 
+// MonitorWorkArea describes a monitor's usable desktop work area in physical
+// pixels, excluding OS taskbars, docks, or panels.
+pub struct MonitorWorkArea {
+pub:
+	// x is the horizontal work area origin in physical pixels.
+	x int
+	// y is the vertical work area origin in physical pixels.
+	y int
+	// width is the usable work area width in physical pixels.
+	width int
+	// height is the usable work area height in physical pixels.
+	height int
+}
+
 // WindowMonitorPayload is the JSON-serializable monitor metadata payload.
 pub struct WindowMonitorPayload {
 pub:
@@ -40,6 +54,8 @@ pub:
 	scale_factor f64 = 1.0
 	// is_primary reports whether this monitor is the primary display.
 	is_primary bool
+	// work_area is the usable monitor work area in physical pixels.
+	work_area MonitorWorkArea
 }
 
 // WindowHost is implemented by runtime hosts (such as `runtime.WebviewBackend`)
@@ -94,6 +110,21 @@ mut:
 	close_window(window_id int) !
 }
 
+// WindowVisibilityHost is an optional sub-interface implemented by runtime hosts
+// that support querying whether a window is currently visible (`window.is_visible`).
+pub interface WindowVisibilityHost {
+mut:
+	// is_window_visible reports whether the target window is currently visible.
+	is_window_visible(window_id int) !bool
+}
+
+// WindowVisibilityHostBinder is implemented by adapter sets that accept a
+// `WindowVisibilityHost`.
+pub interface WindowVisibilityHostBinder {
+	// set_window_visibility_host attaches a runtime `WindowVisibilityHost`.
+	set_window_visibility_host(host WindowVisibilityHost)
+}
+
 // DesktopAboutOptions configures the native About dialog metadata over IPC.
 pub struct DesktopAboutOptions {
 pub:
@@ -107,6 +138,14 @@ pub:
 	website string
 	// icon_path is an optional local icon filesystem path.
 	icon_path string
+	// website_label is an optional clickable label text for `website`.
+	website_label string
+	// icon_rgba is an optional raw RGBA8888 pixel buffer (`icon_width * icon_height * 4` bytes).
+	icon_rgba []u8
+	// icon_width is the pixel width of `icon_rgba`.
+	icon_width int
+	// icon_height is the pixel height of `icon_rgba`.
+	icon_height int
 }
 
 // DesktopMenuItem is the JSON-serializable menu entry descriptor for `menu.*`.
@@ -307,6 +346,14 @@ mut:
 	window_bounds_capture(window_id int) !DesktopWindowBoundsPayload
 	// window_bounds_restore restores saved normal window geometry.
 	window_bounds_restore(window_id int, bounds DesktopWindowBoundsPayload) !
+}
+
+// DesktopMenuPopupHost is an optional sub-interface implemented by runtime hosts
+// that support displaying a native popup context menu at optional `(x, y)` coordinates.
+pub interface DesktopMenuPopupHost {
+mut:
+	// menu_popup_at displays a native popup context menu at optional `(x, y)` coordinates.
+	menu_popup_at(items []DesktopMenuItem, x ?f64, y ?f64) !
 }
 
 // AssetRegisterResult holds the canonical `asset://` URL and ID for a registered file.

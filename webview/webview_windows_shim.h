@@ -16,9 +16,21 @@ extern "C" {
 // top-level URL. All three pointers are valid only during the callback.
 typedef void (*VulpiWv2MessageCallback)(void *ctx, const char *text, const char *source_url, const char *top_url);
 
-// VulpiWv2SchemeCallback handles a custom scheme request synchronously.
+// VulpiWv2SchemeCallback handles a custom scheme request (sync or async deferral).
 typedef void (*VulpiWv2SchemeCallback)(void *ctx, void *req_ctx, const char *uri,
     const char *method, const char *range_hdr);
+
+// VulpiWv2HeaderCallback iterates incoming request headers for a scheme task.
+typedef void (*VulpiWv2HeaderCallback)(void *ctx, const char *name, const char *value);
+
+// VulpiWv2OversizeCallback notifies V of an oversized WebMessage envelope prefix.
+typedef void (*VulpiWv2OversizeCallback)(void *ctx, const char *prefix);
+
+// VulpiWv2PageLoadCallback notifies V of main-frame navigation phases (0=started, 1=committed, 2=finished).
+typedef void (*VulpiWv2PageLoadCallback)(void *ctx, int phase, const char *url);
+
+// VulpiWv2CloseCallback returns 1 to veto closing the window, 0 to allow close.
+typedef int (*VulpiWv2CloseCallback)(void *ctx);
 
 // VulpiWv2NavCallback returns 1 to allow navigation/popup, 0 to cancel.
 typedef int (*VulpiWv2NavCallback)(void *ctx, const char *url, int is_popup, int is_main_frame);
@@ -45,7 +57,13 @@ int vulpi_wv2_runtime_version(char *buf, int buf_len);
 // vulpi_wv2_init_dispatcher initializes the main-thread message-only window.
 void vulpi_wv2_init_dispatcher(void);
 
-// vulpi_wv2_scheme_reply completes a WebResourceRequested callback synchronously.
+// vulpi_wv2_scheme_request_headers iterates incoming HTTP request headers.
+void vulpi_wv2_scheme_request_headers(void *req_ctx, VulpiWv2HeaderCallback cb, void *ctx);
+
+// vulpi_wv2_scheme_request_body copies incoming HTTP request body bytes (`vulpi_wv2_free_bytes`).
+void *vulpi_wv2_scheme_request_body(void *req_ctx, int *out_len);
+
+// vulpi_wv2_scheme_reply completes a WebResourceRequested callback (sync or async).
 void vulpi_wv2_scheme_reply(void *req_ctx, int status, const char *reason,
     const char *mime_type, const char *headers_block, const char *file_path,
     unsigned long long range_start, unsigned long long range_end, int is_partial,
@@ -62,6 +80,21 @@ void *vulpi_wv2_create(const char *title, int width, int height,
     VulpiWv2NavCallback nav_cb, VulpiWv2RuleCallback rule_cb,
     VulpiWv2GeometryCallback geo_cb, VulpiWv2DndCallback dnd_cb,
     void *ctx, int timeout_ms, long *out_hresult);
+
+// vulpi_wv2_create_ex builds the Win32 window and WebView2 controller with extended lifecycle hooks.
+void *vulpi_wv2_create_ex(const char *title, int width, int height,
+    const char *adapter_and_bridge_script, const char *user_data_folder,
+    const char *app_id, const char *custom_schemes_csv, int min_width,
+    int min_height, int resizable, int drag_drop_enabled, int debug,
+    int allow_devtools_release, int visible, int exit_on_last, int automation,
+    int disable_preconnect, int disable_webrtc, int has_content_rules,
+    int graceful_signal_quit, int max_payload_bytes,
+    VulpiWv2MessageCallback callback, VulpiWv2OversizeCallback oversize_cb,
+    VulpiWv2SchemeCallback scheme_cb, VulpiWv2NavCallback nav_cb,
+    VulpiWv2PageLoadCallback page_load_cb, VulpiWv2CloseCallback close_cb,
+    VulpiWv2RuleCallback rule_cb, VulpiWv2GeometryCallback geo_cb,
+    VulpiWv2DndCallback dnd_cb, int *harden_mask_out, void *ctx,
+    int timeout_ms, long *out_hresult);
 
 // vulpi_wv2_set_content_rules_active toggles WebView2 WebResourceRequested rule filtering.
 void vulpi_wv2_set_content_rules_active(void *handle, int active);
@@ -138,8 +171,23 @@ int vulpi_wv2_monitor_count(void);
 int vulpi_wv2_monitor_at(int idx, int *x, int *y, int *w, int *h,
     double *scale, int *is_primary, char *name_buf, int name_cap);
 
+// vulpi_wv2_monitor_at_ex reads monitor `idx` geometry and work area metadata.
+int vulpi_wv2_monitor_at_ex(int idx, int *x, int *y, int *w, int *h,
+    int *wx, int *wy, int *ww, int *wh, double *scale, int *is_primary,
+    char *name_buf, int name_cap);
+
 // vulpi_wv2_open_devtools opens WebView2 DevTools.
 void vulpi_wv2_open_devtools(void *handle);
+
+// vulpi_wv2_open_devtools_ex opens DevTools honoring `allow_in_release`.
+void vulpi_wv2_open_devtools_ex(void *handle, int allow_in_release);
+
+void *vulpi_wv2_native_window(void *handle);
+void *vulpi_wv2_native_webview(void *handle);
+int vulpi_wv2_is_visible(void *handle);
+int vulpi_wv2_set_window_icon_file(void *handle, const char *path);
+int vulpi_wv2_set_window_icon_rgba(void *handle, const unsigned char *rgba, int w, int h);
+void vulpi_wv2_set_menu_hooks(void *handle, VulpiMenuCheckToggleFn check_fn, void *check_ctx, const char *closed_script);
 
 // vulpi_wv2_is_closed reports the handle closed flag (1/0).
 int vulpi_wv2_is_closed(void *handle);

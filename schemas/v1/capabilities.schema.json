@@ -125,6 +125,9 @@
     "fs": {
       "$ref": "#/$defs/fsPolicy"
     },
+    "opener": {
+      "$ref": "#/$defs/openerPolicy"
+    },
     "navigation_allowlist": {
       "type": "array",
       "description": "URL prefixes or origins permitted for top-level navigation.",
@@ -281,6 +284,44 @@
           "enum": ["allow", "deny"],
           "default": "allow",
           "description": "Rule decision; `deny` always overrides `allow`."
+        },
+        "allowed_roots": {
+          "type": "array",
+          "default": [],
+          "description": "Named filesystem roots permitted for per-command `opener.*` or `fs.*` rules.",
+          "items": {
+            "$ref": "#/$defs/fsRootName"
+          }
+        },
+        "allowed_paths": {
+          "type": "array",
+          "default": [],
+          "description": "Explicit relative or canonical path prefixes permitted for per-command `opener.*` rules.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allowed_url_schemes": {
+          "type": "array",
+          "default": [],
+          "description": "URL schemes permitted for `opener.open_url` (for example `https`, `mailto`).",
+          "items": {
+            "$ref": "#/$defs/openerUrlScheme"
+          }
+        },
+        "allowed_url_hosts": {
+          "type": "array",
+          "default": [],
+          "description": "Exact hostnames permitted for `opener.open_url`.",
+          "items": {
+            "$ref": "#/$defs/httpHost"
+          }
+        },
+        "require_grant": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require an explicit dynamic GrantRegistry grant even for named filesystem roots."
         }
       },
       "anyOf": [
@@ -392,9 +433,61 @@
         }
       }
     },
+    "fsRootName": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/\\\\\\s]+$",
+      "description": "Named filesystem root identifier (for example `app`, `app_data`, `app_config`, `app_cache`, `app_log`, `cache`, `config`, `data`, `resource`, `home`, `temp`)."
+    },
+    "openerUrlScheme": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!(javascript|data|vbscript)$)[A-Za-z][A-Za-z0-9+.-]*$",
+      "description": "Allowed external URL scheme without trailing colon (for example `https`, `http`, `mailto`)."
+    },
+    "openerPolicy": {
+      "type": "object",
+      "description": "Per-command and global opener scope restrictions (`allowed_roots`, `allowed_paths`, `allowed_url_schemes`, `allowed_url_hosts`).",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_roots": {
+          "type": "array",
+          "default": [],
+          "description": "Named filesystem roots permitted for `opener.open_path` and `opener.reveal_in_dir`.",
+          "items": {
+            "$ref": "#/$defs/fsRootName"
+          }
+        },
+        "allowed_paths": {
+          "type": "array",
+          "default": [],
+          "description": "Path prefixes permitted for `opener.open_path` and `opener.reveal_in_dir`.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allowed_url_schemes": {
+          "type": "array",
+          "default": [],
+          "description": "URL schemes permitted for `opener.open_url`.",
+          "items": {
+            "$ref": "#/$defs/openerUrlScheme"
+          }
+        },
+        "allowed_url_hosts": {
+          "type": "array",
+          "default": [],
+          "description": "Exact hostnames permitted for `opener.open_url`.",
+          "items": {
+            "$ref": "#/$defs/httpHost"
+          }
+        }
+      }
+    },
     "fsPolicy": {
       "type": "object",
-      "description": "Filesystem path scope allowlist configuration.",
+      "description": "Filesystem path scope allowlist and explicit named-root grant controls. Named roots are confined to their root directory; use `require_grant_for_named_roots`, `read_only_roots`, `writable_roots`, and `grant_required_roots` to enforce per-path GrantRegistry checks on writes or sensitive roots.",
       "additionalProperties": false,
       "properties": {
         "scopes": {
@@ -411,6 +504,40 @@
           "items": {
             "type": "string",
             "minLength": 1
+          }
+        },
+        "require_grant_for_named_roots": {
+          "type": "boolean",
+          "default": false,
+          "description": "Require dynamic GrantRegistry authorization for all named-root filesystem operations."
+        },
+        "allow_named_root_writes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow writes to named roots without dynamic GrantRegistry grants unless listed in `read_only_roots` or `grant_required_roots`."
+        },
+        "writable_roots": {
+          "type": "array",
+          "default": [],
+          "description": "Named roots explicitly permitted for write operations without dynamic per-path grants.",
+          "items": {
+            "$ref": "#/$defs/fsRootName"
+          }
+        },
+        "read_only_roots": {
+          "type": "array",
+          "default": [],
+          "description": "Named roots restricted to read-only access.",
+          "items": {
+            "$ref": "#/$defs/fsRootName"
+          }
+        },
+        "grant_required_roots": {
+          "type": "array",
+          "default": [],
+          "description": "Named roots that always require a dynamic GrantRegistry grant.",
+          "items": {
+            "$ref": "#/$defs/fsRootName"
           }
         }
       }
@@ -519,6 +646,9 @@
         },
         "fs": {
           "$ref": "#/$defs/fsPolicy"
+        },
+        "opener": {
+          "$ref": "#/$defs/openerPolicy"
         },
         "navigation_allowlist": {
           "type": "array",

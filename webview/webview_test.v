@@ -752,6 +752,17 @@ fn test_trusted_origins_enable_child_frame_rules_and_csp_script() ! {
 	assert js.contains('Content-Security-Policy')
 	assert js.contains("script-src 'self' vulpi:")
 	assert !js.contains('frame-ancestors')
+	assert js.contains('var head = document.head;')
+	assert js.contains('if (!head) { return false; }')
+	assert js.contains('MutationObserver')
+	assert !js.contains('document.documentElement')
+
+	// SCH-1: csp_disabled suppresses both effective_csp and trusted-origin meta CSP.
+	assert effective_csp(Config{ csp_disabled: true }) == ''
+	assert trusted_origin_csp_script(Config{
+		trusted_origins: ['http://127.0.0.1:8080']
+		csp_disabled:    true
+	}) == ''
 
 	custom := Config{
 		trusted_origins:    ['http://127.0.0.1:8080']
@@ -861,4 +872,68 @@ fn test_capture_snapshot_options_and_host_dispatch() ! {
 		assert false, 'expected InvalidConfigError for negative width'
 	}
 	assert false, 'expected InvalidConfigError for quality 0'
+}
+
+fn test_allow_devtools_release_allowed_schemes_filter_sweep_and_close_veto() ! {
+	// IPC-11: allow_devtools_release and hardened_release_defaults behavior.
+	$if vulpi_allow_devtools ? {
+		assert devtools_allowed()
+		assert effective_debug_for_config(Config{ allow_devtools_release: true })
+	} $else {
+		assert effective_debug_for_config(Config{ debug: true }) == !release_build()
+	}
+	hard := hardened_release_defaults(Config{
+		debug:                  true
+		allow_devtools_release: true
+		csp_disabled:           true
+		bridge_main_frame_only: false
+	})
+	assert !hard.debug
+	assert !hard.allow_devtools_release
+	assert !hard.csp_disabled
+	assert hard.bridge_main_frame_only
+
+	// SCH-14: allowed_schemes permits host-registered schemes in navigation checks.
+	nav_cfg := Config{
+		allowed_schemes: ['dezapp']
+	}
+	assert check_navigation_frame('dezapp://localhost/index.html', nav_cfg, true)
+	assert !check_navigation_frame('unknownscheme://localhost/index.html', nav_cfg, true)
+
+	// SCH-9 & NAT-23: GuardStatus and on_close_requested veto callback contract.
+	gs := GuardStatus{
+		disable_webrtc_active:     true
+		disable_preconnect_active: true
+		content_rules_active:      true
+	}
+	assert gs.disable_webrtc_active && gs.disable_preconnect_active && gs.content_rules_active
+	veto_cfg := Config{
+		on_close_requested: fn (wid int) bool {
+			return wid == 1
+		}
+	}
+	if cb := veto_cfg.on_close_requested {
+		assert cb(1)
+		assert !cb(2)
+	} else {
+		assert false
+	}
+
+	// SCH-10: sweep_stale_filter_dirs removes dead-PID filter directories only.
+	$if linux {
+		base := os.join_path(os.temp_dir(), 'vulpi_filter_sweep_${os.getpid()}')
+		os.rmdir_all(base) or {}
+		os.mkdir_all(base)!
+		defer { os.rmdir_all(base) or {} }
+		stale_dir := os.join_path(base, 'vulpi-filters-demo-99999999')
+		live_dir := os.join_path(base, 'vulpi-filters-demo-${os.getpid()}')
+		other_dir := os.join_path(base, 'unrelated-dir')
+		os.mkdir_all(stale_dir)!
+		os.mkdir_all(live_dir)!
+		os.mkdir_all(other_dir)!
+		sweep_stale_filter_dirs(base, 'vulpi-filters-demo-')
+		assert !os.exists(stale_dir)
+		assert os.exists(live_dir)
+		assert os.exists(other_dir)
+	}
 }

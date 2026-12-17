@@ -94,3 +94,24 @@ fn test_trusted_resource_override_is_restricted_in_release() {
 	assert trusted_resource_override_with(exe, outside, true) == outside
 	assert trusted_resource_override_with(exe, '  ', true) == ''
 }
+
+fn test_path_resolver_discovers_resource_dir_when_empty() ! {
+	base := os.join_path(os.temp_dir(), 'vulpi_paths_resolver_${os.getpid()}')
+	os.rmdir_all(base) or {}
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	bin_dir := os.join_path(base, 'usr', 'bin')
+	res_dir := os.join_path(base, 'usr', 'lib', 'dez', 'resources')
+	os.mkdir_all(bin_dir)!
+	os.mkdir_all(res_dir)!
+
+	resolver := PathResolver{
+		root_config:    fs.RootConfig{
+			app_id: 'dez'
+		}
+		executable_dir: bin_dir
+	}
+	assert resolver.resource_dir() == res_dir
+	assert resolver.resolve_resource('models/a.bin')! == os.join_path(res_dir, 'models', 'a.bin')
+}

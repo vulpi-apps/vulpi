@@ -54,6 +54,20 @@ mut:
 	frame_token string
 	// file_drop_cb receives main-webview native drag-and-drop transitions when set.
 	file_drop_cb FileDropCallback = unsafe { nil }
+	// page_generation tracks the monotonic main-frame navigation generation.
+	page_generation u64
+	// bridge_main_frame_only restricts bridge registration and injection to the main frame.
+	bridge_main_frame_only bool = true
+	// on_page_load receives main-frame navigation phase transitions (`started`, `committed`, `finished`).
+	on_page_load ?fn (window_id int, ev PageLoadEvent)
+	// on_close_requested is invoked before closing the window; returning true vetoes close.
+	on_close_requested ?fn (window_id int) bool
+	// graceful_signal_quit enables OS signal quit handling via the main loop.
+	graceful_signal_quit bool = true
+	// graceful_webdriver_quit enables quitting the main loop when a WebDriver session ends.
+	graceful_webdriver_quit bool = true
+	// runtime_window_id records the runtime window ID associated with this view.
+	runtime_window_id int
 }
 
 // Match only the compact JSON.stringify layout emitted by invoke. Bound the
@@ -139,6 +153,108 @@ fn validate_bridge_message(msg ipc.Message) !ipc.Message {
 		return error('webview: bridge message has an empty command')
 	}
 	return msg
+}
+
+// extract_bridge_message_id extracts the `"id"` field from the leading bytes
+// of a raw or wrapped bridge message without decoding the full payload.
+// Returns `''` when no valid non-empty `"id"` field is found within the scan window.
+pub fn extract_bridge_message_id(raw string) string {
+	if raw.len == 0 {
+		return ''
+	}
+	scan_len := if raw.len < 1024 { raw.len } else { 1024 }
+	head := raw[..scan_len]
+	if id := scan_json_id_field(head, '"id"', '"') {
+		return id
+	}
+	if id := scan_json_id_field(head, r'\"id\"', r'\"') {
+		return id
+	}
+	return ''
+}
+
+fn scan_json_id_field(head string, key_token string, quote_token string) ?string {
+	mut pos := 0
+	for {
+		idx := head.index_after(key_token, pos) or { return none }
+		mut i := idx + key_token.len
+		for i < head.len && head[i] in [` `, `\t`, `\r`, `\n`] {
+			i++
+		}
+		if i >= head.len || head[i] != `:` {
+			pos = idx + key_token.len
+			continue
+		}
+		i++
+		for i < head.len && head[i] in [` `, `\t`, `\r`, `\n`] {
+			i++
+		}
+		if i + quote_token.len > head.len || !head[i..].starts_with(quote_token) {
+			pos = idx + key_token.len
+			continue
+		}
+		val_start := i + quote_token.len
+		mut cur := val_start
+		mut out := []u8{}
+		for cur < head.len {
+			if quote_token == '"' {
+				ch := head[cur]
+				if ch == `"` {
+					val := out.bytestr()
+					return if val.trim_space() != '' { val } else { none }
+				}
+				if ch == `\\` && cur + 1 < head.len {
+					next := head[cur + 1]
+					match next {
+						`"`, `\\`, `/` { out << next }
+						`n` { out << `\n` }
+						`r` { out << `\r` }
+						`t` { out << `\t` }
+						else { out << next }
+					}
+					cur += 2
+					continue
+				}
+				if ch < 0x20 {
+					return none
+				}
+				out << ch
+				cur++
+			} else {
+				if head[cur..].starts_with(r'\"') {
+					val := out.bytestr()
+					return if val.trim_space() != '' { val } else { none }
+				}
+				if head[cur..].starts_with(r'\\') && cur + 2 < head.len {
+					if head[cur + 2..].starts_with(r'\"') {
+						out << `"`
+						cur += 4
+						continue
+					}
+					out << `\\`
+					cur += 2
+					continue
+				}
+				if head[cur] < 0x20 {
+					return none
+				}
+				out << head[cur]
+				cur++
+			}
+		}
+		return none
+	}
+	return none
+}
+
+// bridge_payload_too_large_script builds a `_reject(id, ...)` JS call for an
+// oversized bridge payload when a correlation `"id"` can be extracted from `raw`.
+pub fn bridge_payload_too_large_script(raw string, size int, limit int) string {
+	id := extract_bridge_message_id(raw)
+	if id == '' {
+		return ''
+	}
+	return bridge_reject_script(id, 'payload_too_large: message of ${size} bytes exceeds max_payload_bytes ${limit}')
 }
 
 // BridgeOutcome is the result of handling one bridge message.
@@ -229,6 +345,13 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 		ipc.default_max_message_bytes
 	}
 	if raw.len > limit {
+		id := extract_bridge_message_id(raw)
+		if id != '' {
+			return BridgeOutcome{
+				id:        id
+				error_msg: 'payload_too_large: message of ${raw.len} bytes exceeds max_payload_bytes ${limit}'
+			}
+		}
 		return BridgeOutcome{}
 	}
 	msg := parse_bridge_message_with_limit(raw, limit) or { return BridgeOutcome{} }
@@ -351,6 +474,217 @@ fn serialize_emit_payload_js(payload string) string {
 pub fn bridge_emit_script(event string, payload string) string {
 	safe_event := js_string_literal(event)
 	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${serialize_emit_payload_js(payload)});'
+}
+
+// bridge_emit_raw_script builds the JavaScript that delivers an already-encoded
+// JSON object/array/value payload directly to `window.__vulpi__.emit` without a
+// full `json2.decode` + `json2.encode` roundtrip. Trailing tokens or invalid JSON
+// safely fall back to a quoted JS string literal.
+pub fn bridge_emit_raw_script(event string, raw_json string) string {
+	safe_event := js_string_literal(event)
+	trimmed := raw_json.trim_space()
+	if trimmed != '' && is_valid_json_syntax(trimmed) {
+		return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${escape_js_json_literal(trimmed)});'
+	}
+	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${js_string_literal(raw_json)});'
+}
+
+// Single-pass JSON syntax verifier (no heap allocations for AST/maps) so
+// pre-serialized JSON payloads cannot smuggle trailing JS tokens.
+fn is_valid_json_syntax(s string) bool {
+	end := scan_json_value(s, 0, 0)
+	if end < 0 {
+		return false
+	}
+	mut pos := scan_json_ws(s, end)
+	return pos == s.len
+}
+
+fn scan_json_ws(s string, start int) int {
+	mut pos := start
+	for pos < s.len && s[pos] in [` `, `\t`, `\r`, `\n`] {
+		pos++
+	}
+	return pos
+}
+
+fn scan_json_value(s string, start int, depth int) int {
+	if depth > 64 {
+		return -1
+	}
+	mut pos := scan_json_ws(s, start)
+	if pos >= s.len {
+		return -1
+	}
+	match s[pos] {
+		`"` {
+			return scan_json_string(s, pos)
+		}
+		`{` {
+			pos = scan_json_ws(s, pos + 1)
+			if pos < s.len && s[pos] == `}` {
+				return pos + 1
+			}
+			for {
+				pos = scan_json_ws(s, pos)
+				pos = scan_json_string(s, pos)
+				if pos < 0 {
+					return -1
+				}
+				pos = scan_json_ws(s, pos)
+				if pos >= s.len || s[pos] != `:` {
+					return -1
+				}
+				pos = scan_json_value(s, pos + 1, depth + 1)
+				if pos < 0 {
+					return -1
+				}
+				pos = scan_json_ws(s, pos)
+				if pos >= s.len {
+					return -1
+				}
+				if s[pos] == `}` {
+					return pos + 1
+				}
+				if s[pos] != `,` {
+					return -1
+				}
+				pos++
+			}
+		}
+		`[` {
+			pos = scan_json_ws(s, pos + 1)
+			if pos < s.len && s[pos] == `]` {
+				return pos + 1
+			}
+			for {
+				pos = scan_json_value(s, pos, depth + 1)
+				if pos < 0 {
+					return -1
+				}
+				pos = scan_json_ws(s, pos)
+				if pos >= s.len {
+					return -1
+				}
+				if s[pos] == `]` {
+					return pos + 1
+				}
+				if s[pos] != `,` {
+					return -1
+				}
+				pos++
+			}
+		}
+		`t` {
+			if pos + 4 <= s.len && s[pos..pos + 4] == 'true' {
+				return pos + 4
+			}
+			return -1
+		}
+		`f` {
+			if pos + 5 <= s.len && s[pos..pos + 5] == 'false' {
+				return pos + 5
+			}
+			return -1
+		}
+		`n` {
+			if pos + 4 <= s.len && s[pos..pos + 4] == 'null' {
+				return pos + 4
+			}
+			return -1
+		}
+		`-`, `0`...`9` {
+			return scan_json_number(s, pos)
+		}
+		else {
+			return -1
+		}
+	}
+	return -1
+}
+
+fn scan_json_string(s string, start int) int {
+	if start >= s.len || s[start] != `"` {
+		return -1
+	}
+	mut pos := start + 1
+	for pos < s.len {
+		ch := s[pos]
+		if ch == `"` {
+			return pos + 1
+		}
+		if ch == `\\` {
+			pos++
+			if pos >= s.len {
+				return -1
+			}
+			esc := s[pos]
+			if esc in [`"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t`] {
+				pos++
+			} else if esc == `u` {
+				if pos + 4 >= s.len {
+					return -1
+				}
+				for k in 1 .. 5 {
+					h := s[pos + k]
+					if !((h >= `0` && h <= `9`) || (h >= `a` && h <= `f`)
+						|| (h >= `A` && h <= `F`)) {
+						return -1
+					}
+				}
+				pos += 5
+			} else {
+				return -1
+			}
+			continue
+		}
+		if ch < 0x20 {
+			return -1
+		}
+		pos++
+	}
+	return -1
+}
+
+fn scan_json_number(s string, start int) int {
+	mut pos := start
+	if pos < s.len && s[pos] == `-` {
+		pos++
+	}
+	if pos >= s.len {
+		return -1
+	}
+	if s[pos] == `0` {
+		pos++
+	} else if s[pos] >= `1` && s[pos] <= `9` {
+		for pos < s.len && s[pos] >= `0` && s[pos] <= `9` {
+			pos++
+		}
+	} else {
+		return -1
+	}
+	if pos < s.len && s[pos] == `.` {
+		pos++
+		if pos >= s.len || s[pos] < `0` || s[pos] > `9` {
+			return -1
+		}
+		for pos < s.len && s[pos] >= `0` && s[pos] <= `9` {
+			pos++
+		}
+	}
+	if pos < s.len && (s[pos] == `e` || s[pos] == `E`) {
+		pos++
+		if pos < s.len && (s[pos] == `+` || s[pos] == `-`) {
+			pos++
+		}
+		if pos >= s.len || s[pos] < `0` || s[pos] > `9` {
+			return -1
+		}
+		for pos < s.len && s[pos] >= `0` && s[pos] <= `9` {
+			pos++
+		}
+	}
+	return pos
 }
 
 // bridge_resolve_script builds the JavaScript that resolves the

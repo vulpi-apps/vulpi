@@ -531,14 +531,19 @@ pub fn is_bridge_origin_allowed(sender_origin string, attach_origin string, allo
 	return false
 }
 
-// is_custom_scheme_allowed reports whether `scheme` is enabled via `cfg.custom_schemes`
-// or currently registered on the global `ProtocolRegistry`.
+// is_custom_scheme_allowed reports whether `scheme` is enabled via `cfg.custom_schemes`,
+// `cfg.allowed_schemes`, or currently registered on the global `ProtocolRegistry`.
 fn is_custom_scheme_allowed(scheme string, cfg Config) bool {
 	norm := scheme.trim_space().to_lower()
 	if norm == '' {
 		return false
 	}
 	for s in cfg.custom_schemes {
+		if s.trim_space().to_lower() == norm {
+			return true
+		}
+	}
+	for s in cfg.allowed_schemes {
 		if s.trim_space().to_lower() == norm {
 			return true
 		}
@@ -701,8 +706,12 @@ pub fn should_allow_popup(target_url string, cfg Config) bool {
 	return matches_nav_allowlist(trimmed, cfg.navigation_allowlist)
 }
 
-// effective_csp returns `cfg.csp` if non-empty, otherwise `default_csp_header`.
+// effective_csp returns `''` when `cfg.csp_disabled` is true, `cfg.csp` if
+// non-empty, otherwise `default_csp_header`.
 pub fn effective_csp(cfg Config) string {
+	if cfg.csp_disabled {
+		return ''
+	}
 	if cfg.csp.trim_space() != '' {
 		return cfg.csp.trim_space()
 	}
@@ -823,6 +832,13 @@ pub fn effective_content_rules_json(cfg Config) string {
 // document start. It returns an empty string when no trusted origin is set.
 // `frame-ancestors` is dropped because browsers ignore it in meta policies.
 pub fn trusted_origin_csp_script(cfg Config) string {
+	if cfg.csp_disabled {
+		return ''
+	}
+	csp_policy := effective_csp(cfg)
+	if csp_policy == '' {
+		return ''
+	}
 	origins := effective_trusted_origins(cfg)
 	if origins.len == 0 {
 		return ''
@@ -832,7 +848,7 @@ pub fn trusted_origin_csp_script(cfg Config) string {
 		parts << json2.encode(o)
 	}
 	mut directives := []string{}
-	for d in effective_csp(cfg).split(';') {
+	for d in csp_policy.split(';') {
 		t := d.trim_space()
 		if t != '' && !t.to_lower().starts_with('frame-ancestors') {
 			directives << t
@@ -850,12 +866,12 @@ pub fn trusted_origin_csp_script(cfg Config) string {
 		csp_json +
 		';
   function install() {
-    var root = document.head || document.documentElement;
-    if (!root) { return false; }
+    var head = document.head;
+    if (!head) { return false; }
     var meta = document.createElement("meta");
     meta.httpEquiv = "Content-Security-Policy";
     meta.content = csp;
-    root.insertBefore(meta, root.firstChild);
+    head.insertBefore(meta, head.firstChild);
     return true;
   }
   if (!install()) {
@@ -866,4 +882,26 @@ pub fn trusted_origin_csp_script(cfg Config) string {
   }
 })();
 '
+}
+
+// extract_envelope_id_prefix safely scans the bounded prefix of an oversized
+// bridge envelope for `"id":"..."` without parsing the entire payload.
+fn extract_envelope_id_prefix(raw string) string {
+	limit := if raw.len > 512 { 512 } else { raw.len }
+	head := raw[..limit]
+	idx := head.index('\\"id\\":\\"') or {
+		plain_idx := head.index('"id":"') or { return '' }
+		start := plain_idx + 6
+		mut end := start
+		for end < head.len && head[end] != `"` && head[end] != `\\` {
+			end++
+		}
+		return head[start..end]
+	}
+	start := idx + 8
+	mut end := start
+	for end < head.len && head[end] != `\\` && head[end] != `"` {
+		end++
+	}
+	return head[start..end]
 }

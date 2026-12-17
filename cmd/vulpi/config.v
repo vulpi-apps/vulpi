@@ -128,6 +128,107 @@ pub:
 	android VulpiMobileAndroidConfig
 }
 
+// VulpiWindowConfig holds window configuration parsed from `window` or `windows[]`.
+pub struct VulpiWindowConfig {
+pub:
+	// id is the window identifier (default `'main'`).
+	id string = 'main'
+	// title is the initial window title.
+	title string
+	// width is the initial window width in pixels.
+	width int
+	// height is the initial window height in pixels.
+	height int
+	// visible controls whether the window is initially shown (default true).
+	visible bool = true
+	// drag_drop_enabled controls whether OS drag-and-drop is enabled (default true).
+	drag_drop_enabled bool = true
+	// devtools enables developer tools on this window.
+	devtools bool
+	// url is the initial URL loaded by this window.
+	url string
+	// icon is the relative path to the window icon image.
+	icon string
+	// user_data_folder overrides the WebView user data directory.
+	user_data_folder string
+	// data_dir overrides the persistent WebView data directory.
+	data_dir string
+	// cache_dir overrides the WebView cache directory.
+	cache_dir string
+	// allow_devtools_release permits developer tools when built with `-d vulpi_allow_devtools`.
+	allow_devtools_release bool
+}
+
+// VulpiWebviewConfig holds webview engine and security guard settings from `webview`.
+pub struct VulpiWebviewConfig {
+pub:
+	// devtools enables developer tools inspector when permitted.
+	devtools bool
+	// user_agent overrides the default User-Agent string.
+	user_agent string
+	// zoom_hotkeys permits zoom keyboard shortcuts inside the webview.
+	zoom_hotkeys bool = true
+	// background_color sets the initial hex background color.
+	background_color string
+	// autoplay permits media autoplay when true.
+	autoplay bool
+	// incognito uses ephemeral non-persistent profile storage when true.
+	incognito bool
+	// origins lists additional allowed origins.
+	origins []string
+	// csp holds an optional Content-Security-Policy string.
+	csp string
+	// csp_disabled is true when `csp` was explicitly set to `false` or `null`.
+	csp_disabled bool
+	// disable_webrtc disables WebRTC peer connections where supported.
+	disable_webrtc bool
+	// disable_link_preconnect disables speculative link preconnect hints.
+	disable_link_preconnect bool
+	// data_dir overrides the persistent WebView data directory.
+	data_dir string
+	// cache_dir overrides the WebView cache directory.
+	cache_dir string
+	// user_data_folder overrides the WebView user data directory.
+	user_data_folder string
+	// allow_devtools_release permits developer tools when built with `-d vulpi_allow_devtools`.
+	allow_devtools_release bool
+	// require_sandbox fails WebView creation when sandboxing is unavailable.
+	require_sandbox bool
+	// min_engine_version specifies the minimum acceptable web engine version.
+	min_engine_version string
+	// engine_policy specifies `warn`, `block_remote`, or `refuse`.
+	engine_policy string = 'warn'
+	// strict_guards fails WebView creation when requested security guards are unsupported.
+	strict_guards bool
+	// bridge_main_frame_only restricts native bridge registration and script injection to the main frame.
+	bridge_main_frame_only bool = true
+	// allowed_schemes lists additional app-registered URI schemes allowed by navigation policy.
+	allowed_schemes []string
+}
+
+// VulpiSecurityConfig holds top-level `security` settings from `vulpi.config.json`.
+pub struct VulpiSecurityConfig {
+pub:
+	// csp holds an optional Content-Security-Policy string.
+	csp string
+	// csp_disabled is true when `csp` was explicitly set to `false` or `null`.
+	csp_disabled bool
+	// capabilities_file points to an external capabilities manifest file.
+	capabilities_file string
+	// allow_devtools_release permits developer tools when built with `-d vulpi_allow_devtools`.
+	allow_devtools_release bool
+	// require_sandbox fails WebView creation when sandboxing is unavailable.
+	require_sandbox bool
+	// min_engine_version specifies the minimum acceptable web engine version.
+	min_engine_version string
+	// engine_policy specifies `warn`, `block_remote`, or `refuse`.
+	engine_policy string = 'warn'
+	// bridge_main_frame_only restricts native bridge registration and script injection to the main frame.
+	bridge_main_frame_only bool = true
+	// allowed_schemes lists additional app-registered URI schemes allowed by navigation policy.
+	allowed_schemes []string
+}
+
 // VulpiProjectConfig holds parsed `vulpi.config.json` and `v.mod` fields.
 pub struct VulpiProjectConfig {
 pub:
@@ -157,6 +258,16 @@ pub:
 	bundle VulpiBundleConfig
 	// mobile holds optional Android and iOS mobile packaging settings.
 	mobile VulpiMobileConfig
+	// before_dev_command is the optional command spawned by `vulpi dev` (`build.beforeDevCommand`).
+	before_dev_command string
+	// window holds primary window configuration from top-level `window`.
+	window VulpiWindowConfig
+	// windows holds multi-window configuration entries from top-level `windows`.
+	windows []VulpiWindowConfig
+	// webview holds default webview engine and security guard settings.
+	webview VulpiWebviewConfig
+	// security holds top-level `security` configuration settings.
+	security VulpiSecurityConfig
 }
 
 // load_project_config loads optional `vulpi.config.json` and `v.mod` from
@@ -233,6 +344,10 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 			description = cfg_str(app_map, 'description')
 		}
 	}
+	mut before_dev_command := cfg_str(root, 'beforeDevCommand')
+	if before_dev_command == '' {
+		before_dev_command = cfg_str(root, 'before_dev_command')
+	}
 	if build_any := root['build'] {
 		build_map := build_any.as_map()
 		if dist_dir == '' {
@@ -244,8 +359,14 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		if dev_url == '' {
 			dev_url = cfg_str(build_map, 'devUrl')
 		}
+		if dev_url == '' {
+			dev_url = cfg_str(build_map, 'dev_url')
+		}
 		if frontend_build == '' {
 			frontend_build = cfg_str(build_map, 'beforeBuildCommand')
+		}
+		if before_dev_command == '' {
+			before_dev_command = cfg_str(build_map, 'beforeDevCommand')
 		}
 	}
 
@@ -411,20 +532,149 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		}
 	}
 
+	window_cfg := if w_any := root['window'] {
+		parse_window_config(w_any.as_map(), 'main')
+	} else {
+		VulpiWindowConfig{}
+	}
+	mut windows_cfg := []VulpiWindowConfig{}
+	if ws_any := root['windows'] {
+		for item in ws_any.as_array() {
+			windows_cfg << parse_window_config(item.as_map(), '')
+		}
+	}
+	mut sec_map := map[string]json2.Any{}
+	if sec_any := root['security'] {
+		sec_map = sec_any.as_map()
+	}
+	sec_csp, sec_csp_disabled := parse_csp_setting(sec_map)
+	mut sec_engine_policy := cfg_str(sec_map, 'engine_policy')
+	if sec_engine_policy == '' {
+		sec_engine_policy = 'warn'
+	}
+	security_cfg := VulpiSecurityConfig{
+		csp:                    sec_csp
+		csp_disabled:           sec_csp_disabled
+		capabilities_file:      cfg_str(sec_map, 'capabilities_file')
+		allow_devtools_release: cfg_bool(sec_map, 'allow_devtools_release')
+		require_sandbox:        cfg_bool(sec_map, 'require_sandbox')
+		min_engine_version:     cfg_str(sec_map, 'min_engine_version')
+		engine_policy:          sec_engine_policy
+		bridge_main_frame_only: cfg_bool_default(sec_map, 'bridge_main_frame_only', true)
+		allowed_schemes:        cfg_str_list(sec_map, 'allowed_schemes')
+	}
+	mut wv_map := map[string]json2.Any{}
+	if wv_any := root['webview'] {
+		wv_map = wv_any.as_map()
+	}
+	root_csp, root_csp_disabled := parse_csp_setting(root)
+	wv_csp_raw, wv_csp_disabled_raw := parse_csp_setting(wv_map)
+	eff_wv_csp := if wv_csp_raw != '' {
+		wv_csp_raw
+	} else if sec_csp != '' {
+		sec_csp
+	} else {
+		root_csp
+	}
+	eff_wv_csp_disabled := wv_csp_disabled_raw || sec_csp_disabled || root_csp_disabled
+	mut wv_engine_policy := cfg_str(wv_map, 'engine_policy')
+	if wv_engine_policy == '' {
+		wv_engine_policy = sec_engine_policy
+	}
+	mut wv_min_ver := cfg_str(wv_map, 'min_engine_version')
+	if wv_min_ver == '' {
+		wv_min_ver = security_cfg.min_engine_version
+	}
+	mut wv_allowed_schemes := cfg_str_list(wv_map, 'allowed_schemes')
+	for s in security_cfg.allowed_schemes {
+		if s !in wv_allowed_schemes {
+			wv_allowed_schemes << s
+		}
+	}
+	webview_cfg := VulpiWebviewConfig{
+		devtools:                cfg_bool(wv_map, 'devtools') || window_cfg.devtools
+		user_agent:              cfg_str(wv_map, 'user_agent')
+		zoom_hotkeys:            cfg_bool_default(wv_map, 'zoom_hotkeys', true)
+		background_color:        cfg_str(wv_map, 'background_color')
+		autoplay:                cfg_bool(wv_map, 'autoplay')
+		incognito:               cfg_bool(wv_map, 'incognito')
+		origins:                 cfg_str_list(wv_map, 'origins')
+		csp:                     eff_wv_csp
+		csp_disabled:            eff_wv_csp_disabled
+		disable_webrtc:          cfg_bool(wv_map, 'disable_webrtc')
+		disable_link_preconnect: cfg_bool(wv_map, 'disable_link_preconnect')
+		data_dir:                first_non_empty(cfg_str(wv_map, 'data_dir'), window_cfg.data_dir)
+		cache_dir:               first_non_empty(cfg_str(wv_map, 'cache_dir'), window_cfg.cache_dir)
+		user_data_folder:        first_non_empty(cfg_str(wv_map, 'user_data_folder'), window_cfg.user_data_folder)
+		allow_devtools_release:  cfg_bool(wv_map, 'allow_devtools_release')
+			|| security_cfg.allow_devtools_release || window_cfg.allow_devtools_release
+		require_sandbox:         cfg_bool(wv_map, 'require_sandbox') || security_cfg.require_sandbox
+		min_engine_version:      wv_min_ver
+		engine_policy:           wv_engine_policy
+		strict_guards:           cfg_bool(wv_map, 'strict_guards')
+		bridge_main_frame_only:  cfg_bool_default(wv_map, 'bridge_main_frame_only',
+			security_cfg.bridge_main_frame_only)
+		allowed_schemes:         wv_allowed_schemes
+	}
+
 	return VulpiProjectConfig{
-		has_config_file: true
-		entry:           entry
-		app_id:          app_id
-		name:            name
-		version:         version
-		description:     description
-		dist_dir:        dist_dir
-		dev_url:         dev_url
-		frontend_build:  frontend_build
-		capabilities:    caps
-		plugins:         plugins
-		bundle:          bundle_cfg
-		mobile:          mobile_cfg
+		has_config_file:    true
+		entry:              entry
+		app_id:             app_id
+		name:               name
+		version:            version
+		description:        description
+		dist_dir:           dist_dir
+		dev_url:            dev_url
+		frontend_build:     frontend_build
+		capabilities:       caps
+		plugins:            plugins
+		bundle:             bundle_cfg
+		mobile:             mobile_cfg
+		before_dev_command: before_dev_command
+		window:             window_cfg
+		windows:            windows_cfg
+		webview:            webview_cfg
+		security:           security_cfg
+	}
+}
+
+fn first_non_empty(a string, b string) string {
+	return if a != '' { a } else { b }
+}
+
+fn parse_csp_setting(m map[string]json2.Any) (string, bool) {
+	v := m['csp'] or { return '', false }
+	return match v {
+		string { v, false }
+		bool { '', !v }
+		json2.Null { '', true }
+		else { '', false }
+	}
+}
+
+fn parse_window_config(m map[string]json2.Any, default_id string) VulpiWindowConfig {
+	mut id := cfg_str(m, 'id')
+	if id == '' {
+		id = cfg_str(m, 'label')
+	}
+	if id == '' {
+		id = default_id
+	}
+	return VulpiWindowConfig{
+		id:                     id
+		title:                  cfg_str(m, 'title')
+		width:                  cfg_int(m, 'width', 0)
+		height:                 cfg_int(m, 'height', 0)
+		visible:                cfg_bool_default(m, 'visible', true)
+		drag_drop_enabled:      cfg_bool_default(m, 'drag_drop_enabled', true)
+		devtools:               cfg_bool(m, 'devtools')
+		url:                    cfg_str(m, 'url')
+		icon:                   cfg_str(m, 'icon')
+		user_data_folder:       cfg_str(m, 'user_data_folder')
+		data_dir:               cfg_str(m, 'data_dir')
+		cache_dir:              cfg_str(m, 'cache_dir')
+		allow_devtools_release: cfg_bool(m, 'allow_devtools_release')
 	}
 }
 

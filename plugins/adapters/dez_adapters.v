@@ -191,6 +191,7 @@ fn noop_channel_emit(_channel_id string, _kind ipc.ChannelEventKind, _payload_js
 // new_adapters_state initializes shared Track B+D+F runtime state for `scoped_root`.
 fn new_adapters_state(scoped_root string) &AdaptersState {
 	mut rc := fs.default_root_config('vulpi')
+	rc.resource_dir = paths.discover_resource_dir(os.executable(), rc.app_id, os.getenv('VULPI_RESOURCES_DIR'))
 	if scoped_root.trim_space() != '' {
 		rc.app_dir = scoped_root.trim_right('/\\')
 	}
@@ -241,6 +242,9 @@ pub fn (a Adapters) set_root_config(cfg fs.RootConfig) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.root_config = cfg
+	if cfg.resource_dir.trim_space() != '' {
+		st.resource_dir_overridden = true
+	}
 }
 
 // set_binary_store attaches a `BinaryStore` (`vulpi://ipc-bin/`) for binary FS IPC.
@@ -290,6 +294,11 @@ pub fn (a Adapters) set_executable_dir(dir string) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.executable_dir = dir
+	if !st.resource_dir_overridden && dir.trim_space() != '' {
+		exe_path := os.join_path(dir, st.app_id)
+		st.root_config.resource_dir = paths.discover_resource_dir(exe_path, st.app_id,
+			os.getenv('VULPI_RESOURCES_DIR'))
+	}
 }
 
 // set_app_id binds the host application identifier enforced by `secure_storage.*`.
@@ -302,6 +311,16 @@ pub fn (a Adapters) set_app_id(app_id string) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.app_id = trimmed
+	st.root_config.app_id = trimmed
+	if !st.resource_dir_overridden {
+		exe_path := if st.executable_dir != '' {
+			os.join_path(st.executable_dir, trimmed)
+		} else {
+			os.executable()
+		}
+		st.root_config.resource_dir = paths.discover_resource_dir(exe_path, trimmed,
+			os.getenv('VULPI_RESOURCES_DIR'))
+	}
 }
 
 fn (a Adapters) host_app_id() string {
@@ -418,16 +437,18 @@ struct HttpCancelInput {
 }
 
 struct HttpDownloadInput {
-	url           string
-	root          string
-	path          string
-	method        string = 'GET'
-	headers       map[string]string
-	redirects     string = 'follow'
-	max_redirects int    = 5
-	max_bytes     u64
-	content_types []string
-	timeout_ms    int
+	url                string
+	root               string
+	path               string
+	method             string = 'GET'
+	headers            map[string]string
+	redirects          string = 'follow'
+	redirect_policy    string
+	max_redirects      int = 10
+	max_bytes          u64
+	content_types      []string
+	timeout_ms         int
+	request_timeout_ms int
 }
 
 struct OpenerUrlInput {
@@ -942,8 +963,37 @@ fn parse_redirect_policy(raw json2.Any) http.RedirectPolicy {
 	return .error
 }
 
+// parse_http_header_pairs appends ordered `[name, value]` pairs from JSON array values.
+fn parse_http_header_pairs(arr []json2.Any, mut out [][2]string) {
+	for entry in arr {
+		if entry is []json2.Any {
+			if entry.len >= 2 {
+				out << [entry[0].str(), entry[1].str()]!
+			}
+		} else {
+			m := entry.as_map()
+			name := if n := m['name'] {
+				n.str()
+			} else if k := m['key'] {
+				k.str()
+			} else {
+				''
+			}
+			val := if v := m['value'] { v.str() } else { '' }
+			if name != '' {
+				out << [name, val]!
+			}
+		}
+	}
+}
+
 // parse_http_request_options parses Track E flexible JSON into `http.RequestOptions`.
 fn parse_http_request_options(payload string) !(http.RequestOptions, string, string) {
+	return parse_http_request_options_with_client(payload, http.HttpClient{})
+}
+
+// parse_http_request_options_with_client parses Track E flexible JSON using `client` defaults.
+fn parse_http_request_options_with_client(payload string, client http.HttpClient) !(http.RequestOptions, string, string) {
 	any_val := json2.decode[json2.Any](payload) or {
 		return error('vulpi.plugins.adapters: invalid http JSON: ${err.msg()}')
 	}
@@ -952,9 +1002,19 @@ fn parse_http_request_options(payload string) !(http.RequestOptions, string, str
 	method := http.parse_method(if method_raw == '' { 'GET' } else { method_raw })!
 	url := if u := obj['url'] { u.str() } else { '' }
 	mut hdrs := map[string]string{}
+	mut raw_hdrs := [][2]string{}
 	if h := obj['headers'] {
-		for k, v in h.as_map() {
-			hdrs[k] = v.str()
+		if h is []json2.Any {
+			parse_http_header_pairs(h, mut raw_hdrs)
+		} else {
+			for k, v in h.as_map() {
+				hdrs[k] = v.str()
+			}
+		}
+	}
+	if rh := obj['raw_headers'] {
+		if rh is []json2.Any {
+			parse_http_header_pairs(rh, mut raw_hdrs)
 		}
 	}
 	mut legacy_body := ''
@@ -979,15 +1039,76 @@ fn parse_http_request_options(payload string) !(http.RequestOptions, string, str
 						text: bdata
 					}
 				}
+				'bytes' {
+					mut raw_bytes := []u8{}
+					if d_any := bm['data'] {
+						if d_any is []json2.Any {
+							for elem in d_any {
+								v := elem.int()
+								if v < 0 || v > 255 {
+									return error('vulpi.plugins.adapters: byte value out of range in http body')
+								}
+								raw_bytes << u8(v)
+							}
+						} else if d_any is string {
+							raw_bytes = d_any.bytes()
+						}
+					}
+					body_v2 = http.RequestBody{
+						kind: .bytes
+						data: raw_bytes
+					}
+				}
+				'multipart' {
+					mut parts := []http.MultipartPart{}
+					if p_any := bm['parts'] {
+						if p_any is []json2.Any {
+							for p_item in p_any {
+								pm := p_item.as_map()
+								pname := if pn := pm['name'] { pn.str() } else { '' }
+								pfile := if pf := pm['filename'] { pf.str() } else { '' }
+								pct := if pc := pm['content_type'] { pc.str() } else { '' }
+								mut pdata := []u8{}
+								if pd := pm['data_b64'] {
+									pdata = base64.decode_strict(pd.str()) or {
+										return error('vulpi.plugins.adapters: invalid multipart part base64: ${err.msg()}')
+									}
+								} else if pd := pm['data'] {
+									if pd is []json2.Any {
+										for elem in pd {
+											pdata << u8(elem.int())
+										}
+									} else {
+										pdata = pd.str().bytes()
+									}
+								}
+								parts << http.MultipartPart{
+									name:         pname
+									filename:     pfile
+									content_type: pct
+									data:         pdata
+								}
+							}
+						}
+					}
+					pbound := if pb := bm['boundary'] { pb.str() } else { '' }
+					body_v2 = http.RequestBody{
+						kind:     .multipart
+						parts:    parts
+						boundary: pbound
+					}
+				}
 				else {
 					return error('vulpi.plugins.adapters: unsupported http body type "${btype}"')
 				}
 			}
 		}
 	}
-	mut redir_policy := http.RedirectPolicy.error
-	mut max_redir := 5
-	if r := obj['redirects'] {
+	mut redir_policy := client.default_redirect_policy
+	mut max_redir := if client.max_redirects > 0 { client.max_redirects } else { 10 }
+	if rp := obj['redirect_policy'] {
+		redir_policy = parse_redirect_policy(rp)
+	} else if r := obj['redirects'] {
 		redir_policy = parse_redirect_policy(r)
 		if r is int && r > 0 {
 			max_redir = r
@@ -1001,26 +1122,57 @@ fn parse_http_request_options(payload string) !(http.RequestOptions, string, str
 			max_redir = v
 		}
 	}
-	timeout_ms := if t := obj['timeout_ms'] { t.int() } else { 0 }
+	timeout_ms := if t := obj['timeout_ms'] {
+		v := t.int()
+		if v > 0 {
+			v
+		} else if rt := obj['request_timeout_ms'] {
+			rt.int()
+		} else {
+			0
+		}
+	} else if rt := obj['request_timeout_ms'] {
+		rt.int()
+	} else {
+		0
+	}
+	connect_timeout_ms := if ct := obj['connect_timeout_ms'] { ct.int() } else { 0 }
 	max_bytes := if mb := obj['max_bytes'] { mb.int() } else { 0 }
+	mut raw_compressed := false
+	if rc := obj['raw_compressed'] {
+		if rc is bool {
+			raw_compressed = rc
+		}
+	} else if ad := obj['auto_decompress'] {
+		if ad is bool && !ad {
+			raw_compressed = true
+		}
+	}
+	max_response_headers := if mrh := obj['max_response_headers'] { mrh.int() } else { 0 }
+	max_header_bytes := if mhb := obj['max_header_bytes'] { mhb.int() } else { 0 }
 	channel_id := if ch := obj['channel_id'] { ch.str() } else { '' }
 	stream_id := if sid := obj['stream_id'] { sid.str() } else { '' }
 	return http.RequestOptions{
-		method:          method
-		url:             url
-		headers:         hdrs
-		body:            legacy_body
-		body_v2:         body_v2
-		redirect_policy: redir_policy
-		max_redirects:   max_redir
-		timeout_ms:      timeout_ms
-		max_bytes:       max_bytes
+		method:               method
+		url:                  url
+		headers:              hdrs
+		raw_headers:          raw_hdrs
+		body:                 legacy_body
+		body_v2:              body_v2
+		redirect_policy:      redir_policy
+		max_redirects:        max_redir
+		timeout_ms:           timeout_ms
+		connect_timeout_ms:   connect_timeout_ms
+		max_bytes:            max_bytes
+		raw_compressed:       raw_compressed
+		max_response_headers: max_response_headers
+		max_header_bytes:     max_header_bytes
 	}, channel_id, stream_id
 }
 
 // execute_http_request_json executes a v1 or v2 `http.request` / `http.request_v2` payload.
 fn (a Adapters) execute_http_request_json(payload string) !string {
-	opts, _, _ := parse_http_request_options(payload)!
+	opts, _, _ := parse_http_request_options_with_client(payload, a.http_client)!
 	resp := a.http_client.request_v2(opts)!
 	return json2.encode(resp)
 }
@@ -1034,7 +1186,8 @@ pub fn (a Adapters) handle_http_request_v2(msg ipc.Message) !string {
 // handle_http_stream handles `http.stream`: streams chunks onto `channel_id`.
 pub fn (a Adapters) handle_http_stream(msg ipc.Message) !string {
 	a.require_capability(command_http_stream)!
-	opts, channel_id, raw_stream_id := parse_http_request_options(msg.payload)!
+	opts, channel_id, raw_stream_id := parse_http_request_options_with_client(msg.payload,
+		a.http_client)!
 	if channel_id.trim_space() == '' {
 		return error('vulpi.plugins.adapters: http.stream requires channel_id')
 	}
@@ -1054,8 +1207,11 @@ pub fn (a Adapters) handle_http_stream(msg ipc.Message) !string {
 				ev_map := {
 					'kind':        json2.Any('headers')
 					'status_code': json2.Any(ev.status_code)
+					'status_text': json2.Any(ev.status_text)
 					'headers':     json2.Any(map_to_any(ev.headers))
+					'raw_headers': json2.Any(raw_headers_to_any(ev.raw_headers))
 					'url':         json2.Any(ev.final_url)
+					'final_url':   json2.Any(ev.final_url)
 				}
 				emitter(channel_id, .data, json2.encode(ev_map))
 			}
@@ -1072,6 +1228,11 @@ pub fn (a Adapters) handle_http_stream(msg ipc.Message) !string {
 					'kind':        json2.Any('done')
 					'total_bytes': json2.Any(i64(ev.total_bytes))
 					'status_code': json2.Any(ev.status_code)
+					'status_text': json2.Any(ev.status_text)
+					'headers':     json2.Any(map_to_any(ev.headers))
+					'raw_headers': json2.Any(raw_headers_to_any(ev.raw_headers))
+					'url':         json2.Any(ev.final_url)
+					'final_url':   json2.Any(ev.final_url)
 				}
 				emitter(channel_id, .data, json2.encode(ev_map))
 				emitter(channel_id, .end, '')
@@ -1094,6 +1255,14 @@ fn map_to_any(m map[string]string) map[string]json2.Any {
 	mut out := map[string]json2.Any{}
 	for k, v in m {
 		out[k] = json2.Any(v)
+	}
+	return out
+}
+
+fn raw_headers_to_any(pairs [][2]string) []json2.Any {
+	mut out := []json2.Any{cap: pairs.len}
+	for pair in pairs {
+		out << json2.Any([json2.Any(pair[0]), json2.Any(pair[1])])
 	}
 	return out
 }
@@ -1134,18 +1303,31 @@ pub fn (a Adapters) handle_http_download(msg ipc.Message) !string {
 		target_fs = scoped
 		rel_path = rel
 	}
-	redir := match inp.redirects.trim_space().to_lower() {
+	redir_raw := if inp.redirect_policy.trim_space() != '' {
+		inp.redirect_policy
+	} else {
+		inp.redirects
+	}
+	redir := match redir_raw.trim_space().to_lower() {
 		'manual' { http.RedirectPolicy.manual }
 		'error' { http.RedirectPolicy.error }
 		else { http.RedirectPolicy.follow }
 	}
+	max_redir := if inp.max_redirects > 0 {
+		inp.max_redirects
+	} else if a.http_client.max_redirects > 0 {
+		a.http_client.max_redirects
+	} else {
+		10
+	}
+	timeout := if inp.timeout_ms > 0 { inp.timeout_ms } else { inp.request_timeout_ms }
 	res := a.http_client.download(http.DownloadOptions{
 		method:          method
 		url:             inp.url
 		headers:         inp.headers
 		redirect_policy: redir
-		max_redirects:   inp.max_redirects
-		timeout_ms:      inp.timeout_ms
+		max_redirects:   max_redir
+		timeout_ms:      timeout
 		max_bytes:       inp.max_bytes
 		content_types:   inp.content_types
 	}, target_fs, rel_path, none)!
@@ -1158,18 +1340,33 @@ pub fn (a Adapters) handle_confinement_capabilities(_msg ipc.Message) !string {
 	return json2.encode(confinement.capabilities())
 }
 
-// make_opener constructs an `opener.Opener` wired to current roots, grants, and dispatch.
+// make_opener constructs an `opener.Opener` wired to current roots, grants, policy, and dispatch.
 fn (a Adapters) make_opener() opener.Opener {
+	return a.make_opener_for('')
+}
+
+// make_opener_for constructs an `opener.Opener` wired to current roots, grants, policy for `cmd`, and dispatch.
+fn (a Adapters) make_opener_for(cmd string) opener.Opener {
 	mut st := a.state
 	st.mu.lock()
 	rc := st.root_config
 	gr := st.grants
 	disp := st.opener_dispatch
 	allowed := st.opener_allowed_open_with.clone()
+	explicit_pol := st.opener_policy
+	has_manifest := st.has_manifest
+	mcfg := st.manifest_cfg
 	st.mu.unlock()
+	mut pol := capabilities.OpenerPolicy{}
+	if p := explicit_pol {
+		pol = p
+	} else if has_manifest {
+		pol = if cmd != '' { mcfg.opener_policy_for(cmd, a.window) } else { mcfg.opener }
+	}
 	mut cfg := opener.OpenerConfig{
 		root_config:       rc
 		grants:            gr
+		policy:            pol
 		allowed_open_with: allowed
 	}
 	if d := disp {
@@ -1191,7 +1388,7 @@ pub fn (a Adapters) handle_opener_open_url(msg ipc.Message) !string {
 			url: trimmed
 		}
 	}
-	a.make_opener().open_url(inp.url, inp.open_with)!
+	a.make_opener_for(command_opener_open_url).open_url(inp.url, inp.open_with)!
 	return 'ok'
 }
 
@@ -1208,7 +1405,8 @@ pub fn (a Adapters) handle_opener_open_path(msg ipc.Message) !string {
 			path: trimmed
 		}
 	}
-	return a.make_opener().open_path(inp.root, inp.path, inp.open_with, a.window)
+	return a.make_opener_for(command_opener_open_path).open_path(inp.root, inp.path, inp.open_with,
+		a.window)
 }
 
 // handle_opener_reveal_in_dir handles `opener.reveal_in_dir`.
@@ -1224,7 +1422,8 @@ pub fn (a Adapters) handle_opener_reveal_in_dir(msg ipc.Message) !string {
 			path: trimmed
 		}
 	}
-	return a.make_opener().reveal_in_dir(inp.root, inp.path, a.window)
+	return a.make_opener_for(command_opener_reveal_in_dir).reveal_in_dir(inp.root, inp.path,
+		a.window)
 }
 
 // handle_idle_user_idle_ms handles `idle.user_idle_ms`.
@@ -1440,8 +1639,16 @@ pub fn dez_command_specs() []ipc.CommandSpec {
 			input_fields:     [
 				ipc.FieldSpec{ name: 'method', kind: .string_type, required: false },
 				ipc.FieldSpec{ name: 'url', kind: .string_type },
+				ipc.FieldSpec{ name: 'redirect_policy', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'max_redirects', kind: .int_type, required: false },
 				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'request_timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'connect_timeout_ms', kind: .int_type, required: false },
 				ipc.FieldSpec{ name: 'max_bytes', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'raw_compressed', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'auto_decompress', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'max_response_headers', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'max_header_bytes', kind: .int_type, required: false },
 			]
 			output_type_name: 'HttpResponse'
 		},
@@ -1454,7 +1661,15 @@ pub fn dez_command_specs() []ipc.CommandSpec {
 			input_fields:     [
 				ipc.FieldSpec{ name: 'channel_id', kind: .string_type },
 				ipc.FieldSpec{ name: 'stream_id', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'method', kind: .string_type, required: false },
 				ipc.FieldSpec{ name: 'url', kind: .string_type },
+				ipc.FieldSpec{ name: 'redirect_policy', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'max_redirects', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'request_timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'connect_timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'raw_compressed', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'auto_decompress', kind: .bool_type, required: false },
 			]
 			output_type_name: 'string'
 		},

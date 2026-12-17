@@ -24,6 +24,10 @@ $if linux {
 	fn C.mkdir(pathname &char, mode u32) int
 	fn C.truncate(path &char, length i64) int
 	fn C.setsid() i32
+	fn C.opendir(name &char) voidptr
+	fn C.closedir(dirp voidptr) int
+	fn C.bind(sockfd i32, addr voidptr, addrlen u32) int
+	fn C.sendto(sockfd i32, buf voidptr, len uint, flags int, dest_addr voidptr, addrlen u32) int
 }
 
 // test_capabilities_discovery verifies OS confinement probe fields.
@@ -422,4 +426,130 @@ fn test_seatbelt_sh_allows_bash_variant_without_loosening_binaries() {
 	})
 	assert sb_bin.contains('(allow process-exec file-read* (subpath "/usr/local/bin/dez-deno"))')
 	assert !sb_bin.contains('/bin/bash')
+}
+
+fn test_conf_socket_allowlist_x32_resolve_unix_and_exec_no_readdir() {
+	$if linux {
+		caps := capabilities()
+		base := os.join_path(os.temp_dir(), 'vulpi_conf_gaps_${os.getpid()}')
+		exec_dir := os.join_path(base, 'execdir')
+		outside_dir := os.join_path(base, 'outside')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		os.mkdir_all(exec_dir)!
+		os.mkdir_all(outside_dir)!
+		os.write_file(os.join_path(exec_dir, 'lib.so'), 'ok')!
+		os.write_file(os.join_path(outside_dir, 'secret.txt'), 'nope')!
+
+		// CONF-2: ABI 9 mask includes RESOLVE_UNIX.
+		assert (landlock_fs_mask_for_abi(9) & landlock_fs_resolve_unix) != 0
+		assert (landlock_fs_mask_for_abi(8) & landlock_fs_resolve_unix) == 0
+
+		// CONF-3: On amd64, filter includes x32 check for 0x40000000.
+		$if amd64 {
+			insns := build_seccomp_filter(ConfinementPolicy{})
+			assert insns.any(it.k == u32(0x40000000))
+		}
+
+		// CONF-1 & CONF-2 & CONF-9 & CONF-10: Fork child to test kernel enforcement.
+		sock_path := os.join_path(outside_dir, 'test.sock')
+		mut host_sock := i32(-1)
+		mut sun := [110]u8{}
+		if sock_path.len < 100 {
+			host_sock = C.socket(C.AF_UNIX, C.SOCK_DGRAM, 0)
+			if host_sock >= 0 {
+				unsafe {
+					*(&u16(&sun[0])) = u16(C.AF_UNIX)
+					C.memcpy(&sun[2], sock_path.str, sock_path.len)
+				}
+				if C.bind(host_sock, voidptr(&sun[0]), u32(2 + sock_path.len + 1)) != 0 {
+					C.close(host_sock)
+					host_sock = -1
+				}
+			}
+		}
+		defer {
+			if host_sock >= 0 {
+				C.close(host_sock)
+			}
+		}
+
+		pid := C.fork()
+		assert pid >= 0
+		if pid == 0 {
+			report := apply_current_process(ConfinementPolicy{
+				mandatory:           false
+				exec_paths:          [exec_dir]
+				read_paths:          [os.join_path(base, 'nonexistent_optional_rule')]
+				allow_network:       false
+				deny_raw_sockets:    true
+				strict_seccomp:      true
+				close_inherited_fds: false
+			}) or {
+				C._exit(2)
+				return
+			}
+			// CONF-9: Non-mandatory missing rule must NOT disable Landlock for valid rules!
+			if caps.landlock_fs && !report.enforced_landlock {
+				C._exit(3)
+			}
+			if report.enforced_landlock {
+				// Outside dir must still be blocked despite missing optional read rule.
+				bad_fd := C.open(&char(os.join_path(outside_dir, 'secret.txt').str), C.O_RDONLY)
+				if bad_fd >= 0 {
+					C.close(bad_fd)
+					C._exit(4)
+				}
+				// CONF-10: exec_paths allows reading file, denies opendir (READ_DIR stripped).
+				lib_fd := C.open(&char(os.join_path(exec_dir, 'lib.so').str), C.O_RDONLY)
+				if lib_fd < 0 {
+					C._exit(5)
+				}
+				C.close(lib_fd)
+				d := C.opendir(&char(exec_dir.str))
+				if !isnil(d) {
+					C.closedir(d)
+					C._exit(6)
+				}
+				// CONF-2: ABI >= 9 RESOLVE_UNIX blocks sendto() on outside path Unix socket.
+				if report.landlock_abi >= 9 && host_sock >= 0 {
+					mut dg := [2]i32{}
+					if C.socketpair(C.AF_UNIX, C.SOCK_DGRAM, 0, &dg[0]) == 0 {
+						ping := 'hi'
+						sent := C.sendto(dg[0], ping.str, uint(2), 0, voidptr(&sun[0]),
+							u32(2 + sock_path.len + 1))
+						C.close(dg[0])
+						C.close(dg[1])
+						if sent >= 0 || int(C.errno) != C.EACCES {
+							C._exit(10)
+						}
+					}
+				}
+			}
+			// CONF-1: Unlisted socket families (e.g. AF_SMC=43, AF_VSOCK=40, AF_ALG=38) must return EPERM.
+			if report.enforced_seccomp {
+				for fam in [43, 40, 38] {
+					s := C.socket(i32(fam), C.SOCK_STREAM, 0)
+					if s >= 0 {
+						C.close(s)
+						C._exit(7)
+					}
+					if int(C.errno) != C.EPERM {
+						C._exit(8)
+					}
+				}
+				// socketpair(AF_UNIX, ...) must still succeed!
+				mut sv := [2]i32{}
+				if C.socketpair(C.AF_UNIX, C.SOCK_DGRAM, 0, &sv[0]) != 0 {
+					C._exit(9)
+				}
+				C.close(sv[0])
+				C.close(sv[1])
+			}
+			C._exit(0)
+		}
+		mut status := 0
+		assert C.waitpid(pid, &status, 0) == pid
+		assert status == 0, 'conf gaps child failed with raw status ${status} (exit=${status >> 8})'
+	}
 }

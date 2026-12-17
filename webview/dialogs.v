@@ -1,7 +1,10 @@
 // Native single/multi-file, save-file, folder, and message/confirm dialogs.
 module webview
 
+import os
+import sync
 import vulpi.capabilities
+import x.json2
 
 // DialogKind selects the kind of native file chooser.
 pub enum DialogKind {
@@ -96,6 +99,195 @@ pub type DialogAsyncCallback = fn (result DialogResult, err_msg string)
 // MessageDialogAsyncCallback receives the outcome of `show_message_dialog_async`.
 pub type MessageDialogAsyncCallback = fn (result MessageDialogResult, err_msg string)
 
+// DialogTestHook intercepts `pick_path` calls during automated tests or automation runs.
+pub type DialogTestHook = fn (opts DialogOptions) !DialogResult
+
+// MessageDialogTestHook intercepts `show_message_dialog` calls during automated tests or automation runs.
+pub type MessageDialogTestHook = fn (opts MessageDialogOptions) !MessageDialogResult
+
+@[heap]
+struct DialogTestState {
+mut:
+	mu                 &sync.Mutex = sync.new_mutex()
+	automation_enabled bool
+	pick_hook          ?DialogTestHook
+	message_hook       ?MessageDialogTestHook
+}
+
+const g_dialog_test_state = &DialogTestState{
+	mu: sync.new_mutex()
+}
+
+// set_dialog_automation_enabled enables or disables deterministic dialog test
+// overrides (`VULPI_TEST_DIALOG_RESPONSE` and registered test hooks) for the
+// current process when WebDriver automation is active.
+pub fn set_dialog_automation_enabled(enabled bool) {
+	mut st := g_dialog_test_state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.automation_enabled = enabled
+}
+
+// set_dialog_test_hook registers or clears an in-process override for `pick_path`
+// (honored only when debug/test mode or automation is enabled).
+pub fn set_dialog_test_hook(hook ?DialogTestHook) {
+	mut st := g_dialog_test_state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.pick_hook = hook
+}
+
+// set_message_dialog_test_hook registers or clears an in-process override for
+// `show_message_dialog` (honored only when debug/test mode or automation is enabled).
+pub fn set_message_dialog_test_hook(hook ?MessageDialogTestHook) {
+	mut st := g_dialog_test_state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.message_hook = hook
+}
+
+fn dialog_test_mode_allowed_with(is_test_or_debug bool, automation_flag bool, env_auto string, env_wv_auto string) bool {
+	if is_test_or_debug || automation_flag {
+		return true
+	}
+	for raw in [env_auto, env_wv_auto] {
+		val := raw.trim_space().to_lower()
+		if val == '1' || val == 'true' {
+			return true
+		}
+	}
+	return false
+}
+
+fn dialog_test_mode_allowed() bool {
+	mut is_test_or_debug := false
+	$if test {
+		is_test_or_debug = true
+	}
+	$if debug {
+		is_test_or_debug = true
+	}
+	mut st := g_dialog_test_state
+	st.mu.lock()
+	auto_flag := st.automation_enabled
+	st.mu.unlock()
+	return dialog_test_mode_allowed_with(is_test_or_debug, auto_flag, os.getenv('VULPI_AUTOMATION'),
+		os.getenv('VULPI_WEBVIEW_AUTOMATION'))
+}
+
+// resolve_save_dialog_dir resolves the fallback initial folder for a save dialog
+// to `docs_dir` (when non-empty) or `home_dir` when `default_path` is empty,
+// avoiding the process working directory.
+pub fn resolve_save_dialog_dir(default_path string, docs_dir string, home_dir string) string {
+	trimmed := default_path.trim_space()
+	if trimmed != '' {
+		return trimmed
+	}
+	if docs_dir.trim_space() != '' {
+		return docs_dir.trim_space()
+	}
+	return home_dir.trim_space()
+}
+
+fn default_save_dialog_dir() string {
+	home := os.home_dir()
+	docs := os.join_path(home, 'Documents')
+	if home != '' && os.is_dir(docs) {
+		return docs
+	}
+	return home
+}
+
+fn effective_dialog_options(opts DialogOptions) DialogOptions {
+	if opts.kind != .save_file || opts.default_path.trim_space() != '' {
+		return opts
+	}
+	$if linux {
+		// Linux C helper prefers g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS)
+		// with fallback to g_get_home_dir() when default_path is empty.
+		return opts
+	} $else {
+		return DialogOptions{
+			kind:              opts.kind
+			title:             opts.title
+			default_path:      default_save_dialog_dir()
+			default_name:      opts.default_name
+			filters:           opts.filters
+			multiple:          opts.multiple
+			confirm_overwrite: opts.confirm_overwrite
+		}
+	}
+}
+
+fn parse_test_dialog_response(raw string, opts DialogOptions) DialogResult {
+	trimmed := raw.trim_space()
+	low := trimmed.to_lower()
+	if low == '' || low == 'cancel' || low == 'cancelled' {
+		return DialogResult{
+			cancelled: true
+		}
+	}
+	mut paths := []string{}
+	if trimmed.starts_with('[') {
+		decoded := json2.decode[[]string](trimmed) or { []string{} }
+		for p in decoded {
+			if p.trim_space() != '' {
+				paths << p.trim_space()
+			}
+		}
+	} else if trimmed.contains('\x1e') {
+		for p in trimmed.split('\x1e') {
+			if p.trim_space() != '' {
+				paths << p.trim_space()
+			}
+		}
+	} else if opts.multiple && trimmed.contains('|') {
+		for p in trimmed.split('|') {
+			if p.trim_space() != '' {
+				paths << p.trim_space()
+			}
+		}
+	} else {
+		paths << trimmed
+	}
+	if paths.len == 0 {
+		return DialogResult{
+			cancelled: true
+		}
+	}
+	if !opts.multiple && paths.len > 1 {
+		paths = [paths[0]]
+	}
+	return DialogResult{
+		path:  paths[0]
+		paths: paths
+	}
+}
+
+fn parse_test_message_dialog_response(raw string, opts MessageDialogOptions) MessageDialogResult {
+	low := raw.trim_space().to_lower()
+	confirmed := low in ['ok', 'yes', 'confirm', 'confirmed', 'true', '1']
+	btn := if opts.buttons == .ok {
+		if opts.ok_label != '' { opts.ok_label } else { 'ok' }
+	} else if opts.buttons == .yes_no {
+		if confirmed {
+			if opts.ok_label != '' { opts.ok_label } else { 'yes' }
+		} else {
+			if opts.cancel_label != '' { opts.cancel_label } else { 'no' }
+		}
+	} else {
+		if confirmed {
+			if opts.ok_label != '' { opts.ok_label } else { 'ok' }
+		} else {
+			if opts.cancel_label != '' { opts.cancel_label } else { 'cancel' }
+		}
+	}
+	return MessageDialogResult{
+		confirmed: confirmed
+		button:    btn
+	}
+}
+
 fn (opts DialogOptions) validate() ! {
 	if opts.title.contains('\x00') || opts.title.len > 4096 {
 		return InvalidConfigError{
@@ -163,8 +355,22 @@ fn encode_dialog_filters(filters []FileFilter) !string {
 // Cancellation returns `DialogResult{ cancelled: true }`.
 pub fn pick_path(opts DialogOptions) !DialogResult {
 	opts.validate()!
+	eff := effective_dialog_options(opts)
+	if dialog_test_mode_allowed() {
+		mut st := g_dialog_test_state
+		st.mu.lock()
+		hook := st.pick_hook
+		st.mu.unlock()
+		if h := hook {
+			return h(eff)
+		}
+		env_resp := os.getenv('VULPI_TEST_DIALOG_RESPONSE')
+		if env_resp.trim_space() != '' {
+			return parse_test_dialog_response(env_resp, eff)
+		}
+	}
 	$if linux || darwin || windows {
-		return native_pick_path(opts)
+		return native_pick_path(eff)
 	} $else {
 		return UnsupportedError{
 			message: 'webview: native dialogs are unsupported on this platform'
@@ -218,6 +424,19 @@ pub fn pick_path_async(opts DialogOptions, cb DialogAsyncCallback) ! {
 // dialog on the main UI thread.
 pub fn show_message_dialog(opts MessageDialogOptions) !MessageDialogResult {
 	opts.validate()!
+	if dialog_test_mode_allowed() {
+		mut st := g_dialog_test_state
+		st.mu.lock()
+		hook := st.message_hook
+		st.mu.unlock()
+		if h := hook {
+			return h(opts)
+		}
+		env_resp := os.getenv('VULPI_TEST_DIALOG_RESPONSE')
+		if env_resp.trim_space() != '' {
+			return parse_test_message_dialog_response(env_resp, opts)
+		}
+	}
 	$if linux || darwin || windows {
 		return native_show_message_dialog(opts)
 	} $else {

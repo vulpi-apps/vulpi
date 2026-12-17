@@ -269,3 +269,129 @@ fn test_menu_submenu_id_and_services_role_validation() {
 		assert false, 'expected InvalidConfigError for invalid submenu id'
 	}
 }
+
+fn test_menu_punctuation_accelerators_insert_printscreen_and_gdk_keysyms() ! {
+	cases := [
+		['CmdOrCtrl++', 'CmdOrCtrl+Plus', 'plus'],
+		['Ctrl+Plus', 'Ctrl+Plus', 'plus'],
+		['Ctrl+Shift+[', 'Ctrl+Shift+[', 'bracketleft'],
+		['Ctrl+Shift+]', 'Ctrl+Shift+]', 'bracketright'],
+		['Ctrl+;', 'Ctrl+;', 'semicolon'],
+		["Ctrl+'", "Ctrl+'", 'apostrophe'],
+		['Ctrl+\\', 'Ctrl+\\', 'backslash'],
+		['Ctrl+`', 'Ctrl+`', 'grave'],
+		['Ctrl+,', 'Ctrl+,', 'comma'],
+		['Ctrl+.', 'Ctrl+.', 'period'],
+		['Ctrl+/', 'Ctrl+/', 'slash'],
+		['Ctrl+-', 'Ctrl+-', 'minus'],
+		['Ctrl+=', 'Ctrl+=', 'equal'],
+		['Ctrl+Insert', 'Ctrl+Insert', 'Insert'],
+		['Ctrl+PrintScreen', 'Ctrl+PrintScreen', 'Print'],
+	]
+	for row in cases {
+		acc := parse_accelerator(row[0])!
+		assert acc.canonical == row[1], 'expected canonical "${row[1]}" for "${row[0]}", got "${acc.canonical}"'
+		assert accel_gdk_keysym_name(acc.key) == row[2], 'expected GDK keysym "${row[2]}" for "${acc.key}"'
+	}
+}
+
+fn test_menu_new_roles_suppression_website_label_and_rgba_about() ! {
+	assert parse_menu_item_role('minimize')! == .minimize
+	assert parse_menu_item_role('maximize')! == .maximize
+	assert parse_menu_item_role('zoom')! == .maximize
+	assert parse_menu_item_role('undo')! == .undo
+	assert parse_menu_item_role('redo')! == .redo
+	assert parse_menu_item_role('window_menu')! == .window_menu
+	assert parse_menu_item_role('window')! == .window_menu
+	assert parse_menu_item_role('help_menu')! == .help_menu
+	assert parse_menu_item_role('help')! == .help_menu
+
+	rgba := []u8{len: 16, init: 255}
+	items := [
+		MenuItem{
+			kind:     .submenu
+			label:    'App'
+			children: [
+				MenuItem{
+					role:          .about
+					about_options: AboutOptions{
+						app_name:      'Dez'
+						version:       '0.20.0'
+						website:       'https://vulpi.dev'
+						website_label: 'Visit Vulpi'
+						icon_rgba:     rgba
+						icon_width:    2
+						icon_height:   2
+					}
+				},
+				MenuItem{
+					role: .undo
+				},
+				MenuItem{
+					role: .redo
+				},
+				MenuItem{
+					role: .minimize
+				},
+				MenuItem{
+					role: .maximize
+				},
+			]
+		},
+		MenuItem{
+			kind: .submenu
+			role: .window_menu
+		},
+		MenuItem{
+			kind: .submenu
+			role: .help_menu
+		},
+	]
+	prepared := prepare_menu_owned(items, true)!
+	assert prepared.entries.len == 8
+	// Built-in roles must NOT emit menu:action scripts.
+	for i, s in prepared.scripts {
+		assert s == '', 'expected empty menu:action script for entry ${i}, got "${s}"'
+	}
+	about_entry := prepared.entries[1]
+	assert unsafe { cstring_to_vstring(about_entry.about_website_label) } == 'Visit Vulpi'
+	assert about_entry.about_icon_width == 2
+	assert about_entry.about_icon_height == 2
+	assert about_entry.about_icon_rgba != unsafe { nil }
+	assert prepared.entries[6].role == int(MenuItemRole.window_menu)
+	assert prepared.entries[7].role == int(MenuItemRole.help_menu)
+
+	// Invalid RGBA dimensions fail closed.
+	prepare_menu_owned([
+		MenuItem{
+			kind:     .submenu
+			label:    'App'
+			children: [
+				MenuItem{
+					role:          .about
+					about_options: AboutOptions{
+						app_name:    'Bad'
+						icon_rgba:   [u8(1), 2, 3]
+						icon_width:  2
+						icon_height: 2
+					}
+				},
+			]
+		},
+	], true) or {
+		assert err is InvalidConfigError
+		return
+	}
+	assert false, 'expected InvalidConfigError for mismatched about_options.icon_rgba length'
+}
+
+fn test_menu_popup_options_and_closed_script() {
+	opts := PopupMenuOptions{
+		x: 42.5
+		y: 84.0
+	}
+	assert opts.x or { 0.0 } == 42.5
+	assert opts.y or { 0.0 } == 84.0
+	assert menu_closed_event == 'menu:closed'
+	assert menu_closed_script() == 'window.__vulpi__ && window.__vulpi__.emit("menu:closed", "");'
+}

@@ -648,3 +648,113 @@ fn check_webkit_bridge_replies(queued bool) ! {
 		assert result == 'ok'
 	}
 }
+
+fn test_extract_bridge_message_id_and_oversized_rejection() {
+	assert extract_bridge_message_id('{"id":"req-42","command":"echo","payload":"' +
+		'x'.repeat(2048) + '"}') == 'req-42'
+	wrapped := '{"__vulpi_t":"tok","__vulpi_top":true,"__vulpi_u":"vulpi://app/index.html","__vulpi_o":"vulpi://app","__vulpi_m":"{\\"id\\":\\"wrap-7\\",\\"command\\":\\"echo\\",\\"payload\\":\\"' +
+		'x'.repeat(2048) + '\\"}"}'
+	assert extract_bridge_message_id(wrapped) == 'wrap-7'
+	assert extract_bridge_message_id('not-json') == ''
+
+	rej := bridge_payload_too_large_script('{"id":"big-1","command":"echo","payload":"x"}',
+		4096, 1024)
+	assert rej.contains('window.__vulpi__._reject("big-1"')
+	assert rej.contains('payload_too_large')
+
+	router, perms := granted_router()
+	ctx := &BridgeContext{
+		view:              unsafe { voidptr(1) }
+		router:            &router
+		perms:             perms
+		window:            'main'
+		origin:            'vulpi://app'
+		enabled:           true
+		max_payload_bytes: 64
+	}
+	oversized := '{"id":"ovr-1","command":"echo","payload":"' + 'a'.repeat(128) + '"}'
+	script := handle_bridge_context_message(ctx, oversized, 'vulpi://app')
+	assert script.contains('_reject("ovr-1"')
+	assert script.contains('payload_too_large')
+}
+
+fn test_bridge_script_limits_and_channel_throw_isolation() {
+	src := bridge_script()
+	assert src.contains('limits: limits')
+	assert src.contains('maxPayloadBytes')
+	assert src.contains('stopOnError')
+	assert src.contains('queueMicrotask')
+	assert src.contains('closeChannel')
+
+	cfg_src := bridge_script_for_config(Config{ max_payload_bytes: 8388608 })
+	assert cfg_src.contains('window.__vulpi_max_payload_bytes__=8388608;')
+}
+
+fn test_bridge_emit_raw_script_preserves_key_order_and_blocks_injection() {
+	raw := '{"z":1,"a":[1,2,3],"m":"ok"}'
+	script := bridge_emit_raw_script('channel:s1:data', raw)
+	assert script == 'window.__vulpi__ && window.__vulpi__.emit("channel:s1:data", {"z":1,"a":[1,2,3],"m":"ok"});'
+
+	xss := bridge_emit_raw_script('ev', '{"html":"</script>\u2028\u2029"}')
+	assert !xss.contains('</script>')
+	assert xss.contains('<\\/script>\\u2028\\u2029')
+
+	injected := bridge_emit_raw_script('ev', '{"a":1};alert(1)')
+	assert injected == 'window.__vulpi__ && window.__vulpi__.emit("ev", "{\\"a\\":1};alert(1)");'
+}
+
+struct MockPlainBridgeView {}
+
+fn (m MockPlainBridgeView) navigate(url string) ! {}
+
+fn (m MockPlainBridgeView) eval(js string) ! {}
+
+fn (m MockPlainBridgeView) set_title(title string) ! {}
+
+fn (m MockPlainBridgeView) set_menu(items []MenuItem) ! {}
+
+fn (m MockPlainBridgeView) show_context_menu(items []MenuItem) ! {}
+
+fn test_config_track_a_fields_csp_mode_and_provider_helpers() ! {
+	cfg := Config{
+		data_dir:                '/tmp/vdata'
+		cache_dir:               '/tmp/vcache'
+		allow_devtools_release:  true
+		csp_disabled:            true
+		strict_guards:           true
+		bridge_main_frame_only:  true
+		allowed_schemes:         ['mailto', 'dezapp']
+		icon_rgba:               [u8(255), 0, 0, 255]
+		icon_width:              1
+		icon_height:             1
+		graceful_signal_quit:    true
+		graceful_webdriver_quit: true
+	}
+	cfg.validate()!
+	assert csp_mode(cfg) == .disabled
+	assert csp_mode(Config{ csp: "default-src 'self'" }) == .custom
+	assert csp_mode(Config{}) == .default_policy
+
+	bad_icon := Config{
+		icon_rgba:   [u8(1), 2, 3]
+		icon_width:  1
+		icon_height: 1
+	}
+	mut bad_icon_err := false
+	bad_icon.validate() or { bad_icon_err = true }
+	assert bad_icon_err
+
+	bad_scheme := Config{
+		allowed_schemes: ['javascript']
+	}
+	mut bad_scheme_err := false
+	bad_scheme.validate() or { bad_scheme_err = true }
+	assert bad_scheme_err
+
+	plain := MockPlainBridgeView{}
+	assert native_window_handle(plain) == unsafe { nil }
+	assert native_webview_handle(plain) == unsafe { nil }
+	assert view_guard_status(plain) == GuardStatus{}
+	assert !is_view_visible(plain)
+	assert view_page_generation(plain) == 0
+}

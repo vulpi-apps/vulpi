@@ -83,6 +83,79 @@ static char **vulpi_dragged_file_paths(int *out_count) {
         return list;
     }
 }
+#elif defined(__linux__)
+#include <gtk/gtk.h>
+
+static GMutex g_vulpi_linux_drag_mu;
+static char *g_vulpi_linux_drag_paths[VULPI_DROP_CAPACITY];
+static int g_vulpi_linux_drag_count = 0;
+
+static void vulpi_linux_clear_dragged_paths(void) {
+    g_mutex_lock(&g_vulpi_linux_drag_mu);
+    for (int i = 0; i < g_vulpi_linux_drag_count; ++i) {
+        free(g_vulpi_linux_drag_paths[i]);
+        g_vulpi_linux_drag_paths[i] = NULL;
+    }
+    g_vulpi_linux_drag_count = 0;
+    g_mutex_unlock(&g_vulpi_linux_drag_mu);
+}
+
+static void vulpi_linux_set_dragged_paths(const char * const *paths, int count) {
+    g_mutex_lock(&g_vulpi_linux_drag_mu);
+    for (int i = 0; i < g_vulpi_linux_drag_count; ++i) {
+        free(g_vulpi_linux_drag_paths[i]);
+        g_vulpi_linux_drag_paths[i] = NULL;
+    }
+    g_vulpi_linux_drag_count = 0;
+    if (paths != NULL && count > 0) {
+        for (int i = 0; i < count && g_vulpi_linux_drag_count < VULPI_DROP_CAPACITY; ++i) {
+            const char *p = paths[i];
+            if (!p || !*p) continue;
+            size_t len = strnlen(p, VULPI_DROP_PATH_LIMIT + 1);
+            if (len > VULPI_DROP_PATH_LIMIT) continue;
+            char *copy = (char *)calloc(len + 1, 1);
+            if (!copy) continue;
+            memcpy(copy, p, len);
+            copy[len] = '\0';
+            g_vulpi_linux_drag_paths[g_vulpi_linux_drag_count++] = copy;
+        }
+    }
+    g_mutex_unlock(&g_vulpi_linux_drag_mu);
+}
+
+static char **vulpi_dragged_file_paths(int *out_count) {
+    if (out_count) *out_count = 0;
+    g_mutex_lock(&g_vulpi_linux_drag_mu);
+    int n = g_vulpi_linux_drag_count;
+    if (n <= 0) {
+        g_mutex_unlock(&g_vulpi_linux_drag_mu);
+        return NULL;
+    }
+    char **list = (char **)calloc((size_t)n, sizeof(char *));
+    if (!list) {
+        g_mutex_unlock(&g_vulpi_linux_drag_mu);
+        return NULL;
+    }
+    int out_n = 0;
+    for (int i = 0; i < n; ++i) {
+        const char *src = g_vulpi_linux_drag_paths[i];
+        if (!src || !*src) continue;
+        size_t len = strnlen(src, VULPI_DROP_PATH_LIMIT + 1);
+        if (len > VULPI_DROP_PATH_LIMIT) continue;
+        char *copy = (char *)calloc(len + 1, 1);
+        if (!copy) continue;
+        memcpy(copy, src, len);
+        copy[len] = '\0';
+        list[out_n++] = copy;
+    }
+    g_mutex_unlock(&g_vulpi_linux_drag_mu);
+    if (out_n == 0) {
+        free(list);
+        return NULL;
+    }
+    if (out_count) *out_count = out_n;
+    return list;
+}
 #else
 static char **vulpi_dragged_file_paths(int *out_count) {
     if (out_count) *out_count = 0;
@@ -270,11 +343,38 @@ typedef struct {
 
 static void vulpi_drop_received(GtkWidget *widget, GdkDragContext *context,
     gint x, gint y, GtkSelectionData *selection, guint info, guint time, gpointer data) {
-    (void)widget; (void)x; (void)y; (void)info;
+    (void)x; (void)y; (void)info;
     VulpiDropPanel *panel = (VulpiDropPanel *)data;
+    int probing = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "vulpi-panel-probing"));
     gchar **uris = gtk_selection_data_get_uris(selection);
     gboolean accepted = FALSE;
     if (uris) {
+        if (probing) {
+            const char *tmp_paths[VULPI_DROP_CAPACITY];
+            char *owned[VULPI_DROP_CAPACITY];
+            int n = 0;
+            for (unsigned i = 0; uris[i] && n < VULPI_DROP_CAPACITY; ++i) {
+                gchar *host = NULL;
+                gchar *path = g_filename_from_uri(uris[i], &host, NULL);
+                if (path && (!host || !*host || !g_ascii_strcasecmp(host, "localhost")) && // DevSkim: ignore DS162092 (file://localhost URI host check)
+                    g_path_is_absolute(path)) {
+                    gchar *utf8 = g_filename_to_utf8(path, -1, NULL, NULL, NULL);
+                    if (utf8 && *utf8) {
+                        owned[n] = utf8;
+                        tmp_paths[n] = utf8;
+                        n++;
+                    } else {
+                        g_free(utf8);
+                    }
+                }
+                g_free(host); g_free(path);
+            }
+            vulpi_linux_set_dragged_paths(tmp_paths, n);
+            for (int i = 0; i < n; ++i) g_free(owned[i]);
+            g_object_set_data(G_OBJECT(widget), "vulpi-panel-probing", GINT_TO_POINTER(0));
+            g_strfreev(uris);
+            return;
+        }
         for (unsigned i = 0; uris[i] && panel->queue.count < VULPI_DROP_CAPACITY; ++i) {
             gchar *host = NULL;
             gchar *path = g_filename_from_uri(uris[i], &host, NULL);
@@ -288,7 +388,28 @@ static void vulpi_drop_received(GtkWidget *widget, GdkDragContext *context,
         }
         g_strfreev(uris);
     }
+    vulpi_linux_clear_dragged_paths();
+    g_object_set_data(G_OBJECT(widget), "vulpi-panel-active", GINT_TO_POINTER(0));
     gtk_drag_finish(context, accepted, FALSE, time);
+}
+static gboolean vulpi_drop_motion_cb(GtkWidget *widget, GdkDragContext *context,
+    gint x, gint y, guint time, gpointer data) {
+    (void)x; (void)y; (void)data;
+    int active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "vulpi-panel-active"));
+    if (!active) {
+        g_object_set_data(G_OBJECT(widget), "vulpi-panel-active", GINT_TO_POINTER(1));
+        g_object_set_data(G_OBJECT(widget), "vulpi-panel-probing", GINT_TO_POINTER(1));
+        GdkAtom uri_atom = gdk_atom_intern_static_string("text/uri-list");
+        gtk_drag_get_data(widget, context, uri_atom, time);
+    }
+    return FALSE;
+}
+static void vulpi_drop_leave_cb(GtkWidget *widget, GdkDragContext *context,
+    guint time, gpointer data) {
+    (void)context; (void)time; (void)data;
+    g_object_set_data(G_OBJECT(widget), "vulpi-panel-active", GINT_TO_POINTER(0));
+    g_object_set_data(G_OBJECT(widget), "vulpi-panel-probing", GINT_TO_POINTER(0));
+    vulpi_linux_clear_dragged_paths();
 }
 static gboolean vulpi_drop_hide(GtkWidget *window, GdkEvent *event, gpointer data) {
     (void)event; (void)data;
@@ -308,6 +429,8 @@ static void *vulpi_drop_open(const char *title) {
     GtkTargetEntry targets[] = {{(gchar *)"text/uri-list", 0, 0}};
     gtk_drag_dest_set(panel->window, GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_HIGHLIGHT |
         GTK_DEST_DEFAULT_DROP, targets, 1, GDK_ACTION_COPY);
+    g_signal_connect(panel->window, "drag-motion", G_CALLBACK(vulpi_drop_motion_cb), panel);
+    g_signal_connect(panel->window, "drag-leave", G_CALLBACK(vulpi_drop_leave_cb), panel);
     g_signal_connect(panel->window, "drag-data-received", G_CALLBACK(vulpi_drop_received), panel);
     g_signal_connect(panel->window, "delete-event", G_CALLBACK(vulpi_drop_hide), panel);
     gtk_widget_show_all(panel->window);

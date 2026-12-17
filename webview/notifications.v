@@ -7,12 +7,16 @@ import x.json2
 // notification_activated_event is the bridge event emitted when a user activates a notification.
 pub const notification_activated_event = 'notification:activated'
 
+$if linux || darwin || windows {
+	fn C.vulpi_notification_set_click_actions(actions_csv &char)
+}
+
 // NotificationOptions contains the plain-text notification content.
 pub struct NotificationOptions {
 pub:
 	// title is the visible heading.
 	title string
-	// body is the visible message.
+	// body is the visible message (may be empty).
 	body string
 	// id is an optional stable application identifier echoed on click activation.
 	id string
@@ -20,6 +24,9 @@ pub:
 	action_label string
 	// app_name optionally overrides the OS notification application name for this call.
 	app_name string
+	// click_actions optionally lists native action keys that trigger activation
+	// (defaults to `['default']` when empty; `['*']` accepts any action).
+	click_actions []string
 }
 
 // NotificationActivatedEvent describes a user click/activation of a desktop notification.
@@ -46,6 +53,40 @@ mut:
 
 const g_notif_hub = &NotificationHub{
 	mu: sync.new_mutex()
+}
+
+// truncate_utf8 truncates `s` to at most `max_bytes` bytes without splitting a
+// multi-byte UTF-8 codepoint.
+pub fn truncate_utf8(s string, max_bytes int) string {
+	if max_bytes <= 0 {
+		return ''
+	}
+	if s.len <= max_bytes {
+		return s
+	}
+	mut cut := max_bytes
+	for cut > 0 && (s[cut] & 0xc0) == 0x80 {
+		cut--
+	}
+	if cut == 0 {
+		return ''
+	}
+	lead := s[cut]
+	rune_len := if (lead & 0x80) == 0 {
+		1
+	} else if (lead & 0xe0) == 0xc0 {
+		2
+	} else if (lead & 0xf0) == 0xe0 {
+		3
+	} else if (lead & 0xf8) == 0xf0 {
+		4
+	} else {
+		1
+	}
+	if cut + rune_len > max_bytes {
+		return s[..cut]
+	}
+	return s[..cut + rune_len]
 }
 
 // on_notification_activated registers a callback invoked when a notification is clicked.
@@ -148,8 +189,7 @@ pub fn (ticket NotificationTicket) notification_id() string {
 }
 
 fn (opts NotificationOptions) validate() ! {
-	if opts.title.trim_space() == '' || opts.body.trim_space() == ''
-		|| opts.title.len > 256 || opts.body.len > 4096 || opts.title.contains('\x00')
+	if opts.title.trim_space() == '' || opts.title.contains('\x00')
 		|| opts.body.contains('\x00') || opts.id.contains('\x00') || opts.id.len > 255
 		|| opts.action_label.contains('\x00') || opts.action_label.len > 128
 		|| opts.app_name.contains('\x00') || opts.app_name.len > 127 {
@@ -157,15 +197,50 @@ fn (opts NotificationOptions) validate() ! {
 			message: 'webview: invalid notification title or body'
 		}
 	}
+	for act in opts.click_actions {
+		if act.contains('\x00') || act.contains(',') || act.len > 128 {
+			return InvalidConfigError{
+				message: 'webview: invalid notification click action "${act}"'
+			}
+		}
+	}
+}
+
+fn (opts NotificationOptions) normalized() NotificationOptions {
+	return NotificationOptions{
+		title:         truncate_utf8(opts.title, 256)
+		body:          truncate_utf8(opts.body, 4096)
+		id:            opts.id
+		action_label:  opts.action_label
+		app_name:      opts.app_name
+		click_actions: opts.click_actions
+	}
+}
+
+fn encode_click_actions_csv(actions []string) string {
+	mut filtered := []string{}
+	for act in actions {
+		t := act.trim_space()
+		if t != '' {
+			filtered << t
+		}
+	}
+	if filtered.len == 0 {
+		return 'default'
+	}
+	return filtered.join(',')
 }
 
 // show_notification submits a plain-text notification to the desktop.
-// On macOS it requests authorization asynchronously. Keep the UI event
-// loop running. No page permission is granted by this host API.
+// On Linux and macOS it submits asynchronously without blocking the UI loop.
+// No page permission is granted by this host API.
 pub fn show_notification(opts NotificationOptions) !NotificationTicket {
 	opts.validate()!
+	norm := opts.normalized()
 	$if linux || darwin || windows {
-		return native_notification_show(opts)
+		actions_csv := encode_click_actions_csv(norm.click_actions)
+		C.vulpi_notification_set_click_actions(actions_csv.str)
+		return native_notification_show(norm)
 	} $else {
 		return UnsupportedError{
 			message: 'webview: native notifications are unsupported on this platform'

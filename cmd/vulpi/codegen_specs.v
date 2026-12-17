@@ -791,7 +791,7 @@ pub fn core_command_specs() []ipc.CommandSpec {
 }
 
 // window_core_command_specs appends canonical `ipc.CommandSpec` entries for
-// all 23 `window.*` core commands.
+// all 24 `window.*` core commands.
 fn window_core_command_specs() []ipc.CommandSpec {
 	return [
 		ipc.CommandSpec{
@@ -808,6 +808,7 @@ fn window_core_command_specs() []ipc.CommandSpec {
 		},
 		ipc.CommandSpec{ command: 'window.show', description: 'Show the current or specified native window.', capability: 'window.show', payload_format: 'json', output_kind: .string_type },
 		ipc.CommandSpec{ command: 'window.hide', description: 'Hide the current or specified native window.', capability: 'window.hide', payload_format: 'json', output_kind: .string_type },
+		ipc.CommandSpec{ command: 'window.is_visible', description: 'Report whether the native window is currently visible.', capability: 'window.is_visible', payload_format: 'json', output_kind: .bool_type },
 		ipc.CommandSpec{ command: 'window.focus', description: 'Focus and raise the current or specified native window.', capability: 'window.focus', payload_format: 'json', output_kind: .string_type },
 		ipc.CommandSpec{ command: 'window.is_focused', description: 'Report whether the native window currently holds focus.', capability: 'window.is_focused', payload_format: 'json', output_kind: .bool_type },
 		ipc.CommandSpec{
@@ -905,6 +906,7 @@ fn window_core_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'height', kind: .int_type },
 				ipc.FieldSpec{ name: 'scale_factor', kind: .float_type },
 				ipc.FieldSpec{ name: 'is_primary', kind: .bool_type },
+				ipc.FieldSpec{ name: 'work_area', kind: .object_type },
 			]
 		},
 		ipc.CommandSpec{ command: 'window.open_devtools', description: 'Open the WebView developer tools inspector.', capability: 'window.open_devtools', payload_format: 'json', output_kind: .string_type },

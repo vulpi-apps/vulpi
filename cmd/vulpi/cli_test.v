@@ -1,5 +1,6 @@
 module main
 
+import net
 import net.http
 import os
 import vulpi.bundler
@@ -736,10 +737,11 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 	assert t_rep.findings.any(it.message.contains('externalBin'))
 	assert t_rep.findings.any(it.message.contains('Tauri shell capability'))
 
-	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2/M4 mobile & snapshot commands (125 total)
+	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2/M4 mobile & snapshot + window.is_visible (126 total)
 	specs := core_command_specs()
-	assert specs.len == 125
+	assert specs.len == 126
 	ts := generate_codegen_output('ts')
+	assert ts.contains('windowIsVisible') && ts.contains('work_area')
 	assert ts.contains('fsMove') && ts.contains('httpStream') && ts.contains('grantCheck')
 		&& ts.contains('openerOpenUrl') && ts.contains('idleUserIdleMs')
 		&& ts.contains('confinementCapabilities') && ts.contains('menuSet')
@@ -1244,4 +1246,42 @@ fn test_mobile_dev_live_reload_sse_and_doctor_target_json() ! {
 	bcfg := bundle_config(bplan)
 	assert bcfg.effective_resources().len == 1
 	assert bcfg.effective_resources()[0].dst == 'web/assets'
+}
+
+fn test_dev_environment_inheritance_and_before_dev_command() ! {
+	// PRE-1: dev_child_environment preserves inherited environment variables while overlaying dev vars.
+	base := {
+		'HOME':            '/home/tester'
+		'DISPLAY':         ':99'
+		'WAYLAND_DISPLAY': 'wayland-0'
+	}
+	dev_env := dev_child_environment(base, 'http://127.0.0.1:5173', true)
+	assert dev_env['HOME'] == '/home/tester'
+	assert dev_env['DISPLAY'] == ':99'
+	assert dev_env['WAYLAND_DISPLAY'] == 'wayland-0'
+	assert dev_env['VULPI_DEV_URL'] == 'http://127.0.0.1:5173'
+	assert dev_env['VULPI_DEVTOOLS'] == '1'
+
+	// PRE-1: start_before_dev_command + wait_for_dev_url_ready + stop_before_dev_command lifecycle.
+	tmp := os.join_path(os.temp_dir(), 'vulpi-cli-dev-cmd-${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	os.mkdir_all(tmp)!
+	defer { os.rmdir_all(tmp) or {} }
+
+	$if !windows {
+		mut ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+		port := ln.addr()!.port()!
+		defer { ln.close() or {} }
+		mut proc := start_before_dev_command(tmp, 'sleep 15')!
+		wait_for_dev_url_ready('http://127.0.0.1:${port}', 1500, mut proc)!
+		stop_before_dev_command(mut proc)
+
+		mut fail_proc := start_before_dev_command(tmp, 'exit 3')!
+		mut early_exit := false
+		wait_for_dev_url_ready('http://127.0.0.1:1', 1500, mut fail_proc) or {
+			early_exit = err.msg().contains('beforeDevCommand exited')
+		}
+		stop_before_dev_command(mut fail_proc)
+		assert early_exit
+	}
 }

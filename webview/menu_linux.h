@@ -5,28 +5,76 @@
 #include "menu_native.h"
 #include <string.h>
 
+static VulpiMenuCheckToggleFn g_vulpi_menu_check_cb = NULL;
+
+static void vulpi_gtk_menu_set_check_cb(void *cb) {
+    g_vulpi_menu_check_cb = (VulpiMenuCheckToggleFn)cb;
+}
+
 typedef struct {
+    char *id;
     char *script;
     char *about_app;
     char *about_ver;
     char *about_copy;
     char *about_web;
+    char *about_web_label;
     char *about_icon;
+    unsigned char *about_icon_rgba;
+    int about_icon_w;
+    int about_icon_h;
     int role;
+    int is_check;
+    int is_application;
     GtkWidget *window;
     GtkWidget *view;
 } VulpiGtkMenuData;
 
+typedef struct {
+    GtkWidget *view;
+    char *closed_script;
+    int closed_emitted;
+} VulpiGtkPopupData;
+
+static void vulpi_gtk_pixbuf_free(guchar *pixels, gpointer data) {
+    (void)data;
+    g_free(pixels);
+}
+
 static void vulpi_gtk_menu_data_free(gpointer ptr) {
     VulpiGtkMenuData *d = (VulpiGtkMenuData *)ptr;
     if (!d) return;
+    g_free(d->id);
     g_free(d->script);
     g_free(d->about_app);
     g_free(d->about_ver);
     g_free(d->about_copy);
     g_free(d->about_web);
+    g_free(d->about_web_label);
     g_free(d->about_icon);
+    g_free(d->about_icon_rgba);
     g_free(d);
+}
+
+static void vulpi_gtk_popup_data_free(gpointer ptr) {
+    VulpiGtkPopupData *pd = (VulpiGtkPopupData *)ptr;
+    if (!pd) return;
+    if (pd->view != NULL) {
+        g_object_remove_weak_pointer(G_OBJECT(pd->view), (gpointer *)&pd->view);
+        pd->view = NULL;
+    }
+    g_free(pd->closed_script);
+    g_free(pd);
+}
+
+static void vulpi_gtk_menu_toggled(GtkCheckMenuItem *item, gpointer unused) {
+    (void)unused;
+    VulpiGtkMenuData *d = (VulpiGtkMenuData *)g_object_get_data(G_OBJECT(item), "vulpi-menu-data");
+    if (!d || !d->is_application || !d->id || !d->id[0]) return;
+    int active = gtk_check_menu_item_get_active(item) ? 1 : 0;
+    if (g_vulpi_menu_check_cb != NULL) {
+        g_vulpi_menu_check_cb((void *)d->window, d->id, active);
+    }
 }
 
 static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
@@ -38,12 +86,42 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
         if (d->about_app && d->about_app[0]) gtk_about_dialog_set_program_name(dlg, d->about_app);
         if (d->about_ver && d->about_ver[0]) gtk_about_dialog_set_version(dlg, d->about_ver);
         if (d->about_copy && d->about_copy[0]) gtk_about_dialog_set_copyright(dlg, d->about_copy);
-        if (d->about_web && d->about_web[0]) gtk_about_dialog_set_website(dlg, d->about_web);
+        if (d->about_web && d->about_web[0]) {
+            gtk_about_dialog_set_website(dlg, d->about_web);
+            if (d->about_web_label && d->about_web_label[0]) {
+                gtk_about_dialog_set_website_label(dlg, d->about_web_label);
+            }
+        }
         if (d->about_icon && d->about_icon[0]) {
             GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale(d->about_icon, 64, 64, TRUE, NULL);
             if (pb) {
                 gtk_about_dialog_set_logo(dlg, pb);
                 g_object_unref(pb);
+            }
+        } else if (d->about_icon_rgba != NULL && d->about_icon_w > 0 && d->about_icon_h > 0) {
+            size_t sz = (size_t)d->about_icon_w * (size_t)d->about_icon_h * 4;
+            guchar *pix = (guchar *)g_malloc(sz);
+            if (pix) {
+                memcpy(pix, d->about_icon_rgba, sz);
+                GdkPixbuf *pb = gdk_pixbuf_new_from_data(pix, GDK_COLORSPACE_RGB, TRUE, 8,
+                    d->about_icon_w, d->about_icon_h, d->about_icon_w * 4,
+                    vulpi_gtk_pixbuf_free, NULL);
+                if (pb) {
+                    if (d->about_icon_w != 64 || d->about_icon_h != 64) {
+                        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pb, 64, 64, GDK_INTERP_BILINEAR);
+                        if (scaled) {
+                            gtk_about_dialog_set_logo(dlg, scaled);
+                            g_object_unref(scaled);
+                        } else {
+                            gtk_about_dialog_set_logo(dlg, pb);
+                        }
+                    } else {
+                        gtk_about_dialog_set_logo(dlg, pb);
+                    }
+                    g_object_unref(pb);
+                } else {
+                    g_free(pix);
+                }
             }
         }
         if (d->window) gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(d->window));
@@ -59,16 +137,50 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
         webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(d->view), WEBKIT_EDITING_COMMAND_SELECT_ALL);
     } else if (d->role == 11 && d->window) {
         gtk_window_close(GTK_WINDOW(d->window));
+    } else if (d->role == 12 && d->window) {
+        gtk_window_iconify(GTK_WINDOW(d->window));
+    } else if (d->role == 13 && d->window) {
+        if (gtk_window_is_maximized(GTK_WINDOW(d->window))) {
+            gtk_window_unmaximize(GTK_WINDOW(d->window));
+        } else {
+            gtk_window_maximize(GTK_WINDOW(d->window));
+        }
+    } else if (d->role == 14 && d->view) {
+        webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(d->view), WEBKIT_EDITING_COMMAND_UNDO);
+    } else if (d->role == 15 && d->view) {
+        webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(d->view), WEBKIT_EDITING_COMMAND_REDO);
     }
-    if (d->script && d->script[0] && d->view) {
+    if (d->role == 0 && d->script && d->script[0] && d->view) {
         webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(d->view), d->script, -1,
             NULL, NULL, NULL, NULL, NULL);
     }
 }
 
+static const char *vulpi_gtk_keysym_for_token(const char *last) {
+    if (!last || !last[0]) return NULL;
+    if (g_ascii_strcasecmp(last, "Space") == 0) return "space";
+    if (g_ascii_strcasecmp(last, "Backspace") == 0) return "BackSpace";
+    if (g_ascii_strcasecmp(last, "PageUp") == 0) return "Page_Up";
+    if (g_ascii_strcasecmp(last, "PageDown") == 0) return "Page_Down";
+    if (g_ascii_strcasecmp(last, "PrintScreen") == 0) return "Print";
+    if (g_ascii_strcasecmp(last, "Plus") == 0) return "plus";
+    if (strcmp(last, ",") == 0) return "comma";
+    if (strcmp(last, ".") == 0) return "period";
+    if (strcmp(last, "/") == 0) return "slash";
+    if (strcmp(last, "-") == 0) return "minus";
+    if (strcmp(last, "=") == 0) return "equal";
+    if (strcmp(last, "[") == 0) return "bracketleft";
+    if (strcmp(last, "]") == 0) return "bracketright";
+    if (strcmp(last, ";") == 0) return "semicolon";
+    if (strcmp(last, "'") == 0) return "apostrophe";
+    if (strcmp(last, "\\") == 0) return "backslash";
+    if (strcmp(last, "`") == 0) return "grave";
+    return NULL;
+}
+
 static gboolean vulpi_gtk_parse_accel(const char *canon, guint *out_key, GdkModifierType *out_mods) {
     if (!canon || !canon[0]) return FALSE;
-    GString *gs = g_string_new("");
+    GString *mod_gs = g_string_new("");
     char buf[129];
     size_t len = strnlen(canon, 128);
     for (size_t i = 0; i < len; ++i) buf[i] = canon[i];
@@ -79,38 +191,68 @@ static gboolean vulpi_gtk_parse_accel(const char *canon, guint *out_key, GdkModi
     while (tok) {
         char *next = strtok_r(NULL, "+", &saveptr);
         if (next) {
-            if (g_ascii_strcasecmp(tok, "CmdOrCtrl") == 0) g_string_append(gs, "<Primary>");
-            else if (g_ascii_strcasecmp(tok, "Ctrl") == 0) g_string_append(gs, "<Control>");
-            else if (g_ascii_strcasecmp(tok, "Alt") == 0) g_string_append(gs, "<Alt>");
-            else if (g_ascii_strcasecmp(tok, "Shift") == 0) g_string_append(gs, "<Shift>");
-            else if (g_ascii_strcasecmp(tok, "Meta") == 0) g_string_append(gs, "<Super>");
+            if (g_ascii_strcasecmp(tok, "CmdOrCtrl") == 0) g_string_append(mod_gs, "<Primary>");
+            else if (g_ascii_strcasecmp(tok, "Ctrl") == 0) g_string_append(mod_gs, "<Control>");
+            else if (g_ascii_strcasecmp(tok, "Alt") == 0) g_string_append(mod_gs, "<Alt>");
+            else if (g_ascii_strcasecmp(tok, "Shift") == 0) g_string_append(mod_gs, "<Shift>");
+            else if (g_ascii_strcasecmp(tok, "Meta") == 0) g_string_append(mod_gs, "<Super>");
         } else {
             last = tok;
         }
         tok = next;
     }
-    if (last && last[0]) {
-        if (g_ascii_strcasecmp(last, "Space") == 0) g_string_append(gs, "space");
-        else if (g_ascii_strcasecmp(last, "Backspace") == 0) g_string_append(gs, "BackSpace");
-        else if (g_ascii_strcasecmp(last, "PageUp") == 0) g_string_append(gs, "Page_Up");
-        else if (g_ascii_strcasecmp(last, "PageDown") == 0) g_string_append(gs, "Page_Down");
-        else if (g_ascii_strcasecmp(last, "Plus") == 0) g_string_append(gs, "plus");
-        else if (strcmp(last, ",") == 0) g_string_append(gs, "comma");
-        else if (strcmp(last, ".") == 0) g_string_append(gs, "period");
-        else if (strcmp(last, "/") == 0) g_string_append(gs, "slash");
-        else if (strcmp(last, "-") == 0) g_string_append(gs, "minus");
-        else if (strcmp(last, "=") == 0) g_string_append(gs, "equal");
-        else if (last[0] != '\0' && last[1] == '\0' && last[0] >= 'A' && last[0] <= 'Z') {
-            g_string_append_c(gs, (gchar)(last[0] + 32));
-        } else {
-            g_string_append(gs, last);
-        }
+    if (!last || !last[0]) {
+        g_string_free(mod_gs, TRUE);
+        return FALSE;
+    }
+    GString *full_gs = g_string_new(mod_gs->str);
+    const char *mapped = vulpi_gtk_keysym_for_token(last);
+    if (mapped != NULL) {
+        g_string_append(full_gs, mapped);
+    } else if (last[0] != '\0' && last[1] == '\0' && last[0] >= 'A' && last[0] <= 'Z') {
+        g_string_append_c(full_gs, (gchar)(last[0] + 32));
+    } else {
+        g_string_append(full_gs, last);
     }
     *out_key = 0;
     *out_mods = 0;
-    gtk_accelerator_parse(gs->str, out_key, out_mods);
-    g_string_free(gs, TRUE);
+    gtk_accelerator_parse(full_gs->str, out_key, out_mods);
+    if (*out_key == 0 && g_utf8_validate(last, -1, NULL)) {
+        const char *next_ch = g_utf8_next_char(last);
+        if (next_ch != NULL && next_ch[0] == '\0') {
+            gunichar uc = g_utf8_get_char(last);
+            guint kv = gdk_unicode_to_keyval(uc);
+            if (kv != 0 && kv != GDK_KEY_VoidSymbol) {
+                guint dummy_key = 0;
+                GdkModifierType parsed_mods = 0;
+                GString *dummy_gs = g_string_new(mod_gs->str);
+                g_string_append_c(dummy_gs, 'a');
+                gtk_accelerator_parse(dummy_gs->str, &dummy_key, &parsed_mods);
+                g_string_free(dummy_gs, TRUE);
+                if (dummy_key != 0) {
+                    *out_key = kv;
+                    *out_mods = parsed_mods;
+                }
+            }
+        }
+    }
+    g_string_free(full_gs, TRUE);
+    g_string_free(mod_gs, TRUE);
     return *out_key != 0;
+}
+
+static int vulpi_gtk_menu_validate_accels(const VulpiMenuEntry *entries, int count) {
+    for (int i = 0; i < count; ++i) {
+        const VulpiMenuEntry *entry = &entries[i];
+        if (entry->kind == 0 && entry->accelerator && entry->accelerator[0]) {
+            guint akey = 0;
+            GdkModifierType amods = 0;
+            if (!vulpi_gtk_parse_accel(entry->accelerator, &akey, &amods) || akey == 0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
 }
 
 // GtkMenuShell owns each appended item; submenus belong to their item.
@@ -141,21 +283,39 @@ static GtkWidget *vulpi_gtk_menu_build(GtkWidget *window, GtkWidget *view,
             gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), parents[i]);
         } else if (entry->kind == 0) {
             VulpiGtkMenuData *data = g_new0(VulpiGtkMenuData, 1);
+            data->id = g_strdup(entry->id ? entry->id : "");
             data->script = g_strdup(entry->script ? entry->script : "");
             data->about_app = g_strdup(entry->about_app_name ? entry->about_app_name : "");
             data->about_ver = g_strdup(entry->about_version ? entry->about_version : "");
             data->about_copy = g_strdup(entry->about_copyright ? entry->about_copyright : "");
             data->about_web = g_strdup(entry->about_website ? entry->about_website : "");
+            data->about_web_label = g_strdup(entry->about_website_label ? entry->about_website_label : "");
             data->about_icon = g_strdup(entry->about_icon_path ? entry->about_icon_path : "");
+            if (entry->about_icon_rgba != NULL && entry->about_icon_width > 0 &&
+                entry->about_icon_height > 0 && entry->about_icon_width <= 4096 &&
+                entry->about_icon_height <= 4096) {
+                size_t sz = (size_t)entry->about_icon_width * (size_t)entry->about_icon_height * 4;
+                data->about_icon_rgba = (unsigned char *)g_malloc(sz);
+                if (data->about_icon_rgba) {
+                    memcpy(data->about_icon_rgba, entry->about_icon_rgba, sz);
+                    data->about_icon_w = entry->about_icon_width;
+                    data->about_icon_h = entry->about_icon_height;
+                }
+            }
             data->role = entry->role;
+            data->is_check = entry->is_check ? 1 : 0;
+            data->is_application = application ? 1 : 0;
             data->window = window;
             data->view = view;
             g_object_set_data_full(G_OBJECT(item), "vulpi-menu-data", data, vulpi_gtk_menu_data_free);
+            if (entry->is_check && application) {
+                g_signal_connect(item, "toggled", G_CALLBACK(vulpi_gtk_menu_toggled), NULL);
+            }
             g_signal_connect(item, "activate", G_CALLBACK(vulpi_gtk_menu_activate), NULL);
             if (accel_group != NULL && entry->accelerator && entry->accelerator[0]) {
                 guint akey = 0;
                 GdkModifierType amods = 0;
-                if (vulpi_gtk_parse_accel(entry->accelerator, &akey, &amods)) {
+                if (vulpi_gtk_parse_accel(entry->accelerator, &akey, &amods) && akey != 0) {
                     gtk_widget_add_accelerator(item, "activate", accel_group, akey, amods, GTK_ACCEL_VISIBLE);
                 }
             }
@@ -165,13 +325,47 @@ static GtkWidget *vulpi_gtk_menu_build(GtkWidget *window, GtkWidget *view,
     return root;
 }
 
+static void vulpi_gtk_popup_emit_closed(GtkWidget *popup) {
+    if (popup == NULL) return;
+    VulpiGtkPopupData *pd = (VulpiGtkPopupData *)g_object_get_data(G_OBJECT(popup), "vulpi-popup-data");
+    if (pd == NULL || pd->closed_emitted) return;
+    pd->closed_emitted = 1;
+    if (pd->view != NULL && GTK_IS_WIDGET(pd->view) &&
+        !gtk_widget_in_destruction(pd->view) &&
+        pd->closed_script != NULL && pd->closed_script[0] != '\0') {
+        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(pd->view),
+            pd->closed_script, -1, NULL, NULL, NULL, NULL, NULL);
+    }
+}
+
+static gboolean vulpi_gtk_popup_idle_close_cb(gpointer data) {
+    GtkWidget *popup = (GtkWidget *)data;
+    if (popup != NULL) {
+        if (GTK_IS_WIDGET(popup)) {
+            vulpi_gtk_popup_emit_closed(popup);
+        }
+        g_object_unref(popup);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void vulpi_gtk_popup_deactivate(GtkMenuShell *popup, gpointer unused) {
+    (void)unused;
+    if (popup != NULL) {
+        g_object_ref(popup);
+        g_idle_add(vulpi_gtk_popup_idle_close_cb, popup);
+    }
+}
+
 static void vulpi_gtk_popup_destroy(GtkWidget *popup, gpointer window) {
+    vulpi_gtk_popup_emit_closed(popup);
     if (g_object_get_data(G_OBJECT(window), "vulpi-popup") == popup)
         g_object_set_data(G_OBJECT(window), "vulpi-popup", NULL);
 }
 
 static void vulpi_gtk_popup_dismiss(GtkMenuShell *popup, gpointer unused) {
     (void)unused;
+    vulpi_gtk_popup_emit_closed(GTK_WIDGET(popup));
     gtk_widget_destroy(GTK_WIDGET(popup));
 }
 
@@ -193,6 +387,9 @@ static int vulpi_gtk_menu_set(void *window, void *view,
     const VulpiMenuEntry *entries, int count) {
     GtkWidget *box = g_object_get_data(G_OBJECT(window), "vulpi-menu-box");
     if (box == NULL) return 0;
+    if (count > 0 && !vulpi_gtk_menu_validate_accels(entries, count)) {
+        return 0;
+    }
     GtkWidget *old = g_object_get_data(G_OBJECT(window), "vulpi-menu-bar");
     GtkAccelGroup *old_accel = g_object_get_data(G_OBJECT(window), "vulpi-accel-group");
     if (old_accel != NULL) {
@@ -224,30 +421,51 @@ static int vulpi_gtk_menu_set(void *window, void *view,
     return 1;
 }
 
-static int vulpi_gtk_menu_popup(void *window, void *view,
-    const VulpiMenuEntry *entries, int count) {
+static int vulpi_gtk_menu_popup_at(void *window, void *view,
+    const VulpiMenuEntry *entries, int count, int has_x, double x, int has_y, double y,
+    const char *closed_script) {
     GdkWindow *anchor = gtk_widget_get_window(GTK_WIDGET(view));
     if (anchor == NULL) return 0;
+    if (count <= 0 || !vulpi_gtk_menu_validate_accels(entries, count)) return 0;
     GtkWidget *old = g_object_get_data(G_OBJECT(window), "vulpi-popup");
     if (old != NULL) gtk_widget_destroy(old);
     GtkWidget *menu = vulpi_gtk_menu_build(GTK_WIDGET(window), GTK_WIDGET(view), entries, count, FALSE, NULL);
     g_object_ref_sink(menu);
+    VulpiGtkPopupData *pd = g_new0(VulpiGtkPopupData, 1);
+    pd->view = GTK_WIDGET(view);
+    if (pd->view != NULL) {
+        g_object_add_weak_pointer(G_OBJECT(pd->view), (gpointer *)&pd->view);
+    }
+    pd->closed_script = g_strdup(closed_script ? closed_script : "");
+    g_object_set_data_full(G_OBJECT(menu), "vulpi-popup-data", pd, vulpi_gtk_popup_data_free);
     gtk_menu_attach_to_widget(GTK_MENU(menu), GTK_WIDGET(view), NULL);
     g_object_set_data(G_OBJECT(window), "vulpi-popup", menu);
     g_signal_connect(menu, "destroy", G_CALLBACK(vulpi_gtk_popup_destroy), window);
+    g_signal_connect(menu, "deactivate", G_CALLBACK(vulpi_gtk_popup_deactivate), NULL);
     g_signal_connect(menu, "selection-done", G_CALLBACK(vulpi_gtk_popup_dismiss), NULL);
     gtk_widget_show_all(menu);
-    // Anchor at the pointer even if invoked outside a GTK input event.
-    GdkSeat *seat = gdk_display_get_default_seat(gdk_window_get_display(anchor));
-    GdkDevice *pointer = seat != NULL ? gdk_seat_get_pointer(seat) : NULL;
+    // Anchor at explicit coordinates if supplied, or at the pointer otherwise.
     GdkRectangle rect = {0, 0, 1, 1};
-    if (pointer != NULL)
-        gdk_window_get_device_position(anchor, pointer, &rect.x, &rect.y, NULL);
+    if (!has_x || !has_y) {
+        GdkSeat *seat = gdk_display_get_default_seat(gdk_window_get_display(anchor));
+        GdkDevice *pointer = seat != NULL ? gdk_seat_get_pointer(seat) : NULL;
+        if (pointer != NULL) {
+            gdk_window_get_device_position(anchor, pointer, &rect.x, &rect.y, NULL);
+        }
+    }
+    if (has_x) rect.x = (int)x;
+    if (has_y) rect.y = (int)y;
     GdkEvent *event = gtk_get_current_event();
     gtk_menu_popup_at_rect(GTK_MENU(menu), anchor, &rect,
         GDK_GRAVITY_NORTH_WEST, GDK_GRAVITY_NORTH_WEST, event);
     if (event != NULL) gdk_event_free(event);
     g_object_unref(menu); // attached widget owns popup until destroy
     return 1;
+}
+
+static int vulpi_gtk_menu_popup(void *window, void *view,
+    const VulpiMenuEntry *entries, int count) {
+    return vulpi_gtk_menu_popup_at(window, view, entries, count, 0, 0.0, 0, 0.0,
+        "window.__vulpi__ && window.__vulpi__.emit(\"menu:closed\", \"\");");
 }
 #endif

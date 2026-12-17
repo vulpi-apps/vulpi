@@ -354,7 +354,14 @@ $if ios {
 
 	// navigate loads `url` in the WKWebView.
 	pub fn (wv IosWebView) navigate(url string) ! {
-		validate_url_with_schemes(url, wv.cfg.custom_schemes)!
+		mut nav_schemes := merge_custom_schemes(wv.cfg)
+		for s in wv.cfg.allowed_schemes {
+			n := s.trim_space().to_lower()
+			if n != '' && n !in nav_schemes {
+				nav_schemes << n
+			}
+		}
+		validate_url_with_schemes(url, nav_schemes)!
 		assert_main_thread()!
 		if wv.closed || wv.handle == unsafe { nil } {
 			return BackendError{
@@ -517,6 +524,40 @@ $if ios {
 			C.vulpi_ios_free_bytes(raw_ptr)
 		}
 		return out
+	}
+
+	// native_window_handle returns nil on iOS (UIKit scene window managed natively).
+	pub fn (wv IosWebView) native_window_handle() voidptr {
+		_ = wv
+		return unsafe { nil }
+	}
+
+	// native_webview_handle returns the underlying opaque iOS WKWebView shim handle.
+	pub fn (wv IosWebView) native_webview_handle() voidptr {
+		if wv.closed {
+			return unsafe { nil }
+		}
+		return wv.handle
+	}
+
+	// guard_status returns the hardening guard status for the iOS WKWebView.
+	pub fn (wv IosWebView) guard_status() GuardStatus {
+		return GuardStatus{
+			disable_webrtc_active:     wv.cfg.disable_webrtc
+			disable_preconnect_active: wv.cfg.disable_link_preconnect
+			content_rules_active:      effective_content_rules_json(wv.cfg).trim_space() != ''
+		}
+	}
+
+	// is_visible reports whether the iOS WebView has not been closed.
+	pub fn (wv IosWebView) is_visible() bool {
+		return !wv.closed && wv.handle != unsafe { nil }
+	}
+
+	// page_generation returns the current page generation counter (0 if untracked).
+	pub fn (wv IosWebView) page_generation() u64 {
+		_ = wv
+		return 0
 	}
 
 	// close removes the script message handler, clears delegates, and releases the handle.

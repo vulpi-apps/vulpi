@@ -25,10 +25,15 @@ pub mut:
 	root_config fs.RootConfig = fs.default_root_config('vulpi')
 	// grants provides optional dynamic path grant verification.
 	grants &capabilities.GrantRegistry = unsafe { nil }
+	// policy restricts allowed roots, paths, URL schemes, and URL hosts.
+	policy capabilities.OpenerPolicy
 	// allowed_open_with is the explicit host-configured allowlist of approved
 	// viewer IDs or absolute binary paths permitted in `open_with`. An empty
 	// allowlist fails closed for any non-empty `open_with`.
 	allowed_open_with []string
+	// reveal_fallback_to_dir falls back to opening the parent directory when
+	// org.freedesktop.FileManager1 is unavailable on Linux.
+	reveal_fallback_to_dir bool = true
 	// dispatch overrides actual OS launch execution when provided by tests.
 	dispatch OpenerDispatchFn = default_dispatch
 }
@@ -152,10 +157,104 @@ fn validate_open_with(open_with string, allowed []string) !string {
 	return error('vulpi.plugins.opener: open_with "${trimmed}" is not in allowed_open_with allowlist')
 }
 
+fn opener_url_host_matches(pattern string, host_with_port string, host_only string) bool {
+	pat := pattern.trim_space().to_lower()
+	if pat == '' {
+		return false
+	}
+	if pat == '*' {
+		return true
+	}
+	hw := host_with_port.to_lower()
+	ho := host_only.to_lower()
+	if pat.starts_with('*.') {
+		suffix := pat[1..] // '.example.com'
+		return ho.ends_with(suffix) && ho.len > suffix.len
+	}
+	return pat == hw || pat == ho
+}
+
+fn validate_opener_url_policy(raw_url string, policy capabilities.OpenerPolicy) ! {
+	if policy.allowed_url_schemes.len == 0 && policy.allowed_url_hosts.len == 0 {
+		return
+	}
+	parsed := urllib.parse(raw_url) or {
+		return error('vulpi.plugins.opener: invalid url "${raw_url}": ${err.msg()}')
+	}
+	scheme := parsed.scheme.to_lower()
+	if policy.allowed_url_schemes.len > 0 {
+		mut scheme_ok := false
+		for s in policy.allowed_url_schemes {
+			if s.trim_space().to_lower() == scheme {
+				scheme_ok = true
+				break
+			}
+		}
+		if !scheme_ok {
+			return error('vulpi.plugins.opener: url scheme "${scheme}" is not allowed by opener policy')
+		}
+	}
+	if policy.allowed_url_hosts.len > 0 && scheme != 'mailto' {
+		mut host_only := parsed.hostname()
+		if host_only == '' {
+			host_only = parsed.host
+		}
+		mut host_ok := false
+		for allowed_host in policy.allowed_url_hosts {
+			if opener_url_host_matches(allowed_host, parsed.host, host_only) {
+				host_ok = true
+				break
+			}
+		}
+		if !host_ok {
+			return error('vulpi.plugins.opener: url host "${parsed.host}" is not allowed by opener policy')
+		}
+	}
+}
+
+fn opener_root_allowed(root_name string, allowed_roots []string) bool {
+	requested := fs.parse_fs_root(root_name) or { return false }
+	for entry in allowed_roots {
+		trimmed := entry.trim_space()
+		if trimmed == '*' {
+			return true
+		}
+		if parsed := fs.parse_fs_root(trimmed) {
+			if parsed == requested {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn opener_path_allowed(target string, allowed_paths []string) bool {
+	norm_target := capabilities.clean_grant_path(target) or { target }
+	for raw in allowed_paths {
+		trimmed := raw.trim_space()
+		if trimmed == '' {
+			continue
+		}
+		if trimmed == '*' {
+			return true
+		}
+		norm_allow := capabilities.clean_grant_path(trimmed) or { trimmed }
+		if norm_target == norm_allow {
+			return true
+		}
+		prefix := if norm_allow.ends_with('/') { norm_allow } else { '${norm_allow}/' }
+		if norm_target.starts_with(prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // open_url opens `raw_url` in the system browser/mail client using an
 // arg-array process invocation (or Win32 ShellExecuteW), never via shell.
 pub fn (o Opener) open_url(raw_url string, open_with string) ! {
 	url := validate_external_url(raw_url)!
+	validate_opener_url_policy(url, o.config.policy)!
 	app := validate_open_with(open_with, o.config.allowed_open_with)!
 	o.config.dispatch(.open_url, url, app)!
 }
@@ -166,12 +265,28 @@ fn (o Opener) resolve_scoped_target(root_name string, path string, webview_id st
 	if path.trim_space() == '' || path.contains('\0') {
 		return error('vulpi.plugins.opener: path must not be empty or contain NUL')
 	}
+	trimmed_root := root_name.trim_space()
+	if trimmed_root != '' && o.config.policy.allowed_roots.len > 0 {
+		if !opener_root_allowed(trimmed_root, o.config.policy.allowed_roots) {
+			return error('vulpi.plugins.opener: root "${trimmed_root}" is not allowed by opener policy')
+		}
+	}
 	mut mr := fs.new_multi_root_fs(o.config.root_config)
 	if !isnil(o.config.grants) {
 		mr.attach_grants(o.config.grants)
 	}
 	scoped, rel := mr.resolve_access(root_name, path, .read, webview_id)!
-	return scoped.canonical_path(rel)
+	target := scoped.canonical_path(rel)!
+	if o.config.policy.allowed_paths.len > 0 {
+		mut granted := false
+		if trimmed_root == '' && os.is_abs_path(path) && !isnil(o.config.grants) {
+			granted = o.config.grants.check(path, .read, webview_id)
+		}
+		if !granted && !opener_path_allowed(target, o.config.policy.allowed_paths) {
+			return error('vulpi.plugins.opener: path "${target}" is not allowed by opener policy')
+		}
+	}
+	return target
 }
 
 // open_path opens a scoped/granted file or directory with the OS default handler.
@@ -188,13 +303,95 @@ pub fn (o Opener) open_path(root_name string, path string, open_with string, web
 // reveal_in_dir reveals a scoped/granted path inside the OS file manager.
 pub fn (o Opener) reveal_in_dir(root_name string, path string, webview_id string) !string {
 	target := o.resolve_scoped_target(root_name, path, webview_id)!
+	$if linux {
+		if !o.config.reveal_fallback_to_dir && o.config.dispatch == default_dispatch {
+			linux_reveal_in_dir(target, false)!
+			return target
+		}
+	}
 	o.config.dispatch(.reveal_in_dir, target, '')!
 	return target
 }
 
+// file_uri_for_path encodes an absolute filesystem path into a RFC 3986
+// percent-encoded `file://` URI, escaping commas, hashes, spaces, percent
+// signs, and non-ASCII bytes so D-Bus ShowItems parsers cannot split or fail.
+pub fn file_uri_for_path(abs_path string) string {
+	normalized := abs_path.replace('\\', '/')
+	mut out := []u8{cap: normalized.len + 16}
+	out << 'file://'.bytes()
+	if !normalized.starts_with('/') {
+		out << `/`
+	}
+	hex := '0123456789ABCDEF'
+	for b in normalized.bytes() {
+		is_unreserved := (b >= `A` && b <= `Z`) || (b >= `a` && b <= `z`)
+			|| (b >= `0` && b <= `9`) || b == `-` || b == `.` || b == `_` || b == `~` || b == `/`
+		if is_unreserved {
+			out << b
+		} else {
+			out << `%`
+			out << hex[b >> 4]
+			out << hex[b & 0x0f]
+		}
+	}
+	return out.bytestr()
+}
+
+// build_reveal_gdbus_args constructs the argument vector for calling
+// `org.freedesktop.FileManager1.ShowItems` via `gdbus call`.
+pub fn build_reveal_gdbus_args(target string) []string {
+	uri := file_uri_for_path(target)
+	return [
+		'call',
+		'--session',
+		'--timeout',
+		'3',
+		'--dest',
+		'org.freedesktop.FileManager1',
+		'--object-path',
+		'/org/freedesktop/FileManager1',
+		'--method',
+		'org.freedesktop.FileManager1.ShowItems',
+		'["${uri}"]',
+		'""',
+	]
+}
+
+fn resolve_opener_executable(exe string) !string {
+	if os.is_abs_path(exe) {
+		if !os.exists(exe) {
+			return error('vulpi.plugins.opener: executable "${exe}" not found')
+		}
+		return exe
+	}
+	resolved := os.find_abs_path_of_executable(exe) or {
+		return error('vulpi.plugins.opener: executable "${exe}" not found in PATH')
+	}
+	return resolved
+}
+
+fn wait_detached_process(mut proc os.Process) {
+	proc.wait()
+}
+
+// spawn_detached_no_shell spawns `exe` with `args` detached in its own process
+// group without invoking a shell or blocking the caller thread.
+pub fn spawn_detached_no_shell(exe string, args []string) ! {
+	resolved := resolve_opener_executable(exe)!
+	mut proc := os.new_process(resolved)
+	proc.set_args(args)
+	proc.use_pgroup = true
+	proc.run()
+	if proc.err != '' {
+		return error('vulpi.plugins.opener: failed to launch "${exe}": ${proc.err}')
+	}
+	spawn wait_detached_process(mut proc)
+}
+
 // run_command_no_shell spawns `exe` with `args` cleanly without invoking a shell.
 fn run_command_no_shell(exe string, args []string) ! {
-	resolved := os.find_abs_path_of_executable(exe) or { exe }
+	resolved := resolve_opener_executable(exe)!
 	mut proc := os.new_process(resolved)
 	proc.set_args(args)
 	proc.run()
@@ -202,6 +399,28 @@ fn run_command_no_shell(exe string, args []string) ! {
 	if proc.code != 0 {
 		return error('vulpi.plugins.opener: "${exe}" exited with code ${proc.code}')
 	}
+}
+
+// linux_reveal_in_dir reveals `target` via freedesktop FileManager1 `gdbus`
+// ShowItems with RFC 3986 URI encoding, falling back to `xdg-open` on the
+// parent directory only when `fallback_to_dir` is true.
+pub fn linux_reveal_in_dir(target string, fallback_to_dir bool) ! {
+	if gdbus := os.find_abs_path_of_executable('gdbus') {
+		run_command_no_shell(gdbus, build_reveal_gdbus_args(target)) or {
+			if !fallback_to_dir {
+				return err
+			}
+			parent := if os.is_dir(target) { target } else { os.dir(target) }
+			spawn_detached_no_shell('xdg-open', [parent])!
+			return
+		}
+		return
+	}
+	if !fallback_to_dir {
+		return error('vulpi.plugins.opener: org.freedesktop.FileManager1 unavailable (gdbus not found)')
+	}
+	parent := if os.is_dir(target) { target } else { os.dir(target) }
+	spawn_detached_no_shell('xdg-open', [parent])!
 }
 
 // default_dispatch executes the real OS opener action for Linux, macOS, and Windows.
@@ -218,10 +437,10 @@ fn default_dispatch(action OpenerAction, target string, open_with string) ! {
 					args << open_with
 				}
 				args << target
-				run_command_no_shell('/usr/bin/open', args)!
+				spawn_detached_no_shell('/usr/bin/open', args)!
 			}
 			.reveal_in_dir {
-				run_command_no_shell('/usr/bin/open', ['-R', target])!
+				spawn_detached_no_shell('/usr/bin/open', ['-R', target])!
 			}
 		}
 		return
@@ -229,29 +448,10 @@ fn default_dispatch(action OpenerAction, target string, open_with string) ! {
 		match action {
 			.open_url, .open_path {
 				cmd := if open_with != '' { open_with } else { 'xdg-open' }
-				run_command_no_shell(cmd, [target])!
+				spawn_detached_no_shell(cmd, [target])!
 			}
 			.reveal_in_dir {
-				// Prefer freedesktop FileManager1 ShowItems DBus interface when available,
-				// falling back to opening the parent directory with xdg-open.
-				if dbus := os.find_abs_path_of_executable('dbus-send') {
-					uri := 'file://${target}'
-					run_command_no_shell(dbus, [
-						'--session',
-						'--dest=org.freedesktop.FileManager1',
-						'--type=method_call',
-						'/org/freedesktop/FileManager1',
-						'org.freedesktop.FileManager1.ShowItems',
-						'array:string:${uri}',
-						'string:',
-					]) or {
-						parent := if os.is_dir(target) { target } else { os.dir(target) }
-						run_command_no_shell('xdg-open', [parent])!
-					}
-					return
-				}
-				parent := if os.is_dir(target) { target } else { os.dir(target) }
-				run_command_no_shell('xdg-open', [parent])!
+				linux_reveal_in_dir(target, true)!
 			}
 		}
 	}

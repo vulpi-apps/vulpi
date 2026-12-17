@@ -131,6 +131,52 @@ pub:
 	status_bar webview.StatusBarConfig
 	// url_schemes lists custom deep-link URL schemes accepted on mobile targets.
 	url_schemes []string
+	// require_sandbox makes `create` fail when OS web process sandboxing is unavailable.
+	require_sandbox bool
+	// min_engine_version overrides the minimum acceptable web engine dotted version.
+	min_engine_version string
+	// engine_policy selects what happens when the detected web engine is older than `min_engine_version`.
+	engine_policy webview.EnginePolicy = .warn
+	// permissions sets web content permission rules (`webview.permission.<kind>`).
+	permissions capabilities.PermissionSet
+	// permission_window is the window name matched against `permissions` (default `'main'`).
+	permission_window string = 'main'
+	// data_dir overrides the persistent WebView data directory.
+	data_dir string
+	// cache_dir overrides the WebView cache directory.
+	cache_dir string
+	// allow_devtools_release permits developer tools when built with `-d vulpi_allow_devtools`.
+	allow_devtools_release bool
+	// csp_disabled disables Vulpi's default Content-Security-Policy injection when true.
+	csp_disabled bool
+	// strict_guards fails WebView creation when requested security guards cannot be enforced.
+	strict_guards bool
+	// bridge_main_frame_only restricts native bridge registration and script injection to the main frame (default true).
+	bridge_main_frame_only bool = true
+	// allowed_schemes lists additional app-registered URI schemes allowed by navigation policy.
+	allowed_schemes []string
+	// icon_path specifies an optional local filesystem path to the window icon.
+	icon_path string
+	// icon_rgba specifies an optional raw RGBA8888 pixel buffer (`icon_width * icon_height * 4` bytes).
+	icon_rgba []u8
+	// icon_width is the pixel width of `icon_rgba`.
+	icon_width int
+	// icon_height is the pixel height of `icon_rgba`.
+	icon_height int
+	// ipc_workers configures the `ipc.DispatchQueue` worker count (default 8).
+	ipc_workers int = 8
+	// ipc_queue_cap configures the `ipc.DispatchQueue` buffer capacity (default 512).
+	ipc_queue_cap int = 512
+	// ipc_bin_max_bytes configures the `ipc.BinaryStore` total capacity in bytes (default 64 MiB).
+	ipc_bin_max_bytes usize = 67108864
+	// graceful_signal_quit installs OS signal watchers to quit cleanly on SIGINT/SIGTERM/SIGHUP (default true).
+	graceful_signal_quit bool = true
+	// graceful_webdriver_quit quits the native main loop when a WebDriver `DELETE /session/:id` completes (default true).
+	graceful_webdriver_quit bool = true
+	// on_page_load receives main-frame navigation phase transitions (`started`, `committed`, `finished`).
+	on_page_load ?fn (window_id int, ev webview.PageLoadEvent)
+	// on_close_requested is invoked before closing a window; returning true vetoes the close.
+	on_close_requested ?fn (window_id int) bool
 }
 
 // WebviewBackend implements `runtime.Backend` on top of real native
@@ -155,11 +201,15 @@ mut:
 	notification_tickets []webview.NotificationTicket
 	next_id              int = 1
 	channel_seqs         map[string]u64
+	channel_windows      map[string]int
+	channel_generations  map[string]u64
+	page_generations     map[int]u64
 	views                map[int]webview.WebView
 	windows              map[int]window.Window
 	dropped_paths        map[string][]string
 	lifecycle_app        &App = unsafe { nil }
 	mobile_paused        bool
+	notification_wired   bool
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -196,29 +246,44 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	if cfg.app_name.trim_space() != '' {
 		webview.set_notification_app_name(cfg.app_name.trim_space())
 	}
+	bin_limit := if cfg.ipc_bin_max_bytes > 0 {
+		if cfg.ipc_bin_max_bytes > usize(max_int) {
+			max_int
+		} else {
+			int(cfg.ipc_bin_max_bytes)
+		}
+	} else {
+		ipc.default_max_binary_store_bytes
+	}
 	mut b := &WebviewBackend{
 		cfg:            cfg
 		manifest_cfg:   manifest
 		has_manifest:   has_manifest
 		perms:          perms
 		router:         router
-		binary_store:   ipc.new_binary_store(ipc.default_max_binary_bytes)
+		binary_store:   ipc.new_binary_store(bin_limit)
 		grants:         gr
 		asset_registry: ar
 	}
+	b.router.attach_binary_store(mut b.binary_store)
 	mut reg := webview.default_protocol_registry()
 	ar.install(mut reg, webview.default_asset_scheme) or {}
-	if cfg.csp.trim_space() != '' {
-		reg.set_csp(cfg.csp)
-	} else if has_manifest && manifest.remote.csp.trim_space() != '' {
-		reg.set_csp(manifest.remote.csp)
+	if !cfg.csp_disabled {
+		if cfg.csp.trim_space() != '' {
+			reg.set_csp(cfg.csp)
+		} else if has_manifest && manifest.remote.csp.trim_space() != '' {
+			reg.set_csp(manifest.remote.csp)
+		}
 	}
 	if cfg.assets.len > 0 {
 		reg.register_assets_map(cfg.assets)!
 	}
 	reg.attach_binary_store(&b.binary_store)
+	reg.set_ipc_bin_consume_on_fetch(true)
 	if cfg.async_workers > 0 {
-		b.queue = ipc.new_dispatch_queue(b.router, cfg.async_workers, 64)!
+		workers := cfg.async_workers
+		q_cap := if cfg.ipc_queue_cap > 0 { cfg.ipc_queue_cap } else { 512 }
+		b.queue = ipc.new_dispatch_queue(b.router, workers, q_cap)!
 	}
 	return b
 }
@@ -403,8 +468,32 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		disable_link_preconnect:    b.cfg.disable_link_preconnect
 		disable_webrtc:             b.cfg.disable_webrtc
 		navigation_filter:          b.cfg.navigation_filter
+		min_engine_version:         b.cfg.min_engine_version
+		engine_policy:              b.cfg.engine_policy
+		permissions:                b.cfg.permissions
+		permission_window:          if b.cfg.permission_window != '' {
+			b.cfg.permission_window
+		} else {
+			b.cfg.window_name
+		}
+		require_sandbox:            b.cfg.require_sandbox
 		status_bar:                 b.cfg.status_bar
 		url_schemes:                b.cfg.url_schemes.clone()
+		data_dir:                   b.cfg.data_dir
+		cache_dir:                  b.cfg.cache_dir
+		allow_devtools_release:     b.cfg.allow_devtools_release
+		csp_disabled:               b.cfg.csp_disabled
+		strict_guards:              b.cfg.strict_guards
+		bridge_main_frame_only:     b.cfg.bridge_main_frame_only
+		allowed_schemes:            b.cfg.allowed_schemes.clone()
+		icon_path:                  b.cfg.icon_path
+		icon_rgba:                  b.cfg.icon_rgba.clone()
+		icon_width:                 b.cfg.icon_width
+		icon_height:                b.cfg.icon_height
+		on_page_load:               b.cfg.on_page_load
+		on_close_requested:         b.cfg.on_close_requested
+		graceful_signal_quit:       b.cfg.graceful_signal_quit
+		graceful_webdriver_quit:    b.cfg.graceful_webdriver_quit
 	}
 }
 
@@ -421,17 +510,24 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	if b.cfg.visible {
 		win.show()!
 	}
-	wv_cfg := b.build_webview_config(title, width, height)
-	mut view := webview.create(wv_cfg)!
-	origin := b.effective_origin(wv_cfg.url)
 	b.mu.lock()
 	perms := b.perms
 	id := b.next_id
 	b.next_id++
 	b.mu.unlock()
+	mut b_ref := b
+	user_page_load := b.cfg.on_page_load
+	base_cfg := b.build_webview_config(title, width, height)
+	wv_cfg := webview.Config{
+		...base_cfg
+		on_page_load: fn [mut b_ref, id, user_page_load] (_win_id int, ev webview.PageLoadEvent) {
+			b_ref.handle_page_load_event(id, ev, user_page_load)
+		}
+	}
+	mut view := webview.create(wv_cfg)!
+	origin := b.effective_origin(wv_cfg.url)
 	webview.attach_view_bridge(mut view, mut b.router, perms, b.cfg.window_name,
 		origin)!
-	mut b_ref := b
 	wv_name := b.cfg.window_name
 	webview.set_file_drop_handler(mut view, fn [mut b_ref, wv_name] (ev webview.FileDropEvent) {
 		if ev.kind == .drop && ev.paths.len > 0 {
@@ -478,7 +574,25 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	b.mu.lock()
 	b.views[id] = view
 	b.windows[id] = win
+	b.page_generations[id] = 1
+	is_primary := b.views.len == 1
+	already_wired := b.notification_wired
+	if !already_wired {
+		b.notification_wired = true
+	}
 	b.mu.unlock()
+	if is_primary {
+		win_handle := webview.native_window_handle(view)
+		if win_handle != unsafe { nil } {
+			webview.set_notification_focus_window(win_handle)
+		}
+	}
+	if !already_wired {
+		webview.on_notification_activated(fn [mut b_ref] (ev webview.NotificationActivatedEvent) {
+			b_ref.focus_window(0) or {}
+			b_ref.emit_event(0, webview.notification_activated_event, json2.encode(ev)) or {}
+		})
+	}
 	return id
 }
 
@@ -492,6 +606,8 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	mut win := b.windows[id] or { window.Window{} }
 	b.views.delete(id)
 	b.windows.delete(id)
+	b.page_generations.delete(id)
+	b.purge_window_channels_locked(id)
 	no_more := b.views.len == 0
 	b.mu.unlock()
 	if !win.is_closed() {
@@ -519,21 +635,28 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	}
 }
 
-// emit_event pushes a native-to-JS event to `window_id` via `window.__vulpi__.emit`,
-// marshaling through `webview.dispatch_main` if called from a worker thread.
+// emit_event pushes a native-to-JS event to `window_id` (`0` = primary window)
+// via `window.__vulpi__.emit`, marshaling through `webview.dispatch_main` if
+// called from a worker thread.
 pub fn (mut b WebviewBackend) emit_event(window_id int, event string, payload_json string) ! {
-	b.mu.lock()
-	view := b.views[window_id] or {
-		b.mu.unlock()
-		return error('vulpi.runtime: unknown window id ${window_id}')
-	}
-	b.mu.unlock()
+	_, view := b.get_view(window_id)!
 	if webview.is_main_thread() {
 		webview.emit_event(view, event, payload_json)!
 		return
 	}
 	webview.dispatch_main(fn [view, event, payload_json] () {
 		webview.emit_event(view, event, payload_json) or {}
+	})!
+}
+
+fn (mut b WebviewBackend) emit_event_raw(window_id int, event string, raw_json string) ! {
+	_, view := b.get_view(window_id)!
+	if webview.is_main_thread() {
+		webview.emit_event_raw(view, event, raw_json)!
+		return
+	}
+	webview.dispatch_main(fn [view, event, raw_json] () {
+		webview.emit_event_raw(view, event, raw_json) or {}
 	})!
 }
 
@@ -602,6 +725,103 @@ fn encode_channel_event(channel_id string, event_name string, kind ipc.ChannelEv
 	})
 }
 
+fn (mut b WebviewBackend) purge_window_channels_locked(window_id int) {
+	mut to_delete := []string{}
+	for cid, wid in b.channel_windows {
+		if wid == window_id {
+			to_delete << cid
+		}
+	}
+	for cid in to_delete {
+		b.channel_windows.delete(cid)
+		b.channel_seqs.delete(cid)
+		b.channel_generations.delete(cid)
+	}
+}
+
+fn (mut b WebviewBackend) handle_page_load_event(window_id int, ev webview.PageLoadEvent, user_cb ?fn (window_id int, ev webview.PageLoadEvent)) {
+	mut gen := u64(0)
+	b.mu.lock()
+	if window_id in b.views {
+		cur := b.page_generations[window_id] or { u64(1) }
+		if ev.phase == .committed {
+			gen = if ev.generation > cur { ev.generation } else { cur + 1 }
+			b.page_generations[window_id] = gen
+			b.purge_window_channels_locked(window_id)
+		} else {
+			gen = if ev.generation > cur { ev.generation } else { cur }
+			b.page_generations[window_id] = gen
+		}
+	} else {
+		gen = ev.generation
+	}
+	b.mu.unlock()
+	if cb := user_cb {
+		cb(window_id, webview.PageLoadEvent{
+			url:        ev.url
+			phase:      ev.phase
+			generation: gen
+		})
+	}
+}
+
+// page_generation returns the current monotonic main-frame page generation
+// for `window_id` (`0` = primary window).
+pub fn (b &WebviewBackend) page_generation(window_id int) !u64 {
+	mut mb := unsafe { b }
+	id, view := mb.get_view(window_id)!
+	mb.mu.lock()
+	mut gen := mb.page_generations[id] or { u64(1) }
+	mb.mu.unlock()
+	view_gen := webview.view_page_generation(view)
+	if view_gen > gen {
+		gen = view_gen
+	}
+	return gen
+}
+
+// close_channel forgets tracked sequence and generation metadata for `channel_id`.
+pub fn (mut b WebviewBackend) close_channel(channel_id string) {
+	b.mu.lock()
+	b.channel_seqs.delete(channel_id)
+	b.channel_windows.delete(channel_id)
+	b.channel_generations.delete(channel_id)
+	b.mu.unlock()
+}
+
+fn (mut b WebviewBackend) next_channel_seq(target_id int, channel_id string, kind ipc.ChannelEventKind, expected_gen u64) !u64 {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	cur_gen := b.page_generations[target_id] or { u64(1) }
+	if expected_gen != 0 && cur_gen != expected_gen {
+		b.channel_seqs.delete(channel_id)
+		b.channel_windows.delete(channel_id)
+		b.channel_generations.delete(channel_id)
+		return error('vulpi.runtime: err_stale_page: channel "${channel_id}" generation ${expected_gen} != ${cur_gen}')
+	}
+	if prev_gen := b.channel_generations[channel_id] {
+		prev_win := b.channel_windows[channel_id] or { target_id }
+		if prev_gen != cur_gen || prev_win != target_id {
+			b.channel_seqs.delete(channel_id)
+			b.channel_windows.delete(channel_id)
+			b.channel_generations.delete(channel_id)
+			return error('vulpi.runtime: err_stale_page: channel "${channel_id}" belongs to a closed or navigated page')
+		}
+	} else {
+		b.channel_windows[channel_id] = target_id
+		b.channel_generations[channel_id] = cur_gen
+	}
+	next_seq := (b.channel_seqs[channel_id] or { u64(0) }) + 1
+	if kind == .end || kind == .error {
+		b.channel_seqs.delete(channel_id)
+		b.channel_windows.delete(channel_id)
+		b.channel_generations.delete(channel_id)
+	} else {
+		b.channel_seqs[channel_id] = next_seq
+	}
+	return next_seq
+}
+
 // emit_channel pushes a streaming `ipc.Channel` event (`channel:<id>:<kind>`)
 // carrying a structured `ChannelFrame` object to `window_id` (`0` = primary window)
 // safely onto the UI main thread via `webview.dispatch_main`.
@@ -610,13 +830,72 @@ pub fn (mut b WebviewBackend) emit_channel(window_id int, channel_id string, kin
 		return error('vulpi.runtime: emit_channel requires a non-empty channel_id')
 	}
 	target_id := b.resolve_window_id(window_id)!
-	b.mu.lock()
-	next_seq := (b.channel_seqs[channel_id] or { u64(0) }) + 1
-	b.channel_seqs[channel_id] = next_seq
-	b.mu.unlock()
+	next_seq := b.next_channel_seq(target_id, channel_id, kind, 0)!
 	event_name := ipc.channel_event_name(channel_id, kind)
 	frame_json := encode_channel_event(channel_id, event_name, kind, next_seq, payload_json)
 	b.emit_event(target_id, event_name, frame_json)!
+}
+
+// emit_channel_with_generation verifies the target page is still at
+// `expected_generation` before emitting, failing with `err_stale_page` after navigation.
+pub fn (mut b WebviewBackend) emit_channel_with_generation(window_id int, expected_generation u64, channel_id string, kind ipc.ChannelEventKind, payload_json string) ! {
+	if channel_id.trim_space() == '' {
+		return error('vulpi.runtime: emit_channel_with_generation requires a non-empty channel_id')
+	}
+	target_id := b.resolve_window_id(window_id)!
+	next_seq := b.next_channel_seq(target_id, channel_id, kind, expected_generation)!
+	event_name := ipc.channel_event_name(channel_id, kind)
+	frame_json := encode_channel_event(channel_id, event_name, kind, next_seq, payload_json)
+	b.emit_event(target_id, event_name, frame_json)!
+}
+
+// emit_channel_raw pushes a pre-encoded JSON payload on `channel_id` without a
+// redundant `json2.decode` + `json2.encode` roundtrip.
+pub fn (mut b WebviewBackend) emit_channel_raw(window_id int, channel_id string, kind ipc.ChannelEventKind, raw_payload_json string) ! {
+	if channel_id.trim_space() == '' {
+		return error('vulpi.runtime: emit_channel_raw requires a non-empty channel_id')
+	}
+	target_id := b.resolve_window_id(window_id)!
+	next_seq := b.next_channel_seq(target_id, channel_id, kind, 0)!
+	event_name := ipc.channel_event_name(channel_id, kind)
+	trimmed := raw_payload_json.trim_space()
+	kind_str := match kind {
+		.data { 'data' }
+		.end { 'end' }
+		.error { 'error' }
+		.ack { 'ack' }
+	}
+	payload_expr := if trimmed == '' {
+		'null'
+	} else if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('"')
+		|| trimmed == 'true' || trimmed == 'false' || trimmed == 'null'
+		|| (trimmed[0] >= `0` && trimmed[0] <= `9`) || trimmed[0] == `-` {
+		trimmed
+	} else {
+		json2.encode(raw_payload_json)
+	}
+	frame_json := '{"channel_id":${json2.encode(channel_id)},"event":${json2.encode(event_name)},"kind":"${kind_str}","payload":${payload_expr},"seq":${next_seq}}'
+	b.emit_event_raw(target_id, event_name, frame_json)!
+}
+
+// emit_channel_bytes pushes raw binary bytes on `channel_id` for the primary
+// window using compact base64 `kind: "bytes"` framing without JSON number arrays.
+pub fn (mut b WebviewBackend) emit_channel_bytes(channel_id string, data []u8) ! {
+	b.emit_channel_bytes_to(0, channel_id, data)!
+}
+
+// emit_channel_bytes_to pushes raw binary bytes on `channel_id` to `window_id`
+// (`0` = primary window) using compact base64 `kind: "bytes"` framing.
+pub fn (mut b WebviewBackend) emit_channel_bytes_to(window_id int, channel_id string, data []u8) ! {
+	if channel_id.trim_space() == '' {
+		return error('vulpi.runtime: emit_channel_bytes_to requires a non-empty channel_id')
+	}
+	target_id := b.resolve_window_id(window_id)!
+	next_seq := b.next_channel_seq(target_id, channel_id, .data, 0)!
+	event_name := ipc.channel_event_name(channel_id, .data)
+	b64 := base64.encode(data)
+	frame_json := '{"channel_id":${json2.encode(channel_id)},"event":${json2.encode(event_name)},"kind":"bytes","seq":${next_seq},"data_b64":"${b64}"}'
+	b.emit_event_raw(target_id, event_name, frame_json)!
 }
 
 // emit_channel_data pushes a `channel:<id>:data` payload to `window_id` on the UI thread.
@@ -648,7 +927,13 @@ fn (mut b WebviewBackend) resolve_window_id(window_id int) !int {
 	if ids.len == 0 {
 		return error('vulpi.runtime: no open window available')
 	}
-	return ids[0]
+	mut primary := ids[0]
+	for wid in ids {
+		if wid < primary {
+			primary = wid
+		}
+	}
+	return primary
 }
 
 // get_view looks up a `webview.WebView` by `window_id` (`0` = primary window).
@@ -714,6 +999,64 @@ pub fn (mut b WebviewBackend) is_window_focused(window_id int) !bool {
 	return call_on_main_thread[bool](fn [view] () !bool {
 		return webview.is_view_focused(view)
 	})
+}
+
+// is_window_visible reports whether `window_id` (`0` = primary window) is currently visible.
+pub fn (mut b WebviewBackend) is_window_visible(window_id int) !bool {
+	id, view := b.get_view(window_id)!
+	if view is webview.VisibilityProvider {
+		return call_on_main_thread[bool](fn [view] () !bool {
+			return view.is_visible()
+		})
+	}
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	if win := b.windows[id] {
+		return win.is_visible()
+	}
+	return false
+}
+
+// native_window returns the borrowed OS window handle (`GtkWindow*`, `NSWindow*`,
+// `HWND`) for `window_id` (`0` = primary window).
+pub fn (mut b WebviewBackend) native_window(window_id int) !voidptr {
+	_, view := b.get_view(window_id)!
+	return webview.native_window_handle(view)
+}
+
+// native_webview returns the borrowed OS webview handle (`WebKitWebView*`,
+// `WKWebView*`, `ICoreWebView2Controller*`) for `window_id` (`0` = primary window).
+pub fn (mut b WebviewBackend) native_webview(window_id int) !voidptr {
+	_, view := b.get_view(window_id)!
+	return webview.native_webview_handle(view)
+}
+
+// capabilities returns a snapshot of the backend's active `PermissionSet`.
+pub fn (mut b WebviewBackend) capabilities() capabilities.PermissionSet {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	return b.perms
+}
+
+// simulate_file_drop simulates an OS file drop onto `window_id` (`0` = primary window)
+// when automation mode is active, recording host drop paths and emitting `file_drop:event`.
+pub fn (mut b WebviewBackend) simulate_file_drop(window_id int, paths []string, x f64, y f64) ! {
+	auto_env := os.getenv('VULPI_WEBVIEW_AUTOMATION').trim_space().to_lower()
+	if !b.cfg.automation && auto_env !in ['1', 'true'] {
+		return error('vulpi.runtime: simulate_file_drop requires automation mode')
+	}
+	if paths.len == 0 {
+		return error('vulpi.runtime: simulate_file_drop requires at least one path')
+	}
+	target_id := b.resolve_window_id(window_id)!
+	b.record_dropped_paths(b.cfg.window_name, paths)
+	ev_json := webview.file_drop_event_json(webview.FileDropEvent{
+		kind:  .drop
+		paths: paths
+		x:     x
+		y:     y
+	})
+	b.emit_event(target_id, webview.file_drop_event, ev_json)!
 }
 
 // set_window_size resizes `window_id` in logical or physical coordinates.
@@ -993,6 +1336,12 @@ fn (mut h WebviewWindowHost) available_monitors(id int) ![]hosts.WindowMonitorPa
 			height:       m.height
 			scale_factor: m.scale_factor
 			is_primary:   m.is_primary
+			work_area:    hosts.MonitorWorkArea{
+				x:      m.work_area.x
+				y:      m.work_area.y
+				width:  m.work_area.width
+				height: m.work_area.height
+			}
 		}
 	}
 	return out
@@ -1008,7 +1357,17 @@ fn (mut h WebviewWindowHost) primary_monitor(id int) !hosts.WindowMonitorPayload
 		height:       m.height
 		scale_factor: m.scale_factor
 		is_primary:   m.is_primary
+		work_area:    hosts.MonitorWorkArea{
+			x:      m.work_area.x
+			y:      m.work_area.y
+			width:  m.work_area.width
+			height: m.work_area.height
+		}
 	}
+}
+
+fn (mut h WebviewWindowHost) is_window_visible(id int) !bool {
+	return h.backend.is_window_visible(id)
 }
 
 fn (mut h WebviewWindowHost) open_devtools(id int) ! {
@@ -1136,6 +1495,12 @@ fn desktop_menu_role_from_name(raw string) !webview.MenuItemRole {
 		'show_all' { webview.MenuItemRole.show_all }
 		'services' { webview.MenuItemRole.services }
 		'quit' { webview.MenuItemRole.quit }
+		'minimize' { webview.MenuItemRole.minimize }
+		'maximize' { webview.MenuItemRole.maximize }
+		'undo' { webview.MenuItemRole.undo }
+		'redo' { webview.MenuItemRole.redo }
+		'window_menu', 'window' { webview.MenuItemRole.window_menu }
+		'help_menu', 'help' { webview.MenuItemRole.help_menu }
 		else { return error('vulpi.runtime: unknown menu item role "${raw}"') }
 	}
 }
@@ -1157,11 +1522,15 @@ fn desktop_menu_items_to_webview(items []hosts.DesktopMenuItem) ![]webview.MenuI
 		}
 		about_opts := if opts := item.about_options {
 			?webview.AboutOptions(webview.AboutOptions{
-				app_name:  opts.app_name
-				version:   opts.version
-				copyright: opts.copyright
-				website:   opts.website
-				icon_path: opts.icon_path
+				app_name:      opts.app_name
+				version:       opts.version
+				copyright:     opts.copyright
+				website:       opts.website
+				icon_path:     opts.icon_path
+				website_label: opts.website_label
+				icon_rgba:     opts.icon_rgba.clone()
+				icon_width:    opts.icon_width
+				icon_height:   opts.icon_height
 			})
 		} else {
 			none
@@ -1208,6 +1577,18 @@ fn (mut h WebviewDesktopHost) menu_popup(items []hosts.DesktopMenuItem) ! {
 	_, view := h.backend.get_view(0)!
 	run_on_main_thread(fn [view, wv_items] () ! {
 		view.show_context_menu(wv_items)!
+	})!
+}
+
+fn (mut h WebviewDesktopHost) menu_popup_at(items []hosts.DesktopMenuItem, x ?f64, y ?f64) ! {
+	wv_items := desktop_menu_items_to_webview(items)!
+	_, view := h.backend.get_view(0)!
+	opts := webview.PopupMenuOptions{
+		x: x
+		y: y
+	}
+	run_on_main_thread(fn [view, wv_items, opts] () ! {
+		webview.show_context_menu_at(view, wv_items, opts)!
 	})!
 }
 
@@ -1499,6 +1880,11 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 	ads.set_window_host(b.as_window_host())
 	ads.set_desktop_host(b.as_desktop_host())
 	ads.set_mobile_host(b.as_mobile_host())
+	if ads is hosts.WindowVisibilityHostBinder {
+		ads.set_window_visibility_host(WebviewWindowHost{
+			backend: b
+		})
+	}
 	if ads is hosts.SnapshotHostBinder {
 		ads.set_snapshot_host(b.as_snapshot_host())
 	}

@@ -1,5 +1,7 @@
 module main
 
+import net
+import net.urllib
 import os
 import time
 import vulpi.bundler
@@ -46,6 +48,8 @@ pub:
 	build_cmd []string
 	// run_cmd is the argv array executed after a successful build.
 	run_cmd []string
+	// before_dev_cmd is the optional frontend dev-server command (`build.beforeDevCommand`).
+	before_dev_cmd string
 }
 
 // CheckPlan is the pure, testable plan for the check command.
@@ -495,11 +499,22 @@ pub fn dev_plan(dir string) !DevPlan {
 pub fn dev_plan_with_options(dir string, devtools bool) !DevPlan {
 	abs_dir, name, cfg, entry_file := resolve_project_details(dir)!
 	entry_arg := if cfg.entry != '' { entry_file } else { '.' }
-	if entry_arg == '.' && cfg.dev_url == '' && !devtools {
+	if entry_arg == '.' && cfg.dev_url == '' && cfg.before_dev_command == '' && !devtools {
 		return make_dev_plan(abs_dir, name)
 	}
-	return make_dev_plan_with_options(abs_dir, name, entry_arg, cfg.dev_url, devtools,
+	base := make_dev_plan_with_options(abs_dir, name, entry_arg, cfg.dev_url, devtools,
 		host_is_windows())
+	return DevPlan{
+		project_dir:    base.project_dir
+		project_name:   base.project_name
+		entry:          base.entry
+		dev_url:        base.dev_url
+		devtools:       base.devtools
+		output:         base.output
+		build_cmd:      base.build_cmd
+		run_cmd:        base.run_cmd
+		before_dev_cmd: cfg.before_dev_command
+	}
 }
 
 // check_plan validates dir and returns its CheckPlan.
@@ -526,7 +541,7 @@ pub fn build_plan_json(plan BuildPlan) string {
 //
 // The dev JSON form is a plan only: it never builds or runs the binary.
 pub fn dev_plan_json(plan DevPlan) string {
-	return '{"command":"dev","project_dir":"${json_escape(plan.project_dir)}","project_name":"${json_escape(plan.project_name)}","output":"${json_escape(plan.output)}","dev_url":"${json_escape(plan.dev_url)}","devtools":${plan.devtools},"build_cmd":${json_string_array(plan.build_cmd)},"run_cmd":${json_string_array(plan.run_cmd)},"plan_only":true}'
+	return '{"command":"dev","project_dir":"${json_escape(plan.project_dir)}","project_name":"${json_escape(plan.project_name)}","output":"${json_escape(plan.output)}","dev_url":"${json_escape(plan.dev_url)}","devtools":${plan.devtools},"before_dev_cmd":"${json_escape(plan.before_dev_cmd)}","build_cmd":${json_string_array(plan.build_cmd)},"run_cmd":${json_string_array(plan.run_cmd)},"plan_only":true}'
 }
 
 // check_plan_json renders a CheckPlan as a JSON object.
@@ -703,9 +718,97 @@ pub fn snapshots_changed(a map[string]string, b map[string]string) bool {
 	return false
 }
 
-// run_dev_loop coordinates `.vulpi/dev-url` HMR metadata, builds the project,
-// runs the binary with optional `VULPI_DEVTOOLS=1` / `VULPI_DEV_URL`, and
-// watches source files to rebuild and restart on changes.
+// dev_child_environment overlays `VULPI_DEV_URL` and `VULPI_DEVTOOLS` onto
+// `base_env` without discarding inherited parent environment variables.
+pub fn dev_child_environment(base_env map[string]string, dev_url string, devtools bool) map[string]string {
+	mut env_map := base_env.clone()
+	if dev_url != '' {
+		env_map['VULPI_DEV_URL'] = dev_url
+	}
+	if devtools {
+		env_map['VULPI_DEVTOOLS'] = '1'
+	}
+	return env_map
+}
+
+// start_before_dev_command spawns `cmd_str` in its own process group inside `project_dir`
+// inheriting the parent environment.
+pub fn start_before_dev_command(project_dir string, cmd_str string) !&os.Process {
+	trimmed := cmd_str.trim_space()
+	if trimmed == '' {
+		return error('empty beforeDevCommand')
+	}
+	if !os.is_dir(project_dir) {
+		return error('project directory not found: ${project_dir}')
+	}
+	shell_exe := $if windows { 'cmd' } $else { '/bin/sh' }
+	shell_args := $if windows { ['/C', trimmed] } $else { ['-c', trimmed] }
+	mut proc := os.new_process(shell_exe)
+	proc.use_pgroup = true
+	proc.set_args(shell_args)
+	proc.set_work_folder(project_dir)
+	proc.set_environment(os.environ())
+	proc.run()
+	if proc.status == .aborted {
+		msg := if proc.err != '' { proc.err } else { 'failed to spawn beforeDevCommand' }
+		proc.close()
+		return error(msg)
+	}
+	return proc
+}
+
+// stop_before_dev_command terminates the `beforeDevCommand` process group and closes the handle.
+pub fn stop_before_dev_command(mut proc os.Process) {
+	if proc.pid > 0 {
+		proc.signal_pgkill()
+		proc.wait()
+	}
+	proc.close()
+}
+
+// wait_for_dev_url_ready polls `dev_url` TCP socket connectivity until ready,
+// `timeout_ms` expires, or `proc` exits early.
+pub fn wait_for_dev_url_ready(dev_url string, timeout_ms int, mut proc os.Process) ! {
+	trimmed := dev_url.trim_space()
+	if trimmed == '' {
+		return
+	}
+	parsed := urllib.parse(trimmed) or {
+		return error('invalid devUrl "${dev_url}": ${err.msg()}')
+	}
+	host := parsed.hostname()
+	if host == '' {
+		return error('devUrl missing host: "${dev_url}"')
+	}
+	port_str := parsed.port()
+	port := if port_str != '' {
+		port_str.int()
+	} else if parsed.scheme.to_lower() == 'https' {
+		443
+	} else {
+		80
+	}
+	addr := if host.contains(':') { '[${host}]:${port}' } else { '${host}:${port}' }
+	limit := if timeout_ms > 0 { timeout_ms } else { 30000 }
+	sw := time.new_stopwatch()
+	for sw.elapsed().milliseconds() < limit {
+		if !proc.is_alive() {
+			proc.wait()
+			return error('beforeDevCommand exited with code ${proc.code} before ${dev_url} became ready')
+		}
+		if mut conn := net.dial_tcp(addr) {
+			conn.close() or {}
+			return
+		}
+		time.sleep(100 * time.millisecond)
+	}
+	return error('timed out after ${limit}ms waiting for devUrl ${dev_url}')
+}
+
+// run_dev_loop coordinates `.vulpi/dev-url` HMR metadata, spawns `beforeDevCommand`
+// with process-group cleanup, builds the project, runs the binary with inherited
+// parent environment plus `VULPI_DEVTOOLS=1` / `VULPI_DEV_URL`, and watches source
+// files to rebuild and restart on changes.
 pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 	if plan.dev_url != '' {
 		write_dev_url_marker(plan.project_dir, plan.dev_url) or {
@@ -713,6 +816,24 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 		}
 		defer {
 			remove_dev_url_marker(plan.project_dir)
+		}
+	}
+	mut before_proc := &os.Process(unsafe { nil })
+	if plan.before_dev_cmd.trim_space() != '' {
+		before_proc = start_before_dev_command(plan.project_dir, plan.before_dev_cmd) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+	}
+	defer {
+		if before_proc != unsafe { nil } {
+			stop_before_dev_command(mut before_proc)
+		}
+	}
+	if before_proc != unsafe { nil } && plan.dev_url.trim_space() != '' {
+		wait_for_dev_url_ready(plan.dev_url, 30000, mut before_proc) or {
+			eprintln('error: ${err.msg()}')
+			return 1
 		}
 	}
 	build := make_build_plan_with_options(plan.project_dir, plan.project_name, plan.entry,
@@ -737,16 +858,8 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 		println('running ${plan.output}')
 		mut child := os.new_process(bin_abs)
 		child.set_work_folder(plan.project_dir)
-		mut env_map := map[string]string{}
-		if plan.dev_url != '' {
-			env_map['VULPI_DEV_URL'] = plan.dev_url
-		}
-		if devtools {
-			env_map['VULPI_DEVTOOLS'] = '1'
-		}
-		if env_map.len > 0 {
-			child.set_environment(env_map)
-		}
+		env_map := dev_child_environment(os.environ(), plan.dev_url, devtools)
+		child.set_environment(env_map)
 		child.run()
 		mut restart := false
 		for child.is_alive() {

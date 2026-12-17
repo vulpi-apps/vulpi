@@ -1,6 +1,7 @@
 module opener
 
 import os
+import time
 import vulpi.capabilities
 import vulpi.plugins.fs
 
@@ -161,4 +162,95 @@ fn test_opener_open_with_allowlist_and_windows_exec_denylist() {
 	}
 	validate_windows_open_path('C:\\Users\\Alice\\report.pdf')!
 	validate_windows_open_path('C:\\Users\\Alice\\notes.txt')!
+}
+
+fn test_file_uri_encoding_and_gdbus_reveal_args() {
+	uri := file_uri_for_path('/tmp/My Reports, #1 (100%).pdf')
+	assert uri == 'file:///tmp/My%20Reports%2C%20%231%20%28100%25%29.pdf'
+	assert !uri.contains(',')
+	assert !uri.contains('#')
+	assert !uri.contains(' ')
+
+	args := build_reveal_gdbus_args('/tmp/dir, with spaces/file#2.txt')
+	assert args[0] == 'call'
+	assert '--session' in args
+	assert '--timeout' in args
+	assert 'org.freedesktop.FileManager1.ShowItems' in args
+	assert args[args.len - 2] == '["file:///tmp/dir%2C%20with%20spaces/file%232.txt"]'
+	assert args[args.len - 1] == '""'
+}
+
+fn test_opener_policy_url_and_path_restrictions() ! {
+	tmp := os.join_path(os.temp_dir(), 'vulpi_opener_policy_${os.getpid()}')
+	os.mkdir_all(tmp) or {}
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	app_data := os.join_path(tmp, 'app_data')
+	allowed_sub := os.join_path(app_data, 'exports')
+	blocked_sub := os.join_path(app_data, 'secrets')
+	cache_dir := os.join_path(tmp, 'cache')
+	os.mkdir_all(allowed_sub)!
+	os.mkdir_all(blocked_sub)!
+	os.mkdir_all(cache_dir)!
+	os.write_file(os.join_path(allowed_sub, 'ok.txt'), 'ok')!
+	os.write_file(os.join_path(blocked_sub, 'secret.txt'), 'no')!
+	os.write_file(os.join_path(cache_dir, 'cached.txt'), 'no')!
+
+	mut recorded := &RecordedCall{}
+	op := new_opener(OpenerConfig{
+		root_config: fs.RootConfig{
+			app_id:        'vulpi_test'
+			app_dir:       app_data
+			app_data_dir:  app_data
+			app_cache_dir: cache_dir
+			temp_dir:      tmp
+		}
+		policy:      capabilities.OpenerPolicy{
+			allowed_roots:       ['AppData']
+			allowed_paths:       [allowed_sub]
+			allowed_url_schemes: ['https']
+			allowed_url_hosts:   ['docs.example.com', '*.trusted.dev']
+		}
+		dispatch:    fn [mut recorded] (action OpenerAction, target string, open_with string) ! {
+			recorded.action = action
+			recorded.target = target
+			recorded.open_with = open_with
+		}
+	})
+
+	op.open_url('https://docs.example.com/guide', '')!
+	assert recorded.target == 'https://docs.example.com/guide'
+	op.open_url('https://sub.trusted.dev/path', '')!
+	assert recorded.target == 'https://sub.trusted.dev/path'
+
+	mut scheme_denied := false
+	op.open_url('http://docs.example.com/guide', '') or { scheme_denied = true }
+	assert scheme_denied
+
+	mut host_denied := false
+	op.open_url('https://evil.example.org/', '') or { host_denied = true }
+	assert host_denied
+
+	opened := op.open_path('AppData', 'exports/ok.txt', '', 'wv-1')!
+	assert opened.ends_with('exports/ok.txt')
+
+	mut root_denied := false
+	op.open_path('AppCache', 'cached.txt', '', 'wv-1') or { root_denied = true }
+	assert root_denied
+
+	mut path_denied := false
+	op.open_path('AppData', 'secrets/secret.txt', '', 'wv-1') or { path_denied = true }
+	assert path_denied
+}
+
+fn test_spawn_detached_no_shell_does_not_block() ! {
+	$if !windows {
+		if sleep_bin := os.find_abs_path_of_executable('sleep') {
+			sw := time.new_stopwatch()
+			spawn_detached_no_shell(sleep_bin, ['2'])!
+			elapsed_ms := sw.elapsed().milliseconds()
+			assert elapsed_ms < 500
+		}
+	}
 }

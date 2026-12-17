@@ -25,6 +25,12 @@ pub enum MenuItemRole {
 	show_all
 	services
 	quit
+	minimize
+	maximize
+	undo
+	redo
+	window_menu
+	help_menu
 }
 
 // AboutOptions configures the native About dialog/panel when `role == .about`.
@@ -40,6 +46,25 @@ pub:
 	website string
 	// icon_path is an optional local filesystem path to an application icon.
 	icon_path string
+	// website_label is an optional clickable link label for `website`.
+	website_label string
+	// icon_rgba is an optional raw RGBA8888 pixel buffer (`icon_width * icon_height * 4` bytes).
+	icon_rgba []u8
+	// icon_width is the pixel width of `icon_rgba`.
+	icon_width int
+	// icon_height is the pixel height of `icon_rgba`.
+	icon_height int
+}
+
+// PopupMenuOptions configures optional coordinates for displaying a native
+// context popup menu (`show_context_menu_at`).
+@[params]
+pub struct PopupMenuOptions {
+pub:
+	// x is the optional horizontal position in logical pixels relative to the view.
+	x ?f64
+	// y is the optional vertical position in logical pixels relative to the view.
+	y ?f64
 }
 
 // MenuItem describes an action, submenu, separator, check item, or OS role.
@@ -101,8 +126,29 @@ pub interface MenuUpdateHost {
 	set_enabled(id string, enabled bool) !
 }
 
+// PopupMenuPositionHost is an optional sub-interface implemented by webviews
+// that support positioning a native context popup menu at explicit coordinates.
+pub interface PopupMenuPositionHost {
+	// show_context_menu_at displays a native context popup at optional `(x, y)` coordinates.
+	show_context_menu_at(items []MenuItem, opts PopupMenuOptions) !
+}
+
 // menu_action_event is the bridge event emitted for a native selection.
 pub const menu_action_event = 'menu:action'
+
+// menu_closed_event is the bridge event emitted when a native popup menu closes.
+pub const menu_closed_event = 'menu:closed'
+
+// show_context_menu_at displays a native context menu on `view` at optional
+// `opts` coordinates, falling back to `view.show_context_menu(items)` when
+// explicit positioning is unavailable.
+pub fn show_context_menu_at(view WebView, items []MenuItem, opts PopupMenuOptions) ! {
+	if view is PopupMenuPositionHost {
+		view.show_context_menu_at(items, opts)!
+		return
+	}
+	view.show_context_menu(items)!
+}
 
 // set_menu_accelerator updates the keyboard shortcut of menu item `id` on `view`.
 pub fn set_menu_accelerator(view WebView, id string, accel string) ! {
@@ -143,7 +189,21 @@ pub fn parse_accelerator(raw string) !NormalizedAccelerator {
 			message: 'webview: invalid menu accelerator'
 		}
 	}
-	parts := trimmed.split('+')
+	mut parts := []string{}
+	if trimmed == '+' {
+		parts = ['+']
+	} else if trimmed.ends_with('++') {
+		head := trimmed[..trimmed.len - 2]
+		if head == '' || head.ends_with('+') {
+			return InvalidConfigError{
+				message: 'webview: empty segment in accelerator "${raw}"'
+			}
+		}
+		parts = head.split('+')
+		parts << '+'
+	} else {
+		parts = trimmed.split('+')
+	}
 	mut ctrl := false
 	mut alt := false
 	mut shift := false
@@ -230,6 +290,9 @@ fn normalize_accel_key(tok string) !string {
 		if ch in [u8(`,`), `.`, `/`, `-`, `=`, `[`, `]`, `;`, `'`, `\\`, 96] {
 			return tok
 		}
+		if ch == `+` {
+			return 'Plus'
+		}
 		return InvalidConfigError{
 			message: 'webview: unsupported accelerator key "${tok}"'
 		}
@@ -248,6 +311,8 @@ fn normalize_accel_key(tok string) !string {
 		'esc', 'escape' { 'Escape' }
 		'backspace' { 'Backspace' }
 		'del', 'delete' { 'Delete' }
+		'ins', 'insert' { 'Insert' }
+		'print', 'printscreen', 'prtsc' { 'PrintScreen' }
 		'up', 'arrowup' { 'Up' }
 		'down', 'arrowdown' { 'Down' }
 		'left', 'arrowleft' { 'Left' }
@@ -259,9 +324,78 @@ fn normalize_accel_key(tok string) !string {
 		'plus' { 'Plus' }
 		'comma' { ',' }
 		'period' { '.' }
+		'slash' { '/' }
+		'minus' { '-' }
+		'equal', 'equals' { '=' }
+		'bracketleft', 'leftbracket' { '[' }
+		'bracketright', 'rightbracket' { ']' }
+		'semicolon' { ';' }
+		'apostrophe', 'quote', 'singlequote' { "'" }
+		'backslash' { '\\' }
+		'grave', 'backquote', 'backtick' { '`' }
 		else {
 			return InvalidConfigError{
 				message: 'webview: unsupported accelerator key "${tok}"'
+			}
+		}
+	}
+}
+
+// accel_gdk_keysym_name returns the canonical GDK keysym name for a normalized
+// accelerator `key` token (for example `'['` -> `'bracketleft'`).
+pub fn accel_gdk_keysym_name(key string) string {
+	return match key {
+		'Space' { 'space' }
+		'Backspace' { 'BackSpace' }
+		'PageUp' { 'Page_Up' }
+		'PageDown' { 'Page_Down' }
+		'PrintScreen' { 'Print' }
+		'Plus' { 'plus' }
+		',' { 'comma' }
+		'.' { 'period' }
+		'/' { 'slash' }
+		'-' { 'minus' }
+		'=' { 'equal' }
+		'[' { 'bracketleft' }
+		']' { 'bracketright' }
+		';' { 'semicolon' }
+		"'" { 'apostrophe' }
+		'\\' { 'backslash' }
+		'`' { 'grave' }
+		else {
+			if key.len == 1 && key[0] >= `A` && key[0] <= `Z` {
+				key.to_lower()
+			} else {
+				key
+			}
+		}
+	}
+}
+
+// parse_menu_item_role parses a case-insensitive `MenuItemRole` string name.
+pub fn parse_menu_item_role(raw string) !MenuItemRole {
+	return match raw.trim_space().to_lower() {
+		'', 'none' { MenuItemRole.none }
+		'separator' { MenuItemRole.separator }
+		'about' { MenuItemRole.about }
+		'cut' { MenuItemRole.cut }
+		'copy' { MenuItemRole.copy }
+		'paste' { MenuItemRole.paste }
+		'select_all', 'selectall' { MenuItemRole.select_all }
+		'hide' { MenuItemRole.hide }
+		'hide_others', 'hideothers' { MenuItemRole.hide_others }
+		'show_all', 'showall' { MenuItemRole.show_all }
+		'services' { MenuItemRole.services }
+		'quit' { MenuItemRole.quit }
+		'minimize' { MenuItemRole.minimize }
+		'maximize', 'zoom' { MenuItemRole.maximize }
+		'undo' { MenuItemRole.undo }
+		'redo' { MenuItemRole.redo }
+		'window_menu', 'windows_menu', 'window' { MenuItemRole.window_menu }
+		'help_menu', 'help' { MenuItemRole.help_menu }
+		else {
+			return InvalidConfigError{
+				message: 'webview: unknown menu item role "${raw}"'
 			}
 		}
 	}
@@ -282,6 +416,12 @@ pub fn default_role_label(role MenuItemRole) string {
 		.show_all { 'Show All' }
 		.services { 'Services' }
 		.quit { 'Quit' }
+		.minimize { 'Minimize' }
+		.maximize { 'Maximize' }
+		.undo { 'Undo' }
+		.redo { 'Redo' }
+		.window_menu { 'Window' }
+		.help_menu { 'Help' }
 	}
 }
 
@@ -396,13 +536,19 @@ fn menu_action_script(id string) string {
 	return 'window.__vulpi__ && window.__vulpi__.emit(${json2.encode(menu_action_event)}, ${json2.encode(id)});'
 }
 
+// menu_closed_script returns the JS snippet that notifies listeners that a popup closed.
+pub fn menu_closed_script() string {
+	return 'window.__vulpi__ && window.__vulpi__.emit(${json2.encode(menu_closed_event)}, "");'
+}
+
 // PreparedMenu retains generated strings alongside the flattened
 // `C.VulpiMenuEntry` array so V's GC cannot reclaim string pointers before
 // the synchronous native C call copies them.
 struct PreparedMenu {
-	entries []C.VulpiMenuEntry
-	scripts []string
-	strings []string
+	entries   []C.VulpiMenuEntry
+	scripts   []string
+	strings   []string
+	rgba_bufs [][]u8
 }
 
 // prepare_menu_owned validates and flattens `items` while retaining backing
@@ -416,12 +562,15 @@ fn prepare_menu_owned(items []MenuItem, application bool) !PreparedMenu {
 	mut entries := []C.VulpiMenuEntry{}
 	mut scripts := []string{}
 	mut strings := []string{}
+	mut rgba_bufs := [][]u8{}
 	mut ids := map[string]bool{}
-	flatten_menu(items, -1, 0, application, mut entries, mut scripts, mut strings, mut ids)!
+	flatten_menu(items, -1, 0, application, mut entries, mut scripts, mut strings, mut rgba_bufs, mut
+		ids)!
 	return PreparedMenu{
-		entries: entries
-		scripts: scripts
-		strings: strings
+		entries:   entries
+		scripts:   scripts
+		strings:   strings
+		rgba_bufs: rgba_bufs
 	}
 }
 
@@ -433,7 +582,7 @@ fn check_menu_text(val string, field string) ! {
 	}
 }
 
-fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut entries []C.VulpiMenuEntry, mut scripts []string, mut strings []string, mut ids map[string]bool) ! {
+fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut entries []C.VulpiMenuEntry, mut scripts []string, mut strings []string, mut rgba_bufs [][]u8, mut ids map[string]bool) ! {
 	if depth >= 16 {
 		return InvalidConfigError{
 			message: 'webview: menu nesting exceeds 16 levels'
@@ -459,17 +608,39 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 		mut about_copy := ''
 		mut about_web := ''
 		mut about_icon := ''
+		mut about_web_label := ''
+		mut about_rgba := []u8{}
+		mut about_rgba_w := 0
+		mut about_rgba_h := 0
 		if ab := item.about_options {
 			check_menu_text(ab.app_name, 'about_options.app_name')!
 			check_menu_text(ab.version, 'about_options.version')!
 			check_menu_text(ab.copyright, 'about_options.copyright')!
 			check_menu_text(ab.website, 'about_options.website')!
 			check_menu_text(ab.icon_path, 'about_options.icon_path')!
+			check_menu_text(ab.website_label, 'about_options.website_label')!
+			if ab.icon_rgba.len > 0 {
+				if ab.icon_width <= 0 || ab.icon_height <= 0 || ab.icon_width > 4096
+					|| ab.icon_height > 4096
+					|| i64(ab.icon_width) * i64(ab.icon_height) * 4 != i64(ab.icon_rgba.len) {
+					return InvalidConfigError{
+						message: 'webview: invalid about_options icon_rgba dimensions'
+					}
+				}
+				about_rgba = ab.icon_rgba.clone()
+				about_rgba_w = ab.icon_width
+				about_rgba_h = ab.icon_height
+			} else if ab.icon_width < 0 || ab.icon_height < 0 {
+				return InvalidConfigError{
+					message: 'webview: invalid about_options icon dimensions'
+				}
+			}
 			about_app = ab.app_name
 			about_ver = ab.version
 			about_copy = ab.copyright
 			about_web = ab.website
 			about_icon = ab.icon_path
+			about_web_label = ab.website_label
 		}
 		mut accel := ''
 		if item.accelerator.trim_space() != '' {
@@ -488,12 +659,14 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 			}
 			eff_kind = .separator
 		} else if eff_kind == .submenu {
-			if eff_label.trim_space() == '' && item.role == .services {
+			if eff_label.trim_space() == ''
+				&& item.role in [.services, .window_menu, .help_menu] {
 				eff_label = default_role_label(item.role)
 			}
-			if eff_label.trim_space() == '' || (item.children.len == 0 && item.role != .services) {
+			if eff_label.trim_space() == ''
+				|| (item.children.len == 0 && item.role !in [.services, .window_menu, .help_menu]) {
 				return InvalidConfigError{
-					message: 'webview: submenu needs a label and children (unless role is services)'
+					message: 'webview: submenu needs a label and children (unless role is services, window_menu, or help_menu)'
 				}
 			}
 			if eff_id != '' {
@@ -526,7 +699,6 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 						}
 					}
 					ids[eff_id] = true
-					script = menu_action_script(eff_id)
 				}
 			} else {
 				if eff_id.trim_space() == '' || eff_label.trim_space() == '' || eff_id in ids {
@@ -549,28 +721,38 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 		strings << about_copy
 		strings << about_web
 		strings << about_icon
+		strings << about_web_label
+		mut rgba_ptr := unsafe { &u8(nil) }
+		if about_rgba.len > 0 {
+			rgba_bufs << about_rgba
+			rgba_ptr = unsafe { &u8(rgba_bufs[rgba_bufs.len - 1].data) }
+		}
 		entries << C.VulpiMenuEntry{
-			parent:          parent
-			kind:            int(eff_kind)
-			enabled:         if item.enabled { 1 } else { 0 }
-			label:           eff_label.str
-			script:          script.str
-			id:              eff_id.str
-			accelerator:     accel.str
-			role:            int(item.role)
-			checked:         if item.checked { 1 } else { 0 }
-			is_check:        if item.is_check || item.checked { 1 } else { 0 }
-			visible:         if item.visible { 1 } else { 0 }
-			icon_path:       item.icon_path.str
-			about_app_name:  about_app.str
-			about_version:   about_ver.str
-			about_copyright: about_copy.str
-			about_website:   about_web.str
-			about_icon_path: about_icon.str
+			parent:              parent
+			kind:                int(eff_kind)
+			enabled:             if item.enabled { 1 } else { 0 }
+			label:               eff_label.str
+			script:              script.str
+			id:                  eff_id.str
+			accelerator:         accel.str
+			role:                int(item.role)
+			checked:             if item.checked { 1 } else { 0 }
+			is_check:            if item.is_check || item.checked { 1 } else { 0 }
+			visible:             if item.visible { 1 } else { 0 }
+			icon_path:           item.icon_path.str
+			about_app_name:      about_app.str
+			about_version:       about_ver.str
+			about_copyright:     about_copy.str
+			about_website:       about_web.str
+			about_icon_path:     about_icon.str
+			about_website_label: about_web_label.str
+			about_icon_rgba:     rgba_ptr
+			about_icon_width:    about_rgba_w
+			about_icon_height:   about_rgba_h
 		}
 		if eff_kind == .submenu {
 			flatten_menu(item.children, index, depth + 1, application, mut entries, mut
-				scripts, mut strings, mut ids)!
+				scripts, mut strings, mut rgba_bufs, mut ids)!
 		}
 	}
 }

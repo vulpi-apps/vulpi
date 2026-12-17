@@ -26,7 +26,16 @@ static int vulpi_gtk_bounds_set(void *ptr, int x, int y, int w, int h, int posit
     gdk_monitor_get_workarea(monitor, &work);
     if (work.width < 1 || work.height < 1) return 0;
     w = MIN(w, work.width); h = MIN(h, work.height);
-    gtk_window_unmaximize(window);
+    GdkWindow *surface = gtk_widget_get_window(GTK_WIDGET(window));
+    GdkWindowState state = surface ? gdk_window_get_state(surface) : (GdkWindowState)0;
+    if ((state & GDK_WINDOW_STATE_MAXIMIZED) != 0) {
+        gtk_window_unmaximize(window);
+    } else if (surface == NULL && gtk_window_is_maximized(window)) {
+        gtk_window_unmaximize(window);
+    }
+    if ((state & GDK_WINDOW_STATE_FULLSCREEN) != 0) {
+        gtk_window_unfullscreen(window);
+    }
     gtk_window_resize(window, w, h);
     if (position && strstr(G_OBJECT_TYPE_NAME(display), "X11") != NULL)
         gtk_window_move(window, CLAMP(x, work.x, work.x + work.width - w),

@@ -64,6 +64,10 @@ pub mut:
 	home_dir string
 	// temp_dir backs `FsRoot.temp`.
 	temp_dir string
+	// fs_policy configures named-root writability and dynamic grant rules.
+	fs_policy capabilities.FsPolicy
+	// enforce_fs_policy activates manifest `fs_policy` enforcement on `MultiRootFs`.
+	enforce_fs_policy bool
 }
 
 // default_root_config computes sensible OS-standard directories for `app_id`.
@@ -137,19 +141,80 @@ pub mut:
 	// config stores the directory mapping for every named root.
 	config RootConfig
 mut:
-	grants &capabilities.GrantRegistry = unsafe { nil }
+	grants         &capabilities.GrantRegistry = unsafe { nil }
+	policy         capabilities.FsPolicy
+	enforce_policy bool
 }
 
 // new_multi_root_fs constructs a `MultiRootFs` from `cfg`.
 pub fn new_multi_root_fs(cfg RootConfig) MultiRootFs {
 	return MultiRootFs{
-		config: cfg
+		config:         cfg
+		policy:         cfg.fs_policy
+		enforce_policy: cfg.enforce_fs_policy
 	}
 }
 
 // attach_grants links a `GrantRegistry` for dynamic absolute-path access.
 pub fn (mut m MultiRootFs) attach_grants(grants &capabilities.GrantRegistry) {
 	m.grants = grants
+}
+
+// attach_policy attaches a manifest `FsPolicy` to enforce named-root
+// read/write restrictions and dynamic grant requirements.
+pub fn (mut m MultiRootFs) attach_policy(policy capabilities.FsPolicy) {
+	m.policy = policy
+	m.enforce_policy = true
+}
+
+// policy_active reports whether named-root `FsPolicy` enforcement is enabled.
+pub fn (m MultiRootFs) policy_active() bool {
+	return m.enforce_policy || m.policy.require_grant_for_named_roots
+		|| m.policy.read_only_roots.len > 0 || m.policy.grant_required_roots.len > 0
+		|| m.policy.writable_roots.len > 0 || m.policy.allow_named_root_writes
+}
+
+fn root_matches_policy_list(root_name string, list []string) bool {
+	target := parse_fs_root(root_name) or { return false }
+	for entry in list {
+		if parsed := parse_fs_root(entry) {
+			if parsed == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn is_write_grant_mode(mode capabilities.GrantMode) bool {
+	return mode in [.write, .read_write, .dir_read_write]
+}
+
+fn (m MultiRootFs) check_named_root_policy(scoped ScopedFs, root_name string, path string, mode capabilities.GrantMode, webview_id string) ! {
+	if !m.policy_active() {
+		return
+	}
+	is_write := is_write_grant_mode(mode)
+	if is_write && root_matches_policy_list(root_name, m.policy.read_only_roots) {
+		return error('vulpi.plugins.fs: named root "${root_name}" is read-only under fs policy')
+	}
+	cfg := capabilities.ManifestConfig{
+		fs: m.policy
+	}
+	if !cfg.fs_root_requires_grant(root_name, is_write) {
+		return
+	}
+	if isnil(m.grants) {
+		return error('vulpi.plugins.fs: access (${mode}) to named root "${root_name}" requires an explicit grant or writable_roots policy')
+	}
+	lexical := scoped.resolve(path)!
+	canonical := scoped.canonical_path(path) or {
+		parent := scoped.canonical_path(os.dir(path)) or { os.dir(lexical) }
+		os.join_path(parent, os.file_name(lexical))
+	}
+	if !m.grants.check(lexical, mode, webview_id) && !m.grants.check(canonical, mode, webview_id) {
+		return error('vulpi.plugins.fs: dynamic grant denied (${mode}) for root "${root_name}" path "${path}"')
+	}
 }
 
 // root_dir returns the configured directory for `r`.
@@ -191,6 +256,7 @@ pub fn (m MultiRootFs) resolve_access(root_name string, path string, mode capabi
 	trimmed_root := root_name.trim_space()
 	if trimmed_root != '' {
 		scoped := m.fs_for(trimmed_root)!
+		m.check_named_root_policy(scoped, trimmed_root, path, mode, webview_id)!
 		return scoped, path
 	}
 	if os.is_abs_path(path) {
@@ -209,6 +275,7 @@ pub fn (m MultiRootFs) resolve_access(root_name string, path string, mode capabi
 		return new_scoped_fs(parent)!, leaf
 	}
 	scoped := m.fs_for('app')!
+	m.check_named_root_policy(scoped, 'app', path, mode, webview_id)!
 	return scoped, path
 }
 

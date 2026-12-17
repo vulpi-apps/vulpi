@@ -9,6 +9,7 @@ import json2
 import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.hosts
+import vulpi.plugins.opener
 
 // command_menu_set is the capability and IPC command name for installing an application menu.
 pub const command_menu_set = 'menu.set'
@@ -75,6 +76,10 @@ pub struct DesktopMenuItemsInput {
 pub:
 	// items is the menu item hierarchy to install or popup.
 	items []hosts.DesktopMenuItem
+	// x is an optional horizontal anchor coordinate for `menu.popup`.
+	x ?f64
+	// y is an optional vertical anchor coordinate for `menu.popup`.
+	y ?f64
 }
 
 // DesktopMenuAccelInput parses JSON arguments for `menu.set_accelerator`.
@@ -350,22 +355,115 @@ pub fn register_track_c(mut router ipc.Router, a Adapters) {
 	router.register(command_window_bounds_restore, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_bounds_restore(msg)!
 	})
+	router.register(command_opener_open_url, fn [a] (msg ipc.Message) !string {
+		return a.handle_opener_open_url_with_policy(msg)!
+	})
+	router.register(command_opener_open_path, fn [a] (msg ipc.Message) !string {
+		return a.handle_opener_open_path_with_policy(msg)!
+	})
+	router.register(command_opener_reveal_in_dir, fn [a] (msg ipc.Message) !string {
+		return a.handle_opener_reveal_in_dir_with_policy(msg)!
+	})
+}
+
+fn (a Adapters) make_opener_for_command(cmd string) opener.Opener {
+	mut st := a.state
+	st.mu.lock()
+	rc := st.root_config
+	gr := st.grants
+	disp := st.opener_dispatch
+	allowed := st.opener_allowed_open_with.clone()
+	explicit_pol := st.opener_policy
+	has_manifest := st.has_manifest
+	mcfg := st.manifest_cfg
+	st.mu.unlock()
+	mut pol := capabilities.OpenerPolicy{}
+	if p := explicit_pol {
+		pol = p
+	} else if has_manifest {
+		pol = mcfg.opener_policy_for(cmd, a.window)
+	}
+	mut cfg := opener.OpenerConfig{
+		root_config:       rc
+		grants:            gr
+		policy:            pol
+		allowed_open_with: allowed
+	}
+	if d := disp {
+		cfg.dispatch = d
+	}
+	return opener.new_opener(cfg)
+}
+
+fn (a Adapters) handle_opener_open_url_with_policy(msg ipc.Message) !string {
+	a.require_capability(command_opener_open_url)!
+	trimmed := msg.payload.trim_space()
+	inp := if trimmed.starts_with('{') {
+		json2.decode[OpenerUrlInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid opener.open_url JSON: ${err.msg()}')
+		}
+	} else {
+		OpenerUrlInput{
+			url: trimmed
+		}
+	}
+	a.make_opener_for_command(command_opener_open_url).open_url(inp.url, inp.open_with)!
+	return 'ok'
+}
+
+fn (a Adapters) handle_opener_open_path_with_policy(msg ipc.Message) !string {
+	a.require_capability(command_opener_open_path)!
+	trimmed := msg.payload.trim_space()
+	inp := if trimmed.starts_with('{') {
+		json2.decode[OpenerPathInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid opener.open_path JSON: ${err.msg()}')
+		}
+	} else {
+		OpenerPathInput{
+			path: trimmed
+		}
+	}
+	return a.make_opener_for_command(command_opener_open_path).open_path(inp.root, inp.path,
+		inp.open_with, a.window)
+}
+
+fn (a Adapters) handle_opener_reveal_in_dir_with_policy(msg ipc.Message) !string {
+	a.require_capability(command_opener_reveal_in_dir)!
+	trimmed := msg.payload.trim_space()
+	inp := if trimmed.starts_with('{') {
+		json2.decode[OpenerPathInput](trimmed) or {
+			return error('vulpi.plugins.adapters: invalid opener.reveal_in_dir JSON: ${err.msg()}')
+		}
+	} else {
+		OpenerPathInput{
+			path: trimmed
+		}
+	}
+	return a.make_opener_for_command(command_opener_reveal_in_dir).reveal_in_dir(inp.root,
+		inp.path, a.window)
 }
 
 fn decode_menu_items_payload(raw string) ![]hosts.DesktopMenuItem {
+	items, _, _, _ := decode_menu_popup_payload(raw)!
+	return items
+}
+
+fn decode_menu_popup_payload(raw string) !([]hosts.DesktopMenuItem, bool, ?f64, ?f64) {
 	trimmed := raw.trim_space()
 	if trimmed == '' {
-		return []hosts.DesktopMenuItem{}
+		return []hosts.DesktopMenuItem{}, false, none, none
 	}
 	if trimmed.starts_with('[') {
-		return json2.decode[[]hosts.DesktopMenuItem](trimmed) or {
+		items := json2.decode[[]hosts.DesktopMenuItem](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid menu JSON array: ${err.msg()}')
 		}
+		return items, false, none, none
 	}
 	inp := json2.decode[DesktopMenuItemsInput](trimmed) or {
 		return error('vulpi.plugins.adapters: invalid menu JSON object: ${err.msg()}')
 	}
-	return inp.items
+	has_coords := inp.x != none || inp.y != none
+	return inp.items, has_coords, inp.x, inp.y
 }
 
 // handle_menu_set handles `menu.set`.
@@ -380,8 +478,14 @@ pub fn (a Adapters) handle_menu_set(msg ipc.Message) !string {
 // handle_menu_popup handles `menu.popup`.
 pub fn (a Adapters) handle_menu_popup(msg ipc.Message) !string {
 	a.require_capability(command_menu_popup)!
-	items := decode_menu_items_payload(msg.payload)!
+	items, has_coords, x, y := decode_menu_popup_payload(msg.payload)!
 	mut host := a.desktop_host()
+	if has_coords {
+		if mut host is hosts.DesktopMenuPopupHost {
+			host.menu_popup_at(items, x, y)!
+			return 'ok'
+		}
+	}
 	host.menu_popup(items)!
 	return 'ok'
 }
@@ -629,12 +733,14 @@ pub fn track_c_command_specs() []ipc.CommandSpec {
 		},
 		ipc.CommandSpec{
 			command:         command_menu_popup
-			description:     'Display a native context menu at the current pointer location.'
+			description:     'Display a native context menu at an optional `(x, y)` or current pointer location.'
 			capability:      command_menu_popup
 			payload_format:  'json'
 			input_type_name: 'MenuItemsInput'
 			input_fields:    [
 				ipc.FieldSpec{ name: 'items', kind: .array_type },
+				ipc.FieldSpec{ name: 'x', kind: .float_type, required: false },
+				ipc.FieldSpec{ name: 'y', kind: .float_type, required: false },
 			]
 			output_kind:     .string_type
 		},

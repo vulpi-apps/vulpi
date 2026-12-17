@@ -161,7 +161,14 @@ pub fn (p PathResolver) resource_dir() string {
 	if p.root_config.resource_dir != '' {
 		return p.root_config.resource_dir
 	}
-	return p.executable_dir()
+	exe_path := if p.executable_dir != '' {
+		exe_name := os.file_name(os.executable())
+		name := if exe_name != '' { exe_name } else { p.root_config.app_id }
+		os.join_path(p.executable_dir, name)
+	} else {
+		os.executable()
+	}
+	return discover_resource_dir(exe_path, p.root_config.app_id, os.getenv('VULPI_RESOURCES_DIR'))
 }
 
 // executable_dir returns the directory containing the running executable.

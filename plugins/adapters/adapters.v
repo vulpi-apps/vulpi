@@ -30,6 +30,7 @@ import vulpi.plugins.log
 import vulpi.plugins.oauth
 import vulpi.plugins.opener
 import vulpi.plugins.osinfo
+import vulpi.plugins.paths
 import vulpi.plugins.power
 import vulpi.plugins.printing
 import vulpi.plugins.process_info
@@ -264,6 +265,11 @@ mut:
 	channel_emit             hosts.ChannelEmitFn = noop_channel_emit
 	opener_dispatch          ?opener.OpenerDispatchFn
 	opener_allowed_open_with []string
+	opener_policy            ?capabilities.OpenerPolicy
+	manifest_cfg             capabilities.ManifestConfig
+	has_manifest             bool
+	window_visibility_host   ?hosts.WindowVisibilityHost
+	resource_dir_overridden  bool
 	idle_query               ?idle.IdleQueryFn
 	executable_dir           string
 	app_id                   string = 'vulpi'
@@ -307,6 +313,9 @@ pub fn new_adapters(scoped fs.ScopedFs, mut logger log.Logger, perms capabilitie
 // new_adapters_with_store returns Adapters like `new_adapters`, but with
 // an explicit storage `store` instead of one derived from `scoped`.
 pub fn new_adapters_with_store(scoped fs.ScopedFs, store storage.Store, mut logger log.Logger, perms capabilities.PermissionSet, window string, origin string) Adapters {
+	mut st := new_adapters_state(scoped.root)
+	st.root_config.resource_dir = paths.discover_resource_dir(os.executable(), st.app_id,
+		os.getenv('VULPI_RESOURCES_DIR'))
 	return Adapters{
 		scoped:      scoped
 		store:       store
@@ -315,7 +324,7 @@ pub fn new_adapters_with_store(scoped fs.ScopedFs, store storage.Store, mut logg
 		perms:       perms
 		window:      window
 		origin:      origin
-		state:       new_adapters_state(scoped.root)
+		state:       st
 	}
 }
 
@@ -324,6 +333,9 @@ pub fn new_adapters_with_store(scoped fs.ScopedFs, store storage.Store, mut logg
 // client. Tests pass a client with a fake fetcher here.
 pub fn new_adapters_with_http(scoped fs.ScopedFs, client http.HttpClient, mut logger log.Logger, perms capabilities.PermissionSet, window string, origin string) Adapters {
 	store := storage.new_store('${scoped.root}/storage') or { storage.Store{} }
+	mut st := new_adapters_state(scoped.root)
+	st.root_config.resource_dir = paths.discover_resource_dir(os.executable(), st.app_id,
+		os.getenv('VULPI_RESOURCES_DIR'))
 	return Adapters{
 		scoped:      scoped
 		store:       store
@@ -332,8 +344,61 @@ pub fn new_adapters_with_http(scoped fs.ScopedFs, client http.HttpClient, mut lo
 		perms:       perms
 		window:      window
 		origin:      origin
-		state:       new_adapters_state(scoped.root)
+		state:       st
 	}
+}
+
+// set_resource_dir explicitly sets the `paths.resource_dir` root directory.
+pub fn (a Adapters) set_resource_dir(dir string) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.root_config.resource_dir = dir
+	st.resource_dir_overridden = true
+}
+
+// set_manifest_config binds manifest-level `fs` and `opener` security policies
+// onto `a` without breaking explicit `set_opener_policy` / `set_fs_policy` overrides.
+pub fn (a Adapters) set_manifest_config(cfg capabilities.ManifestConfig) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.manifest_cfg = cfg
+	st.has_manifest = true
+	st.root_config.fs_policy = cfg.fs
+	st.root_config.enforce_fs_policy = true
+	if cfg.app_id.trim_space() != '' {
+		st.app_id = cfg.app_id.trim_space()
+		st.root_config.app_id = st.app_id
+		if !st.resource_dir_overridden {
+			exe_path := if st.executable_dir != '' {
+				os.join_path(st.executable_dir, st.app_id)
+			} else {
+				os.executable()
+			}
+			st.root_config.resource_dir = paths.discover_resource_dir(exe_path, st.app_id,
+				os.getenv('VULPI_RESOURCES_DIR'))
+		}
+	}
+}
+
+// set_fs_policy attaches a `capabilities.FsPolicy` to enforce named-root
+// writability and grant checks in `MultiRootFs`.
+pub fn (a Adapters) set_fs_policy(policy capabilities.FsPolicy) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.root_config.fs_policy = policy
+	st.root_config.enforce_fs_policy = true
+}
+
+// set_opener_policy configures an explicit `capabilities.OpenerPolicy` for
+// `opener.open_url`, `opener.open_path`, and `opener.reveal_in_dir`.
+pub fn (a Adapters) set_opener_policy(policy capabilities.OpenerPolicy) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.opener_policy = policy
 }
 
 // set_print_manager attaches a `printing.PrintManager` to `a`.

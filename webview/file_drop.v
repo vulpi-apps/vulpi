@@ -7,6 +7,11 @@ import x.json2
 // file_drop_event is the bridge event emitted on main-webview OS file drags.
 pub const file_drop_event = 'file_drop:event'
 
+$if linux {
+	fn C.vulpi_linux_set_dragged_paths(paths &&char, count int)
+	fn C.vulpi_linux_clear_dragged_paths()
+}
+
 // FileDropEventKind identifies the phase of a native OS file drag-and-drop.
 pub enum FileDropEventKind {
 	enter
@@ -102,6 +107,24 @@ pub fn set_file_drop_handler(mut view WebView, cb FileDropCallback) ! {
 fn emit_file_drop_event(ctx &BridgeContext, event FileDropEvent) {
 	if ctx == unsafe { nil } || ctx.native_closed {
 		return
+	}
+	$if linux {
+		match event.kind {
+			.enter, .over {
+				if event.paths.len > 0 {
+					mut c_ptrs := []&char{cap: event.paths.len}
+					for p in event.paths {
+						c_ptrs << &char(p.str)
+					}
+					unsafe {
+						C.vulpi_linux_set_dragged_paths(&&char(c_ptrs.data), c_ptrs.len)
+					}
+				}
+			}
+			.drop, .leave {
+				C.vulpi_linux_clear_dragged_paths()
+			}
+		}
 	}
 	if ctx.file_drop_cb != unsafe { nil } {
 		ctx.file_drop_cb(event)
