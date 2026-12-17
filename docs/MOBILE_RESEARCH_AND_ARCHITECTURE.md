@@ -105,7 +105,7 @@ For portable C emission, `vlib/v/pref/pref.v` defines `cross_target_c_condition`
    - **iOS (`vlib/builtin/builtin_ios.c.v`, `thirdparty/ios/ios.m`):** `builtin_ios.c.v`
      declares `#flag ios @VEXEROOT/thirdparty/ios/ios.o` and `#flag ios -framework
      Foundation`, and emitted C calls `WrappedNSLog`. Importantly, `thirdparty/ios/ios.o` is
-     **not** prebuilt in `vlang/v` — `thirdparty/ios/ios.m` must be compiled for the
+     **not** prebuilt in `vlang/v`; `thirdparty/ios/ios.m` must be compiled for the
      target iOS architecture/SDK (`iphoneos` or `iphonesimulator`).
 
 ### 2.5 Required V Runtime C/Objective-C Units
@@ -185,7 +185,7 @@ older NDK API levels). On iOS, **split the compiler mode**:
 
 - `vlib/encoding/` contains `ascii85`, `base32`, `base58`, `base64`, `binary`, `cbor`,
   `cose`, `csv`, `cwt`, `elf`, `hex`, `html`, `iconv`, `ini`, `leb128`, `protobuf`,
-  `punycode`, `txtar`, `utf16`, `utf32`, `utf8`, `vorbis`, and `xml` — **there is no QR
+  `punycode`, `txtar`, `utf16`, `utf32`, `utf8`, `vorbis`, and `xml`. **There is no QR
   encoder in `vlib`**.
 - Existing `vpm` packages (`carlosqsilva/vqrcode`, linking `librsvg` + `cairo`; `watzon/qrv`,
   wrapping C `libqrencode`) pull native C shared libraries that break Vulpi's portable CLI

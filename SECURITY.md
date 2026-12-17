@@ -80,15 +80,15 @@ service disruption, private reporting) will not be pursued legally by the mainta
 Vulpi enforces a deny-by-default capability model and OS-level confinement across native desktop
 runtimes:
 
-- [`docs/SECURITY_POSTURE.md`](docs/SECURITY_POSTURE.md) — enforced runtime controls, CI/SAST
+- [`docs/SECURITY_POSTURE.md`](docs/SECURITY_POSTURE.md): enforced runtime controls, CI/SAST
   gates (CodeQL, OpenSSF Scorecard, Zizmor, MegaLinter, SLSA provenance, CycloneDX SBOM), and
   adversarial audit remediation status.
-- [`docs/SECURITY_RELEASE_POLICY.md`](docs/SECURITY_RELEASE_POLICY.md) — security release,
+- [`docs/SECURITY_RELEASE_POLICY.md`](docs/SECURITY_RELEASE_POLICY.md): security release,
   backport, and stability/versioning policy.
-- [`docs/AUDIT_READINESS.md`](docs/AUDIT_READINESS.md) — threat model summary and scope for an
+- [`docs/AUDIT_READINESS.md`](docs/AUDIT_READINESS.md): threat model summary and scope for an
   external audit.
-- [`docs/adr/0004-capabilities-ipc.md`](docs/adr/0004-capabilities-ipc.md) — deny-by-default
+- [`docs/adr/0004-capabilities-ipc.md`](docs/adr/0004-capabilities-ipc.md): deny-by-default
   capability manifest, bridge origin verification, and IPC authorization design.
-- [`docs/adr/0011-process-confinement.md`](docs/adr/0011-process-confinement.md) — Linux
+- [`docs/adr/0011-process-confinement.md`](docs/adr/0011-process-confinement.md): Linux
   Landlock + seccomp-bpf, macOS Seatbelt SBPL, and Windows Job Object / restricted token process
   confinement.

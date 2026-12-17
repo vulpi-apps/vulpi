@@ -8,9 +8,9 @@ Canonical specification:
 `@medvednikov` holds exclusive native API ownership over **14 reserved
 capabilities** and two active draft PRs:
 
-- **`vulpi-apps/vulpi#6`** (`feat/linux-system-tray`) — cross-platform system
+- **`vulpi-apps/vulpi#6`** (`feat/linux-system-tray`): cross-platform system
   tray
-- **`vulpi-apps/vulpi#8`** (`feat/native-menus-desktop`) — native application
+- **`vulpi-apps/vulpi#8`** (`feat/native-menus-desktop`): native application
   bar and context menus
 - Remaining reserved capabilities: dialogs, clipboard, notifications, global
   shortcuts, shell/sidecars, SQL/SQLite plugin, secure storage, deep links,

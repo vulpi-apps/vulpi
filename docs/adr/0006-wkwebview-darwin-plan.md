@@ -54,15 +54,15 @@ returns `NoDisplayError`, preserving the typed-error contract.
 
 ## File layout
 
-- `vulpi/webview/webview_darwin.c.v` — `$if darwin`, `#flag darwin -framework
+- `vulpi/webview/webview_darwin.c.v`: `$if darwin`, `#flag darwin -framework
   Cocoa -framework WebKit`, `#flag darwin -mmacosx-version-min=11.0`, shim
   include, `fn C.vulpi_darwin_*`
-- `vulpi/webview/webview_darwin_shim.c` (or `.m`, pending the spike) — all
+- `vulpi/webview/webview_darwin_shim.c` (or `.m`, pending the spike): all
   native code; opaque handle; manual retain/release
-- `vulpi/webview/webview_darwin.v` — `DarwinWebView` mirroring the Linux file's names and order
-- `vulpi/webview/bridge.v` — receives `BridgeContext` from the Linux file
-- `vulpi/webview/webview_unsupported.v` — guard becomes `$if !linux && !darwin`
-- `examples/bridge-probe/main.v` — `$if darwin` branch asserting `DarwinWebView`
+- `vulpi/webview/webview_darwin.v`: `DarwinWebView` mirroring the Linux file's names and order
+- `vulpi/webview/bridge.v`: receives `BridgeContext` from the Linux file
+- `vulpi/webview/webview_unsupported.v`: guard becomes `$if !linux && !darwin`
+- `examples/bridge-probe/main.v`: `$if darwin` branch asserting `DarwinWebView`
 
 ## CI (macos-15)
 
@@ -75,17 +75,17 @@ Linux-only; keep `VJOBS=1`.
 
 ## Top risks
 
-1. V translation-unit language mode (spike-gated) — the plain-C runtime shim is
+1. V translation-unit language mode (spike-gated): the plain-C runtime shim is
    the fallback; it is the largest uncertainty.
-2. Run-loop and close semantics — `close()` needs `stop:` plus a dummy
+2. Run-loop and close semantics: `close()` needs `stop:` plus a dummy
    `NSEvent`, or `run()` never returns; the red-button delegate must keep V
    state in sync.
-3. Ownership under manual retain/release — remove the script message handler
+3. Ownership under manual retain/release: remove the script message handler
    and disable the context before releasing, or teardown messages dereference
    freed V memory (the Darwin twin of the Linux `g_free` clone bug).
-4. Headless CI determinism — `create()` may genuinely open an unseen window on
+4. Headless CI determinism: `create()` may genuinely open an unseen window on
    the runner; encode exactly what the spike observes.
-5. Bridge parity gaps — non-string bodies are dropped; origin stays the
+5. Bridge parity gaps: non-string bodies are dropped; origin stays the
    attach-time value; the undocumented `developerExtrasEnabled` KVC key must
    fail silently, never fail `create`.
 

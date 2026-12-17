@@ -1,13 +1,13 @@
 <div align="center">
 
 <a href="https://vulpi-apps.github.io/">
-  <img src="https://raw.githubusercontent.com/vulpi-apps/.github/main/assets/vulpi-hero-banner.png" width="780" alt="Vulpi — Web technologies. Native power. Built with V." />
+  <img src="https://raw.githubusercontent.com/vulpi-apps/.github/main/assets/vulpi-hero-banner.png" width="780" alt="Vulpi: Web technologies. Native power. Built with V." />
 </a>
 
 <h1>Vulpi</h1>
 
 <p><strong>Web technologies. Native power. Built with V.</strong><br />
-A cozy, lightweight cross-platform desktop &amp; mobile framework —<br />
+A cozy, lightweight cross-platform desktop &amp; mobile framework,<br />
 built in V, no bundled Chromium.</p>
 
 <p>
@@ -35,8 +35,8 @@ built in V, no bundled Chromium.</p>
 
 ---
 
-Vulpi lets you build crisp native desktop and mobile applications using web technologies for
-the UI and [V](https://vlang.io) for native logic — **built in V, no bundled Chromium**,
+Vulpi builds native desktop and mobile applications using web technologies for
+the UI and [V](https://vlang.io) for native logic: **built in V, no bundled Chromium**,
 and without a Rust or Go core. Your app renders through the operating system's native
 webview (WebKitGTK 4.1 on Linux, WKWebView on macOS/iOS, WebView2 on Windows,
 `android.webkit.WebView` on Android) behind a deny-by-default capability boundary and typed IPC.
@@ -53,7 +53,7 @@ All numbers below are reproducible CI measurements for Vulpi `v0.17.1` from
 | Minimal release binary                                                                                |  **1.02 MiB** | Tauri (3.43 MiB)   | **3.3× smaller** native executable, zero Chromium |
 | Dev workspace footprint                                                                               |  **1.72 MiB** | Tauri (983.6 MiB)  | **573× smaller** dev workspace                    |
 | Clean release build time                                                                              |  **12.977 s** | Tauri (156.315 s)  | **12.0× faster** clean release build              |
-| E2E IPC round-trip latency (p50)                                                                      | **178.57 µs** |                  — | **5,425 ops/s** over typed capability bridge      |
+| E2E IPC round-trip latency (p50)                                                                      | **178.57 µs** |                  - | **5,425 ops/s** over typed capability bridge      |
 | Real-app binary ([Dez](https://vulpi-apps.github.io/blog/migrating-dez-from-tauri-to-vulpi/))         |  **6.14 MiB** | Tauri (16.74 MiB)  | **2.7× smaller** binary & **14.0× less** disk     |
 
 ## Quickstart
@@ -61,7 +61,7 @@ All numbers below are reproducible CI measurements for Vulpi `v0.17.1` from
 Vulpi uses an **npm-first workflow** so you can scaffold, validate, and run the
 native CLI immediately without installing `vulpi` or `v` globally up front.
 
-### 1. Scaffold a new app (recommended — npm-first)
+### 1. Scaffold a new app (npm-first, recommended)
 
 ```bash
 npx create-awesome-node-app my-app --template vulpi-vite-starter
@@ -122,12 +122,12 @@ Windsurf, or `agent-toolkit`) official Vulpi playbooks in one command:
 npx skills add vulpi-apps/vulpi
 ```
 
-- [`vulpi-migrate`](skills/vulpi-migrate/SKILL.md) — Step-by-step migration
+- [`vulpi-migrate`](skills/vulpi-migrate/SKILL.md): step-by-step migration
   playbook from Tauri, Electron, Wails, Neutralinojs, and other desktop
   frameworks to Vulpi.
-- [`vulpi-build`](skills/vulpi-build/SKILL.md) — Idiomatic patterns for building,
+- [`vulpi-build`](skills/vulpi-build/SKILL.md): idiomatic patterns for building,
   testing (`MockBackend`), bundling, and shipping Ed25519-signed Vulpi apps.
-- [`vulpi-security`](skills/vulpi-security/SKILL.md) — Security audit checklist
+- [`vulpi-security`](skills/vulpi-security/SKILL.md): security audit checklist
   for capabilities, IPC origins, CSP, symlink-safe FS, sidecar confinement, and
   updaters.
 
@@ -136,18 +136,18 @@ for manual installation and ready-to-paste migration prompts.
 
 ## Design Principles
 
-- **System webview by default** — no bundled browser engine.
+- **System webview by default:** no bundled browser engine.
   - Linux: WebKitGTK 4.1
   - macOS: WKWebView
   - Windows: WebView2
   - Android: `android.webkit.WebView` (JNI + NDK APK/AAB packager)
   - iOS: `UIKit` + `WKWebView` (Simulator `.app` + `.ipa` packager)
-- **Deny-by-default capabilities** — an application receives no native
+- **Deny-by-default capabilities:** an application receives no native
   capability unless it explicitly declares and is granted one.
-- **Typed IPC** — communication between the web interface and native V
+- **Typed IPC:** communication between the web interface and native V
   code is typed, not ad-hoc string messaging.
-- **No Rust or Go core** — the core is pure V.
-- **MIT licensed** — see [LICENSE](LICENSE).
+- **No Rust or Go core:** the core is pure V.
+- **MIT licensed:** see [LICENSE](LICENSE).
 
 ## Maturity
 
@@ -158,8 +158,8 @@ for manual installation and ready-to-paste migration prompts.
 | Release        | [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases) (`v.mod` SSOT, cross-platform CLI archives) |
 
 Vulpi has tagged releases (see [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases),
-[CHANGELOG.md](CHANGELOG.md), and [STATUS.md](STATUS.md) — with cross-platform CLI archives,
-`SHA256SUMS`, CycloneDX SBOM, and build provenance attestations) but no production-ready
+[CHANGELOG.md](CHANGELOG.md), and [STATUS.md](STATUS.md)), with cross-platform CLI archives,
+`SHA256SUMS`, CycloneDX SBOM, and build provenance attestations, but no production-ready
 guarantee yet. Core modules (`capabilities`, `ipc`, `platform`, `window`, `runtime`, Linux
 WebKitGTK webview) and the `vulpi` CLI are implemented with unit tests on Linux. The macOS
 WKWebView and Windows WebView2 backends are platform-verified in CI and manual smokes per
@@ -247,23 +247,23 @@ in the webview `.c.v` files), with a `name` matching its import path.
 │   ├── mobile-probe/     # Mobile WebviewBackend bridge probe (Android, iOS, desktop)
 │   ├── notes/            # Storage persistence verified with MockBackend only (live GUI unverified)
 │   └── tray/             # Desktop system tray and background lifecycle
-├── capabilities/         # vulpi.capabilities — deny-by-default capability model
-├── ipc/                  # vulpi.ipc — typed IPC between web UI and V
-├── platform/             # vulpi.platform — OS platform abstraction
+├── capabilities/         # vulpi.capabilities: deny-by-default capability model
+├── ipc/                  # vulpi.ipc: typed IPC between web UI and V
+├── platform/             # vulpi.platform: OS platform abstraction
 ├── plugins/              # vulpi.plugins (+ fs/log/osinfo/storage/i18n/http/adapters)
-├── runtime/              # vulpi.runtime — application runtime and lifecycle
+├── runtime/              # vulpi.runtime: application runtime and lifecycle
 ├── updater/              # vulpi.updater
 ├── bundler/              # vulpi.bundler
-├── webview/              # vulpi.webview — system webview bindings
-└── window/               # vulpi.window — native window management
+├── webview/              # vulpi.webview: system webview bindings
+└── window/               # vulpi.window: native window management
 ```
 
 Each `<name>/` directory contains:
 
-- `v.mod` — module manifest; its `name` matches the import path
+- `v.mod`: module manifest; its `name` matches the import path
   (for example `vulpi.platform`).
-- `<name>.v` — module implementation with documented public APIs.
-- `<name>_test.v` — unit tests. Run `bin/test` for the full gate.
+- `<name>.v`: module implementation with documented public APIs.
+- `<name>_test.v`: unit tests. Run `bin/test` for the full gate.
 
 Note: in-repo examples resolve `vulpi.*` because V resolves the parent module from
 the checkout when the checkout directory is named `vulpi` (as in CI). A checkout
@@ -335,4 +335,4 @@ and [AGENTS.md](AGENTS.md) before opening a pull request.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright (c) 2026 Vulpi Contributors.
+MIT. See [LICENSE](LICENSE). Copyright (c) 2026 Vulpi Contributors.

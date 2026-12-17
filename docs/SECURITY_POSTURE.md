@@ -75,9 +75,9 @@ runtime security checks:
    - The host process compiles directly to native machine code without a bundled JavaScript
      server runtime in the host process.
    - None of Vulpi's security enforcement is compiled out in `--prod` builds:
-     [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the full test suite —
+     [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the full test suite,
      including capability, IPC, adversarial WebView isolation, filesystem symlink, HTTP SSRF,
-     confinement, and Ed25519 updater tests — in **both** default and `--prod` modes.
+     confinement, and Ed25519 updater tests, in **both** default and `--prod` modes.
 3. **Zero Node.js host exposure & `--ignore-scripts` JS packaging:**
    - Web content runs inside the WebView with deny-by-default IPC capabilities; it does not
      have ambient Node.js or OS filesystem access.

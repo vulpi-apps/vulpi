@@ -51,7 +51,7 @@ present and prints the exact install command if missing.
 # V-first desktop starter (create-vlang-app)
 cva my-app --template vulpi-starter
 
-# Global CLI via Homebrew (macOS / Linux) or AUR (Arch Linux) — omit `npx`
+# Global CLI via Homebrew (macOS / Linux) or AUR (Arch Linux); omit `npx`
 brew install vulpi-apps/tap/vulpi
 yay -S vulpi
 ```

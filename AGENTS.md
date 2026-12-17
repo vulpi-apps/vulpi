@@ -1,4 +1,4 @@
-# AGENTS.md — Vulpi
+# AGENTS.md: Vulpi
 
 Agent and contributor instructions for `vulpi-apps/vulpi` (core desktop
 framework and canonical `vulpi` CLI). Vulpi follows the organization standards
@@ -8,7 +8,7 @@ and [`vulpi-apps/.github/OWNERSHIP_MATRIX.md`](https://github.com/vulpi-apps/.gi
 ## Project facts
 
 - **Language & License:** V (no Electron, Tauri, Rust, Go, or Bun core
-  runtime) — MIT License.
+  runtime), MIT License.
 - **Module & Release Version:** Single source of truth in [`v.mod`](v.mod)
   (`name: 'vulpi'`; see [GitHub Releases](https://github.com/vulpi-apps/vulpi/releases)
   and [`CHANGELOG.md`](CHANGELOG.md)).
@@ -85,4 +85,4 @@ On the local Linux workstation:
    ```
 
 On GitHub-hosted CI, run `./bin/test` or `v` directly with `VJOBS=1` /
-`-no-parallel` — never use `systemd-run` inside `.github/workflows/`.
+`-no-parallel`. Never use `systemd-run` inside `.github/workflows/`.

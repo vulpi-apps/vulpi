@@ -14,9 +14,9 @@ unchanged by persistence.
 ## Persistence
 
 Notes persist through the `vulpi.plugins.storage` plugin. That
-plugin is a file-backed key-value store — one JSON file per key
+plugin is a file-backed key-value store (one JSON file per key
 inside a single root directory, keys validated as a single safe
-segment with resolved-path containment via `vulpi.plugins.fs` — so
+segment with resolved-path containment via `vulpi.plugins.fs`), so
 it fits notes directly with no new file format: note *i* is stored
 under key `note-<i>` and the ordered count under key `count`. The
 note file is written before the count, so an interrupted save can
@@ -41,10 +41,10 @@ Set `VULPI_NOTES_DATA_DIR` to keep notes in one chosen directory
 across runs.
 
 A real application would choose a stable per-user application data
-directory once — for example `$XDG_DATA_HOME/vulpi-notes` or
+directory once (for example `$XDG_DATA_HOME/vulpi-notes` or
 `~/.local/share/vulpi-notes` on Linux, `~/Library/Application
 Support/Vulpi Notes` on macOS, or `%APPDATA%\Vulpi Notes` on
-Windows — create it, and pass that same path to `build_app` (or
+Windows), create it, and pass that same path to `build_app` (or
 `new_notes_store`) on every launch, so notes survive real restarts.
 It would not use a temp dir or a directory inside the repo tree.
 

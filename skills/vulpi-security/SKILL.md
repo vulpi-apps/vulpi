@@ -1,7 +1,7 @@
 ---
 name: vulpi-security
 description: >-
-  Security review and hardening checklist for Vulpi desktop apps — auditing
+  Security review and hardening checklist for Vulpi desktop apps, auditing
   vulpi.capabilities.json least-privilege scopes, IPC origin/frame-token and
   navigation_filter plus CSP, symlink-safe FS operations, sidecar confinement
   (Landlock/Seccomp/Seatbelt/Win32), open_with allowlists, and Ed25519 updater

@@ -16,14 +16,14 @@
 | Item                 | Upgraded CI & Local Pin                                                                                                                                                                                     | Previous CI Pin                                                      |
 |----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------|
 | **`v version`**      | `V 0.5.3 4446856` (`4446856e74ef128041009d756a0edbf8967a7130`)                                                                                                                                              | `60dc7622e6bc12996707172281b0e2dc8ee8445a`                           |
-| **Key Fix Included** | `eb7457dae0` (`driver: prevent nested modules from shadowing stdlib imports`, `#33865`) — stops `vlib/net/http` (`import runtime`) from resolving to `vulpi/runtime` -> `vulpi/webview` on headless builds. | Shadowed `runtime` when `updater` / `cmd/vulpi` imported `net.http`. |
+| **Key Fix Included** | `eb7457dae0` (`driver: prevent nested modules from shadowing stdlib imports`, `#33865`), which stops `vlib/net/http` (`import runtime`) from resolving to `vulpi/runtime` -> `vulpi/webview` on headless builds. | Shadowed `runtime` when `updater` / `cmd/vulpi` imported `net.http`. |
 | **Delta**            | **+215 commits** on `master`                                                                                                                                                                                | Retired baseline pin                                                 |
 
 ### Verification Runs under `V 0.5.3 4446856`
 
-1. `v -no-parallel -cc gcc vet ./vulpi` — **PASS** (exit `0`, zero warnings/errors).
-2. `./vulpi/bin/test --skip-examples` — **PASS** (`all gates passed`, 100% test pass).
-3. `v -W -no-parallel -cc gcc test` on `bundler/`, `capabilities/`, `ipc/`, `plugins/http/`, `plugins/localhost/`, `plugins/log/`, `plugins/storage/`, `updater/`, `plugins/i18n/`, `plugins/power/` — **PASS** (exit `0`, zero warnings on Linux).
+1. `v -no-parallel -cc gcc vet ./vulpi`: **PASS** (exit `0`, zero warnings/errors).
+2. `./vulpi/bin/test --skip-examples`: **PASS** (`all gates passed`, 100% test pass).
+3. `v -W -no-parallel -cc gcc test` on `bundler/`, `capabilities/`, `ipc/`, `plugins/http/`, `plugins/localhost/`, `plugins/log/`, `plugins/storage/`, `updater/`, `plugins/i18n/`, `plugins/power/`: **PASS** (exit `0`, zero warnings on Linux).
 
 ### New Deprecations, Removals & Behavioral Changes in `V 0.5.3 4446856`
 

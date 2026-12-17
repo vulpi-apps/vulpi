@@ -16,7 +16,7 @@ This workflow is grounded in real production migrations including `vulpi-apps/de
 Read [references/api-mapping.md](references/api-mapping.md) for side-by-side API
 equivalents across Tauri v2, Electron, Wails, and Neutralinojs.
 
-## Prerequisites — npm-First CLI Workflow
+## Prerequisites: npm-first CLI workflow
 
 Never assume `vulpi` or `v` is already installed globally. Default to the
 published npm packages (`@vulpi-apps/cli`, `@vulpi-apps/api`, and any needed
@@ -42,7 +42,7 @@ work immediately without V installed. When compiling native V backend code
 command if missing. Developers using Homebrew (`brew install vulpi-apps/tap/vulpi`)
 or AUR (`yay -S vulpi`) can omit `npx`.
 
-## Phase 1 — Baseline Audit & Parity Contract
+## Phase 1: Baseline audit & parity contract
 
 Before editing application code:
 
@@ -68,7 +68,7 @@ npx vulpi migrate . --from neutralino
 
 Use `--json` for structured output and inspect the report before writing files.
 
-## Phase 2 — Install npm SDK, Scaffold Manifests, and V Module
+## Phase 2: Install npm SDK, scaffold manifests, and V module
 
 1. **Install `@vulpi-apps/cli`, `@vulpi-apps/api`, and needed plugins**:
 
@@ -126,7 +126,7 @@ v install --git https://github.com/vulpi-apps/vulpi
    for `@vulpi-apps/api`. For Qt, Flutter Desktop, or Avalonia migrations, preserve
    domain logic in V modules and build the UI layer in HTML/CSS/TypeScript.
 
-## Phase 3 — Backend Commands, Protocols, Media & Sidecars
+## Phase 3: Backend commands, protocols, media & sidecars
 
 ### Typed IPC & Router
 
@@ -189,7 +189,7 @@ const res = await invoke<{ ok: boolean }>('app:ping');
   helpers so Windows and POSIX metadata, path containment, and symlink checks
   behave identically across OSes.
 
-## Phase 4 — Bundling, Sidecars & CI Pipelines
+## Phase 4: Bundling, sidecars & CI pipelines
 
 1. **Resolve sidecar binaries by target triple** (e.g. `x86_64-unknown-linux-gnu`,
    `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`) and declare them in
@@ -204,7 +204,7 @@ const res = await invoke<{ ok: boolean }>('app:ping');
      bundle into a clean temp directory outside the git checkout and launch a
      smoke check to catch missing assets, relative-path leaks, or broken sidecars.
 
-## Phase 5 — Security Hardening & Verification Checklist
+## Phase 5: Security hardening & verification checklist
 
 Before declaring migration parity complete:
 

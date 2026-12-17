@@ -74,13 +74,13 @@ it under Vulpi's MIT license.
 
 ## File layout
 
-- `vulpi/webview/webview_windows.c.v` — `$if windows` flags, shim header, `fn C.vulpi_wv2_*`
-- `vulpi/webview/webview_windows_shim.h` and `.cpp` — all COM, WRL, Win32
+- `vulpi/webview/webview_windows.c.v`: `$if windows` flags, shim header, `fn C.vulpi_wv2_*`
+- `vulpi/webview/webview_windows_shim.h` and `.cpp`: all COM, WRL, Win32
   window proc, nested pump, UTF conversion; the only C++ in the repo
-- `vulpi/webview/webview_windows.v` — `WindowsWebView` with `create_backend`,
+- `vulpi/webview/webview_windows.v`: `WindowsWebView` with `create_backend`,
   `attach_bridge`, and the same methods as `LinuxWebView`
-- `vulpi/webview/webview_unsupported.v` — guard becomes `$if !linux && !windows`
-- `examples/bridge-probe/main.v` — accept `WindowsWebView` too
+- `vulpi/webview/webview_unsupported.v`: guard becomes `$if !linux && !windows`
+- `examples/bridge-probe/main.v`: accept `WindowsWebView` too
 
 ## CI (windows-2022, headless)
 
@@ -92,16 +92,16 @@ it under Vulpi's MIT license.
 
 ## Top risks
 
-1. Async creation deadlock against the synchronous contract — nested pump plus
+1. Async creation deadlock against the synchronous contract: nested pump plus
    timeout and a CI smoke probe.
-2. V's Windows C++ support excludes `tinyc` and `msvc` in its own cpp test —
+2. V's Windows C++ support excludes `tinyc` and `msvc` in its own cpp test:
    standardize on one compiler, forbid `tcc` here, spike this first.
-3. Evergreen Runtime missing on older Windows — typed `BackendError` with the
+3. Evergreen Runtime missing on older Windows: typed `BackendError` with the
    `HRESULT`; bootstrapper is an installer follow-up.
-4. UTF-16 ownership bugs (the Windows twin of the Linux `g_free` clone bug) —
+4. UTF-16 ownership bugs (the Windows twin of the Linux `g_free` clone bug):
    the shim converts to owning UTF-8, V clones before the shim frees; one
    documented owner per buffer.
-5. STA threading and bounds/DPI — V entry points stay main-thread-only; the
+5. STA threading and bounds/DPI: V entry points stay main-thread-only; the
    shim maps `WM_SIZE` to `put_Bounds` and `WM_DESTROY` to `PostQuitMessage`.
 
 ## Order

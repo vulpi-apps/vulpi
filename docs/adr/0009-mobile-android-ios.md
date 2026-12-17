@@ -56,7 +56,7 @@ These surfaces are already platform-neutral in code and are frozen as
 the mobile contract. A mobile backend implements them; it does not
 redefine them.
 
-- Runtime lifecycle: `vulpi.runtime` (`runtime/runtime.v`) — the
+- Runtime lifecycle: `vulpi.runtime` (`runtime/runtime.v`), covering the
   `Backend` interface (`create_window`/`destroy_window`), the
   `LifecycleState` machine (`.init` → `.running` → `.shutting_down`
   → `.stopped`), `App.run`/`shutdown`/`finish_shutdown`, command
@@ -64,20 +64,20 @@ redefine them.
   activity/view-controller lifecycle events must be mapped onto this
   state machine (for example pause/resume are events, not new states)
   rather than adding a parallel mobile lifecycle.
-- Capability checks: `vulpi.capabilities` (`capabilities/capabilities.v`)
-  — deny-by-default `PermissionSet.check`/`check_at`/`check_path`,
+- Capability checks: `vulpi.capabilities` (`capabilities/capabilities.v`),
+  enforcing deny-by-default `PermissionSet.check`/`check_at`/`check_path`,
   deny-overrides-allow, expiry, and the window/command/origin match.
   Mobile grants must use the same `Capability` struct; OS runtime
   permissions (for example Android runtime permissions or iOS usage
   prompts) are an additional platform gate, never a replacement for
   the capability check.
-- IPC dispatch: `vulpi.ipc` (`ipc/ipc.v`) — `Message{id, command,
+- IPC dispatch: `vulpi.ipc` (`ipc/ipc.v`), defining `Message{id, command,
   payload}`, `Router.dispatch` failing closed on empty or unknown
   commands, and `track`/`complete` id correlation. The bridge wire
   format `{"id": "...", "command": "...", "payload": "..."}` and the
   rule in `webview/bridge.v` that `handle_bridge_message` checks
   `PermissionSet.check` before `Router.dispatch` apply unchanged.
-- WebView surface: `vulpi.webview` (`webview/webview.v`) — `Config`
+- WebView surface: `vulpi.webview` (`webview/webview.v`), defining `Config`
   and its `validate()`/URL scheme rules, the `WebView` interface
   (`navigate`, `eval`, `set_title`), the typed errors
   (`UnsupportedError`, `NoDisplayError`, `InvalidConfigError`,
