@@ -238,7 +238,7 @@ fn test_opener_policy_url_and_path_restrictions() ! {
 	assert host_denied
 
 	opened := op.open_path('AppData', 'exports/ok.txt', '', 'wv-1')!
-	assert opened.ends_with('exports/ok.txt')
+	assert opened.ends_with(os.join_path('exports', 'ok.txt'))
 
 	mut root_denied := false
 	op.open_path('AppCache', 'cached.txt', '', 'wv-1') or { root_denied = true }
