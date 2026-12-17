@@ -115,7 +115,7 @@ static void vulpi_linux_set_dragged_paths(const char * const *paths, int count) 
             if (len > VULPI_DROP_PATH_LIMIT) continue;
             char *copy = (char *)calloc(len + 1, 1);
             if (!copy) continue;
-            memcpy(copy, p, len);
+            memcpy(copy, p, len); // DevSkim: ignore DS121708 (len bounded by strnlen <= VULPI_DROP_PATH_LIMIT)
             copy[len] = '\0';
             g_vulpi_linux_drag_paths[g_vulpi_linux_drag_count++] = copy;
         }
@@ -144,7 +144,7 @@ static char **vulpi_dragged_file_paths(int *out_count) {
         if (len > VULPI_DROP_PATH_LIMIT) continue;
         char *copy = (char *)calloc(len + 1, 1);
         if (!copy) continue;
-        memcpy(copy, src, len);
+        memcpy(copy, src, len); // DevSkim: ignore DS121708 (len bounded by strnlen <= VULPI_DROP_PATH_LIMIT)
         copy[len] = '\0';
         list[out_n++] = copy;
     }

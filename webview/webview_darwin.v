@@ -501,6 +501,11 @@ $if darwin {
 		wv.bridge_ctx.window = window
 		wv.bridge_ctx.origin = origin
 		wv.bridge_ctx.enabled = true
+		ctx := wv.bridge_ctx
+		mut preg := default_protocol_registry()
+		preg.register_webview_ipc_bin_invoke_handler(wv.view_id, fn [ctx] (req ProtocolRequest) ProtocolResponse {
+			return handle_bridge_ipc_bin_invoke(ctx, req)
+		})
 	}
 
 	// attach_async_queue configures a bounded worker pool for non-blocking IPC.
@@ -1078,7 +1083,7 @@ $if darwin {
 		reg.mu.lock()
 		reg.guards.delete(wv.view_id)
 		reg.mu.unlock()
-		default_protocol_registry().clear_webview_scheme_gates(wv.view_id)
+		default_protocol_registry().unregister_webview_schemes(wv.view_id)
 		release_bridge_context(wv.view_id)
 		store_menu_tree(u64(wv.handle), []MenuItem{})
 		unsafe {

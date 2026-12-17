@@ -357,9 +357,9 @@ void *vulpi_darwin_scheme_request_body(void *task_ptr, int *out_len) {
 	if (data != nil && [data length] > 0) {
 		NSUInteger n = [data length];
 		if (n > 16U * 1024U * 1024U) n = 16U * 1024U * 1024U;
-		void *buf = malloc((size_t)n);
+		void *buf = malloc((size_t)n); // DevSkim: ignore DS161085 (bounded HTTPBody length <= 16 MiB)
 		if (buf == NULL) return NULL;
-		memcpy(buf, [data bytes], (size_t)n);
+		memcpy(buf, [data bytes], (size_t)n); // DevSkim: ignore DS121708 (exact-size copy matching allocation)
 		*out_len = (int)n;
 		return buf;
 	}
@@ -378,9 +378,9 @@ void *vulpi_darwin_scheme_request_body(void *task_ptr, int *out_len) {
 	[stream close];
 	void *buf = NULL;
 	if ([acc length] > 0) {
-		buf = malloc((size_t)[acc length]);
+		buf = malloc((size_t)[acc length]); // DevSkim: ignore DS161085 (bounded stream buffer <= 16 MiB)
 		if (buf != NULL) {
-			memcpy(buf, [acc bytes], (size_t)[acc length]);
+			memcpy(buf, [acc bytes], (size_t)[acc length]); // DevSkim: ignore DS121708 (exact-size copy matching allocation)
 			*out_len = (int)[acc length];
 		}
 	}
@@ -771,16 +771,15 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const 
     const void *body, int body_len) {
 	(void)is_partial;
 	if (task_ptr == NULL) {
-		if (headers != NULL) {
-			[(id)headers release];
-		}
 		return;
 	}
 	vulpi_darwin_ensure_globals();
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	NSDictionary *hdrs = headers != NULL ? (NSDictionary *)headers : nil;
+	// `headers` arrives autoreleased from vulpi_darwin_scheme_headers; copy/retain
+	// it so `done_release:` balances ownership without over-releasing the pool.
+	NSDictionary *hdrs = headers != NULL ? [(NSDictionary *)headers copy] : nil;
 	NSString *fpCopy = (file_path != NULL && file_path[0] != '\0')
-	    ? [[NSString stringWithUTF8String:file_path] retain]
+	    ? [[NSString alloc] initWithUTF8String:file_path]
 	    : nil;
 	NSData *bodyCopy = (fpCopy == nil && body != NULL && body_len > 0)
 	    ? [[NSData alloc] initWithBytes:body length:(NSUInteger)body_len]
@@ -840,9 +839,12 @@ void vulpi_darwin_scheme_fail(void *task_ptr, const char *err_msg) {
 	}
 	vulpi_darwin_ensure_globals();
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	NSString *msgCopy = (err_msg != NULL)
-	    ? [[NSString stringWithUTF8String:err_msg] retain]
-	    : [@"protocol error" retain];
+	NSString *msgCopy = err_msg != NULL
+	    ? [[NSString alloc] initWithUTF8String:err_msg]
+	    : nil;
+	if (msgCopy == nil) {
+		msgCopy = [@"protocol error" retain];
+	}
 	void (^failBlock)(void) = ^{
 		[g_darwin_scheme_lock lock];
 		BOOL active = [g_darwin_active_tasks containsObject:task];
@@ -878,8 +880,8 @@ static NSUUID *vulpi_darwin_uuid_for_string(const char *s) {
 		}
 	}
 	uuid_t bytes;
-	memcpy(bytes, &h1, 8);
-	memcpy(bytes + 8, &h2, 8);
+	memcpy(bytes, &h1, 8); // DevSkim: ignore DS121708 (fixed 8-byte UUID high half)
+	memcpy(bytes + 8, &h2, 8); // DevSkim: ignore DS121708 (fixed 8-byte UUID low half)
 	bytes[6] = (bytes[6] & 0x0f) | 0x40;
 	bytes[8] = (bytes[8] & 0x3f) | 0x80;
 	return [[[NSUUID alloc] initWithUUIDBytes:bytes] autorelease];
@@ -965,7 +967,6 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	}
 	WKUserContentController *controller = [[WKUserContentController alloc] init];
 	config.userContentController = controller;
-	[controller release];
 
 	VulpiDarwinBridgeHandler *handler = [[VulpiDarwinBridgeHandler alloc] init];
 	handler.callback = callback;
@@ -975,6 +976,7 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	NSString *name = handler_name != NULL
 	    ? [NSString stringWithUTF8String:handler_name]
 	    : @"vulpi";
+	if (name == nil) name = @"vulpi";
 	handle->handlerName = [name retain];
 	[controller addScriptMessageHandlerWithReply:handler contentWorld:[WKContentWorld pageWorld] name:name];
 
@@ -1011,6 +1013,7 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 			[script release];
 		}
 	}
+	[controller release];
 
 	(void)allow_devtools_release;
 	BOOL enableDev = (debug || automation) ? YES : NO;
@@ -1554,7 +1557,7 @@ static NSImage *vulpi_darwin_image_from_rgba(const unsigned char *rgba, int w, i
 	if (rep == nil) return nil;
 	unsigned char *dst = [rep bitmapData];
 	if (dst != NULL) {
-		memcpy(dst, rgba, (size_t)w * (size_t)h * 4U);
+		memcpy(dst, rgba, (size_t)w * (size_t)h * 4U); // DevSkim: ignore DS121708 (exact RGBA bitmap size)
 	}
 	NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize((CGFloat)w, (CGFloat)h)];
 	[img addRepresentation:rep];

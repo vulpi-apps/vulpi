@@ -102,7 +102,7 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
             size_t sz = (size_t)d->about_icon_w * (size_t)d->about_icon_h * 4;
             guchar *pix = (guchar *)g_malloc(sz);
             if (pix) {
-                memcpy(pix, d->about_icon_rgba, sz);
+                memcpy(pix, d->about_icon_rgba, sz); // DevSkim: ignore DS121708 (sz allocated immediately above for w*h*4)
                 GdkPixbuf *pb = gdk_pixbuf_new_from_data(pix, GDK_COLORSPACE_RGB, TRUE, 8,
                     d->about_icon_w, d->about_icon_h, d->about_icon_w * 4,
                     vulpi_gtk_pixbuf_free, NULL);
@@ -297,7 +297,7 @@ static GtkWidget *vulpi_gtk_menu_build(GtkWidget *window, GtkWidget *view,
                 size_t sz = (size_t)entry->about_icon_width * (size_t)entry->about_icon_height * 4;
                 data->about_icon_rgba = (unsigned char *)g_malloc(sz);
                 if (data->about_icon_rgba) {
-                    memcpy(data->about_icon_rgba, entry->about_icon_rgba, sz);
+                    memcpy(data->about_icon_rgba, entry->about_icon_rgba, sz); // DevSkim: ignore DS121708 (sz bounded <= 4096*4096*4)
                     data->about_icon_w = entry->about_icon_width;
                     data->about_icon_h = entry->about_icon_height;
                 }

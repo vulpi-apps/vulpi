@@ -53,12 +53,12 @@ static char *vulpi_http_darwin_export_roots_pem(int *out_len) {
 		CFRelease(pem_data);
 		return NULL;
 	}
-	char *buf = (char *)malloc((size_t)len + 1);
+	char *buf = (char *)malloc((size_t)len + 1); // DevSkim: ignore DS161085 (size from CFDataGetLength + 1)
 	if (!buf) {
 		CFRelease(pem_data);
 		return NULL;
 	}
-	memcpy(buf, CFDataGetBytePtr(pem_data), (size_t)len);
+	memcpy(buf, CFDataGetBytePtr(pem_data), (size_t)len); // DevSkim: ignore DS121708 (exact CFDataGetLength copy)
 	buf[len] = '\0';
 	CFRelease(pem_data);
 	if (out_len) {
@@ -77,7 +77,7 @@ static char *vulpi_http_cfstr_dup(CFTypeRef ref) {
 	if (max_sz <= 1) {
 		return NULL;
 	}
-	char *out = (char *)malloc((size_t)max_sz);
+	char *out = (char *)malloc((size_t)max_sz); // DevSkim: ignore DS161085 (size from CFStringGetMaximumSizeForEncoding + 1)
 	if (!out) {
 		return NULL;
 	}
@@ -116,7 +116,7 @@ static char *vulpi_http_darwin_system_proxy(void) {
 		https_port = vulpi_http_cfnum_int(proxies, kSCPropNetProxiesHTTPSPort);
 	}
 	size_t cap = 1024;
-	char *out = (char *)malloc(cap);
+	char *out = (char *)malloc(cap); // DevSkim: ignore DS161085 (fixed 1024-byte proxy config buffer)
 	if (!out) {
 		free(http_host);
 		free(https_host);
@@ -143,10 +143,10 @@ static char *vulpi_http_darwin_system_proxy(void) {
 			for (CFIndex i = 0; i < cnt; i++) {
 				char *item = vulpi_http_cfstr_dup(CFArrayGetValueAtIndex(arr, i));
 				if (item) {
-					size_t ilen = strlen(item);
+					size_t ilen = strlen(item); // DevSkim: ignore DS140021 (NUL-terminated by CFStringGetCString)
 					if (used + ilen + 4 < cap) {
 						if (i > 0) out[used++] = ',';
-						memcpy(out + used, item, ilen);
+						memcpy(out + used, item, ilen); // DevSkim: ignore DS121708 (bounds checked against cap above)
 						used += ilen;
 						out[used] = '\0';
 					}

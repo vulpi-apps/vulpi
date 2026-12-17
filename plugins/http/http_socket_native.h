@@ -17,7 +17,7 @@ static void vulpi_http_set_nodelay(int fd) {
 	setsockopt((SOCKET)fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
 }
 
-static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int timeout_ms, int *out_errno) {
+static int vulpi_http_connect_start(int fd, const void *addr, uint32_t addrlen, int *out_errno) {
 	if (out_errno) *out_errno = 0;
 	if (fd < 0 || !addr) return -1;
 	int rc = connect((SOCKET)fd, (const struct sockaddr *)addr, (int)addrlen);
@@ -29,6 +29,12 @@ static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int
 		if (out_errno) *out_errno = werr;
 		return -1;
 	}
+	return 1;
+}
+
+static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
+	if (out_errno) *out_errno = 0;
+	if (fd < 0) return -1;
 	fd_set wfds, efds;
 	FD_ZERO(&wfds);
 	FD_ZERO(&efds);
@@ -57,6 +63,28 @@ static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int
 		return -1;
 	}
 	return 0;
+}
+
+static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int timeout_ms, int *out_errno) {
+	int st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
+	if (st <= 0) {
+		return st;
+	}
+	return vulpi_http_connect_poll(fd, timeout_ms, out_errno);
+}
+
+static int vulpi_http_wait_readable(int fd, int timeout_ms) {
+	if (fd < 0) return -1;
+	fd_set rfds;
+	FD_ZERO(&rfds);
+	FD_SET((SOCKET)fd, &rfds);
+	struct timeval tv;
+	tv.tv_sec = timeout_ms > 0 ? timeout_ms / 1000 : 0;
+	tv.tv_usec = timeout_ms > 0 ? (timeout_ms % 1000) * 1000 : 0;
+	int sel = select(0, &rfds, NULL, NULL, timeout_ms >= 0 ? &tv : NULL);
+	if (sel > 0) return 1;
+	if (sel == 0) return 0;
+	return -1;
 }
 
 static int vulpi_http_socket_is_idle_alive(int fd) {
@@ -97,7 +125,7 @@ static void vulpi_http_set_nodelay(int fd) {
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 }
 
-static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int timeout_ms, int *out_errno) {
+static int vulpi_http_connect_start(int fd, const void *addr, uint32_t addrlen, int *out_errno) {
 	if (out_errno) *out_errno = 0;
 	if (fd < 0 || !addr) return -1;
 	int rc = connect(fd, (const struct sockaddr *)addr, (socklen_t)addrlen);
@@ -109,7 +137,12 @@ static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int
 		if (out_errno) *out_errno = err;
 		return -1;
 	}
-	if (fd >= FD_SETSIZE) {
+	return 1;
+}
+
+static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
+	if (out_errno) *out_errno = 0;
+	if (fd < 0 || fd >= FD_SETSIZE) {
 		if (out_errno) *out_errno = EINVAL;
 		return -1;
 	}
@@ -143,6 +176,33 @@ static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int
 			return -1;
 		}
 		return 0;
+	}
+}
+
+static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int timeout_ms, int *out_errno) {
+	int st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
+	if (st <= 0) {
+		return st;
+	}
+	return vulpi_http_connect_poll(fd, timeout_ms, out_errno);
+}
+
+static int vulpi_http_wait_readable(int fd, int timeout_ms) {
+	if (fd < 0 || fd >= FD_SETSIZE) return -1;
+	for (;;) {
+		fd_set rfds;
+		FD_ZERO(&rfds);
+		FD_SET(fd, &rfds);
+		struct timeval tv;
+		tv.tv_sec = timeout_ms > 0 ? timeout_ms / 1000 : 0;
+		tv.tv_usec = timeout_ms > 0 ? (timeout_ms % 1000) * 1000 : 0;
+		int sel = select(fd + 1, &rfds, NULL, NULL, timeout_ms >= 0 ? &tv : NULL);
+		if (sel < 0 && errno == EINTR) {
+			continue;
+		}
+		if (sel > 0) return 1;
+		if (sel == 0) return 0;
+		return -1;
 	}
 }
 

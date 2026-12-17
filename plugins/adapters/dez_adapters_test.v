@@ -193,8 +193,8 @@ fn test_dez_adapters_opener_policy_manifest_and_resource_dir_parity() ! {
 	assert idle_out == 'null' || idle_out.i64() >= 0
 }
 
-fn serve_dez_proxy_test(mut l net.TcpListener) {
-	for _ in 0 .. 2 {
+fn serve_dez_proxy_test(mut l net.TcpListener, port int) {
+	for _ in 0 .. 5 {
 		mut conn := l.accept() or { break }
 		mut buf := []u8{len: 4096}
 		n := conn.read(mut buf) or {
@@ -206,6 +206,10 @@ fn serve_dez_proxy_test(mut l net.TcpListener) {
 			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nvia-prox') or {}
 		} else if req.starts_with('GET http://example.com/dl ') {
 			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndl-ok!') or {}
+		} else if req.starts_with('GET /dl-redir ') {
+			conn.write_string('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${port}/dl-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		} else if req.starts_with('GET /dl-target ') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\ninh!') or {}
 		} else {
 			conn.write_string('HTTP/1.1 400 Bad Proxy Req\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
 		}
@@ -220,12 +224,12 @@ fn test_dez_http_proxy_url_per_request_and_download() ! {
 
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	port := listener.addr()!.port()!
-	spawn serve_dez_proxy_test(mut listener)
+	spawn serve_dez_proxy_test(mut listener, port)
 
 	scoped := fs.new_scoped_fs(root)!
 	mut logger := log.new_logger(.info)
 	ads := new_adapters_with_http(scoped, http.HttpClient{
-		allowed_hosts:       ['example.com']
+		allowed_hosts:       ['example.com', '127.0.0.1']
 		allow_plain_http:    true
 		allow_private_proxy: true
 	}, mut logger, dez_grant_all(), 'main', '')
@@ -244,4 +248,21 @@ fn test_dez_http_proxy_url_per_request_and_download() ! {
 	dl_resp := router.dispatch(ipc.new_message('px2', command_http_download, '{"url":"http://example.com/dl","proxy_url":"${proxy_url}","connect_timeout_ms":2000,"auto_decompress":false}'))!
 	assert dl_resp.contains('"status_code":200')
 	assert dl_resp.contains('"size":6')
+
+	// Omitting redirect_policy/redirects inherits HttpClient.default_redirect_policy (.error here, .follow if configured).
+	mut denied_dl := false
+	router.dispatch(ipc.new_message('px3', command_http_download, '{"url":"http://127.0.0.1:${port}/dl-redir"}')) or {
+		denied_dl = true
+	}
+	assert denied_dl
+
+	ads_follow := new_adapters_with_http(scoped, http.HttpClient{
+		allowed_hosts:           ['127.0.0.1']
+		default_redirect_policy: .follow
+	}, mut logger, dez_grant_all(), 'main', '')
+	mut r_follow := ipc.new_router()
+	register_dez_plugins_with_specs(mut r_follow, ads_follow)!
+	inh_resp := r_follow.dispatch(ipc.new_message('px4', command_http_download, '{"url":"http://127.0.0.1:${port}/dl-redir"}'))!
+	assert inh_resp.contains('"status_code":200')
+	assert inh_resp.contains('"size":4')
 }

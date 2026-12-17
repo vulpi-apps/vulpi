@@ -723,7 +723,7 @@ static int vulpi_gtk_set_window_icon_rgba(void *win_ptr, const unsigned char *rg
     gsize sz = (gsize)w * (gsize)h * 4U;
     guchar *copy = (guchar *)g_malloc(sz);
     if (copy == NULL) return 0;
-    memcpy(copy, rgba, sz);
+    memcpy(copy, rgba, sz); // DevSkim: ignore DS121708 (exact-size RGBA buffer copy)
     GdkPixbuf *pb = gdk_pixbuf_new_from_data(copy, GDK_COLORSPACE_RGB, TRUE, 8,
         w, h, w * 4, vulpi_gtk_free_pixbuf_pixels, NULL);
     if (pb == NULL) {

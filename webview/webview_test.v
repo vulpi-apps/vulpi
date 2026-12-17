@@ -891,6 +891,7 @@ fn test_allow_devtools_release_allowed_schemes_filter_sweep_and_close_veto() ! {
 	}
 	assert bridge_script_source.contains('vulpi://ipc-bin/__invoke/')
 	assert bridge_script_source.contains('headers: hdrs')
+	assert bridge_script_source.contains('arr.length > maxPayloadBytes')
 	hard := hardened_release_defaults(Config{
 		debug:                  true
 		allow_devtools_release: true

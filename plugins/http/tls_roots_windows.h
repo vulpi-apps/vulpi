@@ -22,7 +22,7 @@ static char *vulpi_http_windows_export_roots_pem(int *out_len) {
 	}
 	size_t cap = 65536;
 	size_t used = 0;
-	char *buf = (char *)malloc(cap);
+	char *buf = (char *)malloc(cap); // DevSkim: ignore DS161085 (bounded PEM accumulation buffer)
 	if (!buf) {
 		CertCloseStore(store, 0);
 		return NULL;
@@ -53,7 +53,7 @@ static char *vulpi_http_windows_export_roots_pem(int *out_len) {
 		DWORD written = pem_len;
 		if (CryptBinaryToStringA(ctx->pbCertEncoded, ctx->cbCertEncoded,
 				CRYPT_STRING_BASE64HEADER, buf + used, &written)) {
-			size_t slen = strlen(buf + used);
+			size_t slen = strlen(buf + used); // DevSkim: ignore DS140021 (NUL-terminated by CryptBinaryToStringA)
 			used += slen;
 			if (used > 0 && buf[used - 1] != '\n') {
 				buf[used++] = '\n';
@@ -76,7 +76,7 @@ static char *vulpi_http_wide_to_utf8(LPCWSTR ws) {
 	if (needed <= 1) {
 		return NULL;
 	}
-	char *out = (char *)malloc((size_t)needed);
+	char *out = (char *)malloc((size_t)needed); // DevSkim: ignore DS161085 (size from WideCharToMultiByte)
 	if (!out) {
 		return NULL;
 	}
@@ -86,7 +86,7 @@ static char *vulpi_http_wide_to_utf8(LPCWSTR ws) {
 
 static char *vulpi_http_windows_system_proxy(void) {
 	WINHTTP_CURRENT_USER_IE_PROXY_CONFIG cfg;
-	memset(&cfg, 0, sizeof(cfg));
+	memset(&cfg, 0, sizeof(cfg)); // DevSkim: ignore DS121708 (zero-init struct)
 	if (!WinHttpGetIEProxyConfigForCurrentUser(&cfg)) {
 		return NULL;
 	}
@@ -99,10 +99,10 @@ static char *vulpi_http_windows_system_proxy(void) {
 		free(bypass);
 		return NULL;
 	}
-	size_t plen = strlen(proxy);
-	size_t blen = bypass ? strlen(bypass) : 0;
+	size_t plen = strlen(proxy); // DevSkim: ignore DS140021 (NUL-terminated by vulpi_http_wide_to_utf8)
+	size_t blen = bypass ? strlen(bypass) : 0; // DevSkim: ignore DS140021 (NUL-terminated by vulpi_http_wide_to_utf8)
 	size_t cap = plen + blen + 64;
-	char *out = (char *)malloc(cap);
+	char *out = (char *)malloc(cap); // DevSkim: ignore DS161085 (sized from bounded plen + blen + header)
 	if (!out) {
 		free(proxy);
 		free(bypass);

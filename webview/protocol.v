@@ -470,13 +470,16 @@ mut:
 	ipc_bin_consume_on_fetch bool
 	ipc_bin_oneshot          map[string]bool
 	ipc_bin_refcounts        map[string]int
-	ipc_router               &ipc.Router         = unsafe { nil }
 	ipc_invoke_handler       IpcBinInvokeHandler = unsafe { nil }
+	view_ipc_invoke_handlers map[u64]IpcBinInvokeHandler
 }
 
 // IpcBinInvokeHandler handles direct binary command invocations sent via
-// `POST`/`PUT` to `vulpi://ipc-bin/__invoke/<cmd>`.
-pub type IpcBinInvokeHandler = fn (cmd string, req ProtocolRequest) !ProtocolResponse
+// `POST`/`PUT` to `vulpi://ipc-bin/__invoke/<cmd>` after Origin validation.
+// Implementations must enforce frame-token, `PermissionSet`, and payload
+// limits, returning `501` when a command lacks a binary handler so callers
+// can fall back safely.
+pub type IpcBinInvokeHandler = fn (req ProtocolRequest) ProtocolResponse
 
 // Clone the common header maps per request so range and policy changes
 // never affect another response. Only app assets receive the registry CSP.
@@ -618,20 +621,24 @@ pub fn (mut r ProtocolRegistry) attach_binary_store(store &ipc.BinaryStore) {
 	r.binary_store = unsafe { store }
 }
 
-// attach_ipc_router binds `router` to serve direct `POST`/`PUT` invocations
-// on `vulpi://ipc-bin/__invoke/<cmd>` without base64 JSON envelope wrapping.
-pub fn (mut r ProtocolRegistry) attach_ipc_router(router &ipc.Router) {
-	r.mu.lock()
-	defer { r.mu.unlock() }
-	r.ipc_router = unsafe { router }
-}
-
-// register_ipc_bin_invoke_handler registers a custom handler for direct
+// register_ipc_bin_invoke_handler registers a secure handler for direct
 // `POST`/`PUT` requests to `vulpi://ipc-bin/__invoke/<cmd>`.
 pub fn (mut r ProtocolRegistry) register_ipc_bin_invoke_handler(handler IpcBinInvokeHandler) {
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	r.ipc_invoke_handler = handler
+}
+
+// register_webview_ipc_bin_invoke_handler registers a per-webview secure
+// handler for direct `POST`/`PUT` requests to `vulpi://ipc-bin/__invoke/<cmd>`.
+pub fn (mut r ProtocolRegistry) register_webview_ipc_bin_invoke_handler(webview_id u64, handler IpcBinInvokeHandler) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	if handler == unsafe { nil } {
+		r.view_ipc_invoke_handlers.delete(webview_id)
+	} else {
+		r.view_ipc_invoke_handlers[webview_id] = handler
+	}
 }
 
 // is_valid_custom_scheme reports whether `scheme` is a valid non-reserved
@@ -793,6 +800,7 @@ pub fn (mut r ProtocolRegistry) unregister_webview_schemes(webview_id u64) {
 	for k in keys {
 		r.view_gates.delete(k)
 	}
+	r.view_ipc_invoke_handlers.delete(webview_id)
 	r.mu.unlock()
 	for mut g in closed_gates {
 		g.set_failed('webview closed')
@@ -914,6 +922,7 @@ pub fn (mut r ProtocolRegistry) clear_webview_scheme_gates(webview_id u64) {
 	for k in keys {
 		r.view_gates.delete(k)
 	}
+	r.view_ipc_invoke_handlers.delete(webview_id)
 	r.mu.unlock()
 	for mut g in list {
 		g.set_failed('webview gate cleared')
@@ -1074,8 +1083,8 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.ipc_bin_consume_on_fetch = false
 	r.ipc_bin_oneshot.clear()
 	r.ipc_bin_refcounts.clear()
-	r.ipc_router = unsafe { nil }
 	r.ipc_invoke_handler = unsafe { nil }
+	r.view_ipc_invoke_handlers.clear()
 }
 
 struct ProtocolTarget {
@@ -1360,7 +1369,7 @@ fn default_options_response(cors_origin string, include_write_methods bool) Prot
 		} else {
 			'GET, HEAD, OPTIONS'
 		}
-		opts_headers['Access-Control-Allow-Headers'] = 'Range, Content-Type, X-Vulpi-Consume, X-Vulpi-Payload, X-Vulpi-Args, X-Vulpi-Command, X-Vulpi-Request-Id'
+		opts_headers['Access-Control-Allow-Headers'] = 'Range, Content-Type, X-Vulpi-Consume, X-Vulpi-Payload, X-Vulpi-Args, X-Vulpi-Command, X-Vulpi-Request-Id, X-Vulpi-Frame-Token'
 	}
 	return ProtocolResponse{
 		status:    204
@@ -1584,145 +1593,66 @@ fn query_wants_consume(query string) bool {
 	return false
 }
 
-// resolve_ipc_bin_invoke handles direct `POST`/`PUT` binary command dispatch on
-// `vulpi://ipc-bin/__invoke/<cmd>`, bypassing base64/JSON envelope wrapping.
-fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw string, method string, cors_origin string) !ProtocolResponse {
-	cmd := cmd_raw.trim_space()
-	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\') {
-		return error('webview.protocol: invalid ipc-bin invoke command "${cmd_raw}"')
-	}
-	r.mu.rlock()
-	invoke_handler := r.ipc_invoke_handler
-	router_ptr := r.ipc_router
-	r.mu.runlock()
-
-	if invoke_handler != unsafe { nil } {
-		invoke_req := ProtocolRequest{
-			uri:         req.uri
-			scheme:      if req.scheme != '' { req.scheme } else { 'vulpi' }
-			host:        if req.host != '' { req.host } else { 'ipc-bin' }
-			path:        cmd
-			method:      method
-			headers:     req.headers
-			raw_headers: req.raw_headers
-			body:        req.body
-			range:       req.range
-			webview_id:  req.webview_id
-		}
-		resp := invoke_handler(cmd, invoke_req) or {
-			mut err_hdrs := {
-				'X-Content-Type-Options': 'nosniff'
-				'Cache-Control':          'no-store'
-			}
-			if cors_origin != '' {
-				err_hdrs['Access-Control-Allow-Origin'] = cors_origin
-				err_hdrs['Access-Control-Expose-Headers'] = default_exposed_cors_headers
-			}
-			return ProtocolResponse{
-				status:    500
-				reason:    'Internal Server Error'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      err.msg().bytes()
-				headers:   err_hdrs
-			}
-		}
-		return finalize_protocol_response(resp, method, '', cors_origin)
-	}
-	if router_ptr != unsafe { nil } {
-		router := unsafe { router_ptr }
-		if !router.has_handler(cmd) {
-			mut not_found_hdrs := {
-				'X-Content-Type-Options': 'nosniff'
-				'Cache-Control':          'no-store'
-			}
-			if cors_origin != '' {
-				not_found_hdrs['Access-Control-Allow-Origin'] = cors_origin
-				not_found_hdrs['Access-Control-Expose-Headers'] = default_exposed_cors_headers
-			}
-			return ProtocolResponse{
-				status:    404
-				reason:    'Not Found'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      'ipc: unknown command "${cmd}"'.bytes()
-				headers:   not_found_hdrs
-			}
-		}
-		mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
-		if msg_id == '' {
-			msg_id = 'ipc-bin-invoke'
-		}
-		hdr_p := req.header('X-Vulpi-Payload')
-		hdr_a := req.header('X-Vulpi-Args')
-		payload_str := if hdr_p != '' {
-			hdr_p
-		} else if hdr_a != '' {
-			hdr_a
-		} else {
-			req.body.bytestr()
-		}
-		msg := ipc.Message{
-			id:      msg_id
-			command: cmd
-			payload: payload_str
-		}
-		mut ok_hdrs := response_headers_with_origin(binary_response_headers, binary_headers_without_cors, cors_origin)
-		if router.has_binary_handler(cmd) {
-			raw_bytes := router.dispatch_binary(msg) or {
-				return ProtocolResponse{
-					status:    500
-					reason:    'Internal Server Error'
-					mime_type: 'text/plain; charset=utf-8'
-					body:      err.msg().bytes()
-					headers:   ok_hdrs
-				}
-			}
-			ok_hdrs['Content-Type'] = 'application/octet-stream'
-			ok_hdrs['Content-Length'] = '${raw_bytes.len}'
-			return ProtocolResponse{
-				status:     200
-				reason:     'OK'
-				mime_type:  'application/octet-stream'
-				body:       raw_bytes
-				headers:    ok_hdrs
-				total_size: u64(raw_bytes.len)
-			}
-		}
-		res_str := router.dispatch(msg) or {
-			return ProtocolResponse{
-				status:    500
-				reason:    'Internal Server Error'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      err.msg().bytes()
-				headers:   ok_hdrs
-			}
-		}
-		out_bytes := res_str.bytes()
-		ok_hdrs['Content-Type'] = 'application/json; charset=utf-8'
-		ok_hdrs['Content-Length'] = '${out_bytes.len}'
-		return ProtocolResponse{
-			status:     200
-			reason:     'OK'
-			mime_type:  'application/json; charset=utf-8'
-			body:       out_bytes
-			headers:    ok_hdrs
-			total_size: u64(out_bytes.len)
-		}
-	}
-	mut missing_hdrs := {
+fn ipc_bin_forbidden_response(msg string, cors_origin string) ProtocolResponse {
+	mut hdrs := {
 		'X-Content-Type-Options': 'nosniff'
 		'Cache-Control':          'no-store'
 	}
 	if cors_origin != '' {
-		missing_hdrs['Access-Control-Allow-Origin'] = cors_origin
-		missing_hdrs['Access-Control-Expose-Headers'] = default_exposed_cors_headers
+		hdrs['Access-Control-Allow-Origin'] = cors_origin
+		hdrs['Access-Control-Expose-Headers'] = default_exposed_cors_headers
 	}
 	return ProtocolResponse{
-		status:    404
-		reason:    'Not Found'
+		status:    403
+		reason:    'Forbidden'
 		mime_type: 'text/plain; charset=utf-8'
-		body:      'Binary invoke router not attached'.bytes()
-		headers:   missing_hdrs
+		body:      msg.bytes()
+		headers:   hdrs
 	}
+}
+
+// resolve_ipc_bin_invoke handles direct `POST`/`PUT` binary command dispatch on
+// `vulpi://ipc-bin/__invoke/<cmd>`, failing closed with `403` when no secure
+// `IpcBinInvokeHandler` is configured or when caller `Origin` is missing/untrusted.
+fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw string, method string, cors_origin string) !ProtocolResponse {
+	cmd := cmd_raw.trim_space()
+	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
+		|| cmd.contains('/') {
+		return error('webview.protocol: invalid ipc-bin invoke command "${cmd_raw}"')
+	}
+	r.mu.rlock()
+	invoke_handler := if req.webview_id != 0 && req.webview_id in r.view_ipc_invoke_handlers {
+		r.view_ipc_invoke_handlers[req.webview_id] or { r.ipc_invoke_handler }
+	} else {
+		r.ipc_invoke_handler
+	}
+	r.mu.runlock()
+
+	if invoke_handler == unsafe { nil } {
+		return ipc_bin_forbidden_response('Forbidden: no secure ipc-bin invoke handler configured',
+			cors_origin)
+	}
+	caller_origin := req.header('Origin').trim_space()
+	lower_origin := caller_origin.to_lower()
+	if caller_origin == '' || lower_origin == 'null'
+		|| (cors_origin != '' && cors_origin != '*' && caller_origin != cors_origin) {
+		return ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
+			cors_origin)
+	}
+	invoke_req := ProtocolRequest{
+		uri:         req.uri
+		scheme:      if req.scheme != '' { req.scheme } else { 'vulpi' }
+		host:        if req.host != '' { req.host } else { 'ipc-bin' }
+		path:        cmd
+		method:      method
+		headers:     req.headers
+		raw_headers: req.raw_headers
+		body:        req.body
+		range:       req.range
+		webview_id:  req.webview_id
+	}
+	resp := invoke_handler(invoke_req)
+	return finalize_protocol_response(resp, method, '', cors_origin)
 }
 
 // resolve_ipc_bin serves a binary payload from the attached `ipc.BinaryStore`
@@ -2515,11 +2445,11 @@ pub fn attach_protocol_binary_store(store &ipc.BinaryStore) {
 	reg.attach_binary_store(store)
 }
 
-// attach_protocol_ipc_router binds `router` on the default global registry for
-// direct `POST`/`PUT` calls to `vulpi://ipc-bin/__invoke/<cmd>`.
-pub fn attach_protocol_ipc_router(router &ipc.Router) {
+// register_protocol_ipc_bin_invoke_handler binds a secure handler on the default
+// global registry for direct `POST`/`PUT` calls to `vulpi://ipc-bin/__invoke/<cmd>`.
+pub fn register_protocol_ipc_bin_invoke_handler(handler IpcBinInvokeHandler) {
 	mut reg := default_protocol_registry()
-	reg.attach_ipc_router(router)
+	reg.register_ipc_bin_invoke_handler(handler)
 }
 
 // resolve_protocol_uri resolves `raw_uri` against the default global registry.

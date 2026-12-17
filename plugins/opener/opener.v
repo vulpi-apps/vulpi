@@ -228,8 +228,38 @@ fn opener_root_allowed(root_name string, allowed_roots []string) bool {
 	return false
 }
 
+fn canonicalize_policy_path(raw string) string {
+	trimmed := raw.trim_space()
+	if trimmed == '' {
+		return ''
+	}
+	mut cur := os.abs_path(trimmed)
+	mut tail := []string{}
+	for cur != '' && !os.exists(cur) && !os.is_link(cur) {
+		name := os.file_name(cur)
+		if name == '' || name == '.' {
+			break
+		}
+		tail.insert(0, name)
+		parent := os.dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	real_base := os.real_path(cur)
+	mut resolved := if real_base != '' { real_base } else { cur }
+	for seg in tail {
+		resolved = os.join_path(resolved, seg)
+	}
+	return capabilities.clean_grant_path(resolved) or { resolved.replace('\\', '/') }
+}
+
 fn opener_path_allowed(target string, allowed_paths []string) bool {
-	norm_target := capabilities.clean_grant_path(target) or { target }
+	norm_target := canonicalize_policy_path(target)
+	if norm_target == '' {
+		return false
+	}
 	for raw in allowed_paths {
 		trimmed := raw.trim_space()
 		if trimmed == '' {
@@ -238,7 +268,10 @@ fn opener_path_allowed(target string, allowed_paths []string) bool {
 		if trimmed == '*' {
 			return true
 		}
-		norm_allow := capabilities.clean_grant_path(trimmed) or { trimmed }
+		norm_allow := canonicalize_policy_path(trimmed)
+		if norm_allow == '' {
+			continue
+		}
 		if norm_target == norm_allow {
 			return true
 		}
@@ -281,6 +314,7 @@ fn (o Opener) resolve_scoped_target(root_name string, path string, webview_id st
 		mut granted := false
 		if trimmed_root == '' && os.is_abs_path(path) && !isnil(o.config.grants) {
 			granted = o.config.grants.check(path, .read, webview_id)
+				|| o.config.grants.check(target, .read, webview_id)
 		}
 		if !granted && !opener_path_allowed(target, o.config.policy.allowed_paths) {
 			return error('vulpi.plugins.opener: path "${target}" is not allowed by opener policy')

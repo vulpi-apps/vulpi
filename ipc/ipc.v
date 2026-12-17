@@ -58,6 +58,10 @@ pub type AsyncHandler = fn (msg Message, reply AsyncReply)
 // one-shot `vulpi://ipc-bin/<token>` URI; otherwise a `BinaryEnvelope` is returned.
 pub type BinaryHandler = fn (msg Message) ![]u8
 
+// RawBinaryHandler handles a raw binary IPC request carrying `data`,
+// metadata `headers`, and optional `args_json` without base64 decoding.
+pub type RawBinaryHandler = fn (req BinaryRequest) ![]u8
+
 // AsyncCallback receives the outcome of an asynchronous dispatch.
 // When `err_msg` is empty, `result` holds the handler return value.
 pub type AsyncCallback = fn (id string, result string, err_msg string)
@@ -66,15 +70,17 @@ enum DispatchKind {
 	sync
 	async
 	binary
+	raw_binary
 }
 
 struct DispatchTarget {
-	kind           DispatchKind
-	sync_handler   Handler       = unsafe { nil }
-	async_handler  AsyncHandler  = unsafe { nil }
-	binary_handler BinaryHandler = unsafe { nil }
-	binary_store   &BinaryStore  = unsafe { nil }
-	binary_seq     u64
+	kind               DispatchKind
+	sync_handler       Handler          = unsafe { nil }
+	async_handler      AsyncHandler     = unsafe { nil }
+	binary_handler     BinaryHandler    = unsafe { nil }
+	raw_binary_handler RawBinaryHandler = unsafe { nil }
+	binary_store       &BinaryStore     = unsafe { nil }
+	binary_seq         u64
 }
 
 @[heap]
@@ -120,19 +126,20 @@ struct DispatchJob {
 @[heap]
 struct RouterState {
 mut:
-	mu              &sync.RwMutex = sync.new_rwmutex()
-	handlers        map[string]Handler
-	async_handlers  map[string]AsyncHandler
-	binary_handlers map[string]BinaryHandler
-	binary_store    &BinaryStore = unsafe { nil }
-	binary_seq      u64
-	pending         map[string]Message
-	pending_meta    map[string]PendingMeta
-	cancelled       map[string]int
-	cancelled_order []string
-	cancelled_head  int
-	channels        map[string]&Channel
-	schemas         map[string]CommandSpec
+	mu                  &sync.RwMutex = sync.new_rwmutex()
+	handlers            map[string]Handler
+	async_handlers      map[string]AsyncHandler
+	binary_handlers     map[string]BinaryHandler
+	raw_binary_handlers map[string]RawBinaryHandler
+	binary_store        &BinaryStore = unsafe { nil }
+	binary_seq          u64
+	pending             map[string]Message
+	pending_meta        map[string]PendingMeta
+	cancelled           map[string]int
+	cancelled_order     []string
+	cancelled_head      int
+	channels            map[string]&Channel
+	schemas             map[string]CommandSpec
 }
 
 // new_router_state allocates a fresh RouterState with an initialized RwMutex.
@@ -228,6 +235,7 @@ pub fn (mut r Router) register(command string, handler Handler) {
 	st.handlers[command] = handler
 	st.async_handlers.delete(command)
 	st.binary_handlers.delete(command)
+	st.raw_binary_handlers.delete(command)
 }
 
 // register_async registers an asynchronous `AsyncHandler` for `command`,
@@ -239,6 +247,7 @@ pub fn (mut r Router) register_async(command string, handler AsyncHandler) {
 	st.async_handlers[command] = handler
 	st.handlers.delete(command)
 	st.binary_handlers.delete(command)
+	st.raw_binary_handlers.delete(command)
 }
 
 // register_binary registers a `BinaryHandler` returning raw `[]u8` for `command`,
@@ -250,6 +259,19 @@ pub fn (mut r Router) register_binary(command string, handler BinaryHandler) {
 	st.binary_handlers[command] = handler
 	st.handlers.delete(command)
 	st.async_handlers.delete(command)
+	st.raw_binary_handlers.delete(command)
+}
+
+// register_binary_raw registers a `RawBinaryHandler` receiving `BinaryRequest`
+// (`data`, `headers`, `args_json`) directly for `command`.
+pub fn (mut r Router) register_binary_raw(command string, handler RawBinaryHandler) {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.raw_binary_handlers[command] = handler
+	st.handlers.delete(command)
+	st.async_handlers.delete(command)
+	st.binary_handlers.delete(command)
 }
 
 // attach_binary_store attaches `store` to `r` so `register_binary` handlers
@@ -270,6 +292,7 @@ pub fn (mut r Router) unregister(command string) {
 	st.handlers.delete(command)
 	st.async_handlers.delete(command)
 	st.binary_handlers.delete(command)
+	st.raw_binary_handlers.delete(command)
 }
 
 // has_handler reports whether a sync, async, or binary handler is registered for `command`.
@@ -278,6 +301,7 @@ pub fn (r Router) has_handler(command string) bool {
 	st.mu.rlock()
 	defer { st.mu.runlock() }
 	return command in st.handlers || command in st.async_handlers || command in st.binary_handlers
+		|| command in st.raw_binary_handlers
 }
 
 // has_async_handler reports whether an `AsyncHandler` is registered for `command`.
@@ -288,12 +312,12 @@ pub fn (r Router) has_async_handler(command string) bool {
 	return command in st.async_handlers
 }
 
-// has_binary_handler reports whether a `BinaryHandler` is registered for `command`.
+// has_binary_handler reports whether a `BinaryHandler` or `RawBinaryHandler` is registered for `command`.
 pub fn (r Router) has_binary_handler(command string) bool {
 	mut st := r.ensure_state()
 	st.mu.rlock()
 	defer { st.mu.runlock() }
-	return command in st.binary_handlers
+	return command in st.binary_handlers || command in st.raw_binary_handlers
 }
 
 // lookup_dispatch_target resolves the handler kind and metadata for `command`
@@ -329,11 +353,31 @@ fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget 
 			binary_seq:     st.binary_seq
 		}
 	}
+	if rbh := st.raw_binary_handlers[command] {
+		st.binary_seq++
+		return DispatchTarget{
+			kind:               .raw_binary
+			raw_binary_handler: rbh
+			binary_store:       st.binary_store
+			binary_seq:         st.binary_seq
+		}
+	}
 	return error('ipc: unknown command "${command}"')
 }
 
 fn invoke_binary_target(target DispatchTarget, msg Message) !string {
-	bytes := target.binary_handler(msg)!
+	bytes := if target.kind == .raw_binary {
+		req := decode_binary_request(msg.payload, default_max_binary_bytes) or {
+			BinaryRequest{
+				id:        msg.id
+				mime_type: 'application/octet-stream'
+				data:      msg.payload.bytes()
+			}
+		}
+		target.raw_binary_handler(req)!
+	} else {
+		target.binary_handler(msg)!
+	}
 	token := 'res-${target.binary_seq}'
 	if target.binary_store != unsafe { nil } {
 		mut store := unsafe { target.binary_store }
@@ -388,10 +432,80 @@ fn invoke_async_target_blocking(handler AsyncHandler, msg Message, timeout_ms i6
 	return outcome.result
 }
 
+fn binary_mime_from_headers(headers map[string]string) string {
+	for k, v in headers {
+		if k.to_lower() == 'content-type' && v.trim_space() != '' {
+			return v.trim_space()
+		}
+	}
+	return 'application/octet-stream'
+}
+
+fn has_custom_binary_headers(headers map[string]string) bool {
+	for k, _ in headers {
+		kl := k.to_lower()
+		if kl in ['origin', 'host', 'content-type', 'content-length', 'user-agent', 'accept',
+			'accept-encoding', 'accept-language', 'referer', 'connection', 'cache-control', 'pragma',
+			'x-vulpi-request-id', 'x-vulpi-frame-token', 'x-vulpi-args']
+			|| kl.starts_with('sec-') {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// dispatch_binary_raw invokes the `RawBinaryHandler` or `BinaryHandler`
+// registered for `command`, preserving raw `data`, `headers`, and `args_json`.
+pub fn (r Router) dispatch_binary_raw(command string, msg_id string, data []u8, headers map[string]string, args_json string) ![]u8 {
+	target := r.lookup_dispatch_target(msg_id, command)!
+	if target.kind == .raw_binary {
+		return target.raw_binary_handler(BinaryRequest{
+			id:        if msg_id.trim_space() != '' { msg_id } else { 'ipc-bin-raw' }
+			mime_type: binary_mime_from_headers(headers)
+			headers:   headers
+			args_json: args_json
+			data:      data
+		})
+	}
+	if target.kind != .binary {
+		return error('ipc: command "${command}" is not registered as a binary handler')
+	}
+	if args_json.trim_space() != '' || has_custom_binary_headers(headers) {
+		encoded := encode_binary_request(BinaryRequest{
+			id:        if msg_id.trim_space() != '' { msg_id } else { 'ipc-bin-raw' }
+			mime_type: binary_mime_from_headers(headers)
+			headers:   headers
+			args_json: args_json
+			data:      data
+		})!
+		return target.binary_handler(Message{
+			id:      msg_id
+			command: command
+			payload: encoded
+		})
+	}
+	return target.binary_handler(Message{
+		id:      msg_id
+		command: command
+		payload: data.bytestr()
+	})
+}
+
 // dispatch_binary invokes the `BinaryHandler` registered for `msg.command`
 // and returns its raw binary byte slice directly.
 pub fn (r Router) dispatch_binary(msg Message) ![]u8 {
 	target := r.lookup_dispatch_target(msg.id, msg.command)!
+	if target.kind == .raw_binary {
+		req := decode_binary_request(msg.payload, default_max_binary_bytes) or {
+			BinaryRequest{
+				id:        msg.id
+				mime_type: 'application/octet-stream'
+				data:      msg.payload.bytes()
+			}
+		}
+		return target.raw_binary_handler(req)
+	}
 	if target.kind != .binary {
 		return error('ipc: command "${msg.command}" is not registered as a binary handler')
 	}
@@ -406,7 +520,7 @@ pub fn (r Router) dispatch(msg Message) !string {
 	target := r.lookup_dispatch_target(msg.id, msg.command)!
 	match target.kind {
 		.sync { return target.sync_handler(msg) }
-		.binary { return invoke_binary_target(target, msg) }
+		.binary, .raw_binary { return invoke_binary_target(target, msg) }
 		.async { return invoke_async_target_blocking(target.async_handler, msg, 0) }
 	}
 }
@@ -429,7 +543,7 @@ pub fn (r Router) dispatch_with_timeout(msg Message, timeout_ms i64) !string {
 		return res
 	}
 	if timeout_ms <= 0 {
-		res := if target.kind == .binary {
+		res := if target.kind in [.binary, .raw_binary] {
 			invoke_binary_target(target, msg)!
 		} else {
 			target.sync_handler(msg)!
@@ -441,7 +555,7 @@ pub fn (r Router) dispatch_with_timeout(msg Message, timeout_ms i64) !string {
 	}
 	ch := chan DispatchResult{cap: 1}
 	spawn fn (t DispatchTarget, m Message, out chan DispatchResult) {
-		res := if t.kind == .binary {
+		res := if t.kind in [.binary, .raw_binary] {
 			invoke_binary_target(t, m)
 		} else {
 			t.sync_handler(m)

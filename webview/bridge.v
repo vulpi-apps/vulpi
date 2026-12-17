@@ -722,3 +722,84 @@ pub fn bridge_response_script(outcome BridgeOutcome) string {
 	}
 	return bridge_reject_script(outcome.id, outcome.error_msg)
 }
+
+fn bridge_token_match(a string, b string) bool {
+	if a.len == 0 || a.len != b.len {
+		return false
+	}
+	mut diff := u8(0)
+	for i in 0 .. a.len {
+		diff |= a[i] ^ b[i]
+	}
+	return diff == 0
+}
+
+fn bridge_ipc_bin_error(status int, reason string, msg string) ProtocolResponse {
+	return ProtocolResponse{
+		status:    status
+		reason:    reason
+		mime_type: 'text/plain; charset=utf-8'
+		body:      msg.bytes()
+	}
+}
+
+// handle_bridge_ipc_bin_invoke enforces per-view Origin, optional `X-Vulpi-Frame-Token`,
+// `max_payload_bytes`, and `PermissionSet` gates for direct `POST`/`PUT`
+// `vulpi://ipc-bin/__invoke/<cmd>` calls on a view's `BridgeContext`,
+// returning `501` for non-binary handlers so `invokeBinary` falls back cleanly.
+fn handle_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) ProtocolResponse {
+	if ctx == unsafe { nil } || !ctx.enabled || ctx.router == unsafe { nil } {
+		return bridge_ipc_bin_error(403, 'Forbidden', 'Forbidden: bridge is not attached')
+	}
+	cmd := req.path.trim_space()
+	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
+		|| cmd.contains('/') {
+		return bridge_ipc_bin_error(400, 'Bad Request', 'webview: invalid ipc-bin invoke command "${req.path}"')
+	}
+	req_origin := req.header('Origin').trim_space()
+	if req_origin == '' || req_origin.to_lower() == 'null'
+		|| !is_bridge_origin_allowed(req_origin, ctx.origin, ctx.allow_subframe_origins) {
+		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: origin "${req_origin}" denied for ipc-bin invoke')
+	}
+	req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
+	if req_tok != '' && (ctx.frame_token.trim_space() == ''
+		|| !bridge_token_match(req_tok, ctx.frame_token)) {
+		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke')
+	}
+	limit := if ctx.max_payload_bytes > 0 {
+		ctx.max_payload_bytes
+	} else {
+		ipc.default_max_message_bytes
+	}
+	if req.body.len > limit {
+		return bridge_ipc_bin_error(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${limit}')
+	}
+	if !ctx.perms.check(cmd, ctx.window, req_origin) {
+		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: capability denied for command "${cmd}"')
+	}
+	router := unsafe { ctx.router }
+	if !router.has_binary_handler(cmd) {
+		if router.has_handler(cmd) {
+			return bridge_ipc_bin_error(501, 'Not Implemented', 'webview: command "${cmd}" is not a binary handler')
+		}
+		return bridge_ipc_bin_error(404, 'Not Found', 'ipc: unknown command "${cmd}"')
+	}
+	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
+	if msg_id == '' {
+		msg_id = 'ipc-bin-invoke'
+	}
+	args_json := req.header('X-Vulpi-Args')
+	raw_bytes := router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
+		return bridge_ipc_bin_error(500, 'Internal Server Error', err.msg())
+	}
+	return ProtocolResponse{
+		status:     200
+		reason:     'OK'
+		mime_type:  'application/octet-stream'
+		body:       raw_bytes
+		headers:    {
+			'Content-Length': '${raw_bytes.len}'
+		}
+		total_size: u64(raw_bytes.len)
+	}
+}

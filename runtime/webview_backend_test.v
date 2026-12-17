@@ -906,3 +906,126 @@ fn test_webview_backend_generation_channels_emit0_handles_visibility_and_file_dr
 	resp := reg.resolve_uri('vulpi://app/index.html')!
 	assert 'Content-Security-Policy' !in resp.headers
 }
+
+fn test_ipc_bin_invoke_enforces_origin_perms_token_limits_and_preserves_body() ! {
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		url:               'vulpi://app/index.html'
+		max_payload_bytes: 16
+	})!
+	wb.grant_capability(capabilities.Capability{
+		window:  'main'
+		command: 'bin.upload'
+		scopes:  ['vulpi://app']
+	})
+	wb.grant_capability(capabilities.Capability{
+		window:  'main'
+		command: 'sync.echo'
+		scopes:  ['vulpi://app']
+	})
+	wb.router.register_binary('bin.upload', fn (msg ipc.Message) ![]u8 {
+		breq := ipc.decode_binary_request(msg.payload, 1024)!
+		mut out := breq.data.clone()
+		out << `|`
+		out << breq.args_json.bytes()
+		out << `|`
+		out << (breq.headers['X-Upload-Name'] or { '' }).bytes()
+		return out
+	})
+	wb.router.register('sync.echo', fn (msg ipc.Message) !string {
+		return msg.payload
+	})
+
+	mut reg := webview.default_protocol_registry()
+	reg.set_cors_origin('vulpi://app')
+	defer {
+		reg.set_cors_origin('')
+	}
+
+	// (a) Untrusted / null / missing Origin -> 403
+	null_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.upload'
+		method:  'POST'
+		headers: {
+			'Origin': 'null'
+		}
+		body:    [u8(1), 2]
+	})!
+	assert null_resp.status == 403
+
+	evil_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.upload'
+		method:  'POST'
+		headers: {
+			'Origin': 'https://evil.example'
+		}
+		body:    [u8(1), 2]
+	})!
+	assert evil_resp.status == 403
+
+	// (b) Denied capability -> 403
+	wb.router.register_binary('bin.secret', fn (msg ipc.Message) ![]u8 {
+		return msg.payload.bytes()
+	})
+	denied_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.secret'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+		body:    [u8(1), 2]
+	})!
+	assert denied_resp.status == 403
+
+	// Oversized body -> 413
+	big_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.upload'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+		body:    []u8{len: 17, init: u8(0x41)}
+	})!
+	assert big_resp.status == 413
+
+	// Mismatched frame token -> 403; matching frame token -> 200
+	wb.set_ipc_bin_frame_token('secret-tok-123')
+	bad_tok := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.upload'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'wrong-tok'
+		}
+		body:    [u8(1), 2]
+	})!
+	assert bad_tok.status == 403
+
+	// (c) Allowed raw POST with X-Vulpi-Args + custom header + binary body preserves all three
+	ok_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.upload'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'secret-tok-123'
+			'X-Vulpi-Args':        '{"slot":7}'
+			'X-Upload-Name':       'photo.bin'
+		}
+		body:    [u8(0xDE), 0xAD, 0x00, 0xBE]
+	})!
+	assert ok_resp.status == 200
+	assert ok_resp.mime_type == 'application/octet-stream'
+	assert ok_resp.body == [u8(0xDE), 0xAD, 0x00, 0xBE, `|`, `{`, `"`, `s`, `l`, `o`, `t`, `"`,
+		`:`, `7`, `}`, `|`, `p`, `h`, `o`, `t`, `o`, `.`, `b`, `i`, `n`]
+
+	// (d) Non-binary command -> 501 for JS fallbackInvoke()
+	non_bin_resp := reg.resolve_request(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/sync.echo'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'secret-tok-123'
+		}
+		body:    'hello'.bytes()
+	})!
+	assert non_bin_resp.status == 501
+}

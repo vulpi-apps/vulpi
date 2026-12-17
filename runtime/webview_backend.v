@@ -215,6 +215,7 @@ mut:
 	mobile_paused                bool
 	notification_wired           bool
 	notification_focus_window_id int
+	ipc_bin_frame_token          string
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -286,7 +287,10 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	}
 	reg.attach_binary_store(&b.binary_store)
 	reg.set_ipc_bin_consume_on_fetch(true)
-	reg.attach_ipc_router(&b.router)
+	mut b_ref := b
+	reg.register_ipc_bin_invoke_handler(fn [mut b_ref] (req webview.ProtocolRequest) webview.ProtocolResponse {
+		return b_ref.handle_ipc_bin_invoke(req)
+	})
 	workers := if cfg.async_workers > 0 {
 		cfg.async_workers
 	} else {
@@ -322,6 +326,101 @@ pub fn (mut b WebviewBackend) grant_capability(cap capabilities.Capability) {
 	b.mu.lock()
 	defer { b.mu.unlock() }
 	b.perms.grant(cap)
+}
+
+// set_ipc_bin_frame_token configures an expected `X-Vulpi-Frame-Token` secret
+// required on `vulpi://ipc-bin/__invoke/` requests when non-empty.
+pub fn (mut b WebviewBackend) set_ipc_bin_frame_token(token string) {
+	b.mu.lock()
+	b.ipc_bin_frame_token = token.trim_space()
+	b.mu.unlock()
+}
+
+fn constant_time_token_match(a string, b string) bool {
+	if a.len == 0 || a.len != b.len {
+		return false
+	}
+	mut diff := u8(0)
+	for i in 0 .. a.len {
+		diff |= a[i] ^ b[i]
+	}
+	return diff == 0
+}
+
+fn ipc_bin_error_response(status int, reason string, msg string) webview.ProtocolResponse {
+	return webview.ProtocolResponse{
+		status:    status
+		reason:    reason
+		mime_type: 'text/plain; charset=utf-8'
+		body:      msg.bytes()
+	}
+}
+
+// handle_ipc_bin_invoke enforces Origin, optional `X-Vulpi-Frame-Token`,
+// `max_payload_bytes`, and `PermissionSet` checks before dispatching raw
+// `POST`/`PUT` `vulpi://ipc-bin/__invoke/<cmd>` requests to binary handlers.
+pub fn (mut b WebviewBackend) handle_ipc_bin_invoke(req webview.ProtocolRequest) webview.ProtocolResponse {
+	cmd := req.path.trim_space()
+	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
+		|| cmd.contains('/') {
+		return ipc_bin_error_response(400, 'Bad Request', 'webview: invalid ipc-bin invoke command "${req.path}"')
+	}
+	b.mu.lock()
+	expected_origin := b.effective_origin(b.cfg.url)
+	subframes := b.cfg.allow_subframe_origins.clone()
+	window_name := b.cfg.window_name
+	perms := b.perms
+	max_bytes := if b.cfg.max_payload_bytes > 0 {
+		b.cfg.max_payload_bytes
+	} else {
+		ipc.default_max_message_bytes
+	}
+	expected_token := b.ipc_bin_frame_token
+	b.mu.unlock()
+
+	req_origin := req.header('Origin').trim_space()
+	if req_origin == '' || req_origin.to_lower() == 'null'
+		|| !webview.is_bridge_origin_allowed(req_origin, expected_origin, subframes) {
+		return ipc_bin_error_response(403, 'Forbidden', 'webview: origin "${req_origin}" denied for ipc-bin invoke')
+	}
+	req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
+	if expected_token != '' {
+		if req_tok == '' || !constant_time_token_match(req_tok, expected_token) {
+			return ipc_bin_error_response(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke')
+		}
+	} else if req_tok != '' {
+		return ipc_bin_error_response(403, 'Forbidden', 'webview: unexpected frame token for ipc-bin invoke')
+	}
+	if req.body.len > max_bytes {
+		return ipc_bin_error_response(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${max_bytes}')
+	}
+	if !perms.check(cmd, window_name, req_origin) {
+		return ipc_bin_error_response(403, 'Forbidden', 'webview: capability denied for command "${cmd}"')
+	}
+	if !b.router.has_binary_handler(cmd) {
+		if b.router.has_handler(cmd) {
+			return ipc_bin_error_response(501, 'Not Implemented', 'webview: command "${cmd}" is not a binary handler')
+		}
+		return ipc_bin_error_response(404, 'Not Found', 'ipc: unknown command "${cmd}"')
+	}
+	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
+	if msg_id == '' {
+		msg_id = 'ipc-bin-invoke'
+	}
+	args_json := req.header('X-Vulpi-Args')
+	raw_bytes := b.router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
+		return ipc_bin_error_response(500, 'Internal Server Error', err.msg())
+	}
+	return webview.ProtocolResponse{
+		status:     200
+		reason:     'OK'
+		mime_type:  'application/octet-stream'
+		body:       raw_bytes
+		headers:    {
+			'Content-Length': '${raw_bytes.len}'
+		}
+		total_size: u64(raw_bytes.len)
+	}
 }
 
 // effective_app_id returns the authoritative host application identifier.

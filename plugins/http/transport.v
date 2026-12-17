@@ -14,6 +14,9 @@ import time
 
 fn C.vulpi_http_set_nodelay(fd int)
 fn C.vulpi_http_connect_fd(fd int, addr voidptr, addrlen u32, timeout_ms int, out_errno &int) int
+fn C.vulpi_http_connect_start(fd int, addr voidptr, addrlen u32, out_errno &int) int
+fn C.vulpi_http_connect_poll(fd int, timeout_ms int, out_errno &int) int
+fn C.vulpi_http_wait_readable(fd int, timeout_ms int) int
 fn C.vulpi_http_socket_is_idle_alive(fd int) int
 
 const default_connect_timeout_ms = 10_000
@@ -39,7 +42,8 @@ mut:
 	tcp    &net.TcpConn = unsafe { nil }
 	ssl    &ssl.SSLConn = unsafe { nil }
 	is_tls bool
-	fd     int = -1
+	fd     int          = -1
+	tok    &StreamToken = unsafe { nil }
 }
 
 fn (mut c TransportConn) set_io_timeout(dur time.Duration) {
@@ -54,27 +58,107 @@ fn (mut c TransportConn) set_io_timeout(dur time.Duration) {
 }
 
 fn (mut c TransportConn) read(mut buf []u8, deadline time.Time) !int {
-	rem := deadline - time.now()
-	if rem <= 0 {
-		return error_with_code('vulpi.plugins.http: request timed out', -26624)
-	}
-	c.set_io_timeout(rem)
-	if c.is_tls && !isnil(c.ssl) {
-		n := c.ssl.read(mut buf) or {
+	for {
+		if !isnil(c.tok) {
+			mut mt := unsafe { c.tok }
+			if mt.is_cancelled() {
+				return error('vulpi.plugins.http: stream cancelled')
+			}
+		}
+		rem := deadline - time.now()
+		if rem <= 0 {
+			return error_with_code('vulpi.plugins.http: request timed out', -26624)
+		}
+		$if windows {
+			if !isnil(c.tok) {
+				slice := if rem > 50 * time.millisecond {
+					50 * time.millisecond
+				} else {
+					rem
+				}
+				if c.is_tls && !isnil(c.ssl) {
+					c.set_io_timeout(slice)
+					n := c.ssl.read(mut buf) or {
+						if err is io.Eof {
+							mut mt := unsafe { c.tok }
+							if mt.is_cancelled() {
+								return error('vulpi.plugins.http: stream cancelled')
+							}
+							return 0
+						}
+						mut mt := unsafe { c.tok }
+						if mt.is_cancelled() {
+							return error('vulpi.plugins.http: stream cancelled')
+						}
+						if err.code() == -26624 || err.msg().contains('timed out')
+							|| err.msg().contains('MBEDTLS_ERR_SSL_TIMEOUT') {
+							if time.now() < deadline {
+								continue
+							}
+						}
+						return error(format_tls_error(err))
+					}
+					return n
+				}
+				if c.fd >= 0 {
+					slice_ms := int(slice.milliseconds())
+					ready := C.vulpi_http_wait_readable(c.fd, if slice_ms > 0 {
+						slice_ms
+					} else {
+						1
+					})
+					if ready == 0 {
+						continue
+					}
+					if ready < 0 {
+						mut mt := unsafe { c.tok }
+						if mt.is_cancelled() {
+							return error('vulpi.plugins.http: stream cancelled')
+						}
+						return error('vulpi.plugins.http: socket wait failed')
+					}
+					mut mt := unsafe { c.tok }
+					if mt.is_cancelled() {
+						return error('vulpi.plugins.http: stream cancelled')
+					}
+				}
+				c.set_io_timeout(rem)
+				n := c.tcp.read(mut buf) or {
+					if err is io.Eof {
+						mut mt := unsafe { c.tok }
+						if mt.is_cancelled() {
+							return error('vulpi.plugins.http: stream cancelled')
+						}
+						return 0
+					}
+					mut mt := unsafe { c.tok }
+					if mt.is_cancelled() {
+						return error('vulpi.plugins.http: stream cancelled')
+					}
+					return err
+				}
+				return n
+			}
+		}
+		c.set_io_timeout(rem)
+		if c.is_tls && !isnil(c.ssl) {
+			n := c.ssl.read(mut buf) or {
+				if err is io.Eof {
+					return 0
+				}
+				return error(format_tls_error(err))
+			}
+			return n
+		}
+		n := c.tcp.read(mut buf) or {
 			if err is io.Eof {
 				return 0
 			}
-			return error(format_tls_error(err))
+			return err
 		}
 		return n
 	}
-	n := c.tcp.read(mut buf) or {
-		if err is io.Eof {
-			return 0
-		}
-		return err
-	}
-	return n
+	return error('vulpi.plugins.http: read loop exited unexpectedly')
 }
 
 fn (mut c TransportConn) write_all(data []u8, deadline time.Time) !int {
@@ -464,7 +548,35 @@ fn dial_tcp_with_deadline(dial_addr string, connect_deadline time.Time, tok &Str
 			continue
 		}
 		mut err_no := 0
-		rc := unsafe { C.vulpi_http_connect_fd(s.handle, voidptr(&addr), addr.len(), rem_ms, &err_no) }
+		mut rc := 0
+		$if windows {
+			if !isnil(tok) {
+				rc = unsafe { C.vulpi_http_connect_start(s.handle, voidptr(&addr), addr.len(), &err_no) }
+				if rc > 0 {
+					for {
+						mut mt := unsafe { tok }
+						if mt.is_cancelled() {
+							rc = -3
+							break
+						}
+						cur_rem := int((connect_deadline - time.now()).milliseconds())
+						if cur_rem <= 0 {
+							rc = -2
+							break
+						}
+						slice_ms := if cur_rem > 50 { 50 } else { cur_rem }
+						rc = unsafe { C.vulpi_http_connect_poll(s.handle, slice_ms, &err_no) }
+						if rc != -2 {
+							break
+						}
+					}
+				}
+			} else {
+				rc = unsafe { C.vulpi_http_connect_fd(s.handle, voidptr(&addr), addr.len(), rem_ms, &err_no) }
+			}
+		} $else {
+			rc = unsafe { C.vulpi_http_connect_fd(s.handle, voidptr(&addr), addr.len(), rem_ms, &err_no) }
+		}
 		if rc != 0 {
 			if !isnil(tok) {
 				mut mt := unsafe { tok }
@@ -1065,12 +1177,14 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, he
 						ssl:    ssl_p
 						is_tls: true
 						fd:     tcp.sock.handle
+						tok:    unsafe { tok }
 					}
 				} else {
 					conn = TransportConn{
 						tcp:    tcp
 						is_tls: false
 						fd:     tcp.sock.handle
+						tok:    unsafe { tok }
 					}
 				}
 				if target.scheme == 'https' {
@@ -1131,6 +1245,9 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, he
 			}
 		} else if !isnil(tok) {
 			tok.set_active_fd(conn.fd)
+		}
+		if !isnil(tok) {
+			conn.tok = unsafe { tok }
 		}
 
 		mut keep_for_pool := false
@@ -1250,6 +1367,7 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, he
 			keep_for_pool = true
 		}
 		if keep_for_pool {
+			conn.tok = unsafe { nil }
 			pool_put(pkey, mut conn)
 		} else {
 			conn.close_all()

@@ -657,7 +657,7 @@ fn cleanup_linux_view_state(view_id u64) {
 	if filter_dir != '' {
 		os.rmdir_all(filter_dir) or {}
 	}
-	default_protocol_registry().clear_webview_scheme_gates(view_id)
+	default_protocol_registry().unregister_webview_schemes(view_id)
 }
 
 // on_linux_delete_event checks any `on_close_requested` veto hook, then cleans up
@@ -1083,6 +1083,11 @@ pub fn (mut wv LinuxWebView) attach_bridge(mut router ipc.Router, perms capabili
 	wv.bridge_ctx.window = window
 	wv.bridge_ctx.origin = origin
 	wv.bridge_ctx.enabled = true
+	ctx := wv.bridge_ctx
+	mut preg := default_protocol_registry()
+	preg.register_webview_ipc_bin_invoke_handler(wv.view_id, fn [ctx] (req ProtocolRequest) ProtocolResponse {
+		return handle_bridge_ipc_bin_invoke(ctx, req)
+	})
 }
 
 // attach_async_queue configures a bounded worker pool for non-blocking

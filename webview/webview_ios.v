@@ -166,11 +166,13 @@ $if ios {
 			if range_hdr != '' {
 				req_headers['Range'] = range_hdr
 			}
+			webview_id := if _ctx != nil { (&BridgeContext(_ctx)).view_id } else { u64(0) }
 			resp := resolve_native_protocol_request(ProtocolRequest{
-				uri:     raw_uri
-				method:  method
-				headers: req_headers
-				range:   range_hdr
+				uri:        raw_uri
+				method:     method
+				headers:    req_headers
+				range:      range_hdr
+				webview_id: webview_id
 			}) or {
 				C.vulpi_ios_scheme_fail(task_ptr, err.msg().str)
 				return
@@ -347,6 +349,11 @@ $if ios {
 		wv.bridge_ctx.window = window
 		wv.bridge_ctx.origin = origin
 		wv.bridge_ctx.enabled = true
+		ctx := wv.bridge_ctx
+		mut preg := default_protocol_registry()
+		preg.register_webview_ipc_bin_invoke_handler(wv.view_id, fn [ctx] (req ProtocolRequest) ProtocolResponse {
+			return handle_bridge_ipc_bin_invoke(ctx, req)
+		})
 	}
 
 	// attach_async_queue configures a bounded worker pool for non-blocking IPC.
@@ -580,6 +587,7 @@ $if ios {
 		reg.guards.delete(wv.view_id)
 		reg.mu.unlock()
 		unregister_mobile_view_target(wv.view_id)
+		default_protocol_registry().unregister_webview_schemes(wv.view_id)
 		release_bridge_context(wv.view_id)
 		unsafe {
 			if wv.handle != nil {

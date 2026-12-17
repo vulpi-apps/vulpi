@@ -247,6 +247,27 @@ fn test_opener_policy_url_and_path_restrictions() ! {
 	mut path_denied := false
 	op.open_path('AppData', 'secrets/secret.txt', '', 'wv-1') or { path_denied = true }
 	assert path_denied
+
+	// Symlinked allowed_paths entry (e.g. macOS /tmp -> /private/tmp) must match
+	// canonicalized targets inside the real directory.
+	$if !windows {
+		alias_sub := os.join_path(tmp, 'exports_alias')
+		os.symlink(allowed_sub, alias_sub)!
+		op_sym := new_opener(OpenerConfig{
+			root_config: fs.RootConfig{
+				app_id:       'vulpi_test'
+				app_dir:      app_data
+				app_data_dir: app_data
+				temp_dir:     tmp
+			}
+			policy:      capabilities.OpenerPolicy{
+				allowed_roots: ['AppData']
+				allowed_paths: [alias_sub]
+			}
+			dispatch:    fn (_action OpenerAction, _target string, _open_with string) ! {}
+		})
+		assert op_sym.open_path('AppData', 'exports/ok.txt', '', 'wv-1')!.ends_with('exports/ok.txt')
+	}
 }
 
 fn test_spawn_detached_no_shell_does_not_block() ! {

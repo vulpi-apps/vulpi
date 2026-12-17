@@ -651,4 +651,34 @@ fn test_register_binary_one_shot_store_and_metadata_headers() {
 	assert req.headers['X-Root'] == 'app'
 	assert req.headers['X-Path'] == 'a.png'
 	assert req.args_json.contains('"overwrite":true')
+
+	// dispatch_binary_raw preserves raw data, headers, and args_json for both RawBinaryHandler and BinaryHandler.
+	router.register_binary_raw('bytes.raw', fn (breq BinaryRequest) ![]u8 {
+		mut out := breq.data.clone()
+		out << `|`
+		out << breq.args_json.bytes()
+		out << `|`
+		out << (breq.headers['X-Custom'] or { '' }).bytes()
+		return out
+	})
+	raw_res := router.dispatch_binary_raw('bytes.raw', 'r-raw', [u8(1), 2, 0, 3], {
+		'X-Custom': 'v1'
+	}, '{"mode":"bin"}')!
+	assert raw_res == [u8(1), 2, 0, 3, `|`, `{`, `"`, `m`, `o`, `d`, `e`, `"`, `:`, `"`, `b`, `i`,
+		`n`, `"`, `}`, `|`, `v`, `1`]
+
+	router.register_binary('bytes.env', fn (msg Message) ![]u8 {
+		breq := decode_binary_request(msg.payload, default_max_binary_bytes)!
+		mut out := breq.data.clone()
+		out << `:`
+		out << breq.args_json.bytes()
+		out << `:`
+		out << (breq.headers['X-Custom'] or { '' }).bytes()
+		return out
+	})
+	env_res := router.dispatch_binary_raw('bytes.env', 'r-env', [u8(9), 8], {
+		'X-Custom': 'v2'
+	}, '{"flag":true}')!
+	assert env_res == [u8(9), 8, `:`, `{`, `"`, `f`, `l`, `a`, `g`, `"`, `:`, `t`, `r`, `u`, `e`,
+		`}`, `:`, `v`, `2`]
 }

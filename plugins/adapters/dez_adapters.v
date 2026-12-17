@@ -442,7 +442,7 @@ struct HttpDownloadInput {
 	path               string
 	method             string = 'GET'
 	headers            map[string]string
-	redirects          string = 'follow'
+	redirects          string
 	redirect_policy    string
 	max_redirects      int = 10
 	max_bytes          u64
@@ -1318,10 +1318,10 @@ pub fn (a Adapters) handle_http_download(msg ipc.Message) !string {
 		inp.redirects
 	}
 	redir := match redir_raw.trim_space().to_lower() {
-		'inherit' { http.RedirectPolicy.inherit }
+		'follow' { http.RedirectPolicy.follow }
 		'manual' { http.RedirectPolicy.manual }
 		'error' { http.RedirectPolicy.error }
-		else { http.RedirectPolicy.follow }
+		else { http.RedirectPolicy.inherit }
 	}
 	max_redir := if inp.max_redirects > 0 {
 		inp.max_redirects

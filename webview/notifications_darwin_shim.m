@@ -29,9 +29,9 @@ static int vulpi_darwin_action_matches(const char *filter_csv, const char *actio
 	const char *p = csv;
 	while (*p) {
 		const char *comma = strchr(p, ',');
-		size_t len = comma ? (size_t)(comma - p) : strlen(p);
+		size_t len = comma ? (size_t)(comma - p) : strlen(p); // DevSkim: ignore DS140021 (NUL-terminated CSV filter)
 		if (len == 1 && p[0] == '*') return 1;
-		if (len > 0 && strlen(act) == len && strncmp(p, act, len) == 0) {
+		if (len > 0 && strlen(act) == len && strncmp(p, act, len) == 0) { // DevSkim: ignore DS140021 (NUL-terminated action id)
 			return 1;
 		}
 		if (!comma) break;

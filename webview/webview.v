@@ -438,6 +438,9 @@ pub const bridge_script_source = '(function () {
       throw new TypeError("vulpi: invokeBinary requires a non-empty command string");
     }
     var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (arr.length > maxPayloadBytes) {
+      return Promise.reject(new Error("payload_too_large: binary payload of " + arr.length + " bytes exceeds maxPayloadBytes " + maxPayloadBytes));
+    }
     var resolvedMime = "application/octet-stream";
     var opts = options && typeof options === "object" ? options : {};
     var meta = null;
@@ -507,6 +510,9 @@ pub const bridge_script_source = '(function () {
       reqHeaders["Content-Type"] = resolvedMime;
       if (meta !== null && !("X-Vulpi-Args" in reqHeaders) && !("x-vulpi-args" in reqHeaders)) {
         reqHeaders["X-Vulpi-Args"] = JSON.stringify(meta);
+      }
+      if (typeof window.__vulpi_frame_token__ === "string" && window.__vulpi_frame_token__.length > 0 && !("X-Vulpi-Frame-Token" in reqHeaders) && !("x-vulpi-frame-token" in reqHeaders)) {
+        reqHeaders["X-Vulpi-Frame-Token"] = window.__vulpi_frame_token__;
       }
       var fetchInit = {
         method: "POST",

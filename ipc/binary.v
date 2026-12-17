@@ -134,6 +134,33 @@ fn binary_envelope_prefix(id string, mime string, size int) string {
 	return '{"id":${json2.encode(id)},"mime_type":${json2.encode(mime)},"total_bytes":${size},"data_b64":"'
 }
 
+// encode_binary_request serializes a `BinaryRequest` (raw bytes plus optional
+// metadata headers and `args_json`) into a JSON object compatible with
+// `decode_binary_request`.
+pub fn encode_binary_request(req BinaryRequest) !string {
+	id := if req.id.trim_space() != '' { req.id } else { 'ipc-bin-req' }
+	mime := if req.mime_type.trim_space() != '' {
+		req.mime_type
+	} else {
+		'application/octet-stream'
+	}
+	b64 := base64.encode(req.data)
+	mut out := '{"id":${json2.encode(id)},"mime_type":${json2.encode(mime)},"total_bytes":${req.data.len},"data_b64":"${b64}"'
+	if req.headers.len > 0 {
+		out += ',"headers":${json2.encode(req.headers)}'
+	}
+	trimmed_args := req.args_json.trim_space()
+	if trimmed_args != '' {
+		if _ := json2.decode[json2.Any](trimmed_args) {
+			out += ',"args":${trimmed_args}'
+		} else {
+			out += ',"args":${json2.encode(req.args_json)}'
+		}
+	}
+	out += '}'
+	return out
+}
+
 // encode_binary_envelope serializes `payload` into a JSON `BinaryEnvelope`.
 pub fn encode_binary_envelope(payload BinaryPayload) !string {
 	if payload.id.trim_space() == '' {

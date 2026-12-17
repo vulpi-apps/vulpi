@@ -1000,18 +1000,8 @@ fn test_ipc_bin_one_shot_consumes_when_global_consume_disabled_and_invoke_dispat
 	assert (reg.resolve_uri(persist_uri)!).status == 200
 	assert (reg.resolve_uri(persist_uri)!).status == 200
 
-	mut router := ipc.new_router()
-	router.register_binary('echo_bin', fn (msg ipc.Message) ![]u8 {
-		mut out := msg.payload.bytes()
-		out << u8(0xFF)
-		return out
-	})
-	router.register('echo_json', fn (msg ipc.Message) !string {
-		return '{"cmd":"${msg.command}","payload":"${msg.payload}"}'
-	})
-	reg.attach_ipc_router(&router)
-
-	bin_resp := reg.resolve_request(ProtocolRequest{
+	// Fail closed with 403 when no secure invoke handler is configured.
+	unconfigured_resp := reg.resolve_request(ProtocolRequest{
 		uri:     'vulpi://ipc-bin/__invoke/echo_bin'
 		method:  'POST'
 		headers: {
@@ -1019,25 +1009,96 @@ fn test_ipc_bin_one_shot_consumes_when_global_consume_disabled_and_invoke_dispat
 		}
 		body:    [u8(0x41), 0x42]
 	})!
+	assert unconfigured_resp.status == 403
+
+	reg.register_ipc_bin_invoke_handler(fn (req ProtocolRequest) ProtocolResponse {
+		if req.path == 'echo_json' {
+			return ProtocolResponse{
+				status:    501
+				reason:    'Not Implemented'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'fallback to envelope IPC'.bytes()
+			}
+		}
+		if req.path == 'echo_bin' {
+			mut out := req.body.clone()
+			out << req.header('X-Vulpi-Args').bytes()
+			return ProtocolResponse{
+				status:    200
+				reason:    'OK'
+				mime_type: 'application/octet-stream'
+				body:      out
+			}
+		}
+		return ProtocolResponse{
+			status:    404
+			reason:    'Not Found'
+			mime_type: 'text/plain; charset=utf-8'
+			body:      'unknown command'.bytes()
+		}
+	})
+
+	// Fail closed with 403 when Origin is missing or null even with handler attached.
+	no_origin_resp := reg.resolve_request(ProtocolRequest{
+		uri:    'vulpi://ipc-bin/__invoke/echo_bin'
+		method: 'POST'
+		body:   [u8(0x41), 0x42]
+	})!
+	assert no_origin_resp.status == 403
+
+	null_origin_resp := reg.resolve_request(ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/echo_bin'
+		method:  'POST'
+		headers: {
+			'Origin': 'null'
+		}
+		body:    [u8(0x41), 0x42]
+	})!
+	assert null_origin_resp.status == 403
+
+	// Preserve BOTH raw binary body AND X-Vulpi-Args + headers for binary handler.
+	bin_resp := reg.resolve_request(ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/echo_bin'
+		method:  'POST'
+		headers: {
+			'Origin':       'vulpi://app'
+			'X-Vulpi-Args': '{"tag":7}'
+		}
+		body:    [u8(0x00), 0x41, 0xFF]
+	})!
 	assert bin_resp.status == 200
 	assert bin_resp.mime_type == 'application/octet-stream'
-	assert bin_resp.body == [u8(0x41), 0x42, 0xFF]
+	assert bin_resp.body == [u8(0x00), 0x41, 0xFF, `{`, `"`, `t`, `a`, `g`, `"`, `:`, `7`, `}`]
 	assert bin_resp.headers['Access-Control-Allow-Origin'] == '*'
 
-	json_resp := reg.resolve_request(ProtocolRequest{
+	// Non-binary command returns 501 so JS invokeBinary triggers fallbackInvoke().
+	fallback_resp := reg.resolve_request(ProtocolRequest{
 		uri:     'vulpi://ipc-bin/__invoke/echo_json'
 		method:  'PUT'
 		headers: {
-			'X-Vulpi-Payload': 'hello'
+			'Origin': 'vulpi://app'
 		}
 	})!
-	assert json_resp.status == 200
-	assert json_resp.mime_type == 'application/json; charset=utf-8'
-	assert json_resp.body.bytestr() == '{"cmd":"echo_json","payload":"hello"}'
+	assert fallback_resp.status == 501
+
+	// Explicit cors_origin rejects untrusted foreign Origin fail-closed with 403.
+	reg.set_cors_origin('vulpi://app')
+	evil_origin_resp := reg.resolve_request(ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/echo_bin'
+		method:  'POST'
+		headers: {
+			'Origin': 'https://evil.example'
+		}
+		body:    [u8(1)]
+	})!
+	assert evil_origin_resp.status == 403
 
 	unknown_resp := reg.resolve_request(ProtocolRequest{
-		uri:    'vulpi://ipc-bin/__invoke/missing_cmd'
-		method: 'POST'
+		uri:     'vulpi://ipc-bin/__invoke/missing_cmd'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
 	})!
 	assert unknown_resp.status == 404
 }
