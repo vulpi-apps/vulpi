@@ -214,8 +214,8 @@ static void *vulpi_darwin_reply_string(int ok, const char *bytes, size_t length)
 		return nil;
 	}
 	NSUInteger byteCount = [bodyStr lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-	if (self.maxPayloadBytes > 0 && byteCount > (NSUInteger)self.maxPayloadBytes) {
-		return [NSString stringWithFormat:@"-ipc: payload exceeds %lu byte limit",
+	if (self.maxPayloadBytes > 0 && byteCount > (NSUInteger)self.maxPayloadBytes + 4096) {
+		return [NSString stringWithFormat:@"-payload_too_large: message exceeds max_payload_bytes %lu",
 		    (unsigned long)self.maxPayloadBytes];
 	}
 	const char *utf8 = [bodyStr UTF8String];
@@ -753,11 +753,14 @@ static void *vulpi_darwin_scheme_headers(const char *mime_type, const char *head
 
 static void vulpi_darwin_add_header(void *headers, const char *name, size_t name_len,
     const char *value, size_t value_len) {
+	if (headers == NULL || name == NULL || value == NULL) return;
 	NSString *key = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
 	NSString *field = [[NSString alloc] initWithBytes:value length:value_len encoding:NSUTF8StringEncoding];
-	[(NSMutableDictionary *)headers setObject:field forKey:key];
-	[field release];
-	[key release];
+	if (key != nil && field != nil) {
+		[(NSMutableDictionary *)headers setObject:field forKey:key];
+	}
+	if (field != nil) [field release];
+	if (key != nil) [key release];
 }
 
 // vulpi_darwin_scheme_reply completes a WKURLSchemeTask (sync or async),
@@ -1009,11 +1012,10 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 		}
 	}
 
-	BOOL enableDev = (debug || automation || allow_devtools_release) ? YES : NO;
+	(void)allow_devtools_release;
+	BOOL enableDev = (debug || automation) ? YES : NO;
 #ifdef VULPI_RELEASE
-	if (!allow_devtools_release) {
-		enableDev = NO;
-	}
+	enableDev = NO;
 #endif
 	if (enableDev) {
 		@try {
@@ -1492,14 +1494,11 @@ int vulpi_darwin_monitor_at(int idx, int *x, int *y, int *w, int *h,
 }
 
 void vulpi_darwin_open_devtools_ex(void *handle_ptr, int allow_in_release) {
+	(void)allow_in_release;
 	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
 	if (handle == NULL || handle->webView == nil) return;
 #ifdef VULPI_RELEASE
-	if (!allow_in_release) {
-		return;
-	}
-#else
-	(void)allow_in_release;
+	return;
 #endif
 	@try {
 		[handle->webView.configuration.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
@@ -1718,6 +1717,8 @@ static NSString *vulpi_darwin_parse_accel(const char *canon, NSEventModifierFlag
 	if ([kl isEqualToString:@"tab"]) return @"\t";
 	if ([kl isEqualToString:@"escape"]) return @"\x1b";
 	if ([kl isEqualToString:@"backspace"]) return @"\x08";
+	if ([kl isEqualToString:@"insert"]) return [NSString stringWithFormat:@"%C", (unichar)NSInsertFunctionKey];
+	if ([kl isEqualToString:@"printscreen"]) return [NSString stringWithFormat:@"%C", (unichar)NSPrintScreenFunctionKey];
 	if ([kl isEqualToString:@"delete"]) return [NSString stringWithFormat:@"%C", (unichar)NSDeleteCharacter];
 	if ([kl isEqualToString:@"up"]) return [NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey];
 	if ([kl isEqualToString:@"down"]) return [NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey];

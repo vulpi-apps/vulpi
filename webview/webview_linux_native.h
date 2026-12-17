@@ -245,10 +245,7 @@ static void *vulpi_gtk_scheme_request_view(void *request) {
 
 static void vulpi_gtk_set_prgname(const char *app_id) {
     if (app_id == NULL || app_id[0] == '\0') return;
-    const char *cur = g_get_prgname();
-    if (cur == NULL || cur[0] == '\0' || strcmp(cur, "vulpi") == 0) {
-        g_set_prgname(app_id);
-    }
+    g_set_prgname(app_id);
 }
 
 static void *vulpi_gtk_create_web_context(const char *data_dir, const char *cache_dir) {
@@ -375,10 +372,17 @@ static void vulpi_gtk_on_automation_started(WebKitWebContext *ctx,
     }
     g_signal_connect_data(session, "create-web-view",
         G_CALLBACK(vulpi_gtk_on_create_web_view), ctx, NULL, (GConnectFlags)0);
-    if (g_signal_lookup("will-close", G_OBJECT_TYPE(session)) != 0) {
+    if (g_object_get_data(G_OBJECT(ctx), "vulpi-automation-graceful-quit") != NULL &&
+        g_signal_lookup("will-close", G_OBJECT_TYPE(session)) != 0) {
         g_signal_connect_data(session, "will-close",
             G_CALLBACK(vulpi_gtk_on_automation_will_close), ctx, NULL, (GConnectFlags)0);
     }
+}
+
+static void vulpi_gtk_set_automation_graceful_quit(void *ctx_ptr, int enabled) {
+    if (ctx_ptr == NULL) return;
+    g_object_set_data(G_OBJECT(ctx_ptr), "vulpi-automation-graceful-quit",
+        enabled != 0 ? GINT_TO_POINTER(1) : NULL);
 }
 
 static void vulpi_gtk_set_automation_allowed(void *ctx, int allowed) {
@@ -617,6 +621,7 @@ static void *vulpi_gtk_scheme_request_body(void *request, int *out_len) {
         if (n <= 0) break;
         g_byte_array_append(buf, tmp, (guint)n);
     }
+    g_object_unref(stream);
     if (buf->len == 0) {
         g_byte_array_free(buf, TRUE);
         return NULL;
@@ -626,17 +631,14 @@ static void *vulpi_gtk_scheme_request_body(void *request, int *out_len) {
 }
 
 static void vulpi_gtk_open_devtools_ex(void *view_ptr, int allow_in_release) {
+    (void)allow_in_release;
     if (view_ptr == NULL) return;
     WebKitWebView *view = WEBKIT_WEB_VIEW(view_ptr);
     WebKitSettings *settings = webkit_web_view_get_settings(view);
 #ifdef VULPI_RELEASE
-    if (!allow_in_release) {
-        (void)settings;
-        return;
-    }
+    (void)settings;
+    return;
 #else
-    (void)allow_in_release;
-#endif
     if (settings != NULL) {
         webkit_settings_set_enable_developer_extras(settings, TRUE);
     }
@@ -644,6 +646,7 @@ static void vulpi_gtk_open_devtools_ex(void *view_ptr, int allow_in_release) {
     if (inspector != NULL) {
         webkit_web_inspector_show(inspector);
     }
+#endif
 }
 
 static void vulpi_gtk_open_devtools(void *view_ptr) {

@@ -443,7 +443,21 @@ fn dial_tcp_with_deadline(dial_addr string, connect_deadline time.Time, tok &Str
 			last_err = err.msg()
 			continue
 		}
+		if !isnil(tok) {
+			mut mt := unsafe { tok }
+			mt.set_active_fd(s.handle)
+			if mt.is_cancelled() {
+				mt.clear_active_fd()
+				net.shutdown(s.handle)
+				net.close(s.handle) or {}
+				return error('vulpi.plugins.http: stream cancelled')
+			}
+		}
 		net.set_blocking(s.handle, false) or {
+			if !isnil(tok) {
+				mut mt := unsafe { tok }
+				mt.clear_active_fd()
+			}
 			net.shutdown(s.handle)
 			net.close(s.handle) or {}
 			last_err = err.msg()
@@ -452,8 +466,15 @@ fn dial_tcp_with_deadline(dial_addr string, connect_deadline time.Time, tok &Str
 		mut err_no := 0
 		rc := unsafe { C.vulpi_http_connect_fd(s.handle, voidptr(&addr), addr.len(), rem_ms, &err_no) }
 		if rc != 0 {
+			if !isnil(tok) {
+				mut mt := unsafe { tok }
+				mt.clear_active_fd()
+			}
 			net.shutdown(s.handle)
 			net.close(s.handle) or {}
+			if !isnil(tok) && tok.is_cancelled() {
+				return error('vulpi.plugins.http: stream cancelled')
+			}
 			if rc == -2 {
 				return error('vulpi.plugins.http: TCP connect timed out')
 			}
@@ -465,6 +486,10 @@ fn dial_tcp_with_deadline(dial_addr string, connect_deadline time.Time, tok &Str
 			continue
 		}
 		net.set_blocking(s.handle, true) or {
+			if !isnil(tok) {
+				mut mt := unsafe { tok }
+				mt.clear_active_fd()
+			}
 			net.shutdown(s.handle)
 			net.close(s.handle) or {}
 			last_err = err.msg()
@@ -977,8 +1002,11 @@ struct HopResponse {
 	body        []u8
 }
 
-fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, headers map[string]string, raw_headers [][2]string, body string, limit u64, deadline time.Time, connect_timeout_ms int, max_hdrs int, max_hdr_bytes int, raw_compressed bool, mut tok StreamToken, on_head ?fn (int, string, map[string]string, [][2]string) !, on_chunk ?fn ([]u8) !) !HopResponse {
-	proxy := resolve_proxy_for_url(c, target)!
+fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, headers map[string]string, raw_headers [][2]string, body string, limit u64, deadline time.Time, connect_timeout_ms int, max_hdrs int, max_hdr_bytes int, raw_compressed bool, proxy_override string, mut tok StreamToken, on_head ?fn (int, string, map[string]string, [][2]string) !, on_chunk ?fn ([]u8) !) !HopResponse {
+	proxy := resolve_proxy_for_url(c, target, proxy_override)!
+	if proxy.enabled && proxy.scheme == 'https' && target.scheme == 'https' {
+		return error('vulpi.plugins.http: HTTPS target over HTTPS proxy (nested TLS CONNECT tunnel) is not supported')
+	}
 	proxy_key := if proxy.enabled { proxy.raw_url } else { '' }
 	validate_tls := !c.insecure_skip_tls_verify
 	pkey := pool_key(target.scheme, target.host, target.port, proxy_key, validate_tls)
@@ -1046,6 +1074,13 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, he
 					}
 				}
 				if target.scheme == 'https' {
+					if conn.is_tls {
+						if !isnil(tok) {
+							tok.clear_active_fd()
+						}
+						conn.close_all()
+						return error('vulpi.plugins.http: HTTPS target over HTTPS proxy (nested TLS CONNECT tunnel) is not supported')
+					}
 					establish_proxy_connect_tunnel(mut conn, target, proxy, conn_deadline,
 						max_hdr_bytes) or {
 						if !isnil(tok) {
@@ -1053,10 +1088,6 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, he
 						}
 						conn.close_all()
 						return err
-					}
-					if conn.is_tls && !isnil(conn.ssl) {
-						conn.ssl.shutdown() or {}
-						conn.ssl = unsafe { nil }
 					}
 					ssl_t := upgrade_tls_with_deadline(mut conn.tcp, target.host, conn_deadline,
 						validate_tls) or {
@@ -1304,14 +1335,15 @@ fn (c HttpClient) transport_request(opts RequestOptions, limit int) !HttpRespons
 		mu: sync.new_mutex()
 	}
 
+	eff_redir := c.effective_redirect_policy(opts.redirect_policy)
 	for hop := 0; hop <= max_hops; hop++ {
 		parsed := parse_http_url(current_url, c.strip_url_fragment)!
 		hop_resp := c.execute_single_hop(parsed, cur_method, cur_headers, cur_raw_headers,
 			cur_body, u64(limit), deadline, connect_ms, max_hdrs, max_hdr_bytes,
-			opts.raw_compressed, mut tok, none, none)!
+			opts.raw_compressed, opts.proxy_url, mut tok, none, none)!
 
 		if is_redirect_status(hop_resp.status_code) {
-			match opts.redirect_policy {
+			match eff_redir {
 				.manual {
 					return HttpResponse{
 						status_code: hop_resp.status_code
@@ -1322,7 +1354,7 @@ fn (c HttpClient) transport_request(opts RequestOptions, limit int) !HttpRespons
 						final_url:   current_url
 					}
 				}
-				.error {
+				.error, .inherit {
 					return error('vulpi.plugins.http: redirect denied (${hop_resp.status_code}) from "${redact_url(current_url)}"')
 				}
 				.follow {

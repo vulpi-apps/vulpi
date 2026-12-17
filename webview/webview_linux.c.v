@@ -357,6 +357,9 @@ fn C.vulpi_gtk_connect_view_close(view voidptr, win voidptr) u64
 // vulpi_gtk_set_automation_allowed enables WebDriver automation on `ctx`.
 fn C.vulpi_gtk_set_automation_allowed(ctx voidptr, allowed int)
 
+// vulpi_gtk_set_automation_graceful_quit toggles graceful close on WebDriver `will-close`.
+fn C.vulpi_gtk_set_automation_graceful_quit(ctx voidptr, enabled int)
+
 // vulpi_gtk_new_automation_view constructs a WebKitWebView with `is-controlled-by-automation` set.
 fn C.vulpi_gtk_new_automation_view(ctx voidptr) voidptr
 

@@ -192,3 +192,56 @@ fn test_dez_adapters_opener_policy_manifest_and_resource_dir_parity() ! {
 	idle_out := router.dispatch(ipc.new_message('i1', command_idle_user_idle_ms, ''))!
 	assert idle_out == 'null' || idle_out.i64() >= 0
 }
+
+fn serve_dez_proxy_test(mut l net.TcpListener) {
+	for _ in 0 .. 2 {
+		mut conn := l.accept() or { break }
+		mut buf := []u8{len: 4096}
+		n := conn.read(mut buf) or {
+			conn.close() or {}
+			continue
+		}
+		req := buf[..n].clone().bytestr()
+		if req.starts_with('GET http://example.com/proxied ') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nvia-prox') or {}
+		} else if req.starts_with('GET http://example.com/dl ') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndl-ok!') or {}
+		} else {
+			conn.write_string('HTTP/1.1 400 Bad Proxy Req\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		}
+		conn.close() or {}
+	}
+	l.close() or {}
+}
+
+fn test_dez_http_proxy_url_per_request_and_download() ! {
+	root := dez_test_root('http-proxy-bug1')
+	defer { os.rmdir_all(root) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	spawn serve_dez_proxy_test(mut listener)
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.info)
+	ads := new_adapters_with_http(scoped, http.HttpClient{
+		allowed_hosts:       ['example.com']
+		allow_plain_http:    true
+		allow_private_proxy: true
+	}, mut logger, dez_grant_all(), 'main', '')
+	mut router := ipc.new_router()
+	register_dez_plugins_with_specs(mut router, ads)!
+
+	proxy_url := 'http://127.0.0.1:${port}'
+	raw_resp := router.dispatch(ipc.new_message('px1', command_http_request_v2, json2.encode({
+		'method':    'GET'
+		'url':       'http://example.com/proxied'
+		'proxy_url': proxy_url
+	})))!
+	assert raw_resp.contains('"status_code":200')
+	assert raw_resp.contains('"body":"via-prox"')
+
+	dl_resp := router.dispatch(ipc.new_message('px2', command_http_download, '{"url":"http://example.com/dl","proxy_url":"${proxy_url}","connect_timeout_ms":2000,"auto_decompress":false}'))!
+	assert dl_resp.contains('"status_code":200')
+	assert dl_resp.contains('"size":6')
+}

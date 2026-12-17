@@ -24,6 +24,20 @@
 #include <sys/syscall.h>
 #endif
 
+static const char *vulpi_sidecar_strerror(int err_no, char *buf, size_t len) {
+	if (!buf || len == 0) return "";
+	buf[0] = '\0';
+#if defined(__GLIBC__) && defined(__USE_GNU)
+	const char *res = strerror_r(err_no, buf, len);
+	return res ? res : buf;
+#else
+	if (strerror_r(err_no, buf, len) != 0) {
+		snprintf(buf, len, "errno %d", err_no);
+	}
+	return buf;
+#endif
+}
+
 typedef int (*VulpiSidecarPreExecFn)(void *ctx);
 
 typedef struct VulpiSidecarBpfInsn {
@@ -592,17 +606,20 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 			if (raw_off == sizeof(cmsg)) {
 				cmsg.prefix[sizeof(cmsg.prefix) - 1] = '\0';
 				cmsg.detail[sizeof(cmsg.detail) - 1] = '\0';
+				char err_buf[128];
 				if (cmsg.kind == 2) {
 					has_fatal = 1;
 					if (cmsg.detail[0] != '\0' && cmsg.err_no != 0) {
 						snprintf(out->err_msg, sizeof(out->err_msg), "%s '%s' (errno=%d: %s)",
-							cmsg.prefix, cmsg.detail, (int)cmsg.err_no, strerror((int)cmsg.err_no));
+							cmsg.prefix, cmsg.detail, (int)cmsg.err_no,
+							vulpi_sidecar_strerror((int)cmsg.err_no, err_buf, sizeof(err_buf)));
 					} else if (cmsg.detail[0] != '\0') {
 						snprintf(out->err_msg, sizeof(out->err_msg), "%s '%s'",
 							cmsg.prefix, cmsg.detail);
 					} else if (cmsg.err_no != 0) {
 						snprintf(out->err_msg, sizeof(out->err_msg), "%s (errno=%d: %s)",
-							cmsg.prefix, (int)cmsg.err_no, strerror((int)cmsg.err_no));
+							cmsg.prefix, (int)cmsg.err_no,
+							vulpi_sidecar_strerror((int)cmsg.err_no, err_buf, sizeof(err_buf)));
 					} else {
 						snprintf(out->err_msg, sizeof(out->err_msg), "%s", cmsg.prefix);
 					}
@@ -611,7 +628,8 @@ static int vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSide
 					if (cmsg.detail[0] != '\0' && cmsg.err_no != 0) {
 						w = snprintf(out->warn_msg + warn_off, sizeof(out->warn_msg) - warn_off,
 							"%s%s '%s' (errno=%d: %s)", warn_off > 0 ? "; " : "",
-							cmsg.prefix, cmsg.detail, (int)cmsg.err_no, strerror((int)cmsg.err_no));
+							cmsg.prefix, cmsg.detail, (int)cmsg.err_no,
+							vulpi_sidecar_strerror((int)cmsg.err_no, err_buf, sizeof(err_buf)));
 					} else if (cmsg.detail[0] != '\0') {
 						w = snprintf(out->warn_msg + warn_off, sizeof(out->warn_msg) - warn_off,
 							"%s%s '%s'", warn_off > 0 ? "; " : "", cmsg.prefix, cmsg.detail);

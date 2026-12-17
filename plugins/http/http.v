@@ -49,6 +49,8 @@ pub enum HttpMethod {
 
 // RedirectPolicy controls how HTTP 3xx responses are handled.
 pub enum RedirectPolicy {
+	// inherit delegates to `HttpClient.default_redirect_policy` (`.error` by default).
+	inherit
 	// error rejects any HTTP 3xx redirect response.
 	error
 	// manual returns the HTTP 3xx response directly to the caller.
@@ -116,8 +118,8 @@ pub:
 	body string
 	// body_v2 provides structured Text/Base64/Bytes/Multipart payloads.
 	body_v2 RequestBody
-	// redirect_policy controls redirect handling (default `.error` on legacy `request`).
-	redirect_policy RedirectPolicy = .error
+	// redirect_policy controls redirect handling (`.inherit` uses `HttpClient.default_redirect_policy`).
+	redirect_policy RedirectPolicy = .inherit
 	// max_redirects caps redirect hops when `redirect_policy == .follow`.
 	max_redirects int = 10
 	// timeout_ms overrides the client whole-request deadline in milliseconds when positive.
@@ -133,6 +135,8 @@ pub:
 	max_response_headers int
 	// max_header_bytes overrides `HttpClient.max_header_bytes` when positive.
 	max_header_bytes int
+	// proxy_url optionally overrides `HttpClient.proxy_url` for this request.
+	proxy_url string
 }
 
 // HttpResponse holds the status, headers, and body returned by `request`.
@@ -434,6 +438,17 @@ fn (c HttpClient) effective_timeout(override int) int {
 	return default_timeout_ms
 }
 
+// effective_redirect_policy resolves the effective redirect policy for a request.
+fn (c HttpClient) effective_redirect_policy(override RedirectPolicy) RedirectPolicy {
+	if override != .inherit {
+		return override
+	}
+	if c.default_redirect_policy != .inherit {
+		return c.default_redirect_policy
+	}
+	return .error
+}
+
 // get fetches `url` and returns its response body as a string, enforcing
 // `max_bytes` during streaming/chunked reading when using the default
 // transport.
@@ -491,24 +506,30 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 	} else {
 		10
 	}
+	eff_redir := c.effective_redirect_policy(opts.redirect_policy)
 	for hop := 0; hop <= max_hops; hop++ {
 		resolved := RequestOptions{
-			method:          cur_method
-			url:             current_url
-			headers:         cur_headers.clone()
-			raw_headers:     cur_raw_headers.clone()
-			body:            cur_body
-			redirect_policy: opts.redirect_policy
-			max_redirects:   max_hops
-			timeout_ms:      timeout_ms
-			max_bytes:       limit
+			method:               cur_method
+			url:                  current_url
+			headers:              cur_headers.clone()
+			raw_headers:          cur_raw_headers.clone()
+			body:                 cur_body
+			redirect_policy:      eff_redir
+			max_redirects:        max_hops
+			timeout_ms:           timeout_ms
+			connect_timeout_ms:   opts.connect_timeout_ms
+			max_bytes:            limit
+			raw_compressed:       opts.raw_compressed
+			max_response_headers: opts.max_response_headers
+			max_header_bytes:     opts.max_header_bytes
+			proxy_url:            opts.proxy_url
 		}
 		resp := c.request_fn(resolved, limit)!
 		if resp.body.len > limit {
 			return error('vulpi.plugins.http: response body of ${resp.body.len} bytes exceeds max_bytes ${limit}')
 		}
 		if is_redirect_status(resp.status_code) {
-			match opts.redirect_policy {
+			match eff_redir {
 				.manual {
 					return HttpResponse{
 						status_code: resp.status_code
@@ -519,7 +540,7 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 						final_url:   current_url
 					}
 				}
-				.error {
+				.error, .inherit {
 					return error('vulpi.plugins.http: redirect denied (${resp.status_code}) from "${redact_url(current_url)}"')
 				}
 				.follow {
@@ -630,29 +651,36 @@ pub fn is_private_or_reserved_ip(raw_ip string) bool {
 	}
 	// Handle IPv6 first.
 	if clean.contains(':') {
-		if clean == '::' || clean == '::1' || clean == '0:0:0:0:0:0:0:1'
-			|| clean == '0:0:0:0:0:0:0:0' {
-			return true
-		}
-		if clean.starts_with('fc') || clean.starts_with('fd') {
-			return true
-		}
-		if clean.starts_with('fe8') || clean.starts_with('fe9') || clean.starts_with('fea')
-			|| clean.starts_with('feb') {
-			return true
-		}
-		if clean.starts_with('ff') {
-			return true
-		}
-		if clean.starts_with('::ffff:') {
-			mapped := clean[7..]
-			if mapped.contains('.') {
-				return is_private_or_reserved_ipv4(mapped)
+		b := parse_ipv6_bytes(clean) or { return true }
+		mut prefix10_zero := true
+		for i in 0 .. 10 {
+			if b[i] != 0 {
+				prefix10_zero = false
+				break
 			}
-			// Hex mapped IPv4 e.g. ::ffff:7f00:1
-			if octs := parse_hex_mapped_ipv4(mapped) {
-				return is_private_v4_octets(octs[0], octs[1], octs[2], octs[3])
+		}
+		// ::/128 (unspecified) and ::1/128 (loopback) and ::/96 (IPv4-compatible)
+		if prefix10_zero && b[10] == 0 && b[11] == 0 {
+			mut p12_14_zero := b[12] == 0 && b[13] == 0 && b[14] == 0
+			if p12_14_zero && (b[15] == 0 || b[15] == 1) {
+				return true
 			}
+			return is_private_v4_octets(b[12], b[13], b[14], b[15])
+		}
+		// ::ffff:0:0/96 (IPv4-mapped IPv6)
+		if prefix10_zero && b[10] == 0xff && b[11] == 0xff {
+			return is_private_v4_octets(b[12], b[13], b[14], b[15])
+		}
+		// fc00::/7 (Unique Local Addresses)
+		if (b[0] & 0xfe) == 0xfc {
+			return true
+		}
+		// fe80::/10 (Link-Local Unicast)
+		if b[0] == 0xfe && (b[1] & 0xc0) == 0x80 {
+			return true
+		}
+		// ff00::/8 (Multicast)
+		if b[0] == 0xff {
 			return true
 		}
 		return false
@@ -753,16 +781,6 @@ fn is_private_v4_octets(a u8, b u8, c u8, _d u8) bool {
 		return true
 	}
 	return false
-}
-
-fn parse_hex_mapped_ipv4(hex_pair string) ?[4]u8 {
-	halves := hex_pair.split(':')
-	if halves.len != 2 {
-		return none
-	}
-	hi := strconv_parse_hex16(halves[0]) or { return none }
-	lo := strconv_parse_hex16(halves[1]) or { return none }
-	return [u8(hi >> 8), u8(hi & 0xff), u8(lo >> 8), u8(lo & 0xff)]!
 }
 
 fn strconv_parse_hex16(s string) ?u16 {
@@ -930,8 +948,10 @@ fn resolve_redirect_url(base_url string, location string) !string {
 	if loc == '' {
 		return error('vulpi.plugins.http: empty redirect location')
 	}
-	if loc.starts_with('http://') || loc.starts_with('https://') {
-		return loc
+	loc_lower := loc.to_lower()
+	if loc_lower.starts_with('http://') || loc_lower.starts_with('https://') {
+		sep := loc.index('://') or { return loc }
+		return loc[..sep].to_lower() + loc[sep..]
 	}
 	base := parse_http_url(base_url, true)!
 	if loc.starts_with('//') {

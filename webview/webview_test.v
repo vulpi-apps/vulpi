@@ -881,7 +881,16 @@ fn test_allow_devtools_release_allowed_schemes_filter_sweep_and_close_veto() ! {
 		assert effective_debug_for_config(Config{ allow_devtools_release: true })
 	} $else {
 		assert effective_debug_for_config(Config{ debug: true }) == !release_build()
+		assert effective_debug_for_config(Config{
+			debug:                  true
+			allow_devtools_release: true
+		}) == !release_build()
+		if release_build() {
+			assert !effective_debug_for_config(Config{ allow_devtools_release: true })
+		}
 	}
+	assert bridge_script_source.contains('vulpi://ipc-bin/__invoke/')
+	assert bridge_script_source.contains('headers: hdrs')
 	hard := hardened_release_defaults(Config{
 		debug:                  true
 		allow_devtools_release: true

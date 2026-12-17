@@ -178,6 +178,11 @@ fn test_file_uri_encoding_and_gdbus_reveal_args() {
 	assert 'org.freedesktop.FileManager1.ShowItems' in args
 	assert args[args.len - 2] == '["file:///tmp/dir%2C%20with%20spaces/file%232.txt"]'
 	assert args[args.len - 1] == '""'
+
+	$if !windows {
+		backslash_uri := file_uri_for_path('/tmp/foo\\bar.txt')
+		assert backslash_uri == 'file:///tmp/foo%5Cbar.txt'
+	}
 }
 
 fn test_opener_policy_url_and_path_restrictions() ! {

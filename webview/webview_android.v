@@ -219,7 +219,11 @@ $if android {
 				router:                 &ipc.Router{}
 				view_id:                view_id
 				max_payload_bytes:      limit
-				allow_subframe_origins: cfg.allow_subframe_origins.clone()
+				allow_subframe_origins: if cfg.bridge_main_frame_only {
+					[]string{}
+				} else {
+					cfg.allow_subframe_origins.clone()
+				}
 				eval_script_fn:         android_eval_script_raw
 				frame_token:            token
 			}
@@ -231,10 +235,11 @@ $if android {
 			}
 			reg.mu.unlock()
 
-			source := wrap_android_bridge_script(bridge_script(), token,
-				cfg.allow_subframe_origins.len > 0)
-			debug_flag := if cfg.debug { 1 } else { 0 }
-			subframes_flag := if cfg.allow_subframe_origins.len > 0 { 1 } else { 0 }
+			allow_sub := !cfg.bridge_main_frame_only && cfg.allow_subframe_origins.len > 0
+			source := wrap_android_bridge_script(bridge_script_for_config(cfg), token,
+				allow_sub)
+			debug_flag := if effective_debug_for_config(cfg) { 1 } else { 0 }
+			subframes_flag := if allow_sub { 1 } else { 0 }
 			handle := C.vulpi_android_create(cfg.title.str, cfg.url.str, source.str,
 				debug_flag, subframes_flag, limit, voidptr(on_android_bridge_message),
 				voidptr(on_android_scheme_request), voidptr(on_android_nav_policy),
@@ -475,10 +480,10 @@ $if android {
 		return !wv.closed && wv.handle != unsafe { nil }
 	}
 
-	// page_generation returns the current page generation counter (0 if untracked).
+	// page_generation returns the current page generation counter (1 initially on Android).
 	pub fn (wv AndroidWebView) page_generation() u64 {
 		_ = wv
-		return 0
+		return 1
 	}
 
 	// close destroys the Java WebView handle and releases the BridgeContext. Idempotent.

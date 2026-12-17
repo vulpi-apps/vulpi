@@ -7,6 +7,10 @@ import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.confinement
 
+$if linux {
+	fn C.pthread_sigmask(how i32, set &C.sigset_t, oldset &C.sigset_t) i32
+}
+
 const helper_c_src = '
 #include <stdio.h>
 #include <stdlib.h>
@@ -246,6 +250,16 @@ int main(int argc, char **argv) {
 		if (smc >= 0) {
 			close(smc);
 			return 65;
+		}
+#endif
+		return 0;
+	}
+	if (strcmp(mode, "unix-socket-check") == 0) {
+#ifdef __linux__
+		int ufd = socket(AF_UNIX, SOCK_STREAM, 0);
+		if (ufd >= 0) {
+			close(ufd);
+			return 66;
 		}
 #endif
 		return 0;
@@ -1320,8 +1334,14 @@ fn test_conf_4_through_14_sidecar_lifecycle_and_hardening() {
 
 		// CONF-4: Child resets blocked signal mask and SIGPIPE disposition.
 		$if linux {
-			// Block SIGUSR1 in current thread temporarily, spawn, and restore.
-			// (Use raw C sigprocmask via kill/pthread? Check sig-check output.)
+			mut block_set := C.sigset_t{}
+			mut old_set := C.sigset_t{}
+			C.sigemptyset(&block_set)
+			assert C.sigaddset(&block_set, C.SIGUSR1) == 0
+			assert C.pthread_sigmask(C.SIG_BLOCK, &block_set, &old_set) == 0
+			defer {
+				C.pthread_sigmask(C.SIG_SETMASK, &old_set, unsafe { nil })
+			}
 			sig_col := &StreamCollector{}
 			sig_id := mgr.spawn_streaming('gap-tool', SidecarRunOptions{
 				args: ['sig-check']
@@ -1455,5 +1475,75 @@ fn test_conf_4_through_14_sidecar_lifecycle_and_hardening() {
 		}, unsafe { nil })!
 		mgr.shutdown_with_timeout(1500)!
 		assert mgr.active_runs().len == 0
+
+		// Shard 2 #2: confinement_override rejects weakening deny_unix_sockets, isolate_ipc, or allow_read_dir_on_lib,
+		// and deny_unix_sockets alone triggers seccomp enforcement on Linux.
+		mut hard_reg := Registry{}
+		hard_reg.register_profile(SidecarProfile{
+			name:        'hard-unix'
+			executable:  helper
+			fixed_args:  ['sig-check']
+			confinement: confinement.ConfinementPolicy{
+				deny_unix_sockets:     true
+				isolate_ipc:           true
+				allow_read_dir_on_lib: false
+				allow_network:         true
+			}
+		})!
+		mut hard_mgr := new_sidecar_manager(hard_reg)
+		defer { hard_mgr.shutdown() }
+
+		mut weaken_unix := false
+		hard_mgr.spawn_streaming('hard-unix', SidecarRunOptions{
+			confinement_override: confinement.ConfinementPolicy{
+				deny_unix_sockets: false
+				isolate_ipc:       true
+				allow_network:     true
+			}
+		}, unsafe { nil }) or { weaken_unix = true }
+		assert weaken_unix, 'confinement_override must reject clearing deny_unix_sockets'
+
+		mut weaken_ipc := false
+		hard_mgr.spawn_streaming('hard-unix', SidecarRunOptions{
+			confinement_override: confinement.ConfinementPolicy{
+				deny_unix_sockets: true
+				isolate_ipc:       false
+				allow_network:     true
+			}
+		}, unsafe { nil }) or { weaken_ipc = true }
+		assert weaken_ipc, 'confinement_override must reject clearing isolate_ipc'
+
+		mut weaken_libdir := false
+		hard_mgr.spawn_streaming('hard-unix', SidecarRunOptions{
+			confinement_override: confinement.ConfinementPolicy{
+				deny_unix_sockets:     true
+				isolate_ipc:           true
+				allow_read_dir_on_lib: true
+				allow_network:         true
+			}
+		}, unsafe { nil }) or { weaken_libdir = true }
+		assert weaken_libdir, 'confinement_override must reject enabling allow_read_dir_on_lib'
+
+		$if linux {
+			if can_enforce {
+				// With deny_unix_sockets: true (and mandatory=false, strict_seccomp=false, allow_network=true),
+				// seccomp must still be enabled and block socket(AF_UNIX, SOCK_STREAM, 0) inside child.
+				mut unix_reg := Registry{}
+				unix_reg.register_profile(SidecarProfile{
+					name:        'unix-deny-check'
+					executable:  helper
+					fixed_args:  ['unix-socket-check']
+					confinement: confinement.ConfinementPolicy{
+						deny_unix_sockets: true
+						allow_network:     true
+					}
+				})!
+				mut unix_mgr := new_sidecar_manager(unix_reg)
+				defer { unix_mgr.shutdown() }
+				u_id := unix_mgr.spawn_streaming('unix-deny-check', SidecarRunOptions{}, unsafe { nil })!
+				u_res := unix_mgr.wait_run(u_id)!
+				assert u_res.exit_code == 0, 'deny_unix_sockets did not block AF_UNIX (exit_code=${u_res.exit_code})'
+			}
+		}
 	}
 }

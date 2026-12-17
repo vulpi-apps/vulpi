@@ -17,10 +17,14 @@ struct ProxyEndpoint {
 }
 
 // resolve_proxy_for_url resolves an optional HTTP/HTTPS proxy for `target`
-// according to `client.proxy_url`, `client.use_system_proxy` (env vars + OS
-// settings), `NO_PROXY` rules, and `HttpClient` SSRF validation.
-fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl) !ProxyEndpoint {
-	explicit := client.proxy_url.trim_space()
+// according to `proxy_override`, `client.proxy_url`, `client.use_system_proxy`
+// (env vars + OS settings), `NO_PROXY` rules, and `HttpClient` SSRF validation.
+fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl, proxy_override string) !ProxyEndpoint {
+	explicit := if proxy_override.trim_space() != '' {
+		proxy_override.trim_space()
+	} else {
+		client.proxy_url.trim_space()
+	}
 	if explicit != '' {
 		if client.no_proxy.trim_space() != ''
 			&& matches_no_proxy(target.host, target.port, client.no_proxy) {
@@ -348,6 +352,18 @@ fn parse_ipv6_bytes(raw string) ?[16]u8 {
 	}
 	if s == '' {
 		return none
+	}
+	if s.contains('.') {
+		last_colon := s.last_index(':') or { return none }
+		prefix := s[..last_colon + 1]
+		if prefix.contains('.') {
+			return none
+		}
+		v4_str := s[last_colon + 1..]
+		v4_u32 := parse_ipv4_u32(v4_str) or { return none }
+		hi := u16(v4_u32 >> 16)
+		lo := u16(v4_u32 & 0xffff)
+		s = '${prefix}${hi:x}:${lo:x}'
 	}
 	mut out := [16]u8{}
 	if s.contains('::') {

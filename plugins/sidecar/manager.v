@@ -352,8 +352,11 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 			return error('vulpi.plugins.sidecar: confinement_override cannot change allow_network')
 		}
 		if (prof.confinement.deny_raw_sockets && !ov.deny_raw_sockets)
+			|| (prof.confinement.deny_unix_sockets && !ov.deny_unix_sockets)
 			|| (prof.confinement.deny_ptrace && !ov.deny_ptrace)
 			|| (prof.confinement.deny_symlinks && !ov.deny_symlinks)
+			|| (prof.confinement.isolate_ipc && !ov.isolate_ipc)
+			|| (!prof.confinement.allow_read_dir_on_lib && ov.allow_read_dir_on_lib)
 			|| (prof.confinement.strict_seccomp && !ov.strict_seccomp) {
 			return error('vulpi.plugins.sidecar: confinement_override cannot weaken profile confinement protections')
 		}

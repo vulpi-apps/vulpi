@@ -449,6 +449,9 @@ struct HttpDownloadInput {
 	content_types      []string
 	timeout_ms         int
 	request_timeout_ms int
+	connect_timeout_ms int
+	proxy_url          string
+	auto_decompress    ?bool
 }
 
 struct OpenerUrlInput {
@@ -944,10 +947,11 @@ fn (a Adapters) handle_fs_write_bytes_v2(msg ipc.Message) !string {
 	return 'ok'
 }
 
-// parse_redirect_policy parses Track E redirect policy values (`follow`, `manual`, `error`, bool, int).
+// parse_redirect_policy parses Track E redirect policy values (`follow`, `manual`, `error`, `inherit`, bool, int).
 fn parse_redirect_policy(raw json2.Any) http.RedirectPolicy {
 	if raw is string {
 		match raw.trim_space().to_lower() {
+			'inherit' { return .inherit }
 			'follow' { return .follow }
 			'manual' { return .manual }
 			'error' { return .error }
@@ -1104,7 +1108,10 @@ fn parse_http_request_options_with_client(payload string, client http.HttpClient
 			}
 		}
 	}
-	mut redir_policy := client.default_redirect_policy
+	mut redir_policy := http.RedirectPolicy.inherit
+	if client.default_redirect_policy != .inherit {
+		redir_policy = client.default_redirect_policy
+	}
 	mut max_redir := if client.max_redirects > 0 { client.max_redirects } else { 10 }
 	if rp := obj['redirect_policy'] {
 		redir_policy = parse_redirect_policy(rp)
@@ -1150,6 +1157,7 @@ fn parse_http_request_options_with_client(payload string, client http.HttpClient
 	}
 	max_response_headers := if mrh := obj['max_response_headers'] { mrh.int() } else { 0 }
 	max_header_bytes := if mhb := obj['max_header_bytes'] { mhb.int() } else { 0 }
+	proxy_url := if pu := obj['proxy_url'] { pu.str().trim_space() } else { '' }
 	channel_id := if ch := obj['channel_id'] { ch.str() } else { '' }
 	stream_id := if sid := obj['stream_id'] { sid.str() } else { '' }
 	return http.RequestOptions{
@@ -1167,6 +1175,7 @@ fn parse_http_request_options_with_client(payload string, client http.HttpClient
 		raw_compressed:       raw_compressed
 		max_response_headers: max_response_headers
 		max_header_bytes:     max_header_bytes
+		proxy_url:            proxy_url
 	}, channel_id, stream_id
 }
 
@@ -1309,6 +1318,7 @@ pub fn (a Adapters) handle_http_download(msg ipc.Message) !string {
 		inp.redirects
 	}
 	redir := match redir_raw.trim_space().to_lower() {
+		'inherit' { http.RedirectPolicy.inherit }
 		'manual' { http.RedirectPolicy.manual }
 		'error' { http.RedirectPolicy.error }
 		else { http.RedirectPolicy.follow }
@@ -1322,14 +1332,17 @@ pub fn (a Adapters) handle_http_download(msg ipc.Message) !string {
 	}
 	timeout := if inp.timeout_ms > 0 { inp.timeout_ms } else { inp.request_timeout_ms }
 	res := a.http_client.download(http.DownloadOptions{
-		method:          method
-		url:             inp.url
-		headers:         inp.headers
-		redirect_policy: redir
-		max_redirects:   max_redir
-		timeout_ms:      timeout
-		max_bytes:       inp.max_bytes
-		content_types:   inp.content_types
+		method:             method
+		url:                inp.url
+		headers:            inp.headers
+		redirect_policy:    redir
+		max_redirects:      max_redir
+		timeout_ms:         timeout
+		max_bytes:          inp.max_bytes
+		content_types:      inp.content_types
+		proxy_url:          inp.proxy_url.trim_space()
+		connect_timeout_ms: inp.connect_timeout_ms
+		auto_decompress:    inp.auto_decompress
 	}, target_fs, rel_path, none)!
 	return json2.encode(res)
 }
@@ -1649,6 +1662,7 @@ pub fn dez_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'auto_decompress', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'max_response_headers', kind: .int_type, required: false },
 				ipc.FieldSpec{ name: 'max_header_bytes', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'proxy_url', kind: .string_type, required: false },
 			]
 			output_type_name: 'HttpResponse'
 		},
@@ -1670,6 +1684,7 @@ pub fn dez_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'connect_timeout_ms', kind: .int_type, required: false },
 				ipc.FieldSpec{ name: 'raw_compressed', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'auto_decompress', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'proxy_url', kind: .string_type, required: false },
 			]
 			output_type_name: 'string'
 		},
@@ -1695,6 +1710,9 @@ pub fn dez_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'root', kind: .string_type, required: false },
 				ipc.FieldSpec{ name: 'path', kind: .string_type, required: false },
 				ipc.FieldSpec{ name: 'max_bytes', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'connect_timeout_ms', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'proxy_url', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'auto_decompress', kind: .bool_type, required: false },
 			]
 			output_type_name: 'DownloadResult'
 		},

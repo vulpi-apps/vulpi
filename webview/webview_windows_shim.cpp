@@ -506,6 +506,10 @@ struct VulpiWv2Handle {
     std::vector<std::string> popup_ids;
     std::vector<int> popup_is_check;
     std::vector<int> popup_checked;
+    int popup_has_pos = 0;
+    double popup_x = 0.0;
+    double popup_y = 0.0;
+    std::string popup_closed_script;
     VulpiMenuCheckToggleFn check_toggle_fn = nullptr;
     void *check_toggle_ctx = nullptr;
     std::string menu_closed_script;
@@ -687,6 +691,7 @@ bool parse_win32_accel(const char *canon, UINT id, ACCEL *out_accel) {
     else if (kl == "tab") vk = VK_TAB;
     else if (kl == "escape") vk = VK_ESCAPE;
     else if (kl == "backspace") vk = VK_BACK;
+    else if (kl == "plus") vk = VK_OEM_PLUS;
     else if (kl == "insert") vk = VK_INSERT;
     else if (kl == "printscreen") vk = VK_SNAPSHOT;
     else if (kl == "delete") vk = VK_DELETE;
@@ -1015,18 +1020,41 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 auto ids = std::move(handle->popup_ids);
                 auto is_checks = std::move(handle->popup_is_check);
                 auto checkeds = std::move(handle->popup_checked);
+                int has_pos = handle->popup_has_pos;
+                double px = handle->popup_x;
+                double py = handle->popup_y;
+                std::string closed_script = std::move(handle->popup_closed_script);
+                handle->popup_has_pos = 0;
+                handle->popup_x = 0.0;
+                handle->popup_y = 0.0;
+                handle->popup_closed_script.clear();
                 POINT point{};
+                bool have_pt = false;
+                if (has_pos != 0) {
+                    double scale = static_cast<double>(get_hwnd_dpi(hwnd)) / 96.0;
+                    if (scale <= 0.0) scale = 1.0;
+                    point.x = static_cast<LONG>(px * scale);
+                    point.y = static_cast<LONG>(py * scale);
+                    have_pt = ClientToScreen(hwnd, &point) != FALSE;
+                } else {
+                    have_pt = GetCursorPos(&point) != FALSE;
+                }
                 UINT chosen = 0;
-                if (GetCursorPos(&point)) {
+                if (have_pt) {
+                    SetForegroundWindow(hwnd);
                     chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY |
                         TPM_RIGHTBUTTON, point.x, point.y, hwnd, nullptr);
+                    PostMessageW(hwnd, WM_NULL, 0, 0);
                 }
                 DestroyMenu(menu);
                 if (IsWindow(hwnd)) {
                     VulpiWv2Handle *cur = handle_from_hwnd(hwnd);
                     dispatch_menu_action(cur, scripts, roles, abouts, ids, is_checks, checkeds, nullptr, chosen);
-                    if (cur != nullptr && !cur->closed && !cur->menu_closed_script.empty()) {
-                        vulpi_wv2_eval(cur, cur->menu_closed_script.c_str());
+                    if (cur != nullptr && !cur->closed) {
+                        const std::string &cs = !closed_script.empty() ? closed_script : cur->menu_closed_script;
+                        if (!cs.empty()) {
+                            vulpi_wv2_eval(cur, cs.c_str());
+                        }
                     }
                 }
             }
@@ -1158,9 +1186,9 @@ struct WebMessageHandler final : ICoreWebView2WebMessageReceivedEventHandler {
         std::string utf8 = utf16_to_utf8(wide);
         CoTaskMemFree(wide);
         if (owner->max_payload_bytes > 0 &&
-            utf8.size() > static_cast<size_t>(owner->max_payload_bytes)) {
+            utf8.size() > static_cast<size_t>(owner->max_payload_bytes) + 4096) {
             if (owner->oversize_cb != nullptr) {
-                std::string prefix = utf8.substr(0, std::min<size_t>(utf8.size(), 512));
+                std::string prefix = utf8.substr(0, (std::min)(utf8.size(), static_cast<size_t>(4096)));
                 owner->oversize_cb(owner->ctx, prefix.c_str());
             }
             return S_OK;
@@ -1726,11 +1754,9 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
         }
         ICoreWebView2Settings *settings = nullptr;
         if (SUCCEEDED(webview->get_Settings(&settings)) && settings != nullptr) {
-            BOOL enable_dev = (h->debug_flag || h->automation_flag || h->allow_devtools_release) ? TRUE : FALSE;
+            BOOL enable_dev = (h->debug_flag || h->automation_flag) ? TRUE : FALSE;
 #ifdef VULPI_RELEASE
-            if (!h->allow_devtools_release) {
-                enable_dev = FALSE;
-            }
+            enable_dev = FALSE;
 #endif
             settings->put_AreDevToolsEnabled(enable_dev);
             settings->Release();
@@ -2033,7 +2059,9 @@ static BOOL WINAPI vulpi_win_console_ctrl(DWORD ctrl_type) {
         case CTRL_C_EVENT:
         case CTRL_BREAK_EVENT:
         case CTRL_CLOSE_EVENT:
+#ifdef CTRL_SIGTERM_EVENT
         case CTRL_SIGTERM_EVENT:
+#endif
         case CTRL_SHUTDOWN_EVENT: {
             std::vector<HWND> hwnds;
             {
@@ -2120,9 +2148,6 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     handle->max_payload_bytes = max_payload_bytes > 0 ? max_payload_bytes : (1024 * 1024);
     handle->bridge_script = utf8_to_utf16(adapter_and_bridge_script);
     handle->custom_schemes = split_csv_lower(custom_schemes_csv);
-    if (harden_mask_out != nullptr) {
-        *harden_mask_out = (disable_preconnect ? 1 : 0) | (disable_webrtc ? 2 : 0);
-    }
 
     DWORD style = WS_OVERLAPPEDWINDOW;
     if (!resizable) {
@@ -2174,8 +2199,12 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     if (automation) {
         browser_args += L"--enable-automation ";
     }
+    HRESULT arg_hr = S_OK;
     if (!browser_args.empty()) {
-        env_opts->put_AdditionalBrowserArguments(browser_args.c_str());
+        arg_hr = env_opts->put_AdditionalBrowserArguments(browser_args.c_str());
+    }
+    if (harden_mask_out != nullptr) {
+        *harden_mask_out = SUCCEEDED(arg_hr) ? ((disable_preconnect ? 1 : 0) | (disable_webrtc ? 2 : 0)) : 0;
     }
     std::vector<ICoreWebView2CustomSchemeRegistration *> regs;
     regs.reserve(handle->custom_schemes.size());
@@ -2547,21 +2576,19 @@ extern "C" int vulpi_wv2_monitor_at(int idx, int *x, int *y, int *w, int *h,
 }
 
 extern "C" void vulpi_wv2_open_devtools_ex(void *handle_ptr, int allow_in_release) {
+    (void)allow_in_release;
     auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
     if (handle == nullptr || handle->webview == nullptr) return;
 #ifdef VULPI_RELEASE
-    if (!allow_in_release) {
-        return;
-    }
+    return;
 #else
-    (void)allow_in_release;
-#endif
     ICoreWebView2Settings *settings = nullptr;
     if (SUCCEEDED(handle->webview->get_Settings(&settings)) && settings != nullptr) {
         settings->put_AreDevToolsEnabled(TRUE);
         settings->Release();
     }
     handle->webview->OpenDevToolsWindow();
+#endif
 }
 
 extern "C" void vulpi_wv2_open_devtools(void *handle_ptr) {
@@ -2720,8 +2747,9 @@ extern "C" int vulpi_wv2_menu_set(void *handle_ptr,
     return 1;
 }
 
-extern "C" int vulpi_wv2_menu_popup(void *handle_ptr,
-    const VulpiMenuEntry *entries, int count) {
+extern "C" int vulpi_wv2_menu_popup_at(void *handle_ptr,
+    const VulpiMenuEntry *entries, int count, int has_pos, double x, double y,
+    const char *closed_script) {
     auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
     if (handle == nullptr || handle->closed || !IsWindow(handle->hwnd) ||
         count <= 0 || handle->pending_popup != nullptr) return 0;
@@ -2741,11 +2769,20 @@ extern "C" int vulpi_wv2_menu_popup(void *handle_ptr,
     handle->popup_ids = std::move(ids);
     handle->popup_is_check = std::move(is_checks);
     handle->popup_checked = std::move(checkeds);
+    handle->popup_has_pos = has_pos;
+    handle->popup_x = x;
+    handle->popup_y = y;
+    handle->popup_closed_script = closed_script != nullptr ? closed_script : "";
     if (!PostMessageW(handle->hwnd, kPopupMessage, 0, 0)) {
         clear_pending_popup(handle);
         return 0;
     }
     return 1;
+}
+
+extern "C" int vulpi_wv2_menu_popup(void *handle_ptr,
+    const VulpiMenuEntry *entries, int count) {
+    return vulpi_wv2_menu_popup_at(handle_ptr, entries, count, 0, 0.0, 0.0, nullptr);
 }
 
 extern "C" void vulpi_wv2_dispatch_main(VulpiWv2DispatchFn fn, void *data) {

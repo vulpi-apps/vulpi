@@ -24,7 +24,8 @@ mut:
 	cfg              Config
 	window           voidptr
 	view             voidptr
-	page_generation  u64
+	page_generation  u64 = 1
+	has_committed    bool
 	filter_store_dir string
 }
 
@@ -180,13 +181,14 @@ fn on_linux_collect_scheme_header(user_data voidptr, name_c &char, val_c &char) 
 @[heap]
 struct LinuxAsyncSchemeState {
 mut:
-	mu        &sync.Mutex = sync.new_mutex()
-	request   voidptr
-	resolved  bool
-	succeeded bool
-	resp      ProtocolResponse
-	err_msg   string
-	finished  bool
+	mu          &sync.Mutex = sync.new_mutex()
+	request     voidptr
+	in_dispatch bool = true
+	resolved    bool
+	succeeded   bool
+	resp        ProtocolResponse
+	err_msg     string
+	finished    bool
 }
 
 fn finish_linux_scheme_request(request voidptr, ok bool, resp ProtocolResponse, err_msg string) {
@@ -341,14 +343,13 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 
 		C.g_object_ref(request)
 		mut st := &LinuxAsyncSchemeState{
-			request: request
+			request:     request
+			in_dispatch: true
 		}
 		mut reg := g_linux_registry
 		reg.mu.lock()
 		reg.pending_scheme_states[u64(voidptr(st))] = st
 		reg.mu.unlock()
-		mut in_dispatch := true
-		in_dispatch_ptr := &in_dispatch
 		resolve_native_protocol_request_async(ProtocolRequest{
 			uri:         raw_uri
 			method:      method
@@ -357,12 +358,12 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 			body:        body_bytes
 			range:       range_hdr
 			webview_id:  webview_id
-		}, fn [mut st, in_dispatch_ptr] (resp ProtocolResponse) {
+		}, fn [mut st] (resp ProtocolResponse) {
 			st.mu.lock()
 			st.resolved = true
 			st.succeeded = true
 			st.resp = resp
-			sync_now := *in_dispatch_ptr
+			sync_now := st.in_dispatch
 			if sync_now {
 				st.finished = true
 			}
@@ -377,12 +378,12 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 			} else {
 				C.vulpi_gtk_idle_add(voidptr(on_linux_scheme_idle_finish), voidptr(st))
 			}
-		}, fn [mut st, in_dispatch_ptr] (reason string) {
+		}, fn [mut st] (reason string) {
 			st.mu.lock()
 			st.resolved = true
 			st.succeeded = false
 			st.err_msg = reason
-			sync_now := *in_dispatch_ptr
+			sync_now := st.in_dispatch
 			if sync_now {
 				st.finished = true
 			}
@@ -398,7 +399,9 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 				C.vulpi_gtk_idle_add(voidptr(on_linux_scheme_idle_finish), voidptr(st))
 			}
 		})
-		in_dispatch = false
+		st.mu.lock()
+		st.in_dispatch = false
+		st.mu.unlock()
 	}
 }
 
@@ -605,7 +608,11 @@ fn on_linux_load_changed(user_data voidptr, phase_code int, uri_c &char) {
 		return
 	}
 	if phase == .committed {
-		state.page_generation++
+		if state.has_committed {
+			state.page_generation++
+		} else {
+			state.has_committed = true
+		}
 	}
 	gen := state.page_generation
 	cb := state.cfg.on_page_load
@@ -824,6 +831,11 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		ctx := if custom_ctx != nil { custom_ctx } else { C.webkit_web_context_get_default() }
 		if ctx != nil && auto_on {
 			C.vulpi_gtk_set_automation_allowed(ctx, 1)
+			C.vulpi_gtk_set_automation_graceful_quit(ctx, if cfg.graceful_webdriver_quit {
+				1
+			} else {
+				0
+			})
 		}
 		ensure_linux_protocol_registered(ctx, schemes)
 		window := C.gtk_window_new(0) // 0 = GTK_WINDOW_TOPLEVEL
@@ -861,8 +873,7 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 				C.webkit_settings_set_hardware_acceleration_policy(settings,
 					C.WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER)
 			}
-			C.webkit_settings_set_enable_developer_extras(settings, effective_debug(cfg.debug)
-				|| cfg.allow_devtools_release)
+			C.webkit_settings_set_enable_developer_extras(settings, effective_debug_for_config(cfg))
 			harden_mask := C.vulpi_gtk_settings_harden(settings, if cfg.disable_link_preconnect {
 				1
 			} else {
@@ -891,6 +902,8 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 						message: 'webview: strict_guards enabled but disable_webrtc is unsupported by WebKitGTK'
 					}
 				}
+			} else if cfg.disable_webrtc && !guard_state.disable_webrtc_active {
+				eprintln('vulpi: warning: disable_webrtc requested but unsupported by WebKitGTK runtime')
 			}
 		}
 		C.vulpi_gtk_drag_drop_set(view, if cfg.drag_drop_enabled { 1 } else { 0 })
@@ -1120,7 +1133,7 @@ fn handle_linux_message(value voidptr, reply voidptr, user_data voidptr) {
 		inner_raw, sender_origin := decode_linux_message(js_value, ctx) or {
 			if err.msg().starts_with('oversize:') {
 				req_id := err.msg().all_after('oversize:')
-				msg := 'ipc: payload exceeds ${ctx.max_payload_bytes} byte limit'
+				msg := 'payload_too_large: message exceeds max_payload_bytes ${ctx.max_payload_bytes}'
 				if reply != nil {
 					C.vulpi_gtk_reply_string(js_value, reply, false, msg.str, msg.len)
 				} else if req_id != '' {
@@ -1210,7 +1223,7 @@ fn install_bridge(view voidptr, ctx &BridgeContext, cfg Config) !(voidptr, u64) 
 				message: 'webview: failed to register script message handler "${bridge_handler_name}"'
 			}
 		}
-		top_source := wrap_linux_bridge_script(bridge_script(), ctx.frame_token) +
+		top_source := wrap_linux_bridge_script(bridge_script_for_config(cfg), ctx.frame_token) +
 			trusted_origin_csp_script(cfg)
 		// 1 = WEBKIT_USER_CONTENT_INJECT_TOP_FRAME (always confine top-frame bridge).
 		top_script := C.webkit_user_script_new(top_source.str, 1, 0, nil, nil)
@@ -1226,7 +1239,7 @@ fn install_bridge(view voidptr, ctx &BridgeContext, cfg Config) !(voidptr, u64) 
 		C.webkit_user_script_unref(top_script)
 		if !cfg.bridge_main_frame_only && cfg.allow_subframe_origins.len > 0 {
 			sub_source := 'window.__vulpi_allow_subframe__=true;\n' +
-				wrap_linux_bridge_script(bridge_script(), ctx.frame_token)
+				wrap_linux_bridge_script(bridge_script_for_config(cfg), ctx.frame_token)
 			allow_lines := build_webkit_allow_lines(cfg.allow_subframe_origins)
 			if allow_lines != '' || '*' in cfg.allow_subframe_origins {
 				C.vulpi_gtk_add_user_script_allowlist(manager, sub_source.str, 1,
@@ -1672,7 +1685,7 @@ pub fn (wv LinuxWebView) primary_monitor() !MonitorInfo {
 // open_devtools enables developer extras and shows the WebKitGTK inspector.
 pub fn (wv LinuxWebView) open_devtools() ! {
 	assert_main_thread()!
-	if !devtools_allowed() && !wv.cfg.allow_devtools_release {
+	if !devtools_allowed() {
 		return devtools_disabled_error()
 	}
 	if wv.closed || wv.view == nil {
@@ -1681,7 +1694,7 @@ pub fn (wv LinuxWebView) open_devtools() ! {
 		}
 	}
 	unsafe {
-		C.vulpi_gtk_open_devtools_ex(wv.view, if wv.cfg.allow_devtools_release { 1 } else { 0 })
+		C.vulpi_gtk_open_devtools_ex(wv.view, 0)
 	}
 }
 
@@ -1722,7 +1735,7 @@ pub fn (wv LinuxWebView) page_generation() u64 {
 	if st := reg.guards[wv.view_id] {
 		return st.page_generation
 	}
-	return 0
+	return 1
 }
 
 // gdk_backend reports the active GTK display backend (`'x11'` or `'wayland'`).

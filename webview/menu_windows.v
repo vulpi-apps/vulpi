@@ -65,14 +65,25 @@ $if windows {
 	// show_context_menu requests a native popup at the pointer.
 	// Main thread only; selections are delivered through menu_action_event.
 	pub fn (wv WindowsWebView) show_context_menu(items []MenuItem) ! {
+		wv.show_context_menu_at(items, PopupMenuOptions{})!
+	}
+
+	// show_context_menu_at displays a native Win32 popup context menu at optional
+	// `(x, y)` coordinates, falling back to the pointer location when omitted.
+	pub fn (wv WindowsWebView) show_context_menu_at(items []MenuItem, opts PopupMenuOptions) ! {
 		prepared := prepare_menu_owned(items, false)!
+		has_pos := if opts.x != none || opts.y != none { 1 } else { 0 }
+		x_val := opts.x or { 0.0 }
+		y_val := opts.y or { 0.0 }
+		closed_js := menu_closed_script()
 		unsafe {
 			if wv.closed || wv.handle == nil || C.vulpi_wv2_is_closed(wv.handle) != 0 {
 				return BackendError{
 					message: 'webview: show_context_menu called on a closed webview'
 				}
 			}
-			if C.vulpi_wv2_menu_popup(wv.handle, prepared.entries.data, prepared.entries.len) == 0 {
+			if C.vulpi_wv2_menu_popup_at(wv.handle, prepared.entries.data, prepared.entries.len,
+				has_pos, x_val, y_val, closed_js.str) == 0 {
 				return BackendError{
 					message: 'webview: native context menu failed'
 				}
@@ -81,12 +92,5 @@ $if windows {
 		_ = prepared.scripts.len
 		_ = prepared.strings.len
 		_ = prepared.rgba_bufs.len
-	}
-
-	// show_context_menu_at displays a native Win32 popup context menu at optional
-	// `(x, y)` coordinates, falling back to the pointer location when omitted.
-	pub fn (wv WindowsWebView) show_context_menu_at(items []MenuItem, opts PopupMenuOptions) ! {
-		_ = opts
-		wv.show_context_menu(items)!
 	}
 }

@@ -142,6 +142,9 @@ $if windows {
 	// vulpi_wv2_menu_popup queues a Win32 context menu at the pointer.
 	fn C.vulpi_wv2_menu_popup(handle voidptr, entries voidptr, count int) int
 
+	// vulpi_wv2_menu_popup_at queues a Win32 context menu at optional coordinates `(x, y)`.
+	fn C.vulpi_wv2_menu_popup_at(handle voidptr, entries voidptr, count int, has_pos int, x f64, y f64, closed_script &char) int
+
 	// vulpi_wv2_run_tray runs the native tray loop; 0 means setup failed.
 	fn C.vulpi_wv2_run_tray(handle voidptr, icon_name &char, tooltip &char) int
 

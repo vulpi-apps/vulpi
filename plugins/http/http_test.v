@@ -873,3 +873,150 @@ fn test_http_4_10_13_14_15_proxy_redirects_ipv6_and_tls_errors() {
 		assert w6.starts_with('GET /v6?k=1%202 HTTP/1.1\r\n')
 	}
 }
+
+fn test_http_user_agent_override_and_no_proxy_boundaries() ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	port := listener.addr()!.port()!
+	wires := chan string{cap: 2}
+	spawn fn (mut l net.TcpListener, out chan string) {
+		for _ in 0 .. 2 {
+			mut c := l.accept() or { break }
+			mut b := []u8{len: 2048}
+			n := c.read(mut b) or { 0 }
+			if n > 0 {
+				out <- b[..n].bytestr()
+			}
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
+			c.close() or {}
+		}
+	}(mut listener, wires)
+
+	client := HttpClient{
+		allowed_hosts: ['127.0.0.1']
+	}
+	r_empty := client.request(RequestOptions{
+		url:     'http://127.0.0.1:${port}/ua-empty'
+		headers: {
+			'User-Agent': ''
+		}
+	})!
+	assert r_empty.status_code == 200
+	w_empty := <-wires
+	assert w_empty.contains('User-Agent: \r\n')
+	assert !w_empty.contains('v.http')
+	assert !w_empty.to_lower().contains('content-length:')
+
+	r_custom := client.request(RequestOptions{
+		url:     'http://127.0.0.1:${port}/ua-custom'
+		headers: {
+			'User-Agent': 'DezProbe/1.0'
+		}
+	})!
+	assert r_custom.status_code == 200
+	w_custom := <-wires
+	assert w_custom.contains('User-Agent: DezProbe/1.0\r\n')
+	assert !w_custom.contains('v.http')
+
+	assert matches_no_proxy('127.0.0.1', 8080, '127.0.0.0/8')
+	assert matches_no_proxy('[::1]', 443, '[::1]:443')
+	assert !matches_no_proxy('[::1]', 8443, '[::1]:443')
+}
+
+fn test_repair_batch_ipv6_ssrf_cidr_redirect_case_and_policies() ! {
+	// Shard 2 #1: Full IPv6 byte-mask decoding (eliminates 0:0:0:0:0:ffff:7f00:1 bypass and fc::1 false positive).
+	assert is_private_or_reserved_ip('0:0:0:0:0:ffff:7f00:1')
+	assert is_private_or_reserved_ip('0:0:0:0:0:ffff:127.0.0.1')
+	assert is_private_or_reserved_ip('::ffff:127.0.0.1')
+	assert is_private_or_reserved_ip('::ffff:7f00:1')
+	assert is_private_or_reserved_ip('::127.0.0.1')
+	assert !is_private_or_reserved_ip('fc::1')
+	assert is_private_or_reserved_ip('fc00::1')
+	assert is_private_or_reserved_ip('fd12::1')
+	assert is_private_or_reserved_ip('fe80::1')
+	assert is_private_or_reserved_ip('febf::1')
+	assert !is_private_or_reserved_ip('fe00::1')
+	assert is_private_or_reserved_ip('ff02::1')
+	assert !is_private_or_reserved_ip('::ffff:8.8.8.8')
+	assert !is_private_or_reserved_ip('0:0:0:0:0:ffff:8.8.8.8')
+
+	// EDGE-6.1: IPv6-mapped IPv4 in NO_PROXY CIDR matching.
+	assert matches_no_proxy('::ffff:127.0.0.1', 80, '::ffff:127.0.0.0/104')
+	assert !matches_no_proxy('::ffff:8.8.8.8', 80, '::ffff:127.0.0.0/104')
+
+	// BUG-2: Uppercase scheme redirects resolve cross-origin and strip sensitive headers.
+	mut ln_src := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port_src := ln_src.addr()!.port()!
+	mut ln_dst := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port_dst := ln_dst.addr()!.port()!
+
+	spawn fn (mut l1 net.TcpListener, p2 int) {
+		for _ in 0 .. 3 {
+			mut c1 := l1.accept() or { break }
+			mut b := []u8{len: 2048}
+			_ = c1.read(mut b) or { 0 }
+			c1.write_string('HTTP/1.1 302 Found\r\nLocation: HTTP://127.0.0.1:${p2}/landing\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+			c1.close() or {}
+		}
+		l1.close() or {}
+	}(mut ln_src, port_dst)
+	spawn fn (mut l2 net.TcpListener) {
+		for _ in 0 .. 1 {
+			mut c2 := l2.accept() or { break }
+			mut b := []u8{len: 2048}
+			n := c2.read(mut b) or { 0 }
+			req := if n > 0 { b[..n].clone().bytestr() } else { '' }
+			has_secret := req.to_lower().contains('authorization:')
+				|| req.to_lower().contains('cookie:')
+			body := if has_secret { 'leaked' } else { 'clean' }
+			c2.write_string('HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			c2.close() or {}
+		}
+		l2.close() or {}
+	}(mut ln_dst)
+
+	// BUG-4: HttpClient.default_redirect_policy = .follow applies when RequestOptions.redirect_policy is left as .inherit.
+	follow_client := HttpClient{
+		allowed_hosts:           ['127.0.0.1']
+		default_redirect_policy: .follow
+	}
+	r_follow := follow_client.request(RequestOptions{
+		url:     'http://127.0.0.1:${port_src}/start'
+		headers: {
+			'Authorization': 'Bearer supersecret'
+			'Cookie':        'sid=abc'
+		}
+	})!
+	assert r_follow.status_code == 200
+	assert r_follow.body == 'clean'
+	assert r_follow.final_url == 'http://127.0.0.1:${port_dst}/landing'
+
+	// BUG-4: Zero-value HttpClient defaults to .error, and explicit RequestOptions.redirect_policy overrides client default.
+	mut zero_denied := false
+	zero_client := HttpClient{
+		allowed_hosts: ['127.0.0.1']
+	}
+	zero_client.request(RequestOptions{
+		url: 'http://127.0.0.1:${port_src}/start'
+	}) or { zero_denied = true }
+	assert zero_denied
+
+	mut override_denied := false
+	follow_client.request(RequestOptions{
+		url:             'http://127.0.0.1:${port_src}/start'
+		redirect_policy: .error
+	}) or { override_denied = true }
+	assert override_denied
+
+	// Shard 2 #4: HTTPS target over HTTPS proxy fails cleanly without corrupting outer TLS.
+	nested_client := HttpClient{
+		allowed_hosts:       ['example.com']
+		allow_private_proxy: true
+		proxy_url:           'https://127.0.0.1:4443'
+	}
+	mut nested_err := ''
+	nested_client.request(RequestOptions{
+		url: 'https://example.com/'
+	}) or { nested_err = err.msg() }
+	assert nested_err.contains('not supported')
+}

@@ -317,7 +317,10 @@ pub fn (o Opener) reveal_in_dir(root_name string, path string, webview_id string
 // percent-encoded `file://` URI, escaping commas, hashes, spaces, percent
 // signs, and non-ASCII bytes so D-Bus ShowItems parsers cannot split or fail.
 pub fn file_uri_for_path(abs_path string) string {
-	normalized := abs_path.replace('\\', '/')
+	mut normalized := abs_path
+	$if windows {
+		normalized = abs_path.replace('\\', '/')
+	}
 	mut out := []u8{cap: normalized.len + 16}
 	out << 'file://'.bytes()
 	if !normalized.starts_with('/') {

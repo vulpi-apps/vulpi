@@ -17,7 +17,8 @@ $if windows {
 	mut:
 		cfg             Config
 		content_rules   string
-		page_generation u64
+		page_generation u64 = 1
+		has_committed   bool
 	}
 
 	@[heap]
@@ -200,7 +201,7 @@ $if windows {
 				script := bridge_response_script(BridgeOutcome{
 					id:        req_id
 					ok:        false
-					error_msg: 'ipc: payload exceeds ${ctx.max_payload_bytes} byte limit'
+					error_msg: 'payload_too_large: message exceeds max_payload_bytes ${ctx.max_payload_bytes}'
 				})
 				C.vulpi_wv2_eval(ctx.view, script.str)
 			}
@@ -226,7 +227,11 @@ $if windows {
 			return
 		}
 		if phase == .committed {
-			guard.page_generation++
+			if guard.has_committed {
+				guard.page_generation++
+			} else {
+				guard.has_committed = true
+			}
 		}
 		gen := guard.page_generation
 		cb := guard.cfg.on_page_load
@@ -353,8 +358,8 @@ $if windows {
 			} else {
 				cfg.user_data_folder.trim_space()
 			}
-			debug_flag := if effective_debug(cfg.debug) { 1 } else { 0 }
-			allow_dev_rel := if cfg.allow_devtools_release { 1 } else { 0 }
+			debug_flag := if effective_debug_for_config(cfg) { 1 } else { 0 }
+			allow_dev_rel := 0
 			visible_flag := if cfg.visible { 1 } else { 0 }
 			exit_flag := if cfg.exit_on_last_window_closed { 1 } else { 0 }
 			resizable_flag := if cfg.resizable { 1 } else { 0 }
@@ -365,7 +370,7 @@ $if windows {
 			sig_quit_flag := if cfg.graceful_signal_quit { 1 } else { 0 }
 			rules_json := effective_content_rules_json(cfg)
 			has_rules_flag := if rules_json.trim_space() != '' { 1 } else { 0 }
-			bridge_src := bridge_script() + trusted_origin_csp_script(cfg)
+			bridge_src := bridge_script_for_config(cfg) + trusted_origin_csp_script(cfg)
 			allow_sub := !cfg.bridge_main_frame_only && cfg.allow_subframe_origins.len > 0
 			combined_script := wrap_windows_bridge_script(bridge_src, token, allow_sub)
 			mut hresult := i32(0)
@@ -886,7 +891,7 @@ $if windows {
 	// open_devtools enables DevTools and opens the WebView2 DevTools window.
 	pub fn (wv WindowsWebView) open_devtools() ! {
 		assert_main_thread()!
-		if !devtools_allowed() && !wv.cfg.allow_devtools_release {
+		if !devtools_allowed() {
 			return devtools_disabled_error()
 		}
 		if wv.closed || wv.handle == nil {
@@ -895,11 +900,7 @@ $if windows {
 			}
 		}
 		unsafe {
-			C.vulpi_wv2_open_devtools_ex(wv.handle, if wv.cfg.allow_devtools_release {
-				1
-			} else {
-				0
-			})
+			C.vulpi_wv2_open_devtools_ex(wv.handle, 0)
 		}
 	}
 
@@ -946,7 +947,7 @@ $if windows {
 		if g := reg.guards[wv.view_id] {
 			return g.page_generation
 		}
-		return 0
+		return 1
 	}
 
 	// install_content_rules activates WebView2 subresource content rule filtering.

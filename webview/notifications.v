@@ -12,11 +12,13 @@ $if linux || darwin || windows {
 }
 
 // NotificationOptions contains the plain-text notification content.
+// `title` must be non-empty (not whitespace-only) and NUL-free, while `body`
+// may be empty and must be NUL-free; oversized fields are UTF-8 truncated.
 pub struct NotificationOptions {
 pub:
-	// title is the visible heading.
+	// title is the visible heading (must be non-empty, NUL-free; truncated at 256 UTF-8 bytes).
 	title string
-	// body is the visible message (may be empty).
+	// body is the visible message (may be empty, NUL-free; truncated at 4096 UTF-8 bytes).
 	body string
 	// id is an optional stable application identifier echoed on click activation.
 	id string

@@ -887,7 +887,7 @@ pub fn trusted_origin_csp_script(cfg Config) string {
 // extract_envelope_id_prefix safely scans the bounded prefix of an oversized
 // bridge envelope for `"id":"..."` without parsing the entire payload.
 fn extract_envelope_id_prefix(raw string) string {
-	limit := if raw.len > 512 { 512 } else { raw.len }
+	limit := if raw.len > 4096 { 4096 } else { raw.len }
 	head := raw[..limit]
 	idx := head.index('\\"id\\":\\"') or {
 		plain_idx := head.index('"id":"') or { return '' }

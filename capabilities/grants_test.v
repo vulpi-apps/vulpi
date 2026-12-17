@@ -39,7 +39,11 @@ fn test_grant_registry_modes_expiry_and_webview_scoping() {
 
 // test_grant_registry_persistence_and_windows_paths verifies save/load and Windows paths.
 fn test_grant_registry_persistence_and_windows_paths() {
-	assert clean_grant_path('C:\\Users\\Alice\\movie.mkv')! == 'C:/Users/Alice/movie.mkv'
+	$if windows {
+		assert clean_grant_path('C:\\Users\\Alice\\movie.mkv')! == 'C:/Users/Alice/movie.mkv'
+	} $else {
+		assert clean_grant_path('/tmp/sub\\dir')! == '/tmp/sub\\dir'
+	}
 	tmp_dir := os.join_path(os.temp_dir(), 'vulpi_grants_test_${os.getpid()}')
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir)!
@@ -102,4 +106,25 @@ fn test_dropped_and_readonly_dialog_dirs_never_escalate_to_write() {
 	assert rw[0].mode == 'dir_read_write'
 	assert reg.check(os.join_path(dialog_rw_dir, 'out.txt'), .read, 'wv-1')
 	assert reg.check(os.join_path(dialog_rw_dir, 'out.txt'), .write, 'wv-1')
+}
+
+// test_grant_backslash_is_literal_on_posix verifies BUG-3: on POSIX, a backslash
+// in a granted directory path is a literal filename character, not a `/`, so
+// granting `${tmp}/sub\dir` never authorizes `${tmp}/sub/dir/secret.txt`.
+fn test_grant_backslash_is_literal_on_posix() {
+	$if !windows {
+		tmp_dir := os.join_path(os.temp_dir(), 'vulpi_grants_bug3_${os.getpid()}')
+		sub_dir := os.join_path(tmp_dir, 'sub', 'dir')
+		os.rmdir_all(tmp_dir) or {}
+		os.mkdir_all(sub_dir)!
+		defer { os.rmdir_all(tmp_dir) or {} }
+
+		mut reg := new_grant_registry()
+		_ := reg.grant(GrantRequest{
+			path: '${tmp_dir}/sub\\dir'
+			mode: .dir_read
+		})!
+		assert !reg.check('${sub_dir}/secret.txt', .read, '')
+		assert reg.check('${tmp_dir}/sub\\dir/ok.txt', .read, '')
+	}
 }

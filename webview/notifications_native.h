@@ -274,6 +274,7 @@ static void vulpi_linux_apply_startup_and_present_now(const char *token) {
     }
     PresentFn present = (PresentFn)dlsym(handle, "gtk_window_present");
     if (present) present(g_vulpi_notif_focus_window);
+    dlclose(handle);
 }
 
 static gboolean vulpi_linux_present_idle_cb(gpointer data) {

@@ -60,6 +60,8 @@ fn run_on_main_thread(op fn () !) ! {
 	})!
 }
 
+const max_stale_channels = 4096
+
 // WebviewBackendConfig configures a `WebviewBackend` runtime host.
 pub struct WebviewBackendConfig {
 pub:
@@ -163,12 +165,12 @@ pub:
 	icon_width int
 	// icon_height is the pixel height of `icon_rgba`.
 	icon_height int
-	// ipc_workers configures the `ipc.DispatchQueue` worker count (default 8).
-	ipc_workers int = 8
+	// ipc_workers configures the `ipc.DispatchQueue` worker count (`0` = inherit `async_workers` / sync dispatch).
+	ipc_workers int
 	// ipc_queue_cap configures the `ipc.DispatchQueue` buffer capacity (default 512).
 	ipc_queue_cap int = 512
 	// ipc_bin_max_bytes configures the `ipc.BinaryStore` total capacity in bytes (default 64 MiB).
-	ipc_bin_max_bytes usize = 67108864
+	ipc_bin_max_bytes uint = 67108864
 	// graceful_signal_quit installs OS signal watchers to quit cleanly on SIGINT/SIGTERM/SIGHUP (default true).
 	graceful_signal_quit bool = true
 	// graceful_webdriver_quit quits the native main loop when a WebDriver `DELETE /session/:id` completes (default true).
@@ -186,30 +188,33 @@ pub:
 @[heap]
 pub struct WebviewBackend {
 mut:
-	mu                   &sync.Mutex = sync.new_mutex()
-	cfg                  WebviewBackendConfig
-	manifest_cfg         capabilities.ManifestConfig
-	has_manifest         bool
-	perms                capabilities.PermissionSet
-	router               ipc.Router
-	queue                &ipc.DispatchQueue = unsafe { nil }
-	binary_store         ipc.BinaryStore
-	grants               &capabilities.GrantRegistry = capabilities.new_grant_registry()
-	asset_registry       &webview.AssetRegistry      = webview.new_asset_registry()
-	bound_adapters       []hosts.Bindings
-	cleanup_hooks        []CleanupHook
-	notification_tickets []webview.NotificationTicket
-	next_id              int = 1
-	channel_seqs         map[string]u64
-	channel_windows      map[string]int
-	channel_generations  map[string]u64
-	page_generations     map[int]u64
-	views                map[int]webview.WebView
-	windows              map[int]window.Window
-	dropped_paths        map[string][]string
-	lifecycle_app        &App = unsafe { nil }
-	mobile_paused        bool
-	notification_wired   bool
+	mu                           &sync.Mutex = sync.new_mutex()
+	cfg                          WebviewBackendConfig
+	manifest_cfg                 capabilities.ManifestConfig
+	has_manifest                 bool
+	perms                        capabilities.PermissionSet
+	router                       ipc.Router
+	queue                        &ipc.DispatchQueue = unsafe { nil }
+	binary_store                 ipc.BinaryStore
+	grants                       &capabilities.GrantRegistry = capabilities.new_grant_registry()
+	asset_registry               &webview.AssetRegistry      = webview.new_asset_registry()
+	bound_adapters               []hosts.Bindings
+	cleanup_hooks                []CleanupHook
+	notification_tickets         []webview.NotificationTicket
+	next_id                      int = 1
+	channel_seqs                 map[string]u64
+	channel_windows              map[string]int
+	channel_generations          map[string]u64
+	stale_channels               map[string]bool
+	stale_channel_order          []string
+	page_generations             map[int]u64
+	views                        map[int]webview.WebView
+	windows                      map[int]window.Window
+	dropped_paths                map[string][]string
+	lifecycle_app                &App = unsafe { nil }
+	mobile_paused                bool
+	notification_wired           bool
+	notification_focus_window_id int
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -247,7 +252,7 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 		webview.set_notification_app_name(cfg.app_name.trim_space())
 	}
 	bin_limit := if cfg.ipc_bin_max_bytes > 0 {
-		if cfg.ipc_bin_max_bytes > usize(max_int) {
+		if cfg.ipc_bin_max_bytes > uint(max_int) {
 			max_int
 		} else {
 			int(cfg.ipc_bin_max_bytes)
@@ -268,6 +273,7 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	b.router.attach_binary_store(mut b.binary_store)
 	mut reg := webview.default_protocol_registry()
 	ar.install(mut reg, webview.default_asset_scheme) or {}
+	reg.set_csp_disabled(cfg.csp_disabled)
 	if !cfg.csp_disabled {
 		if cfg.csp.trim_space() != '' {
 			reg.set_csp(cfg.csp)
@@ -280,8 +286,13 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	}
 	reg.attach_binary_store(&b.binary_store)
 	reg.set_ipc_bin_consume_on_fetch(true)
-	if cfg.async_workers > 0 {
-		workers := cfg.async_workers
+	reg.attach_ipc_router(&b.router)
+	workers := if cfg.async_workers > 0 {
+		cfg.async_workers
+	} else {
+		cfg.ipc_workers
+	}
+	if workers > 0 {
 		q_cap := if cfg.ipc_queue_cap > 0 { cfg.ipc_queue_cap } else { 512 }
 		b.queue = ipc.new_dispatch_queue(b.router, workers, q_cap)!
 	}
@@ -576,6 +587,9 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	b.windows[id] = win
 	b.page_generations[id] = 1
 	is_primary := b.views.len == 1
+	if is_primary {
+		b.notification_focus_window_id = id
+	}
 	already_wired := b.notification_wired
 	if !already_wired {
 		b.notification_wired = true
@@ -609,7 +623,14 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	b.page_generations.delete(id)
 	b.purge_window_channels_locked(id)
 	no_more := b.views.len == 0
+	clear_notif_focus := id == b.notification_focus_window_id || no_more
+	if clear_notif_focus {
+		b.notification_focus_window_id = 0
+	}
 	b.mu.unlock()
+	if clear_notif_focus {
+		webview.set_notification_focus_window(unsafe { nil })
+	}
 	if !win.is_closed() {
 		win.close() or {}
 	}
@@ -725,6 +746,19 @@ fn encode_channel_event(channel_id string, event_name string, kind ipc.ChannelEv
 	})
 }
 
+fn (mut b WebviewBackend) record_stale_channel_locked(cid string) {
+	if cid == '' || cid in b.stale_channels {
+		return
+	}
+	for b.stale_channel_order.len >= max_stale_channels {
+		evicted := b.stale_channel_order[0]
+		b.stale_channel_order.delete(0)
+		b.stale_channels.delete(evicted)
+	}
+	b.stale_channels[cid] = true
+	b.stale_channel_order << cid
+}
+
 fn (mut b WebviewBackend) purge_window_channels_locked(window_id int) {
 	mut to_delete := []string{}
 	for cid, wid in b.channel_windows {
@@ -736,6 +770,7 @@ fn (mut b WebviewBackend) purge_window_channels_locked(window_id int) {
 		b.channel_windows.delete(cid)
 		b.channel_seqs.delete(cid)
 		b.channel_generations.delete(cid)
+		b.record_stale_channel_locked(cid)
 	}
 }
 
@@ -793,6 +828,12 @@ fn (mut b WebviewBackend) next_channel_seq(target_id int, channel_id string, kin
 	b.mu.lock()
 	defer { b.mu.unlock() }
 	cur_gen := b.page_generations[target_id] or { u64(1) }
+	if channel_id in b.stale_channels {
+		b.channel_seqs.delete(channel_id)
+		b.channel_windows.delete(channel_id)
+		b.channel_generations.delete(channel_id)
+		return error('vulpi.runtime: err_stale_page: channel "${channel_id}" belongs to a closed or navigated page')
+	}
 	if expected_gen != 0 && cur_gen != expected_gen {
 		b.channel_seqs.delete(channel_id)
 		b.channel_windows.delete(channel_id)
@@ -2135,5 +2176,8 @@ pub fn (mut b WebviewBackend) run() ! {
 		return error('vulpi.runtime: missing primary view')
 	}
 	b.mu.unlock()
+	defer {
+		b.run_cleanup_hooks()
+	}
 	webview.run_view(view)!
 }

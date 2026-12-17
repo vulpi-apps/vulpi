@@ -21,7 +21,8 @@ $if darwin {
 	struct DarwinNavGuard {
 	mut:
 		cfg             Config
-		page_generation u64
+		page_generation u64 = 1
+		has_committed   bool
 	}
 
 	@[heap]
@@ -273,7 +274,11 @@ $if darwin {
 			return
 		}
 		if phase == .committed {
-			guard.page_generation++
+			if guard.has_committed {
+				guard.page_generation++
+			} else {
+				guard.has_committed = true
+			}
 		}
 		gen := guard.page_generation
 		cb := guard.cfg.on_page_load
@@ -397,8 +402,8 @@ $if darwin {
 			} else {
 				cfg.user_data_folder.trim_space()
 			}
-			debug_flag := if effective_debug(cfg.debug) { 1 } else { 0 }
-			allow_dev_rel := if cfg.allow_devtools_release { 1 } else { 0 }
+			debug_flag := if effective_debug_for_config(cfg) { 1 } else { 0 }
+			allow_dev_rel := 0
 			visible_flag := if cfg.visible { 1 } else { 0 }
 			exit_flag := if cfg.exit_on_last_window_closed { 1 } else { 0 }
 			subframes_flag := if !cfg.bridge_main_frame_only && cfg.allow_subframe_origins.len > 0 {
@@ -412,7 +417,7 @@ $if darwin {
 			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
 			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
 			sig_quit_flag := if cfg.graceful_signal_quit { 1 } else { 0 }
-			mut source := bridge_script() + trusted_origin_csp_script(cfg)
+			mut source := bridge_script_for_config(cfg) + trusted_origin_csp_script(cfg)
 			if !cfg.bridge_main_frame_only && cfg.allow_subframe_origins.len > 0 {
 				source = 'window.__vulpi_allow_subframe__=true;\n' + source
 			}
@@ -958,7 +963,7 @@ $if darwin {
 	// open_devtools enables and displays the WKWebView inspector.
 	pub fn (wv DarwinWebView) open_devtools() ! {
 		assert_main_thread()!
-		if !devtools_allowed() && !wv.cfg.allow_devtools_release {
+		if !devtools_allowed() {
 			return devtools_disabled_error()
 		}
 		if wv.closed || wv.handle == nil {
@@ -967,11 +972,7 @@ $if darwin {
 			}
 		}
 		unsafe {
-			C.vulpi_darwin_open_devtools_ex(wv.handle, if wv.cfg.allow_devtools_release {
-				1
-			} else {
-				0
-			})
+			C.vulpi_darwin_open_devtools_ex(wv.handle, 0)
 		}
 	}
 
@@ -1018,7 +1019,7 @@ $if darwin {
 		if g := reg.guards[wv.view_id] {
 			return g.page_generation
 		}
-		return 0
+		return 1
 	}
 
 	// install_content_rules compiles and installs a WKContentRuleList on the webview.

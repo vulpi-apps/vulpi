@@ -220,6 +220,12 @@ pub:
 	// content_types optionally restricts the response Content-Type to one of
 	// these case-insensitive prefixes (for example `application/pdf`, `image/`).
 	content_types []string
+	// proxy_url optionally overrides `HttpClient.proxy_url` for this download.
+	proxy_url string
+	// connect_timeout_ms overrides the TCP+TLS connect deadline in milliseconds when positive.
+	connect_timeout_ms int
+	// auto_decompress overrides transparent gzip/deflate decoding when specified.
+	auto_decompress ?bool
 }
 
 // DownloadResult describes the completed outcome of `HttpClient.download`.
@@ -324,6 +330,7 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 		default_max_redirects
 	}
 
+	eff_redir := c.effective_redirect_policy(opts.redirect_policy)
 	for hop := 0; hop <= max_hops; hop++ {
 		if tok.is_cancelled() {
 			emit(HttpStreamEvent{
@@ -339,7 +346,7 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 
 		hop_resp := c.execute_single_hop(parsed, cur_method, cur_headers, cur_raw_headers,
 			cur_body, limit, deadline, connect_ms, max_hdrs, max_hdr_bytes,
-			opts.raw_compressed, mut tok, fn [stream_id, current_url, emit, mut st] (sc int, stxt string, hdrs map[string]string, rhdrs [][2]string) ! {
+			opts.raw_compressed, opts.proxy_url, mut tok, fn [stream_id, current_url, emit, mut st] (sc int, stxt string, hdrs map[string]string, rhdrs [][2]string) ! {
 				st.first_status = sc
 				if !st.headers_emitted {
 					st.headers_emitted = true
@@ -388,7 +395,7 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 		}
 
 		if is_redirect_status(hop_resp.status_code) {
-			match opts.redirect_policy {
+			match eff_redir {
 				.manual {
 					emit(HttpStreamEvent{
 						kind:        .headers
@@ -411,7 +418,7 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 					})
 					return
 				}
-				.error {
+				.error, .inherit {
 					msg := 'redirect denied (${hop_resp.status_code}) from "${redact_url(current_url)}"'
 					emit(HttpStreamEvent{
 						kind:      .error
@@ -543,11 +550,15 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 	} else {
 		c.effective_timeout(0)
 	}
-	connect_ms := if c.connect_timeout_ms > 0 {
+	connect_ms := if opts.connect_timeout_ms > 0 {
+		opts.connect_timeout_ms
+	} else if c.connect_timeout_ms > 0 {
 		c.connect_timeout_ms
 	} else {
 		default_connect_timeout_ms
 	}
+	dl_raw_compressed := if ad := opts.auto_decompress { !ad } else { true }
+	eff_redir := c.effective_redirect_policy(opts.redirect_policy)
 	max_hdrs := if c.max_response_headers > 0 {
 		c.max_response_headers
 	} else {
@@ -592,7 +603,8 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 		mut expected_total := u64(0)
 		expected_ptr := &expected_total
 		hop_resp := c.execute_single_hop(parsed, cur_method, cur_headers, cur_raw_headers,
-			'', limit, deadline, connect_ms, max_hdrs, max_hdr_bytes, true, mut tok,
+			'', limit, deadline, connect_ms, max_hdrs, max_hdr_bytes, dl_raw_compressed,
+			opts.proxy_url, mut tok,
 			fn [limit, opts, expected_ptr] (sc int, _stxt string, hdrs map[string]string, _rhdrs [][2]string) ! {
 				if sc < 200 || sc >= 300 {
 					return error('vulpi.plugins.http: download returned status ${sc}')
@@ -667,11 +679,11 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 			if is_disk {
 				os.rm(tmp_path) or {}
 			}
-			match opts.redirect_policy {
+			match eff_redir {
 				.manual {
 					return error('vulpi.plugins.http: unexpected redirect (${hop_resp.status_code}) during download')
 				}
-				.error {
+				.error, .inherit {
 					return error('vulpi.plugins.http: redirect denied (${hop_resp.status_code}) from "${redact_url(current_url)}"')
 				}
 				.follow {

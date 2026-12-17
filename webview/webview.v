@@ -434,6 +434,9 @@ pub const bridge_script_source = '(function () {
     return chunks.join("");
   }
   function invokeBinary(command, bytes, mimeType, options) {
+    if (typeof command !== "string" || command.length === 0) {
+      throw new TypeError("vulpi: invokeBinary requires a non-empty command string");
+    }
     var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     var resolvedMime = "application/octet-stream";
     var opts = options && typeof options === "object" ? options : {};
@@ -451,13 +454,14 @@ pub const bridge_script_source = '(function () {
         resolvedMime = mimeType.mimeType;
       }
     }
+    var hdrs = opts.headers && typeof opts.headers === "object" ? opts.headers : {};
     if (!meta && opts.args && typeof opts.args === "object") {
       meta = opts.args;
     } else if (!meta && opts.meta && typeof opts.meta === "object") {
       meta = opts.meta;
-    } else if (!meta && opts.headers && typeof opts.headers["X-Vulpi-Args"] === "string") {
+    } else if (!meta && typeof hdrs["X-Vulpi-Args"] === "string") {
       try {
-        meta = JSON.parse(opts.headers["X-Vulpi-Args"]);
+        meta = JSON.parse(hdrs["X-Vulpi-Args"]);
       } catch (_e) {
         meta = null;
       }
@@ -468,25 +472,74 @@ pub const bridge_script_source = '(function () {
         meta = null;
       }
     }
-    nextId += 1;
-    var binId = "bin-" + Date.now().toString(36) + "-" + nextId.toString(36);
-    var envelopeObj = {
-      id: binId,
-      mime_type: resolvedMime,
-      total_bytes: arr.length,
-      data_b64: toBase64(arr)
-    };
-    if (meta && typeof meta === "object" && !Array.isArray(meta)) {
-      for (var k in meta) {
-        if (Object.prototype.hasOwnProperty.call(meta, k) && !(k in envelopeObj)) {
-          envelopeObj[k] = meta[k];
+    function buildEnvelope() {
+      nextId += 1;
+      var binId = "bin-" + Date.now().toString(36) + "-" + nextId.toString(36);
+      var envelopeObj = {
+        id: binId,
+        mime_type: resolvedMime,
+        total_bytes: arr.length,
+        data_b64: toBase64(arr),
+        headers: hdrs
+      };
+      if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+        for (var k in meta) {
+          if (Object.prototype.hasOwnProperty.call(meta, k) && !(k in envelopeObj)) {
+            envelopeObj[k] = meta[k];
+          }
+        }
+        envelopeObj.args = meta;
+      } else if (meta !== null) {
+        envelopeObj.args = meta;
+      }
+      return envelopeObj;
+    }
+    function fallbackInvoke() {
+      return invoke(command, JSON.stringify(buildEnvelope()), opts);
+    }
+    if (typeof fetch === "function" && typeof window !== "undefined" && window.location && window.location.protocol === "vulpi:") {
+      var reqHeaders = {};
+      for (var hk in hdrs) {
+        if (Object.prototype.hasOwnProperty.call(hdrs, hk)) {
+          reqHeaders[hk] = String(hdrs[hk]);
         }
       }
-      envelopeObj.args = meta;
-    } else if (meta !== null) {
-      envelopeObj.args = meta;
+      reqHeaders["Content-Type"] = resolvedMime;
+      if (meta !== null && !("X-Vulpi-Args" in reqHeaders) && !("x-vulpi-args" in reqHeaders)) {
+        reqHeaders["X-Vulpi-Args"] = JSON.stringify(meta);
+      }
+      var fetchInit = {
+        method: "POST",
+        headers: reqHeaders,
+        body: arr
+      };
+      if (opts.signal) {
+        fetchInit.signal = opts.signal;
+      }
+      return fetch("vulpi://ipc-bin/__invoke/" + encodeURIComponent(command), fetchInit).then(function (resp) {
+        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+          return fallbackInvoke();
+        }
+        if (!resp.ok) {
+          return resp.text().then(function (msg) {
+            throw new Error(msg || ("vulpi: binary invoke failed (" + resp.status + ")"));
+          });
+        }
+        var ct = (resp.headers && resp.headers.get("Content-Type")) || "";
+        if (ct.indexOf("application/json") !== -1 || ct.indexOf("text/") !== -1) {
+          return resp.text();
+        }
+        return resp.arrayBuffer().then(function (buf) {
+          return new Uint8Array(buf);
+        });
+      }, function (_err) {
+        if (opts.signal && opts.signal.aborted) {
+          throw _err;
+        }
+        return fallbackInvoke();
+      });
     }
-    return invoke(command, JSON.stringify(envelopeObj), opts);
+    return fallbackInvoke();
   }
   function _resolve(id, result) {
     var entry = takePending(id);

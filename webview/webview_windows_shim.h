@@ -201,6 +201,10 @@ int vulpi_wv2_menu_set(void *handle, const VulpiMenuEntry *entries, int count);
 // Queue a native popup at the pointer; it is tracked by the message loop.
 int vulpi_wv2_menu_popup(void *handle, const VulpiMenuEntry *entries, int count);
 
+// Queue a native popup at optional client coordinates `(x, y)` with optional closed script.
+int vulpi_wv2_menu_popup_at(void *handle, const VulpiMenuEntry *entries, int count,
+    int has_pos, double x, double y, const char *closed_script);
+
 // vulpi_wv2_run_tray runs with a notification icon; 0 means setup failure.
 int vulpi_wv2_run_tray(void *handle, const char *icon_name, const char *tooltip);
 

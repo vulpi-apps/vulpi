@@ -876,4 +876,33 @@ fn test_webview_backend_generation_channels_emit0_handles_visibility_and_file_dr
 		stale_err = err.msg().contains('err_stale_page')
 	}
 	assert stale_err
+
+	// Shard 1 #5 (IPC-7): purged channel id fails even when expected_gen == 0
+	mut purged_err := false
+	wb.emit_channel(0, 'ch-raw', .data, '{}') or {
+		purged_err = err.msg().contains('err_stale_page')
+	}
+	assert purged_err
+
+	// Shard 1 #3 (IPC-1) + #7 (SCH-1): ipc_workers fallback + reg.set_csp_disabled
+	mut wb_ipc := new_webview_backend(WebviewBackendConfig{
+		url:          'vulpi://app/'
+		ipc_workers:  3
+		csp_disabled: true
+		assets:       {
+			'index.html': '<h1>Hi</h1>'.bytes()
+		}
+	})!
+	mut reg := webview.default_protocol_registry()
+	defer {
+		reg.set_csp_disabled(false)
+		if wb_ipc.queue != unsafe { nil } {
+			wb_ipc.queue.close()
+			wb_ipc.queue = unsafe { nil }
+		}
+	}
+	assert wb_ipc.queue != unsafe { nil }
+	assert wb_ipc.queue.worker_count() == 3
+	resp := reg.resolve_uri('vulpi://app/index.html')!
+	assert 'Content-Security-Policy' !in resp.headers
 }

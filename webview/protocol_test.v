@@ -968,3 +968,76 @@ fn test_async_scheme_handler_and_request_headers_body_options() ! {
 	no_csp := reg.resolve_uri('vulpi://app/index.html')!
 	assert 'Content-Security-Policy' !in no_csp.headers
 }
+
+fn test_ipc_bin_one_shot_consumes_when_global_consume_disabled_and_invoke_dispatch() ! {
+	mut reg := new_protocol_registry()
+	reg.set_ipc_bin_consume_on_fetch(false)
+	mut store := ipc.new_binary_store(0)
+	reg.attach_binary_store(&store)
+
+	one_shot_uri := store.put_one_shot(ipc.BinaryPayload{
+		id:        'shot1'
+		mime_type: 'application/octet-stream'
+		data:      [u8(1), 2, 3, 4]
+	})!
+	head_resp := reg.resolve_request(ProtocolRequest{
+		uri:    one_shot_uri
+		method: 'HEAD'
+	})!
+	assert head_resp.status == 200
+	first_get := reg.resolve_uri(one_shot_uri)!
+	assert first_get.status == 200
+	assert first_get.body == [u8(1), 2, 3, 4]
+	second_get := reg.resolve_uri(one_shot_uri)!
+	assert second_get.status == 404
+
+	// Persistent entry stays readable when ipc_bin_consume_on_fetch is false.
+	persist_uri := store.put(ipc.BinaryPayload{
+		id:        'keep1'
+		mime_type: 'application/octet-stream'
+		data:      [u8(9), 8, 7]
+	})!
+	assert (reg.resolve_uri(persist_uri)!).status == 200
+	assert (reg.resolve_uri(persist_uri)!).status == 200
+
+	mut router := ipc.new_router()
+	router.register_binary('echo_bin', fn (msg ipc.Message) ![]u8 {
+		mut out := msg.payload.bytes()
+		out << u8(0xFF)
+		return out
+	})
+	router.register('echo_json', fn (msg ipc.Message) !string {
+		return '{"cmd":"${msg.command}","payload":"${msg.payload}"}'
+	})
+	reg.attach_ipc_router(&router)
+
+	bin_resp := reg.resolve_request(ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/echo_bin'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+		body:    [u8(0x41), 0x42]
+	})!
+	assert bin_resp.status == 200
+	assert bin_resp.mime_type == 'application/octet-stream'
+	assert bin_resp.body == [u8(0x41), 0x42, 0xFF]
+	assert bin_resp.headers['Access-Control-Allow-Origin'] == '*'
+
+	json_resp := reg.resolve_request(ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/echo_json'
+		method:  'PUT'
+		headers: {
+			'X-Vulpi-Payload': 'hello'
+		}
+	})!
+	assert json_resp.status == 200
+	assert json_resp.mime_type == 'application/json; charset=utf-8'
+	assert json_resp.body.bytestr() == '{"cmd":"echo_json","payload":"hello"}'
+
+	unknown_resp := reg.resolve_request(ProtocolRequest{
+		uri:    'vulpi://ipc-bin/__invoke/missing_cmd'
+		method: 'POST'
+	})!
+	assert unknown_resp.status == 404
+}

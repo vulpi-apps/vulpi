@@ -333,7 +333,7 @@ $if linux || macos {
 		mut apply_seccomp := 0
 		$if linux {
 			enable_seccomp := policy.mandatory || policy.strict_seccomp || policy.deny_ptrace
-				|| policy.deny_raw_sockets || !policy.allow_network
+				|| policy.deny_raw_sockets || policy.deny_unix_sockets || !policy.allow_network
 			if enable_seccomp && caps.seccomp_bpf {
 				raw_bpf := confinement.build_seccomp_filter(policy)
 				for ins in raw_bpf {

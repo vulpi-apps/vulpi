@@ -273,7 +273,11 @@ $if ios {
 				router:                 &ipc.Router{}
 				view_id:                view_id
 				max_payload_bytes:      limit
-				allow_subframe_origins: cfg.allow_subframe_origins.clone()
+				allow_subframe_origins: if cfg.bridge_main_frame_only {
+					[]string{}
+				} else {
+					cfg.allow_subframe_origins.clone()
+				}
 				eval_script_fn:         ios_eval_script_raw
 			}
 			retain_bridge_context(view_id, bridge_ctx)
@@ -285,13 +289,14 @@ $if ios {
 			reg.mu.unlock()
 			schemes := merge_custom_schemes(cfg)
 			schemes_csv := schemes.join(',')
-			debug_flag := if cfg.debug { 1 } else { 0 }
-			subframes_flag := if cfg.allow_subframe_origins.len > 0 { 1 } else { 0 }
+			debug_flag := if effective_debug_for_config(cfg) { 1 } else { 0 }
+			allow_sub := !cfg.bridge_main_frame_only && cfg.allow_subframe_origins.len > 0
+			subframes_flag := if allow_sub { 1 } else { 0 }
 			auto_flag := if automation_enabled(cfg) { 1 } else { 0 }
 			preconnect_flag := if cfg.disable_link_preconnect { 1 } else { 0 }
 			webrtc_flag := if cfg.disable_webrtc { 1 } else { 0 }
-			mut source := bridge_script()
-			if cfg.allow_subframe_origins.len > 0 {
+			mut source := bridge_script_for_config(cfg)
+			if allow_sub {
 				source = 'window.__vulpi_allow_subframe__=true;\n' + source
 			}
 			handle := C.vulpi_ios_create(cfg.title.str, source.str, bridge_handler_name.str,
@@ -554,10 +559,10 @@ $if ios {
 		return !wv.closed && wv.handle != unsafe { nil }
 	}
 
-	// page_generation returns the current page generation counter (0 if untracked).
+	// page_generation returns the current page generation counter (1 initially on iOS).
 	pub fn (wv IosWebView) page_generation() u64 {
 		_ = wv
-		return 0
+		return 1
 	}
 
 	// close removes the script message handler, clears delegates, and releases the handle.

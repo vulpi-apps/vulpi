@@ -126,11 +126,11 @@ static char *vulpi_http_darwin_system_proxy(void) {
 	out[0] = '\0';
 	size_t used = 0;
 	if (http_host && http_host[0] != '\0' && http_port > 0) {
-		int w = snprintf(out + used, cap - used, "http=http://%s:%d\n", http_host, http_port);
+		int w = snprintf(out + used, cap - used, "http=%s://%s:%d\n", "http", http_host, http_port);
 		if (w > 0 && (size_t)w < cap - used) used += (size_t)w;
 	}
 	if (https_host && https_host[0] != '\0' && https_port > 0) {
-		int w = snprintf(out + used, cap - used, "https=http://%s:%d\n", https_host, https_port);
+		int w = snprintf(out + used, cap - used, "https=%s://%s:%d\n", "http", https_host, https_port);
 		if (w > 0 && (size_t)w < cap - used) used += (size_t)w;
 	}
 	CFTypeRef exc = CFDictionaryGetValue(proxies, kSCPropNetProxiesExceptionsList);

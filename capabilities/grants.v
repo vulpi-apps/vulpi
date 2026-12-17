@@ -78,23 +78,29 @@ pub:
 	created_at i64
 }
 
-// clean_grant_path normalizes separators to `/`, removes redundant `/` and `.`
-// segments, preserves leading `/` or Windows drive letter, and rejects `\0`,
-// `..` traversal, and percent-encoded traversal.
+// clean_grant_path removes redundant `/` and `.` segments, preserves leading `/`
+// (and Windows drive letter + `/` separator normalization on Windows only), and
+// rejects `\0`, `..` traversal, and percent-encoded traversal. Backslashes are
+// treated as literal filename bytes on POSIX (`!windows`).
 pub fn clean_grant_path(raw string) !string {
 	trimmed := raw.trim_space()
 	if trimmed == '' {
 		return error('capabilities.grants: grant path must not be empty')
 	}
 	check_decoded_traversal(trimmed)!
-	norm := trimmed.replace('\\', '/')
+	mut norm := trimmed
+	$if windows {
+		norm = trimmed.replace('\\', '/')
+	}
 	is_abs_posix := norm.starts_with('/')
 	mut drive := ''
 	mut rest := norm
-	if norm.len >= 2 && ((norm[0] >= `a` && norm[0] <= `z`) || (norm[0] >= `A` && norm[0] <= `Z`))
-		&& norm[1] == `:` {
-		drive = norm[..2].to_upper()
-		rest = norm[2..]
+	$if windows {
+		if norm.len >= 2 && ((norm[0] >= `a` && norm[0] <= `z`) || (norm[0] >= `A` && norm[0] <= `Z`))
+			&& norm[1] == `:` {
+			drive = norm[..2].to_upper()
+			rest = norm[2..]
+		}
 	}
 	mut parts := []string{}
 	for seg in rest.split('/') {
@@ -435,7 +441,10 @@ fn canonicalize_grant_path(cleaned string) string {
 	mut cur := cleaned
 	mut suffix := []string{}
 	for {
-		parent := os.dir(cur).replace('\\', '/')
+		mut parent := os.dir(cur)
+		$if windows {
+			parent = parent.replace('\\', '/')
+		}
 		leaf := os.file_name(cur)
 		if parent == '' || parent == '.' || parent == '/' || parent == cur || leaf == ''
 			|| (parent.len <= 3 && parent.contains(':')) {
@@ -449,7 +458,13 @@ fn canonicalize_grant_path(cleaned string) string {
 				for i := suffix.len - 1; i >= 0; i-- {
 					rev << suffix[i]
 				}
-				joined := if real_parent.ends_with('/') || real_parent.ends_with('\\') {
+				mut trailing_sep := real_parent.ends_with('/')
+				$if windows {
+					if real_parent.ends_with('\\') {
+						trailing_sep = true
+					}
+				}
+				joined := if trailing_sep {
 					real_parent + rev.join('/')
 				} else {
 					real_parent + '/' + rev.join('/')
