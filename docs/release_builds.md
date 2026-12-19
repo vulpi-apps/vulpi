@@ -23,6 +23,7 @@ the mobile release build plans. `vulpi dev` and `--profile dev|debug` builds do 
 |:----------------------------|:----------------------------------------------------------------------------------------------|
 | `webview.Config.debug`      | Ignored. `webview.effective_debug(requested)` always returns `false`.                          |
 | `WebView.open_devtools()`   | Returns an error (`developer tools are disabled in release builds`) on every backend.          |
+| `webview.dev_serve_dir`, `dev_watch_dir` | Return an error (`dev reload is disabled in release builds`); see [dev_reload.md](dev_reload.md). |
 | Linux shim (C)              | `vulpi_gtk_open_devtools` compiled to a no-op; developer extras are never enabled.             |
 | macOS shim (Objective-C)    | `developerExtrasEnabled` / `inspectable` are never set, and `open_devtools` is a no-op.        |
 | Windows shim (C++)          | `AreDevToolsEnabled` is set to `FALSE` explicitly (WebView2 enables it by default).            |

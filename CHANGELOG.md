@@ -4,6 +4,15 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Development Page Reload for Embedded Front Ends:** Added `webview.dev_serve_dir` and
+  `webview.dev_watch_dir` (with `ProtocolRegistry.serve_dir_from_disk` /
+  `watch_dir_from_disk`, `DevReloadOptions`, and a stoppable `DevReloadWatcher`), which serve
+  `vulpi://app/` from the front end's source folder and report file changes so the app can
+  reload the page without a rebuild. Both are refused in release builds. See
+  [`docs/dev_reload.md`](docs/dev_reload.md).
+
 ## [0.20.1] - 2026-12-17
 
 ### Fixed
