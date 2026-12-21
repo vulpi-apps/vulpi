@@ -5,7 +5,7 @@ module push
 $if ios {
 	#flag ios -framework UserNotifications -framework UIKit -framework Foundation
 } $else $if macos {
-	#flag darwin -framework Foundation
+	#flag darwin -framework UserNotifications -framework Foundation
 }
 
 $if ios || macos {
