@@ -11,17 +11,20 @@
 #include <dispatch/dispatch.h>
 #include <string.h>
 
-extern void vulpi_ios_register_push_token_cb(void *cb) __attribute__((weak));
-extern void vulpi_ios_register_push_message_cb(void *cb) __attribute__((weak));
-extern int vulpi_ios_get_cached_apns_token(char *out_buf, int out_cap) __attribute__((weak));
+#if TARGET_OS_IPHONE
+extern void vulpi_ios_register_push_token_cb(void *cb);
+extern void vulpi_ios_register_push_message_cb(void *cb);
+extern int vulpi_ios_get_cached_apns_token(char *out_buf, int out_cap);
+#endif
 
 static inline void vulpi_push_ios_set_callbacks(void *token_cb, void *msg_cb) {
-	if (vulpi_ios_register_push_token_cb) {
-		vulpi_ios_register_push_token_cb(token_cb);
-	}
-	if (vulpi_ios_register_push_message_cb) {
-		vulpi_ios_register_push_message_cb(msg_cb);
-	}
+#if TARGET_OS_IPHONE
+	vulpi_ios_register_push_token_cb(token_cb);
+	vulpi_ios_register_push_message_cb(msg_cb);
+#else
+	(void)token_cb;
+	(void)msg_cb;
+#endif
 }
 
 static inline int vulpi_push_ios_get_permission_state(void) {
@@ -85,12 +88,10 @@ static inline int vulpi_push_ios_register(char *out_token, int out_token_cap) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		[[UIApplication sharedApplication] registerForRemoteNotifications];
 	});
-#endif
-	if (vulpi_ios_get_cached_apns_token) {
-		if (vulpi_ios_get_cached_apns_token(out_token, out_token_cap) == 1 && out_token[0] != '\0') {
-			return 1;
-		}
+	if (vulpi_ios_get_cached_apns_token(out_token, out_token_cap) == 1 && out_token[0] != '\0') {
+		return 1;
 	}
+#endif
 	return 0;
 }
 
