@@ -198,6 +198,11 @@
     "wkwebview",
     "writev",
     "xattr",
-    "zizmor"
+    "zizmor",
+    "unifiedpush",
+    "FOSS",
+    "aesgcm",
+    "aes128gcm",
+    "ciphertext"
   ]
 }
