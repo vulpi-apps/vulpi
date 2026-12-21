@@ -136,13 +136,13 @@ pub fn (c PackageConfig) validate_ios_release_signing() !IosDistributionPlan {
 	} else {
 		[]string{}
 	}
+	notary_profile := if c.notarize_profile.trim_space() != '' {
+		c.notarize_profile.trim_space()
+	} else {
+		'vulpi-notary'
+	}
 	notarize_cmd := if c.ios_notarize {
-		['xcrun', 'notarytool', 'submit', ipa_name, '--keychain-profile',
-			if c.notarize_profile.trim_space() != '' {
-				c.notarize_profile.trim_space()
-			} else {
-				'vulpi-notary'
-			}, '--wait']
+		['xcrun', 'notarytool', 'submit', ipa_name, '--keychain-profile', notary_profile, '--wait']
 	} else {
 		[]string{}
 	}
