@@ -125,6 +125,26 @@ pub:
 	mobile_status_bar_visible bool = true
 	// mobile_usage_descriptions maps iOS NS*UsageDescription keys.
 	mobile_usage_descriptions map[string]string
+	// android_keystore_path sets the Android release keystore path.
+	android_keystore_path string
+	// android_keystore_env sets the env var name for the Android release keystore.
+	android_keystore_env string
+	// android_key_alias sets the Android release signing key alias.
+	android_key_alias string
+	// android_play_app_signing enables Play App Signing upload-key mode.
+	android_play_app_signing bool
+	// android_reproducible_foss enables F-Droid reproducible FOSS builds.
+	android_reproducible_foss bool
+	// ios_signing_identity sets the iOS signing identity.
+	ios_signing_identity string
+	// ios_provisioning_profile sets the iOS `.mobileprovision` path.
+	ios_provisioning_profile string
+	// ios_export_method sets `ad-hoc`, `development`, or `app-store`.
+	ios_export_method string
+	// ios_upload_testflight enables TestFlight upload helper planning.
+	ios_upload_testflight bool
+	// ios_notarize enables Apple notarization helper planning.
+	ios_notarize bool
 }
 
 // parse_vmod_field extracts a quoted or bare field value from v.mod content.
@@ -258,6 +278,16 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		mobile_status_bar_overlay:    proj_cfg.mobile.status_bar.overlay
 		mobile_status_bar_visible:    proj_cfg.mobile.status_bar.visible
 		mobile_usage_descriptions:    proj_cfg.mobile.ios.usage_descriptions
+		android_keystore_path:        proj_cfg.mobile.android.keystore_path
+		android_keystore_env:         proj_cfg.mobile.android.keystore_env
+		android_key_alias:            proj_cfg.mobile.android.key_alias
+		android_play_app_signing:     proj_cfg.mobile.android.play_app_signing
+		android_reproducible_foss:    proj_cfg.mobile.android.reproducible_foss
+		ios_signing_identity:         proj_cfg.mobile.ios.signing_identity
+		ios_provisioning_profile:     proj_cfg.mobile.ios.provisioning_profile
+		ios_export_method:            proj_cfg.mobile.ios.export_method
+		ios_upload_testflight:        proj_cfg.mobile.ios.upload_testflight
+		ios_notarize:                 proj_cfg.mobile.ios.notarize
 	}
 
 	mut output := 'target/bundle'
@@ -391,6 +421,16 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		mobile_status_bar_overlay:    proj_cfg.mobile.status_bar.overlay
 		mobile_status_bar_visible:    proj_cfg.mobile.status_bar.visible
 		mobile_usage_descriptions:    proj_cfg.mobile.ios.usage_descriptions
+		android_keystore_path:        proj_cfg.mobile.android.keystore_path
+		android_keystore_env:         proj_cfg.mobile.android.keystore_env
+		android_key_alias:            proj_cfg.mobile.android.key_alias
+		android_play_app_signing:     proj_cfg.mobile.android.play_app_signing
+		android_reproducible_foss:    proj_cfg.mobile.android.reproducible_foss
+		ios_signing_identity:         proj_cfg.mobile.ios.signing_identity
+		ios_provisioning_profile:     proj_cfg.mobile.ios.provisioning_profile
+		ios_export_method:            proj_cfg.mobile.ios.export_method
+		ios_upload_testflight:        proj_cfg.mobile.ios.upload_testflight
+		ios_notarize:                 proj_cfg.mobile.ios.notarize
 	}
 }
 
@@ -463,6 +503,16 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		mobile_status_bar_overlay:    plan.mobile_status_bar_overlay
 		mobile_status_bar_visible:    plan.mobile_status_bar_visible
 		mobile_usage_descriptions:    plan.mobile_usage_descriptions
+		android_keystore_path:        plan.android_keystore_path
+		android_keystore_env:         plan.android_keystore_env
+		android_key_alias:            plan.android_key_alias
+		android_play_app_signing:     plan.android_play_app_signing
+		android_reproducible_foss:    plan.android_reproducible_foss
+		ios_signing_identity:         plan.ios_signing_identity
+		ios_provisioning_profile:     plan.ios_provisioning_profile
+		ios_export_method:            plan.ios_export_method
+		ios_upload_testflight:        plan.ios_upload_testflight
+		ios_notarize:                 plan.ios_notarize
 	}
 }
 

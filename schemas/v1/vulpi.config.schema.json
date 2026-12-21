@@ -642,6 +642,30 @@
               "additionalProperties": {
                 "type": "string"
               }
+            },
+            "signing_identity": {
+              "type": "string",
+              "description": "Apple code-signing identity for iOS release builds (e.g. `Apple Distribution`, `Apple Development`)."
+            },
+            "provisioning_profile": {
+              "type": "string",
+              "description": "Path to a `.mobileprovision` file embedded as `embedded.mobileprovision`."
+            },
+            "export_method": {
+              "type": "string",
+              "enum": ["ad-hoc", "development", "app-store"],
+              "default": "ad-hoc",
+              "description": "iOS IPA distribution export method."
+            },
+            "upload_testflight": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable TestFlight / App Store Connect upload validation and dry-run planning."
+            },
+            "notarize": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable Apple notarization helper validation and dry-run planning."
             }
           }
         },
@@ -679,6 +703,29 @@
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "keystore_path": {
+              "type": "string",
+              "description": "Path to a release Android keystore (JKS or PKCS12)."
+            },
+            "keystore_env": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "description": "Environment variable name holding the Android release keystore path (defaults to `VULPI_ANDROID_KEYSTORE`)."
+            },
+            "key_alias": {
+              "type": "string",
+              "description": "Signing key alias inside the Android release keystore."
+            },
+            "play_app_signing": {
+              "type": "boolean",
+              "default": false,
+              "description": "Configure Android release builds for Google Play App Signing (upload key + AAB target)."
+            },
+            "reproducible_foss": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable F-Droid / FOSS reproducible build mode (strips proprietary SDK hooks and normalizes ZIP timestamps)."
             }
           }
         }

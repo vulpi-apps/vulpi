@@ -399,3 +399,88 @@ Android API 24+ WebViews without `?.` or `eval`):
    keys nor Apple Distribution certificates are ever stored in the repository or CI; CI
    verifies real debug-signed `.apk`, iOS Simulator `.app`, and unsigned/ad-hoc `.ipa`
    artifacts without private credentials.
+
+---
+
+## 8. Store Signing, F-Droid Reproducible Builds & Physical-Device Matrix
+
+### 8.1 Android Release Signing & F-Droid Reproducible FOSS Path
+
+Configure Android release signing and F-Droid reproducibility in `vulpi.config.json`:
+
+```json
+{
+  "mobile": {
+    "android": {
+      "application_id": "dev.vulpi.myapp",
+      "abis": ["arm64-v8a", "x86_64"],
+      "keystore_env": "VULPI_ANDROID_KEYSTORE",
+      "key_alias": "upload",
+      "play_app_signing": true,
+      "reproducible_foss": true
+    }
+  }
+}
+```
+
+- **Google Play Store (Play App Signing):** Set `play_app_signing: true`, supply your upload
+  keystore via `keystore_path` or `keystore_env` (`VULPI_ANDROID_KEYSTORE`,
+  `VULPI_ANDROID_KEYSTORE_PASS`, `VULPI_ANDROID_KEY_ALIAS`, `VULPI_ANDROID_KEY_PASS`), and build
+  with `vulpi bundle --format aab` or `vulpi build --target android --release`.
+- **F-Droid / FOSS Reproducible Builds:** Set `reproducible_foss: true`. Vulpi validates that zero
+  proprietary Google/Firebase permissions are declared and normalizes all ZIP Local File Header
+  and Central Directory timestamps (`normalize_zip_timestamps`) to DOS epoch
+  (`1980-01-01 00:00:00`) before `zipalign` and `apksigner`.
+
+### 8.2 iOS Release Signing & TestFlight / App Store Distribution
+
+Configure iOS release signing in `vulpi.config.json`:
+
+```json
+{
+  "mobile": {
+    "ios": {
+      "bundle_id": "dev.vulpi.myapp",
+      "team_id": "TEAM123456",
+      "signing_identity": "Apple Distribution: Example Org (TEAM123456)",
+      "provisioning_profile": "profiles/appstore.mobileprovision",
+      "export_method": "app-store",
+      "upload_testflight": true
+    }
+  }
+}
+```
+
+- `provisioning_profile` is automatically staged into `<Name>.app/embedded.mobileprovision`.
+- `validate_ios_release_signing()` enforces `team_id` for `app-store` / `upload_testflight`
+  exports and produces deterministic `codesign`, `xcrun altool --upload-app`, and
+  `xcrun notarytool submit` command plans without storing Apple credentials in the repo.
+
+### 8.3 Physical-Device Verification Checklist
+
+#### Android (ARM64 + x86_64)
+
+- [x] Cold launch on physical ARM64 Android device with `-arch arm64` V codegen and GC thread
+  registration (`#186`).
+- [x] WebView IPC bridge round-trip and custom-scheme asset loading on physical ARM64 hardware
+  (`#186`).
+- [x] Activity destroy and clean process exit preventing relaunch crash (`#187`).
+- [ ] Physical device verification across Android System WebView versions (110+, 125+, 135+).
+- [ ] Custom URL scheme deep-link launch (`onNewIntent`) and cold-start intent payload delivery.
+- [ ] Runtime permission prompts (`camera`, `geolocation`, `notifications`) and denial/re-request
+  flows.
+- [ ] UnifiedPush distributor registration (`ntfy` / `NextPush`) and RFC 8291 encrypted push
+  receipt.
+
+#### iOS (Physical iPhone / iPad)
+
+- [x] iOS Simulator (`macos-26` `simctl`) live bridge, `osinfo`/`power`/`connectivity`/`haptics`/
+  `share`/`biometrics`/`permissions`, safe-area CSS, and `openURL` deep links (`ci.yml`).
+- [ ] Signed `.ipa` sideload / TestFlight install on physical iPhone and iPad (`arm64`).
+- [ ] Physical WKWebView safe-area insets (Dynamic Island / notch / home indicator) and
+  orientation changes.
+- [ ] Universal / custom URL scheme deep links from Safari and Messages.
+- [ ] Runtime permission prompts (`camera`, `geolocation`, `notifications`, `biometrics`) on
+  physical device.
+- [ ] APNs device token registration and background/foreground remote push notification delivery.
+

@@ -167,6 +167,26 @@ pub:
 	mobile_status_bar_visible bool = true
 	// mobile_usage_descriptions overrides iOS `NS*UsageDescription` strings.
 	mobile_usage_descriptions map[string]string
+	// android_keystore_path sets the path to the Android release keystore.
+	android_keystore_path string
+	// android_keystore_env sets the env var name holding the Android release keystore path.
+	android_keystore_env string
+	// android_key_alias sets the signing key alias inside the Android release keystore.
+	android_key_alias string
+	// android_play_app_signing enables Google Play App Signing upload-key mode.
+	android_play_app_signing bool
+	// android_reproducible_foss enables F-Droid reproducible FOSS builds (no proprietary SDK hooks, normalized ZIP timestamps).
+	android_reproducible_foss bool
+	// ios_signing_identity sets the Apple Distribution/Development signing identity for iOS builds.
+	ios_signing_identity string
+	// ios_provisioning_profile sets the relative path to an iOS `.mobileprovision` profile.
+	ios_provisioning_profile string
+	// ios_export_method sets the iOS IPA export method (`ad-hoc`, `development`, or `app-store`).
+	ios_export_method string
+	// ios_upload_testflight enables TestFlight / App Store Connect upload planning.
+	ios_upload_testflight bool
+	// ios_notarize enables Apple notarization helper planning.
+	ios_notarize bool
 }
 
 // validate reports whether the package configuration is well formed.
@@ -255,6 +275,28 @@ pub fn (c PackageConfig) validate() ! {
 	validate_resource_entries(c.resource_dirs)!
 	if c.info_plist_merge != '' {
 		validate_relative_path('info_plist_merge', c.info_plist_merge)!
+	}
+	if c.ios_provisioning_profile != '' {
+		validate_relative_path('ios_provisioning_profile', c.ios_provisioning_profile)!
+		if !c.ios_provisioning_profile.to_lower().ends_with('.mobileprovision') {
+			return error('package ios_provisioning_profile "${c.ios_provisioning_profile}" must end in .mobileprovision')
+		}
+	}
+	if c.ios_export_method != '' {
+		em := c.ios_export_method.trim_space().to_lower()
+		if em !in ['ad-hoc', 'development', 'app-store'] {
+			return error('package ios_export_method "${c.ios_export_method}" must be ad-hoc, development, or app-store')
+		}
+	}
+	if c.android_keystore_env != '' {
+		ke := c.android_keystore_env.trim_space()
+		for i, ch in ke {
+			is_alpha := (ch >= `A` && ch <= `Z`) || (ch >= `a` && ch <= `z`) || ch == `_`
+			is_digit := ch >= `0` && ch <= `9`
+			if (i == 0 && !is_alpha) || (i > 0 && !is_alpha && !is_digit) {
+				return error('package android_keystore_env "${c.android_keystore_env}" must be a valid environment variable name')
+			}
+		}
 	}
 	for k, _ in c.info_plist_extra {
 		if k.trim_space() == '' || k.contains('\n') || k.contains('\r') || k.contains('<')

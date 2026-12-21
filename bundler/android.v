@@ -2176,6 +2176,119 @@ pub fn (c PackageConfig) materialize_android_project(source_dir string, stage_di
 	return written
 }
 
+// AndroidSigningPlan describes resolved Android release signing and F-Droid
+// reproducibility settings validated before building or signing an APK/AAB.
+pub struct AndroidSigningPlan {
+pub:
+	// keystore_path is the resolved keystore path (empty when using ephemeral debug signing).
+	keystore_path string
+	// keystore_source describes where the keystore path came from (`config`, `env:<VAR>`, or `debug`).
+	keystore_source string
+	// key_alias is the signing key alias.
+	key_alias string
+	// play_app_signing is true when Google Play App Signing upload-key mode is enabled.
+	play_app_signing bool
+	// reproducible_foss is true when F-Droid / FOSS reproducible mode is enabled.
+	reproducible_foss bool
+	// artifact_format is `aab` when `play_app_signing` is enabled, otherwise `apk`.
+	artifact_format string
+	// normalize_zip_timestamps is true when ZIP entry timestamps are pinned to DOS epoch.
+	normalize_zip_timestamps bool
+}
+
+// validate_android_release_signing validates Android release signing and F-Droid
+// reproducibility configuration for `c` without requiring a live Android SDK.
+pub fn (c PackageConfig) validate_android_release_signing() !AndroidSigningPlan {
+	c.validate()!
+	if c.android_reproducible_foss {
+		for perm in c.mobile_permissions {
+			lower := perm.trim_space().to_lower()
+			if lower.starts_with('com.google.android.c2dm') || lower.starts_with('com.google.android.gms')
+				|| lower.starts_with('com.google.firebase') {
+				return AndroidBuildError{
+					message: 'reproducible_foss build forbids proprietary Google/Firebase permission "${perm}"'
+				}
+			}
+		}
+	}
+	mut ks_path := c.android_keystore_path.trim_space()
+	mut ks_source := 'debug'
+	if ks_path != '' {
+		ks_source = 'config'
+	} else {
+		env_name := if c.android_keystore_env.trim_space() != '' {
+			c.android_keystore_env.trim_space()
+		} else {
+			'VULPI_ANDROID_KEYSTORE'
+		}
+		env_val := os.getenv(env_name).trim_space()
+		if env_val != '' {
+			ks_path = env_val
+			ks_source = 'env:${env_name}'
+		}
+	}
+	mut alias := c.android_key_alias.trim_space()
+	if alias == '' {
+		alias = os.getenv('VULPI_ANDROID_KEY_ALIAS').trim_space()
+	}
+	if ks_path == '' && alias == '' {
+		alias = 'androiddebugkey'
+	}
+	return AndroidSigningPlan{
+		keystore_path:            ks_path
+		keystore_source:          ks_source
+		key_alias:                alias
+		play_app_signing:         c.android_play_app_signing
+		reproducible_foss:        c.android_reproducible_foss
+		artifact_format:          if c.android_play_app_signing { 'aab' } else { 'apk' }
+		normalize_zip_timestamps: c.android_reproducible_foss
+	}
+}
+
+// normalize_zip_timestamps rewrites all Local File Header and Central Directory
+// File Header DOS modification time/date fields in `zip_path` to 1980-01-01 00:00:00
+// (`time=0x0000`, `date=0x0021`) for deterministic F-Droid / FOSS APK reproducibility.
+pub fn normalize_zip_timestamps(zip_path string) !int {
+	mut data := os.read_bytes(zip_path) or {
+		return AndroidBuildError{
+			message: 'failed reading zip for timestamp normalization (${zip_path}): ${err.msg()}'
+		}
+	}
+	mut patched := 0
+	mut i := 0
+	for i + 4 <= data.len {
+		// Local File Header signature: 50 4B 03 04 (mtime at +10..11, mdate at +12..13).
+		if data[i] == 0x50 && data[i + 1] == 0x4b && data[i + 2] == 0x03 && data[i + 3] == 0x04
+			&& i + 30 <= data.len {
+			data[i + 10] = 0x00
+			data[i + 11] = 0x00
+			data[i + 12] = 0x21
+			data[i + 13] = 0x00
+			patched++
+			i += 30
+			continue
+		}
+		// Central Directory File Header signature: 50 4B 01 02 (mtime at +12..13, mdate at +14..15).
+		if data[i] == 0x50 && data[i + 1] == 0x4b && data[i + 2] == 0x01 && data[i + 3] == 0x02
+			&& i + 46 <= data.len {
+			data[i + 12] = 0x00
+			data[i + 13] = 0x00
+			data[i + 14] = 0x21
+			data[i + 15] = 0x00
+			patched++
+			i += 46
+			continue
+		}
+		i++
+	}
+	os.write_file_array(zip_path, data) or {
+		return AndroidBuildError{
+			message: 'failed writing normalized zip (${zip_path}): ${err.msg()}'
+		}
+	}
+	return patched
+}
+
 // build_android_apk compiles the V application for Android, compiles
 // `libvulpi_app.so` via NDK `clang`, compiles and dexes the `dev.vulpi.runtime`
 // Java runtime, links Android resources with `aapt2`, merges JNI libs/dex/assets,
@@ -2401,6 +2514,9 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 
 	// 5. Merge classes.dex, lib/<abi>/libvulpi_app.so, and assets/ into unaligned.apk.
 	merge_android_apk_payloads(unaligned_apk, stage_dir, classes_dex)!
+	if c.android_reproducible_foss {
+		normalize_zip_timestamps(unaligned_apk)!
+	}
 
 	// 6. Align APK with zipalign -p 4.
 	aligned_apk := os.join_path(stage_dir, 'aligned.apk')
@@ -2411,13 +2527,13 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 		}
 	}
 
-	// 7. Sign APK using VULPI_ANDROID_KEYSTORE or ephemeral debug keystore.
+	// 7. Sign APK using configured keystore, VULPI_ANDROID_KEYSTORE, or ephemeral debug keystore.
 	prof := if release_mode { 'release' } else { 'dev' }
 	final_apk := os.join_path(out_dir, c.android_apk_file_name(prof)!)
 	if os.exists(final_apk) {
 		os.rm(final_apk)!
 	}
-	sign_android_apk(tc, aligned_apk, final_apk, out_dir)!
+	sign_android_apk_with_config(c, tc, aligned_apk, final_apk, out_dir)!
 	if !os.is_file(final_apk) || os.file_size(final_apk) == 0 {
 		return AndroidBuildError{
 			message: 'apksigner succeeded but produced no APK at ${final_apk}'
@@ -2586,11 +2702,11 @@ fn merge_android_apk_payloads(unaligned_apk string, stage_dir string, classes_de
 	zip.close()
 }
 
-fn sign_android_apk(tc AndroidToolchain, aligned_apk string, signed_apk string, out_dir string) ! {
-	env_ks := os.getenv('VULPI_ANDROID_KEYSTORE').trim_space()
-	mut ks_path := env_ks
+fn sign_android_apk_with_config(c PackageConfig, tc AndroidToolchain, aligned_apk string, signed_apk string, out_dir string) ! {
+	plan := c.validate_android_release_signing()!
+	mut ks_path := plan.keystore_path
 	mut ks_pass := os.getenv('VULPI_ANDROID_KEYSTORE_PASS').trim_space()
-	mut key_alias := os.getenv('VULPI_ANDROID_KEY_ALIAS').trim_space()
+	mut key_alias := plan.key_alias
 	mut key_pass := os.getenv('VULPI_ANDROID_KEY_PASS').trim_space()
 	if ks_path == '' {
 		ks_path = os.join_path(out_dir, 'debug.keystore')

@@ -372,3 +372,104 @@ fn test_android_jni_enables_gc_thread_registration_before_v_main() ! {
 	assert enable_idx < main_idx
 	assert jni.contains('GC_allow_register_threads();')
 }
+
+fn test_android_release_signing_and_fdroid_reproducible_foss() ! {
+	cfg := PackageConfig{
+		name:                      'fossapp'
+		version:                   '1.2.3'
+		binary:                    'fossapp'
+		android_keystore_path:     'keys/upload.jks'
+		android_key_alias:         'upload'
+		android_play_app_signing:  true
+		android_reproducible_foss: true
+		mobile_permissions:        ['notifications']
+	}
+	plan := cfg.validate_android_release_signing()!
+	assert plan.keystore_path == 'keys/upload.jks'
+	assert plan.keystore_source == 'config'
+	assert plan.key_alias == 'upload'
+	assert plan.play_app_signing
+	assert plan.reproducible_foss
+	assert plan.artifact_format == 'aab'
+	assert plan.normalize_zip_timestamps
+
+	// Reproducible FOSS mode rejects proprietary Google/Firebase permissions.
+	bad_foss := PackageConfig{
+		name:                      'fossapp'
+		version:                   '1.2.3'
+		binary:                    'fossapp'
+		android_reproducible_foss: true
+		mobile_permissions:        ['com.google.android.c2dm.permission.RECEIVE']
+	}
+	mut rejected := false
+	bad_foss.validate_android_release_signing() or { rejected = true }
+	assert rejected
+
+	// Deterministic ZIP timestamp normalization rewrites Local & Central headers.
+	tmp := os.join_path(os.temp_dir(), 'vulpi_repro_zip_test_${os.getpid()}')
+	os.mkdir_all(tmp)!
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	src_file := os.join_path(tmp, 'hello.txt')
+	os.write_file(src_file, 'deterministic-fdroid-payload')!
+	z1 := os.join_path(tmp, 'a.apk')
+	z2 := os.join_path(tmp, 'b.apk')
+	for zpath in [z1, z2] {
+		mut z := szip.open(zpath, .default_compression, .write)!
+		z.open_entry('assets/hello.txt')!
+		z.create_entry(src_file)!
+		z.close_entry()
+		z.close()
+		patched := normalize_zip_timestamps(zpath)!
+		assert patched >= 2
+	}
+	assert compute_sha256_file(z1)! == compute_sha256_file(z2)!
+}
+
+fn test_ios_release_signing_provisioning_and_testflight_plan() ! {
+	tmp := os.join_path(os.temp_dir(), 'vulpi_ios_sign_test_${os.getpid()}')
+	os.mkdir_all(tmp)!
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	os.write_file(os.join_path(tmp, 'myiosapp'), 'fake-macho')!
+	os.write_file(os.join_path(tmp, 'dist.mobileprovision'), 'fake-profile')!
+
+	// app-store without team_id fails closed.
+	missing_team := PackageConfig{
+		name:                  'myiosapp'
+		version:               '1.0.0'
+		binary:                'myiosapp'
+		ios_export_method:     'app-store'
+		ios_upload_testflight: true
+	}
+	mut failed := false
+	missing_team.validate_ios_release_signing() or { failed = true }
+	assert failed
+
+	cfg := PackageConfig{
+		name:                     'myiosapp'
+		version:                  '1.0.0'
+		binary:                   'myiosapp'
+		ios_bundle_id:            'dev.vulpi.myiosapp'
+		ios_team_id:              'TEAM123456'
+		ios_signing_identity:     'Apple Distribution: Vulpi (TEAM123456)'
+		ios_provisioning_profile: 'dist.mobileprovision'
+		ios_export_method:        'app-store'
+		ios_upload_testflight:    true
+		ios_notarize:             true
+	}
+	plan := cfg.validate_ios_release_signing()!
+	assert plan.team_id == 'TEAM123456'
+	assert plan.export_method == 'app-store'
+	assert plan.signing_identity == 'Apple Distribution: Vulpi (TEAM123456)'
+	assert plan.upload_cmd.len > 0 && plan.upload_cmd[0] == 'xcrun'
+	assert plan.notarize_cmd.len > 0 && plan.notarize_cmd[1] == 'notarytool'
+
+	// Provisioning profile is embedded inside `<Name>.app/embedded.mobileprovision`.
+	out_dir := os.join_path(tmp, 'out')
+	written := cfg.materialize_ios_bundle(tmp, out_dir, false)!
+	assert written.any(it.ends_with('/embedded.mobileprovision'))
+	assert os.is_file(os.join_path(out_dir, cfg.ios_app_dir_name(), 'embedded.mobileprovision'))
+}

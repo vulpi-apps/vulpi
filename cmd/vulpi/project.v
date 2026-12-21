@@ -983,6 +983,16 @@ pub fn mobile_package_config_for_project(project_dir string, project_name string
 		ios_bundle_id:                cfg.mobile.ios.bundle_id
 		ios_deployment_target:        cfg.mobile.ios.deployment_target
 		ios_team_id:                  cfg.mobile.ios.team_id
+		android_keystore_path:        cfg.mobile.android.keystore_path
+		android_keystore_env:         cfg.mobile.android.keystore_env
+		android_key_alias:            cfg.mobile.android.key_alias
+		android_play_app_signing:     cfg.mobile.android.play_app_signing
+		android_reproducible_foss:    cfg.mobile.android.reproducible_foss
+		ios_signing_identity:         cfg.mobile.ios.signing_identity
+		ios_provisioning_profile:     cfg.mobile.ios.provisioning_profile
+		ios_export_method:            cfg.mobile.ios.export_method
+		ios_upload_testflight:        cfg.mobile.ios.upload_testflight
+		ios_notarize:                 cfg.mobile.ios.notarize
 		dev_cleartext_traffic:        dev_cleartext
 	}
 }

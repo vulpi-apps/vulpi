@@ -79,6 +79,16 @@ pub:
 	bundle_id string
 	// usage_descriptions overrides iOS Info.plist `NS*UsageDescription` strings.
 	usage_descriptions map[string]string
+	// signing_identity sets the Apple Distribution/Development signing identity.
+	signing_identity string
+	// provisioning_profile sets the path to an iOS `.mobileprovision` file.
+	provisioning_profile string
+	// export_method sets `ad-hoc`, `development`, or `app-store`.
+	export_method string
+	// upload_testflight enables TestFlight / App Store Connect upload validation.
+	upload_testflight bool
+	// notarize enables Apple notarization helper validation.
+	notarize bool
 }
 
 // VulpiMobileAndroidConfig holds Android-specific mobile configuration from `vulpi.config.json`.
@@ -94,6 +104,16 @@ pub:
 	abis []string
 	// permissions lists additional Android `<uses-permission>` names.
 	permissions []string
+	// keystore_path sets the path to a release keystore (JKS or PKCS12).
+	keystore_path string
+	// keystore_env sets the env var name holding the release keystore path.
+	keystore_env string
+	// key_alias sets the signing key alias inside the release keystore.
+	key_alias string
+	// play_app_signing enables Play App Signing upload-key mode.
+	play_app_signing bool
+	// reproducible_foss enables F-Droid reproducible FOSS builds.
+	reproducible_foss bool
 }
 
 // VulpiMobileStatusBarConfig holds mobile status-bar styling options from `vulpi.config.json`.
@@ -518,17 +538,27 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		url_schemes: cfg_str_list(m_map, 'url_schemes')
 		permissions: cfg_str_list(m_map, 'permissions')
 		ios:         VulpiMobileIosConfig{
-			team_id:            cfg_str(m_ios_map, 'team_id')
-			deployment_target:  ios_deploy
-			bundle_id:          ios_bid
-			usage_descriptions: cfg_str_map(m_ios_map, 'usage_descriptions')
+			team_id:              cfg_str(m_ios_map, 'team_id')
+			deployment_target:    ios_deploy
+			bundle_id:            ios_bid
+			usage_descriptions:   cfg_str_map(m_ios_map, 'usage_descriptions')
+			signing_identity:     cfg_str(m_ios_map, 'signing_identity')
+			provisioning_profile: cfg_str(m_ios_map, 'provisioning_profile')
+			export_method:        cfg_str(m_ios_map, 'export_method')
+			upload_testflight:    cfg_bool(m_ios_map, 'upload_testflight')
+			notarize:             cfg_bool(m_ios_map, 'notarize')
 		}
 		android:     VulpiMobileAndroidConfig{
-			min_sdk:        and_min_sdk
-			target_sdk:     and_target_sdk
-			application_id: and_app_id
-			abis:           cfg_str_list(m_and_map, 'abis')
-			permissions:    cfg_str_list(m_and_map, 'permissions')
+			min_sdk:           and_min_sdk
+			target_sdk:        and_target_sdk
+			application_id:    and_app_id
+			abis:              cfg_str_list(m_and_map, 'abis')
+			permissions:       cfg_str_list(m_and_map, 'permissions')
+			keystore_path:     cfg_str(m_and_map, 'keystore_path')
+			keystore_env:      cfg_str(m_and_map, 'keystore_env')
+			key_alias:         cfg_str(m_and_map, 'key_alias')
+			play_app_signing:  cfg_bool(m_and_map, 'play_app_signing')
+			reproducible_foss: cfg_bool(m_and_map, 'reproducible_foss')
 		}
 	}
 
