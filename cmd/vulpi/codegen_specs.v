@@ -1331,5 +1331,90 @@ fn mobile_core_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'format', kind: .string_type },
 			]
 		},
+		ipc.CommandSpec{
+			command:        'push.register'
+			description:    'Register with the native remote push backend (UnifiedPush, APNs, FCM, or Web Push).'
+			capability:     'push:register'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'transport', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'distributor', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'application_server_key', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'topics', kind: .array_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'endpoint', kind: .string_type },
+				ipc.FieldSpec{ name: 'token', kind: .string_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type },
+				ipc.FieldSpec{ name: 'distributor', kind: .string_type },
+				ipc.FieldSpec{ name: 'registered_at_ms', kind: .int_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'push.unregister'
+			description:    'Revoke the local remote push registration cleanly.'
+			capability:     'push:register'
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'unregistered', kind: .bool_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'push.get_permission_state'
+			description:    'Query OS remote push notification permission state without prompting.'
+			capability:     'push:register'
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'state', kind: .string_type },
+				ipc.FieldSpec{ name: 'granted', kind: .bool_type },
+				ipc.FieldSpec{ name: 'can_ask_again', kind: .bool_type },
+				ipc.FieldSpec{ name: 'reason', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'push.request_permission'
+			description:    'Request OS remote push notification permission.'
+			capability:     'push:register'
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'state', kind: .string_type },
+				ipc.FieldSpec{ name: 'granted', kind: .bool_type },
+				ipc.FieldSpec{ name: 'can_ask_again', kind: .bool_type },
+				ipc.FieldSpec{ name: 'reason', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'push.get_endpoint'
+			description:    'Return the currently active remote push endpoint or device token.'
+			capability:     'push:register'
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'endpoint', kind: .string_type },
+				ipc.FieldSpec{ name: 'token', kind: .string_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type },
+				ipc.FieldSpec{ name: 'distributor', kind: .string_type },
+				ipc.FieldSpec{ name: 'registered_at_ms', kind: .int_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        'push.deliver_incoming'
+			description:    'Validate and dispatch an incoming or opened remote push payload (including RFC 8291 encrypted envelopes).'
+			capability:     'push:receive'
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'id', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'title', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'body', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'encrypted', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'opened', kind: .bool_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'id', kind: .string_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type },
+				ipc.FieldSpec{ name: 'encrypted', kind: .bool_type },
+				ipc.FieldSpec{ name: 'received_at_ms', kind: .int_type },
+			]
+		},
 	]
 }

@@ -714,6 +714,7 @@ jobs:
           import vulpi.plugins.haptics
           import vulpi.plugins.share
           import vulpi.plugins.biometrics
+          import vulpi.plugins.push
 
           fn main() {
           	_ = platform.android_jni_contract()
@@ -726,6 +727,7 @@ jobs:
           	_ = share.can_share()
           	_ = biometrics.is_available()
           	_ = haptics.new_plugin()
+          	_ = push.new_plugin()
           }
           EOF
           v -no-parallel -os android -o "${RUNNER_TEMP}/vulpi_android_probe.c" "${RUNNER_TEMP}/mobile_probe.v"

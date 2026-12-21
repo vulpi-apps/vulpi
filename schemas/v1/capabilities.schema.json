@@ -214,7 +214,7 @@
         {
           "type": "string",
           "minLength": 1,
-          "description": "Short IPC command or capability string (e.g. `fs.read`)."
+          "description": "Short IPC command or capability string (e.g. `fs.read`, `push:register`, `push:receive`)."
         },
         {
           "$ref": "#/$defs/permissionRule"

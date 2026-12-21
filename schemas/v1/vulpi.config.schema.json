@@ -406,7 +406,8 @@
               "notification",
               "menu",
               "secure_storage",
-              "window_state"
+              "window_state",
+              "push"
             ]
           },
           {

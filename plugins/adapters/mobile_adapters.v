@@ -11,6 +11,7 @@ import vulpi.plugins.geolocation
 import vulpi.plugins.haptics
 import vulpi.plugins.hosts
 import vulpi.plugins.keyboard
+import vulpi.plugins.push
 import vulpi.plugins.share
 
 // command_permissions_check is the capability and IPC command name for querying OS permission state.
@@ -72,6 +73,24 @@ pub const command_camera_pick_image = 'camera.pick_image'
 
 // command_camera_scan_barcode is the capability and IPC command name for scanning a QR/barcode with the mobile camera.
 pub const command_camera_scan_barcode = 'camera.scan_barcode'
+
+// command_push_register is the IPC command name for registering a remote push endpoint or token.
+pub const command_push_register = 'push.register'
+
+// command_push_unregister is the IPC command name for revoking a remote push registration.
+pub const command_push_unregister = 'push.unregister'
+
+// command_push_get_permission_state is the IPC command name for querying OS push notification permission state.
+pub const command_push_get_permission_state = 'push.get_permission_state'
+
+// command_push_request_permission is the IPC command name for requesting OS push notification permission.
+pub const command_push_request_permission = 'push.request_permission'
+
+// command_push_get_endpoint is the IPC command name for reading the active push registration endpoint.
+pub const command_push_get_endpoint = 'push.get_endpoint'
+
+// command_push_deliver_incoming is the IPC command name for delivering or testing an incoming push notification.
+pub const command_push_deliver_incoming = 'push.deliver_incoming'
 
 struct UnboundMobileHost {}
 
@@ -236,6 +255,24 @@ pub fn register_mobile_plugins(mut router ipc.Router, a Adapters) {
 	})
 	router.register(command_camera_scan_barcode, fn [a] (msg ipc.Message) !string {
 		return a.handle_camera_scan_barcode(msg)!
+	})
+	router.register(command_push_register, fn [a] (msg ipc.Message) !string {
+		return a.handle_push_register(msg)!
+	})
+	router.register(command_push_unregister, fn [a] (msg ipc.Message) !string {
+		return a.handle_push_unregister(msg)!
+	})
+	router.register(command_push_get_permission_state, fn [a] (msg ipc.Message) !string {
+		return a.handle_push_get_permission_state(msg)!
+	})
+	router.register(command_push_request_permission, fn [a] (msg ipc.Message) !string {
+		return a.handle_push_request_permission(msg)!
+	})
+	router.register(command_push_get_endpoint, fn [a] (msg ipc.Message) !string {
+		return a.handle_push_get_endpoint(msg)!
+	})
+	router.register(command_push_deliver_incoming, fn [a] (msg ipc.Message) !string {
+		return a.handle_push_deliver_incoming(msg)!
 	})
 }
 
@@ -561,6 +598,59 @@ pub fn (a Adapters) handle_camera_scan_barcode(msg ipc.Message) !string {
 	return json2.encode(res)
 }
 
+fn (a Adapters) require_push_capability(primary string, fallback string) ! {
+	if a.perms.check(primary, a.window, a.origin) || a.perms.check(fallback, a.window, a.origin) {
+		return
+	}
+	a.require_capability(primary)!
+}
+
+// handle_push_register handles `push.register`.
+pub fn (a Adapters) handle_push_register(msg ipc.Message) !string {
+	a.require_push_capability(push.cap_register, command_push_register)!
+	opts := push.parse_register_options_json(msg.payload)!
+	reg := push.register(opts)!
+	return json2.encode(reg)
+}
+
+// handle_push_unregister handles `push.unregister`.
+pub fn (a Adapters) handle_push_unregister(_msg ipc.Message) !string {
+	a.require_push_capability(push.cap_register, command_push_unregister)!
+	ok := push.unregister()!
+	return json2.encode({
+		'unregistered': ok
+	})
+}
+
+// handle_push_get_permission_state handles `push.get_permission_state`.
+pub fn (a Adapters) handle_push_get_permission_state(_msg ipc.Message) !string {
+	a.require_push_capability(push.cap_register, command_push_get_permission_state)!
+	res := push.get_permission_state()!
+	return json2.encode(res)
+}
+
+// handle_push_request_permission handles `push.request_permission`.
+pub fn (a Adapters) handle_push_request_permission(_msg ipc.Message) !string {
+	a.require_push_capability(push.cap_register, command_push_request_permission)!
+	res := push.request_permission()!
+	return json2.encode(res)
+}
+
+// handle_push_get_endpoint handles `push.get_endpoint`.
+pub fn (a Adapters) handle_push_get_endpoint(_msg ipc.Message) !string {
+	a.require_push_capability(push.cap_register, command_push_get_endpoint)!
+	reg := push.get_endpoint()!
+	return json2.encode(reg)
+}
+
+// handle_push_deliver_incoming handles `push.deliver_incoming`.
+pub fn (a Adapters) handle_push_deliver_incoming(msg ipc.Message) !string {
+	a.require_push_capability(push.cap_receive, command_push_deliver_incoming)!
+	incoming, opened := push.parse_deliver_incoming_json(msg.payload)!
+	clean := push.deliver_incoming(incoming, opened)!
+	return json2.encode(clean)
+}
+
 // mobile_command_specs returns canonical `ipc.CommandSpec` descriptors for
 // `permissions.*`, `haptics.*`, `share.*`, and `biometrics.*`.
 pub fn mobile_command_specs() []ipc.CommandSpec {
@@ -815,6 +905,91 @@ pub fn mobile_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'cancelled', kind: .bool_type },
 				ipc.FieldSpec{ name: 'value', kind: .string_type },
 				ipc.FieldSpec{ name: 'format', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_push_register
+			description:    'Register with the native remote push backend (UnifiedPush, APNs, FCM, or Web Push).'
+			capability:     push.cap_register
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'transport', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'distributor', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'application_server_key', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'topics', kind: .array_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'endpoint', kind: .string_type },
+				ipc.FieldSpec{ name: 'token', kind: .string_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type },
+				ipc.FieldSpec{ name: 'distributor', kind: .string_type },
+				ipc.FieldSpec{ name: 'registered_at_ms', kind: .int_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_push_unregister
+			description:    'Revoke the local remote push registration cleanly.'
+			capability:     push.cap_register
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'unregistered', kind: .bool_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_push_get_permission_state
+			description:    'Query OS remote push notification permission state without prompting.'
+			capability:     push.cap_register
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'state', kind: .string_type },
+				ipc.FieldSpec{ name: 'granted', kind: .bool_type },
+				ipc.FieldSpec{ name: 'can_ask_again', kind: .bool_type },
+				ipc.FieldSpec{ name: 'reason', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_push_request_permission
+			description:    'Request OS remote push notification permission.'
+			capability:     push.cap_register
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'state', kind: .string_type },
+				ipc.FieldSpec{ name: 'granted', kind: .bool_type },
+				ipc.FieldSpec{ name: 'can_ask_again', kind: .bool_type },
+				ipc.FieldSpec{ name: 'reason', kind: .string_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_push_get_endpoint
+			description:    'Return the currently active remote push endpoint or device token.'
+			capability:     push.cap_register
+			payload_format: 'empty'
+			output_fields:  [
+				ipc.FieldSpec{ name: 'endpoint', kind: .string_type },
+				ipc.FieldSpec{ name: 'token', kind: .string_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type },
+				ipc.FieldSpec{ name: 'distributor', kind: .string_type },
+				ipc.FieldSpec{ name: 'registered_at_ms', kind: .int_type },
+			]
+		},
+		ipc.CommandSpec{
+			command:        command_push_deliver_incoming
+			description:    'Validate and dispatch an incoming or opened remote push payload (including RFC 8291 encrypted envelopes).'
+			capability:     push.cap_receive
+			payload_format: 'json'
+			input_fields:   [
+				ipc.FieldSpec{ name: 'id', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'title', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'body', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'encrypted', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'opened', kind: .bool_type, required: false },
+			]
+			output_fields:  [
+				ipc.FieldSpec{ name: 'id', kind: .string_type },
+				ipc.FieldSpec{ name: 'transport', kind: .string_type },
+				ipc.FieldSpec{ name: 'encrypted', kind: .bool_type },
+				ipc.FieldSpec{ name: 'received_at_ms', kind: .int_type },
 			]
 		},
 	]

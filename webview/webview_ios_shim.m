@@ -32,6 +32,9 @@ void WrappedNSLog(const char *const_format, ...);
 
 void vulpi_ios_close(void *handle_ptr);
 void vulpi_ios_destroy(void *handle_ptr);
+static void vulpi_ios_dispatch_apns_token(const char *token);
+static void vulpi_ios_dispatch_apns_message(const char *id, const char *title, const char *body,
+    int encrypted, const char *encoding, const char *ciphertext, int opened);
 
 typedef void *(*VulpiIosMessageCallback)(void *ctx, char *text, uint64_t text_len,
     char *origin, int64_t is_main_frame);
@@ -913,6 +916,64 @@ static void vulpi_ios_queue_or_emit_deep_link(NSURL *url) {
 	return YES;
 }
 
+- (void)application:(UIApplication *)application didRegisterForRemoteNotificationsWithDeviceToken:(NSData *)deviceToken {
+	(void)application;
+	if (deviceToken == nil || [deviceToken length] == 0) {
+		return;
+	}
+	const unsigned char *bytes = (const unsigned char *)[deviceToken bytes];
+	NSUInteger len = [deviceToken length];
+	NSMutableString *hex = [NSMutableString stringWithCapacity:(len * 2)];
+	for (NSUInteger i = 0; i < len; i++) {
+		[hex appendFormat:@"%02x", bytes[i]];
+	}
+	vulpi_ios_dispatch_apns_token([hex UTF8String]);
+}
+
+- (void)application:(UIApplication *)application didFailToRegisterForRemoteNotificationsWithError:(NSError *)error {
+	(void)application;
+	const char *msg = error != nil ? [[error localizedDescription] UTF8String] : "unknown error";
+	VULPI_IOS_LOG("[vulpi-ios] APNs registration failed: %s\n", msg != NULL ? msg : "unknown error");
+}
+
+- (void)application:(UIApplication *)application didReceiveRemoteNotification:(NSDictionary *)userInfo fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))completionHandler {
+	(void)application;
+	NSString *msgId = @"";
+	NSString *title = @"";
+	NSString *body = @"";
+	int encrypted = 0;
+	NSString *encoding = @"";
+	NSString *ciphertext = @"";
+	if ([userInfo isKindOfClass:[NSDictionary class]]) {
+		id rawId = [userInfo objectForKey:@"id"];
+		if ([rawId isKindOfClass:[NSString class]]) msgId = (NSString *)rawId;
+		id aps = [userInfo objectForKey:@"aps"];
+		if ([aps isKindOfClass:[NSDictionary class]]) {
+			id alert = [(NSDictionary *)aps objectForKey:@"alert"];
+			if ([alert isKindOfClass:[NSString class]]) {
+				body = (NSString *)alert;
+			} else if ([alert isKindOfClass:[NSDictionary class]]) {
+				id t = [(NSDictionary *)alert objectForKey:@"title"];
+				id b = [(NSDictionary *)alert objectForKey:@"body"];
+				if ([t isKindOfClass:[NSString class]]) title = (NSString *)t;
+				if ([b isKindOfClass:[NSString class]]) body = (NSString *)b;
+			}
+		}
+		id ct = [userInfo objectForKey:@"ciphertext"];
+		if ([ct isKindOfClass:[NSString class]] && [(NSString *)ct length] > 0) {
+			encrypted = 1;
+			ciphertext = (NSString *)ct;
+			id enc = [userInfo objectForKey:@"content_encoding"];
+			encoding = [enc isKindOfClass:[NSString class]] ? (NSString *)enc : @"aes128gcm";
+		}
+	}
+	vulpi_ios_dispatch_apns_message([msgId UTF8String], [title UTF8String], [body UTF8String],
+	    encrypted, [encoding UTF8String], [ciphertext UTF8String], 0);
+	if (completionHandler != nil) {
+		completionHandler(UIBackgroundFetchResultNewData);
+	}
+}
+
 - (void)dealloc {
 	[_window release];
 	[super dealloc];
@@ -1680,4 +1741,49 @@ int vulpi_ios_capture_snapshot(void *handle_ptr, int format_code, int quality,
 	*out_ptr = buf;
 	*out_len = (int)n;
 	return 1;
+}
+
+typedef void (*VulpiIosPushTokenCb)(const char *token);
+typedef void (*VulpiIosPushMsgCb)(const char *id, const char *title, const char *body,
+    int encrypted, const char *encoding, const char *ciphertext, int opened);
+
+static VulpiIosPushTokenCb g_vulpi_ios_push_token_cb = NULL;
+static VulpiIosPushMsgCb g_vulpi_ios_push_msg_cb = NULL;
+static char g_vulpi_ios_apns_token[512] = {0};
+
+void vulpi_ios_register_push_token_cb(void *cb) {
+	g_vulpi_ios_push_token_cb = (VulpiIosPushTokenCb)cb;
+}
+
+void vulpi_ios_register_push_message_cb(void *cb) {
+	g_vulpi_ios_push_msg_cb = (VulpiIosPushMsgCb)cb;
+}
+
+int vulpi_ios_get_cached_apns_token(char *out_buf, int out_cap) {
+	if (out_buf == NULL || out_cap <= 0 || g_vulpi_ios_apns_token[0] == '\0') {
+		return 0;
+	}
+	strncpy(out_buf, g_vulpi_ios_apns_token, (size_t)(out_cap - 1));
+	out_buf[out_cap - 1] = '\0';
+	return 1;
+}
+
+static void vulpi_ios_dispatch_apns_token(const char *token) {
+	if (token == NULL || token[0] == '\0') {
+		return;
+	}
+	strncpy(g_vulpi_ios_apns_token, token, sizeof(g_vulpi_ios_apns_token) - 1);
+	g_vulpi_ios_apns_token[sizeof(g_vulpi_ios_apns_token) - 1] = '\0';
+	if (g_vulpi_ios_push_token_cb != NULL) {
+		g_vulpi_ios_push_token_cb(g_vulpi_ios_apns_token);
+	}
+}
+
+static void vulpi_ios_dispatch_apns_message(const char *id, const char *title, const char *body,
+    int encrypted, const char *encoding, const char *ciphertext, int opened) {
+	if (g_vulpi_ios_push_msg_cb != NULL) {
+		g_vulpi_ios_push_msg_cb(id != NULL ? id : "", title != NULL ? title : "",
+		    body != NULL ? body : "", encrypted, encoding != NULL ? encoding : "",
+		    ciphertext != NULL ? ciphertext : "", opened);
+	}
 }

@@ -158,6 +158,12 @@ pub fn official_plugins() []OfficialPluginInfo {
 			npm_package: '@vulpi-apps/plugin-camera'
 			description: 'Mobile photo capture, library picker, and native QR/barcode scanning'
 		},
+		OfficialPluginInfo{
+			name:        'push'
+			module_path: 'vulpi.plugins.push'
+			npm_package: '@vulpi-apps/plugin-push'
+			description: 'Native remote push notifications (UnifiedPush, APNs, FCM) with RFC 8291 encrypted payload passthrough'
+		},
 	]
 }
 

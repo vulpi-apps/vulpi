@@ -1825,6 +1825,80 @@ public class VulpiBridge {
     public static native void nativeOnLocationUpdate(String watchId, double lat, double lon, double acc,
             double alt, double bearing, double speed, long tsMs, String err);
     public static native void nativeOnKeyboardEvent(int visible, int heightPx, int durationMs);
+    public static native void nativeOnPushToken(String endpoint, String token, String transport, String distributor);
+    public static native void nativeOnPushMessage(String id, String title, String body, String transport,
+            int encrypted, String encoding, String ciphertext, int opened);
+
+    private static volatile String sPushEndpoint = "";
+    private static volatile String sPushDistributor = "";
+
+    public static String[] pushRegister(String transport, String distributor, String vapidKey) {
+        Activity act = sActivity;
+        if (act == null) {
+            return null;
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (act.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                return new String[] { "__PERMISSION_DENIED__", "" };
+            }
+        }
+        String tr = transport != null ? transport.toLowerCase() : "unifiedpush";
+        if ("fcm".equals(tr)) {
+            // Optional FCM reflection hook (zero compile-time Play Services dependency).
+            try {
+                Class<?> fcmCls = Class.forName("com.google.firebase.messaging.FirebaseMessaging");
+                Object inst = fcmCls.getMethod("getInstance").invoke(null);
+                if (inst != null && sPushEndpoint != null && !sPushEndpoint.isEmpty()) {
+                    return new String[] { sPushEndpoint, "fcm" };
+                }
+            } catch (Throwable ignored) {
+                return null;
+            }
+            return null;
+        }
+        // UnifiedPush FOSS distributor discovery & registration broadcast.
+        String chosenDist = distributor != null ? distributor.trim() : "";
+        if (chosenDist.isEmpty()) {
+            Intent query = new Intent("org.unifiedpush.android.distributor.REGISTER");
+            List<android.content.pm.ResolveInfo> infos = act.getPackageManager().queryBroadcastReceivers(query, 0);
+            if (infos != null && !infos.isEmpty() && infos.get(0).activityInfo != null) {
+                chosenDist = infos.get(0).activityInfo.packageName;
+            }
+        }
+        if (chosenDist.isEmpty()) {
+            return null;
+        }
+        sPushDistributor = chosenDist;
+        Intent regIntent = new Intent("org.unifiedpush.android.distributor.REGISTER");
+        regIntent.setPackage(chosenDist);
+        regIntent.putExtra("application", act.getPackageName());
+        regIntent.putExtra("token", act.getPackageName() + ":vulpi");
+        if (vapidKey != null && !vapidKey.isEmpty()) {
+            regIntent.putExtra("vapid", vapidKey);
+        }
+        act.sendBroadcast(regIntent);
+        if (sPushEndpoint != null && !sPushEndpoint.isEmpty()) {
+            return new String[] { sPushEndpoint, chosenDist };
+        }
+        return null;
+    }
+
+    public static boolean pushUnregister() {
+        Activity act = sActivity;
+        if (act == null) {
+            return false;
+        }
+        if (sPushDistributor != null && !sPushDistributor.isEmpty()) {
+            Intent unreg = new Intent("org.unifiedpush.android.distributor.UNREGISTER");
+            unreg.setPackage(sPushDistributor);
+            unreg.putExtra("token", act.getPackageName() + ":vulpi");
+            act.sendBroadcast(unreg);
+        }
+        sPushEndpoint = "";
+        sPushDistributor = "";
+        return true;
+    }
 }
 '
 }
