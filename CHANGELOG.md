@@ -4,9 +4,11 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-21
+
 ### Added
 
-- **Development Page Reload for Embedded Front Ends:** Added `webview.dev_serve_dir` and
+- **Development Page Reload for Embedded Front Ends (`#184`):** Added `webview.dev_serve_dir` and
   `webview.dev_watch_dir` (with `ProtocolRegistry.serve_dir_from_disk` /
   `watch_dir_from_disk`, `DevReloadOptions`, and a stoppable `DevReloadWatcher`), which serve
   `vulpi://app/` from the front end's source folder and report file changes so the app can
@@ -15,27 +17,32 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ### Fixed
 
-- **Android: Crash at Launch From Host-Architecture Closure Trampolines:** `vulpi build --target
-  android` ran `v -os android` without `-arch`, so V emitted the *host* CPU's closure
-  trampolines (x86-64 on most workstations) into `libvulpi_app.so`. Any V closure, including
-  the runtime's own lifecycle handler, then crashed the app on the device with `SIGILL`. The
-  bundler now generates one C unit per ABI (`vulpi_android_<abi>.c`) with the matching
-  `-arch` (`arm64`, `arm32`, `amd64`, `i386`).
-- **Android: Boehm GC Abort on First JNI Callback:** `webview_android_jni.c` registers JNI
+- **Android: Crash at Launch From Host-Architecture Closure Trampolines (`#186`):**
+  `vulpi build --target android` ran `v -os android` without `-arch`, so V emitted the *host* CPU's
+  closure trampolines (x86-64 on most workstations) into `libvulpi_app.so`. Any V closure,
+  including the runtime's own lifecycle handler, then crashed the app on the device with `SIGILL`.
+  The bundler now generates one C unit per ABI (`vulpi_android_<abi>.c`) with the matching `-arch`
+  (`arm64`, `arm32`, `amd64`, `i386`).
+- **Android: Boehm GC Abort on First JNI Callback (`#186`):** `webview_android_jni.c` registers JNI
   threads with `GC_register_my_thread`, which aborts with "Threads explicit registering is not
   previously enabled" unless `GC_allow_register_threads` was called first. The JNI glue now
   initializes the collector and enables explicit thread registration before `vulpi_v_main`.
-- **Android: IPC Silently Dropped on Newer WebView Versions:** For a `vulpi://app` page, newer
-  Android WebView versions report `window.origin` as the bare `"vulpi://"` instead of
+- **Android: IPC Silently Dropped on Newer WebView Versions (`#186`):** For a `vulpi://app` page,
+  newer Android WebView versions report `window.origin` as the bare `"vulpi://"` instead of
   `"null"`. `unwrap_android_bridge_message` treated it as an origin mismatch and dropped every
   `invoke`, so promises never settled. A host-less origin matching the native origin's custom
   scheme is now handled like `"null"`; http(s) origins and subframes still fail closed.
-- **Android: Crash When Relaunching a Closed App:** Closing the app destroys `VulpiActivity` but
-  Android keeps the process alive. On the next launch `nativeInit` found no open window and ran
-  the V `main` again in that process; V's second `_vinit` resets the closure state without
-  rebuilding it, so the first closure call crashed with `SIGSEGV`. `onDestroy` now ends the
-  process after the native teardown, and the activity declares the common configuration changes
-  (`uiMode`, `locale`, `fontScale`, `density`, ...) so it is not recreated in place.
+- **Android: Crash When Relaunching a Closed App (`#187`):** Closing the app destroys
+  `VulpiActivity` but Android keeps the process alive. On the next launch `nativeInit` found no
+  open window and ran the V `main` again in that process; V's second `_vinit` resets the closure
+  state without rebuilding it, so the first closure call crashed with `SIGSEGV`. `onDestroy` now
+  ends the process after the native teardown, and the activity declares the common configuration
+  changes (`uiMode`, `locale`, `fontScale`, `density`, ...) so it is not recreated in place.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.20.1`
+  to `0.20.2`.
 
 ## [0.20.1] - 2026-12-17
 
