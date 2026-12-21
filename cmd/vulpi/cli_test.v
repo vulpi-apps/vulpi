@@ -739,7 +739,7 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 
 	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2/M4 mobile & snapshot + window.is_visible (126 total)
 	specs := core_command_specs()
-	assert specs.len == 126
+	assert specs.len == 132
 	ts := generate_codegen_output('ts')
 	assert ts.contains('windowIsVisible') && ts.contains('work_area')
 	assert ts.contains('fsMove') && ts.contains('httpStream') && ts.contains('grantCheck')

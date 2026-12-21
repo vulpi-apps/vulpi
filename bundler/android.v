@@ -1833,7 +1833,8 @@ public class VulpiBridge {
     private static volatile String sPushDistributor = "";
 
     public static String[] pushRegister(String transport, String distributor, String vapidKey) {
-        Activity act = sActivity;
+        VulpiBridge target = primaryInstance;
+        Activity act = target != null ? target.activity : null;
         if (act == null) {
             return null;
         }
@@ -1885,7 +1886,8 @@ public class VulpiBridge {
     }
 
     public static boolean pushUnregister() {
-        Activity act = sActivity;
+        VulpiBridge target = primaryInstance;
+        Activity act = target != null ? target.activity : null;
         if (act == null) {
             return false;
         }

@@ -4,15 +4,11 @@ module push
 
 $if ios {
 	#flag ios -framework UserNotifications -framework UIKit -framework Foundation
-	#include "@VMODROOT/push/push_ios.h"
-
-	fn C.vulpi_push_ios_set_callbacks(token_cb voidptr, msg_cb voidptr)
-	fn C.vulpi_push_ios_register(out_token &char, out_token_cap int) int
-	fn C.vulpi_push_ios_unregister() int
-	fn C.vulpi_push_ios_get_permission_state() int
-	fn C.vulpi_push_ios_request_permission() int
 } $else $if macos {
-	#flag darwin -framework UserNotifications -framework Foundation
+	#flag darwin -framework Foundation
+}
+
+$if ios || macos {
 	#include "@VMODROOT/push/push_ios.h"
 
 	fn C.vulpi_push_ios_set_callbacks(token_cb voidptr, msg_cb voidptr)
