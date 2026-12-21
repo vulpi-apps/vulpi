@@ -4,6 +4,34 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-21
+
+### Added
+
+- **Native Remote Push Notifications (`plugins/push`, `#189`, `#191`):** Added capability-gated
+  `vulpi.plugins.push` (`push:register`, `push:receive`) with `push.register`, `push.unregister`,
+  `push.get_permission_state`, `push.request_permission`, `push.get_endpoint`, and
+  `push.deliver_incoming` commands plus origin-gated IPC events (`push:received`, `push:opened`,
+  `push:token_refreshed`). Supports Android UnifiedPush distributor discovery and registration
+  (zero Play Services dependency) with optional FCM reflection hook, iOS/macOS APNs via
+  `UNUserNotificationCenter` and `UIApplicationDelegate`, desktop fail-closed handling, and
+  RFC 8291 (`aes128gcm` / `aesgcm`) encrypted payload envelope validation. Wired across
+  `plugins/adapters` (132 total commands), `cmd/vulpi/commands.v`, `cmd/vulpi/codegen_specs.v`,
+  `schemas/v1/capabilities.schema.json`, `schemas/v1/vulpi.config.schema.json`, and
+  [`docs/native_push.md`](docs/native_push.md).
+- **Mobile Store Signing, F-Droid Reproducible Builds & Device Matrix (`#190`, `#192`):** Extended
+  `schemas/v1/vulpi.config.schema.json`, `cmd/vulpi/`, `bundler/android.v`, and `bundler/ios.v`
+  with structured Android release signing (`keystore_path`, `keystore_env`, `key_alias`,
+  `play_app_signing`, `reproducible_foss` with pure-V `normalize_zip_timestamps`) and iOS store
+  distribution (`signing_identity`, `provisioning_profile` staged to `embedded.mobileprovision`,
+  `export_method`, `upload_testflight`, `notarize`). Published the physical-device verification
+  matrix in `STATUS.md` and `docs/MOBILE_RESEARCH_AND_ARCHITECTURE.md`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.20.2`
+  to `0.21.0`.
+
 ## [0.20.2] - 2026-12-21
 
 ### Added
