@@ -279,10 +279,10 @@ jobs:
           import os
           import vulpi.ipc
           import vulpi.runtime
-          import vulpi.webview
 
           fn main() {
-          	html := '<!doctype html><html><body><button id="btn" style="width:200px;height:100px">Go</button><div id="out">pending</div><script>
+          	html := '<!doctype html><html><body><button id="btn" style="width:200px;height:100px">Go</button><div id="out">pending</div><script src="/probe.js"></script></body></html>'
+          	probe_js := '
           	const btn = document.getElementById("btn");
           	const out = document.getElementById("out");
           	window.__ev = [];
@@ -328,7 +328,7 @@ jobs:
                   activeAtRelease = navigator.userActivation ? navigator.userActivation.isActive : true;
                   maybeReport();
               });
-          	</script></body></html>'
+          	'
           	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
           		url:                        'vulpi://app/index.html'
           		visible:                    true
@@ -337,6 +337,7 @@ jobs:
           		manifest_json:              '{"allow":[{"window":"main","command":"probe.ping","origins":["vulpi://app"]}]}'
           		assets:                     {
           			'index.html': html.bytes()
+          			'probe.js':   probe_js.bytes()
           		}
           	}) or { panic(err) }
           	wb.register_command('probe.ping', fn (_msg ipc.Message) !string {
