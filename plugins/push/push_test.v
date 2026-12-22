@@ -7,7 +7,8 @@ fn test_push_validation_and_rfc8291_envelopes() ! {
 	clean := validate_register_options(RegisterOptions{
 		transport:              'unifiedpush'
 		distributor:            'io.heckel.ntfy'
-		application_server_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U'
+		application_server_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-' +
+			'SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U'
 		topics:                 ['alerts', 'updates']
 	})!
 	assert clean.transport == 'unifiedpush'

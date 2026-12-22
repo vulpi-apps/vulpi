@@ -209,12 +209,12 @@ jobs:
           		assets:                     {
           			'index.html': '<!doctype html><html><body>hidden</body></html>'.bytes()
           		}
-          		on_cleanup:                 fn [cleanup_file] () {
-          			if cleanup_file != '' {
-          				os.write_file(cleanup_file, 'CLEANUP_OK') or {}
-          			}
-          		}
           	}) or { panic(err) }
+          	wb.on_cleanup(fn [cleanup_file] () {
+          		if cleanup_file != '' {
+          			os.write_file(cleanup_file, 'CLEANUP_OK') or {}
+          		}
+          	})
           	_ = wb.create_window('HiddenSignalProbe', 640, 480) or { panic(err) }
           	if ready_file != '' {
           		os.write_file(ready_file, 'READY') or {}
@@ -255,7 +255,6 @@ jobs:
           set -euo pipefail
           cat > "$RUNNER_TEMP/ipc1_probe.v" <<'EOF'
           import os
-          import vulpi.capabilities
           import vulpi.ipc
           import vulpi.runtime
 
@@ -276,13 +275,7 @@ jobs:
           		visible:                    true
           		exit_on_last_window_closed: true
           		automation:                 os.getenv('VULPI_WEBVIEW_AUTOMATION') in ['1', 'true']
-          		capabilities:               capabilities.ManifestConfig{
-          			allow: [capabilities.PermissionRule{
-          				window:  'main'
-          				command: 'probe.ping'
-          				origins: ['vulpi://app']
-          			}]
-          		}
+          		manifest_json:              '{"allow":[{"window":"main","command":"probe.ping","origins":["vulpi://app"]}]}'
           		assets:                     {
           			'index.html': html.bytes()
           		}

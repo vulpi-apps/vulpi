@@ -1763,8 +1763,7 @@ int vulpi_ios_get_cached_apns_token(char *out_buf, int out_cap) {
 	if (out_buf == NULL || out_cap <= 0 || g_vulpi_ios_apns_token[0] == '\0') {
 		return 0;
 	}
-	strncpy(out_buf, g_vulpi_ios_apns_token, (size_t)(out_cap - 1));
-	out_buf[out_cap - 1] = '\0';
+	snprintf(out_buf, (size_t)out_cap, "%s", g_vulpi_ios_apns_token);
 	return 1;
 }
 
@@ -1772,8 +1771,7 @@ static void vulpi_ios_dispatch_apns_token(const char *token) {
 	if (token == NULL || token[0] == '\0') {
 		return;
 	}
-	strncpy(g_vulpi_ios_apns_token, token, sizeof(g_vulpi_ios_apns_token) - 1);
-	g_vulpi_ios_apns_token[sizeof(g_vulpi_ios_apns_token) - 1] = '\0';
+	snprintf(g_vulpi_ios_apns_token, sizeof(g_vulpi_ios_apns_token), "%s", token);
 	if (g_vulpi_ios_push_token_cb != NULL) {
 		g_vulpi_ios_push_token_cb(g_vulpi_ios_apns_token);
 	}

@@ -4,6 +4,7 @@
 #ifdef __ANDROID__
 #include <jni.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef void (*VulpiPushAndroidTokenCb)(const char *endpoint, const char *token,
@@ -76,8 +77,7 @@ static inline int vulpi_push_android_register(const char *transport, const char 
 						if (strcmp(ep_utf, "__PERMISSION_DENIED__") == 0) {
 							rc = 2;
 						} else if (ep_utf[0] != '\0') {
-							strncpy(out_ep, ep_utf, (size_t)(out_ep_cap - 1));
-							out_ep[out_ep_cap - 1] = '\0';
+							snprintf(out_ep, (size_t)out_ep_cap, "%s", ep_utf);
 							rc = 1;
 						}
 						(*env)->ReleaseStringUTFChars(env, jep, ep_utf);
@@ -90,8 +90,7 @@ static inline int vulpi_push_android_register(const char *transport, const char 
 				if (jd != NULL) {
 					const char *d_utf = (*env)->GetStringUTFChars(env, jd, NULL);
 					if (d_utf != NULL) {
-						strncpy(out_dist, d_utf, (size_t)(out_dist_cap - 1));
-						out_dist[out_dist_cap - 1] = '\0';
+						snprintf(out_dist, (size_t)out_dist_cap, "%s", d_utf);
 						(*env)->ReleaseStringUTFChars(env, jd, d_utf);
 					}
 					(*env)->DeleteLocalRef(env, jd);

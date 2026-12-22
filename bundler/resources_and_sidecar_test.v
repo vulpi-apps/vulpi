@@ -277,7 +277,7 @@ fn test_macos_plist_merge_and_codesign_args() {
 	assert targets.len == 4
 	assert targets[0].path.ends_with('libfoo.dylib') && targets[0].entitlements == ''
 	assert targets[1].path.ends_with('Sub.framework') && targets[1].entitlements == ''
-	assert targets[2].path.ends_with('Contents/MacOS/deno')
+	assert targets[2].path.replace('\\', '/').ends_with('Contents/MacOS/deno')
 		&& targets[2].entitlements.ends_with('deno.entitlements')
 	assert targets[3].path == app_bundle && targets[3].entitlements.ends_with('app.entitlements')
 

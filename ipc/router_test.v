@@ -37,24 +37,30 @@ fn test_stream_run_tokens_single_terminal_and_cancel_returns_true() ! {
 	assert router.is_stream_active('ch-1', tok1)
 
 	// Only one terminal completion succeeds for a given run token.
-	assert router.finish_stream('ch-1', tok1, .end)
-	assert !router.finish_stream('ch-1', tok1, .error)
+	fin1 := router.finish_stream('ch-1', tok1, .end)
+	assert fin1
+	fin1_dup := router.finish_stream('ch-1', tok1, .error)
+	assert !fin1_dup
 	assert !router.is_stream_active('ch-1', tok1)
 
 	// Reusing the same channel ID yields a distinct run token; old token cannot finish new run.
 	tok2 := router.begin_stream('ch-1')!
 	assert tok2 != tok1
 	assert router.is_stream_active('ch-1', tok2)
-	assert !router.finish_stream('ch-1', tok1, .end)
+	fin_stale := router.finish_stream('ch-1', tok1, .end)
+	assert !fin_stale
 	assert router.is_stream_active('ch-1', tok2)
 
 	// Cancelling an active stream returns true and prevents duplicate terminal emission.
-	assert router.cancel('ch-1')
+	cancelled_ch1 := router.cancel('ch-1')
+	assert cancelled_ch1
 	assert !router.is_stream_active('ch-1', tok2)
-	assert !router.finish_stream('ch-1', tok2, .end)
+	fin_after_cancel := router.finish_stream('ch-1', tok2, .end)
+	assert !fin_after_cancel
 
 	// Cancelling an unknown/inactive ID returns false.
-	assert !router.cancel('never-opened')
+	cancelled_missing := router.cancel('never-opened')
+	assert !cancelled_missing
 
 	// Registered cancel hook is invoked and can report cancellation.
 	mut hook_seen := []string{}
@@ -65,8 +71,10 @@ fn test_stream_run_tokens_single_terminal_and_cancel_returns_true() ! {
 		}
 		return id == 'ext-stream'
 	})
-	assert router.cancel('ext-stream')
-	assert !router.cancel('other-missing')
+	ext_ok := router.cancel('ext-stream')
+	assert ext_ok
+	other_ok := router.cancel('other-missing')
+	assert !other_ok
 	assert hook_seen == ['ext-stream', 'other-missing']
 }
 
@@ -109,7 +117,8 @@ fn test_dispatch_queue_submit_binary_and_cancel_active_request() ! {
 		req_done <- '${res}|${err_msg}'
 	})!
 	_ := <-started
-	assert router.cancel('in-flight-1')
+	in_flight_cancelled := router.cancel('in-flight-1')
+	assert in_flight_cancelled
 	release <- true
 	select {
 		_ := <-req_done {

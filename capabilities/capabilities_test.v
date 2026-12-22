@@ -288,15 +288,32 @@ fn test_dev_origins_manifest_gating_and_release_exclusion() ! {
 	assert !default_perms.check('window.hide', 'main', 'http://localhost:5173')
 
 	// Non-release with matching active_dev_origin grants ONLY matching dev origin.
-	dev_perms := cfg.to_permission_set_with_options(
+	dev_perms := cfg.to_permission_set_internal(PermissionSetOptions{
 		include_dev_origins: true
 		active_dev_origin:   'http://localhost:5173'
-	)
+	}, false)
 	assert dev_perms.check('app.ping', 'main', 'http://localhost:5173')
 	assert dev_perms.check('window.show', 'main', 'http://localhost:5173')
 	assert dev_perms.check('window.hide', 'main', 'http://localhost:5173')
 	assert !dev_perms.check('window.hide', 'main', 'http://localhost:4173')
 	assert !dev_perms.check('app.prod_only', 'main', 'http://localhost:5173')
+
+	// Public to_permission_set_with_options honors build release mode (-prod / -d vulpi_release).
+	pub_dev_perms := cfg.to_permission_set_with_options(
+		include_dev_origins: true
+		active_dev_origin:   'http://localhost:5173'
+	)
+	$if prod || vulpi_release ? {
+		assert !pub_dev_perms.check('app.ping', 'main', 'http://localhost:5173')
+		assert !pub_dev_perms.check('window.show', 'main', 'http://localhost:5173')
+		assert !pub_dev_perms.check('window.hide', 'main', 'http://localhost:5173')
+	} $else {
+		assert pub_dev_perms.check('app.ping', 'main', 'http://localhost:5173')
+		assert pub_dev_perms.check('window.show', 'main', 'http://localhost:5173')
+		assert pub_dev_perms.check('window.hide', 'main', 'http://localhost:5173')
+	}
+	assert !pub_dev_perms.check('window.hide', 'main', 'http://localhost:4173')
+	assert !pub_dev_perms.check('app.prod_only', 'main', 'http://localhost:5173')
 
 	// Release builds ignore dev_origins completely even if include_dev_origins is true.
 	rel_perms := cfg.to_permission_set_internal(PermissionSetOptions{

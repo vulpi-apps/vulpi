@@ -350,8 +350,10 @@ fn test_channel_run_token_single_terminal_and_cancel_and_ipc_bin_purge() {
 	// IPC-8: active stream cancel returns true and emits exactly one terminal frame.
 	tok := b.begin_channel_run(wid, 'stream-1')!
 	b.emit_channel_run_data(wid, 'stream-1', tok, '{"chunk":1}')!
-	assert b.router.cancel('stream-1') == true
-	assert b.router.cancel('stream-1') == false
+	first_cancel := b.router.cancel('stream-1')
+	assert first_cancel == true
+	dup_cancel := b.router.cancel('stream-1')
+	assert dup_cancel == false
 	if _ := b.emit_channel_run_end(wid, 'stream-1', tok, '{}') {
 		assert false, 'emit_channel_run_end must fail after cancel already emitted terminal frame'
 	}

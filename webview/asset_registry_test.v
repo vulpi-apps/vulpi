@@ -252,69 +252,82 @@ fn test_asset_registry_child_frame_rejection_and_newline_paths() ! {
 	tmp := asset_test_dir('sec10_web14')!
 	defer { os.rmdir_all(tmp) or {} }
 
-	// WEB-14: Legal POSIX filenames with \n and \r encode and resolve cleanly; NUL still rejected.
-	nl_path := os.join_path(tmp, 'line\nbreak\r.txt')
-	os.write_file(nl_path, 'nl-ok')!
-	nl_url := convert_file_src(nl_path, 'asset')!
+	// WEB-14: Legal POSIX filenames with \n and \r encode and decode cleanly; NUL still rejected.
+	sample_nl := os.join_path(tmp, 'line\nbreak\r.txt')
+	nl_url := convert_file_src(sample_nl, 'asset')!
 	assert nl_url.contains('%0A')
 	assert nl_url.contains('%0D')
 
+	decoded_nl := decode_asset_uri_path('/tmp/line%0Abreak%0D.txt')!
+	assert decoded_nl.ends_with('line\nbreak\r.txt')
+
+	mut nul_rejected := false
 	convert_file_src('/tmp/bad\0file.txt', 'asset') or {
 		assert err.msg().contains('null byte')
-		mut reg := new_asset_registry()
-		asset := reg.register_asset(path: nl_path)!
-		mut proto := new_protocol_registry()
-		reg.install(mut proto, 'asset')!
-		ok := proto.resolve_request(ProtocolRequest{
-			uri:            asset.url
-			method:         'GET'
-			frame_kind:     .main
-			request_origin: 'vulpi://app'
-		})!
-		assert ok.status == 200
-
-		// SEC-10: Child frame, Sec-Fetch-Dest: iframe, opaque origin, and untrusted origin return 403.
-		child_resp := proto.resolve_request(ProtocolRequest{
-			uri:        asset.url
-			method:     'GET'
-			frame_kind: .child
-		})!
-		assert child_resp.status == 403
-
-		iframe_hdr := proto.resolve_request(ProtocolRequest{
-			uri:     asset.url
-			method:  'GET'
-			headers: {
-				'Sec-Fetch-Dest': 'iframe'
-			}
-		})!
-		assert iframe_hdr.status == 403
-
-		evil_orig := proto.resolve_request(ProtocolRequest{
-			uri:            asset.url
-			method:         'GET'
-			request_origin: 'https://evil.example'
-		})!
-		assert evil_orig.status == 403
-
-		opaque_orig := proto.resolve_request(ProtocolRequest{
-			uri:            asset.url
-			method:         'GET'
-			request_origin: 'null'
-		})!
-		assert opaque_orig.status == 403
-
-		// Opt-in allow_child_frame_assets allows child frames when explicitly desired.
-		reg.set_config(AssetRegistryConfig{
-			allow_child_frame_assets: true
-		})
-		opt_in_child := proto.resolve_request(ProtocolRequest{
-			uri:        asset.url
-			method:     'GET'
-			frame_kind: .child
-		})!
-		assert opt_in_child.status == 200
-		return
+		nul_rejected = true
 	}
-	assert false, 'expected NUL path to be rejected'
+	assert nul_rejected
+
+	// Windows NTFS forbids \n and \r in filenames on disk, so only write sample_nl on non-Windows.
+	mut reg_path := ''
+	$if !windows {
+		reg_path = sample_nl
+	} $else {
+		reg_path = os.join_path(tmp, 'normal.txt')
+	}
+	os.write_file(reg_path, 'nl-ok')!
+
+	mut reg := new_asset_registry()
+	asset := reg.register_asset(path: reg_path)!
+	mut proto := new_protocol_registry()
+	reg.install(mut proto, 'asset')!
+	ok := proto.resolve_request(ProtocolRequest{
+		uri:            asset.url
+		method:         'GET'
+		frame_kind:     .main
+		request_origin: 'vulpi://app'
+	})!
+	assert ok.status == 200
+
+	// SEC-10: Child frame, Sec-Fetch-Dest: iframe, opaque origin, and untrusted origin return 403.
+	child_resp := proto.resolve_request(ProtocolRequest{
+		uri:        asset.url
+		method:     'GET'
+		frame_kind: .child
+	})!
+	assert child_resp.status == 403
+
+	iframe_hdr := proto.resolve_request(ProtocolRequest{
+		uri:     asset.url
+		method:  'GET'
+		headers: {
+			'Sec-Fetch-Dest': 'iframe'
+		}
+	})!
+	assert iframe_hdr.status == 403
+
+	evil_orig := proto.resolve_request(ProtocolRequest{
+		uri:            asset.url
+		method:         'GET'
+		request_origin: 'https://evil.example'
+	})!
+	assert evil_orig.status == 403
+
+	opaque_orig := proto.resolve_request(ProtocolRequest{
+		uri:            asset.url
+		method:         'GET'
+		request_origin: 'null'
+	})!
+	assert opaque_orig.status == 403
+
+	// Opt-in allow_child_frame_assets allows child frames when explicitly desired.
+	reg.set_config(AssetRegistryConfig{
+		allow_child_frame_assets: true
+	})
+	opt_in_child := proto.resolve_request(ProtocolRequest{
+		uri:        asset.url
+		method:     'GET'
+		frame_kind: .child
+	})!
+	assert opt_in_child.status == 200
 }
