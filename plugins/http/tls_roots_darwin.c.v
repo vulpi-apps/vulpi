@@ -4,11 +4,11 @@ $if macos && !ios {
 	#flag macos -framework Security -framework CoreFoundation -framework SystemConfiguration
 	#include "@VMODROOT/http/tls_roots_darwin.h"
 
-	fn C.vulpi_http_darwin_export_roots_pem(out_len &int) &char
+	fn C.vulpi_http_darwin_export_roots_pem(out_len &i32) &char
 	fn C.vulpi_http_darwin_system_proxy() &char
 
 	fn darwin_export_system_roots_pem() string {
-		mut len := 0
+		mut len := i32(0)
 		ptr := unsafe { C.vulpi_http_darwin_export_roots_pem(&len) }
 		if isnil(ptr) || len <= 0 {
 			if !isnil(ptr) {
@@ -19,7 +19,7 @@ $if macos && !ios {
 		defer {
 			unsafe { C.free(ptr) }
 		}
-		return unsafe { ptr.vstring_with_len(len) }.clone()
+		return unsafe { ptr.vstring_with_len(int(len)) }.clone()
 	}
 
 	fn darwin_query_system_proxy() string {

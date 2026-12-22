@@ -280,21 +280,29 @@ pub fn (c PackageConfig) render_info_plist(source_dir string) !string {
 	return merge_info_plist(base, merge_xml, c.info_plist_extra)!
 }
 
-// build_codesign_args builds the `codesign` argv for signing `app_path`.
-// Ad-hoc signing (`identity == '-'`) omits `--options runtime` unless an
-// explicit certificate identity is used, while still attaching `--entitlements`
-// when provided.
-pub fn build_codesign_args(codesign_bin string, app_path string, identity string, entitlements_path string) ![]string {
+// MacosCodesignTarget represents a single binary or bundle path and its optional
+// dedicated entitlements plist path for inside-out macOS signing.
+pub struct MacosCodesignTarget {
+pub:
+	// path is the file or bundle path passed to `codesign`.
+	path string
+	// entitlements is the optional entitlements plist path for this target only.
+	entitlements string
+}
+
+// build_codesign_args builds the `codesign` argv for signing a single target
+// path without `--deep`, always enabling `--options runtime` (hardened runtime)
+// and adding `--timestamp` for non-ad-hoc identities.
+pub fn build_codesign_args(codesign_bin string, target_path string, identity string, entitlements_path string) ![]string {
 	id := identity.trim_space()
 	if id == '' {
 		return MacosBuildError{
 			message: 'codesign identity must not be empty'
 		}
 	}
-	mut args := [codesign_bin, '--force', '--deep']
+	mut args := [codesign_bin, '--force', '--options', 'runtime']
 	if id != '-' {
-		args << '--options'
-		args << 'runtime'
+		args << '--timestamp'
 	}
 	args << '--sign'
 	args << id
@@ -302,13 +310,117 @@ pub fn build_codesign_args(codesign_bin string, app_path string, identity string
 		args << '--entitlements'
 		args << entitlements_path.trim_space()
 	}
-	args << app_path
+	args << target_path
 	return args
 }
 
-// codesign_macos_bundle signs `app_path` using `codesign` when an identity
-// is provided (or ad-hoc `-` when `identity` is `'-'`).
+// effective_macos_sign_identity resolves the signing identity for macOS formats.
+// `--format app` defaults to ad-hoc `'-'` when no explicit identity is set
+// unless `no_sign` is true.
+pub fn effective_macos_sign_identity(format string, configured_id string, adhoc_sign bool, no_sign bool) string {
+	if no_sign {
+		return ''
+	}
+	trimmed := configured_id.trim_space()
+	if trimmed != '' {
+		return trimmed
+	}
+	if adhoc_sign || format == 'app' {
+		return '-'
+	}
+	return ''
+}
+
+fn collect_macos_nested_binaries(dir string, mut libs []string, mut bundles []string) {
+	mut entries := os.ls(dir) or { return }
+	entries.sort()
+	for entry in entries {
+		full := os.join_path(dir, entry)
+		if os.is_link(full) {
+			continue
+		}
+		if os.is_dir(full) {
+			lower := entry.to_lower()
+			collect_macos_nested_binaries(full, mut libs, mut bundles)
+			if lower.ends_with('.framework') || lower.ends_with('.xpc') || lower.ends_with('.app') {
+				bundles << full
+			}
+		} else if os.is_file(full) {
+			lower := entry.to_lower()
+			if lower.ends_with('.dylib') || lower.ends_with('.so') || lower.ends_with('.node') {
+				libs << full
+			}
+		}
+	}
+}
+
+fn resolve_external_bin_entitlement(source_dir string, declared string, canon_name string, ext_entitlements map[string]string) !string {
+	for key in [declared, canon_name, base_name(declared)] {
+		if key != '' {
+			if rel := ext_entitlements[key] {
+				if rel.trim_space() != '' {
+					return resolve_bundle_source(source_dir, 'external_bin_entitlements',
+						rel.trim_space())!
+				}
+			}
+		}
+	}
+	return ''
+}
+
+// collect_macos_inside_out_targets builds the ordered list of inside-out
+// signing targets: nested dylibs/so/node modules, nested frameworks/xpc/app
+// bundles (deepest first), declared `external_bins` with per-binary
+// entitlements, and finally the outer `.app` bundle with `main_entitlements`.
+pub fn collect_macos_inside_out_targets(app_path string, source_dir string, external_bins []string, ext_entitlements map[string]string, main_entitlements string) ![]MacosCodesignTarget {
+	mut targets := []MacosCodesignTarget{}
+	contents_dir := os.join_path(app_path, 'Contents')
+	mut libs := []string{}
+	mut bundles := []string{}
+	if os.is_dir(contents_dir) {
+		collect_macos_nested_binaries(contents_dir, mut libs, mut bundles)
+	}
+	libs.sort()
+	for lib in libs {
+		targets << MacosCodesignTarget{
+			path: lib
+		}
+	}
+	// Sign deepest nested bundles before enclosing bundles.
+	bundles.sort(a.len > b.len)
+	for b in bundles {
+		targets << MacosCodesignTarget{
+			path: b
+		}
+	}
+	for eb in external_bins {
+		canon := macos_external_bin_name(eb)
+		eb_path := os.join_path(app_path, 'Contents', 'MacOS', canon)
+		if os.is_file(eb_path) {
+			eb_ent := resolve_external_bin_entitlement(source_dir, eb, canon, ext_entitlements)!
+			targets << MacosCodesignTarget{
+				path:         eb_path
+				entitlements: eb_ent
+			}
+		}
+	}
+	targets << MacosCodesignTarget{
+		path:         app_path
+		entitlements: main_entitlements.trim_space()
+	}
+	return targets
+}
+
+// codesign_macos_bundle signs `app_path` inside-out without `--deep` using `identity`.
 pub fn codesign_macos_bundle(app_path string, identity string, entitlements_path string) ! {
+	codesign_macos_bundle_inside_out('', app_path, identity, entitlements_path, []string{},
+		map[string]string{})!
+}
+
+// codesign_macos_bundle_inside_out signs nested libraries, frameworks,
+// `external_bins` (with per-binary `ext_entitlements`), and the outer `.app`
+// bundle strictly inside-out without `--deep`.
+pub fn codesign_macos_bundle_inside_out(source_dir string, app_path string, identity string, entitlements_path string, external_bins []string, ext_entitlements map[string]string) ! {
 	$if !macos {
 		return MacosBuildError{
 			message: 'codesign requires macOS'
@@ -319,13 +431,120 @@ pub fn codesign_macos_bundle(app_path string, identity string, entitlements_path
 			message: 'codesign not found on PATH'
 		}
 	}
-	args := build_codesign_args(tool, app_path, identity, entitlements_path)!
+	targets := collect_macos_inside_out_targets(app_path, source_dir, external_bins,
+		ext_entitlements, entitlements_path)!
+	for t in targets {
+		args := build_codesign_args(tool, t.path, identity, t.entitlements)!
+		res := os.exec(args)
+		if res.exit_code != 0 {
+			return MacosBuildError{
+				message: 'codesign failed for "${t.path}" (exit ${res.exit_code}): ${res.output.trim_space()}'
+			}
+		}
+	}
+}
+
+// sign_macos_app_bundle signs a materialized `<out_dir>/<App>.app` bundle
+// when running on macOS (for `--format app`). Returns `true` if signing ran.
+pub fn (c PackageConfig) sign_macos_app_bundle(source_dir string, out_dir string, no_sign bool) !bool {
+	sign_id := effective_macos_sign_identity('app', c.codesign_identity, c.adhoc_sign,
+		no_sign)
+	if sign_id == '' {
+		return false
+	}
+	$if !macos {
+		return false
+	}
+	app_path := os.join_path(out_dir, '${macos_display_name(c.name)}.app')
+	mut ent_path := ''
+	if c.entitlements != '' {
+		ent_path = resolve_bundle_source(source_dir, 'entitlements', c.entitlements)!
+	}
+	codesign_macos_bundle_inside_out(source_dir, app_path, sign_id, ent_path, c.external_bins,
+		c.external_bin_entitlements)!
+	return true
+}
+
+// build_actool_args constructs the `xcrun actool` invocation compiling an Xcode
+// `.icon` document into `Assets.car` inside `out_resources_dir`.
+pub fn build_actool_args(xcrun_bin string, icon_doc_abs string, out_resources_dir string, min_sys_ver string, partial_plist_path string) []string {
+	min_ver := if min_sys_ver.trim_space() != '' { min_sys_ver.trim_space() } else { '11.0' }
+	mut app_icon := base_name(icon_doc_abs.replace('\\', '/'))
+	if app_icon.to_lower().ends_with('.icon') {
+		app_icon = app_icon[..app_icon.len - 5]
+	}
+	if app_icon == '' {
+		app_icon = 'AppIcon'
+	}
+	return [
+		xcrun_bin,
+		'actool',
+		icon_doc_abs,
+		'--compile',
+		out_resources_dir,
+		'--output-format',
+		'human-readable-text',
+		'--notices',
+		'--warnings',
+		'--errors',
+		'--app-icon',
+		app_icon,
+		'--include-all-app-icons',
+		'--enable-on-demand-resources',
+		'NO',
+		'--development-region',
+		'en',
+		'--target-device',
+		'mac',
+		'--minimum-deployment-target',
+		min_ver,
+		'--platform',
+		'macosx',
+		'--output-partial-info-plist',
+		partial_plist_path,
+	]
+}
+
+// compile_macos_icon_composer compiles `c.icon_composer_path` (`.icon`
+// document) into `out_resources_dir` via `xcrun actool` on macOS.
+pub fn (c PackageConfig) compile_macos_icon_composer(source_dir string, out_resources_dir string, rel_prefix string) ![]string {
+	if c.icon_composer_path.trim_space() == '' {
+		return []string{}
+	}
+	icon_abs := os.join_path(source_dir, c.icon_composer_path)
+	if !os.exists(icon_abs) {
+		return error('bundle icon_composer_path "${icon_abs}" does not exist')
+	}
+	$if !macos {
+		return []string{}
+	}
+	xcrun := os.find_abs_path_of_executable('xcrun') or {
+		return MacosBuildError{
+			message: 'xcrun not found on PATH; cannot compile .icon document via actool'
+		}
+	}
+	os.mkdir_all(out_resources_dir)!
+	partial_plist := os.join_path(out_resources_dir, '.actool-partial.plist')
+	defer {
+		os.rm(partial_plist) or {}
+	}
+	args := build_actool_args(xcrun, icon_abs, out_resources_dir, c.minimum_system_version,
+		partial_plist)
 	res := os.exec(args)
 	if res.exit_code != 0 {
 		return MacosBuildError{
-			message: 'codesign failed (exit ${res.exit_code}): ${res.output.trim_space()}'
+			message: 'xcrun actool failed (exit ${res.exit_code}): ${res.output.trim_space()}'
 		}
 	}
+	mut written := []string{}
+	prefix := rel_prefix.trim_right('/')
+	for fname in ['Assets.car', 'AppIcon.icns'] {
+		p := os.join_path(out_resources_dir, fname)
+		if os.is_file(p) {
+			written << '${prefix}/${fname}'
+		}
+	}
+	return written
 }
 
 // notarize_macos_artifact submits `artifact_path` to Apple notarization via
@@ -385,19 +604,18 @@ pub fn (c PackageConfig) build_macos_dmg(source_dir string, out_dir string) !str
 		os.mkdir_all(bg_dir)!
 		os.cp(bg_src, os.join_path(bg_dir, base_name(c.dmg_background)))!
 	}
-	sign_id := if c.codesign_identity.trim_space() != '' {
-		c.codesign_identity.trim_space()
-	} else if c.adhoc_sign {
-		'-'
-	} else {
-		''
+	if c.dmg_files.len > 0 {
+		stage_dmg_files(source_dir, stage_dir, c.dmg_files)!
 	}
+	sign_id := effective_macos_sign_identity('dmg', c.codesign_identity, c.adhoc_sign,
+		false)
 	if sign_id != '' {
 		mut ent_path := ''
 		if c.entitlements != '' {
 			ent_path = resolve_bundle_source(source_dir, 'entitlements', c.entitlements)!
 		}
-		codesign_macos_bundle(app_path, sign_id, ent_path)!
+		codesign_macos_bundle_inside_out(source_dir, app_path, sign_id, ent_path, c.external_bins,
+			c.external_bin_entitlements)!
 	}
 	dmg_path := os.join_path(out_dir, c.macos_dmg_file_name()!)
 	if os.exists(dmg_path) {
@@ -405,43 +623,50 @@ pub fn (c PackageConfig) build_macos_dmg(source_dir string, out_dir string) !str
 	}
 	vol_name := macos_display_name(c.name)
 	mut created_via_layout := false
-	if osascript := os.find_abs_path_of_executable('osascript') {
-		rw_dmg := os.join_path(out_dir, 'rw-${os.getpid()}.dmg')
-		if os.exists(rw_dmg) {
-			os.rm(rw_dmg) or {}
-		}
-		rw_res := os.exec([hdiutil, 'create', '-volname', vol_name, '-srcfolder', stage_dir, '-ov',
-			'-format', 'UDRW', rw_dmg])
-		if rw_res.exit_code == 0 {
-			defer {
+	headless_env := os.getenv('CI') != '' || os.getenv('VULPI_DMG_HEADLESS') == '1'
+	if !headless_env {
+		if osascript := os.find_abs_path_of_executable('osascript') {
+			rw_dmg := os.join_path(out_dir, 'rw-${os.getpid()}.dmg')
+			if os.exists(rw_dmg) {
 				os.rm(rw_dmg) or {}
 			}
-			attach_res := os.exec([hdiutil, 'attach', '-readwrite', '-noverify', '-noautoopen',
-				rw_dmg])
-			if attach_res.exit_code == 0 {
-				vol_path := '/Volumes/${vol_name}'
-				layout_script := c.macos_dmg_layout_script(vol_name)!
-				script_path := os.join_path(out_dir, 'dmg-layout-${os.getpid()}.applescript')
-				if _ := os.write_file(script_path, layout_script) {
-					// Best-effort Finder layout: headless/CI macOS runners may lack an interactive WindowServer.
-					_ = os.exec([osascript, script_path])
-					os.rm(script_path) or {}
+			rw_res := os.exec([hdiutil, 'create', '-volname', vol_name, '-srcfolder', stage_dir,
+				'-ov', '-format', 'UDRW', rw_dmg])
+			if rw_res.exit_code == 0 {
+				defer {
+					os.rm(rw_dmg) or {}
 				}
-				det_res := os.exec([hdiutil, 'detach', vol_path])
-				if det_res.exit_code != 0 {
-					_ = os.exec([hdiutil, 'detach', '-force', vol_path])
+				attach_res := os.exec([hdiutil, 'attach', '-readwrite', '-noverify', '-noautoopen',
+					rw_dmg])
+				if attach_res.exit_code == 0 {
+					vol_path := '/Volumes/${vol_name}'
+					layout_script := c.macos_dmg_layout_script(vol_name)!
+					script_path := os.join_path(out_dir, 'dmg-layout-${os.getpid()}.applescript')
+					if _ := os.write_file(script_path, layout_script) {
+						_ = os.exec([osascript, script_path])
+						os.rm(script_path) or {}
+					}
+					det_res := os.exec([hdiutil, 'detach', vol_path])
+					if det_res.exit_code != 0 {
+						_ = os.exec([hdiutil, 'detach', '-force', vol_path])
+					}
 				}
-			}
-			conv_res := os.exec([hdiutil, 'convert', rw_dmg, '-format', 'UDZO', '-imagekey',
-				'zlib-level=9', '-o', dmg_path])
-			if conv_res.exit_code == 0 {
-				created_via_layout = true
-			} else if os.exists(dmg_path) {
-				os.rm(dmg_path) or {}
+				conv_res := os.exec([hdiutil, 'convert', rw_dmg, '-format', 'UDZO', '-imagekey',
+					'zlib-level=9', '-o', dmg_path])
+				if conv_res.exit_code == 0 {
+					created_via_layout = true
+				} else if os.exists(dmg_path) {
+					os.rm(dmg_path) or {}
+				}
 			}
 		}
 	}
 	if !created_via_layout {
+		ds_path := os.join_path(stage_dir, '.DS_Store')
+		if !os.exists(ds_path) {
+			ds_bytes := c.build_dmg_ds_store_bytes()!
+			os.write_file_array(ds_path, ds_bytes)!
+		}
 		res := os.exec([hdiutil, 'create', '-volname', vol_name, '-srcfolder', stage_dir, '-ov',
 			'-format', 'UDZO', dmg_path])
 		if res.exit_code != 0 {
@@ -479,19 +704,15 @@ pub fn (c PackageConfig) build_macos_pkg(source_dir string, out_dir string) !str
 	}
 	c.materialize_macos_bundle(source_dir, stage_dir)!
 	app_path := os.join_path(stage_dir, '${macos_display_name(c.name)}.app')
-	sign_id := if c.codesign_identity.trim_space() != '' {
-		c.codesign_identity.trim_space()
-	} else if c.adhoc_sign {
-		'-'
-	} else {
-		''
-	}
+	sign_id := effective_macos_sign_identity('pkg', c.codesign_identity, c.adhoc_sign,
+		false)
 	if sign_id != '' {
 		mut ent_path := ''
 		if c.entitlements != '' {
 			ent_path = resolve_bundle_source(source_dir, 'entitlements', c.entitlements)!
 		}
-		codesign_macos_bundle(app_path, sign_id, ent_path)!
+		codesign_macos_bundle_inside_out(source_dir, app_path, sign_id, ent_path, c.external_bins,
+			c.external_bin_entitlements)!
 	}
 	pkg_path := os.join_path(out_dir, c.macos_pkg_file_name()!)
 	if os.exists(pkg_path) {
@@ -540,8 +761,134 @@ pub fn (c PackageConfig) macos_dmg_layout_script(vol_name string) !string {
 		bg := base_name(c.dmg_background)
 		lines << '    set background picture of viewOptions to file ".background:${bg}"'
 	}
+	for df in c.dmg_files {
+		if df.x > 0 || df.y > 0 {
+			name := if df.dst != '' { df.dst } else { base_name(df.src) }
+			lines << '    set position of item "${name}" of container window to {${df.x}, ${df.y}}'
+		}
+	}
 	lines << '    close'
 	lines << '  end tell'
 	lines << 'end tell'
 	return lines.join('\n') + '\n'
+}
+
+// stage_dmg_files validates and copies `dmg_files` entries into `stage_dir`.
+pub fn stage_dmg_files(source_dir string, stage_dir string, files []DmgFileEntry) ![]string {
+	mut entries := []ResourceEntry{cap: files.len}
+	for df in files {
+		dst := if df.dst != '' { df.dst } else { base_name(df.src) }
+		entries << ResourceEntry{
+			src: df.src
+			dst: dst
+		}
+	}
+	return stage_resources(source_dir, entries, stage_dir, '', 'macos', '')
+}
+
+// build_dmg_ds_store_bytes builds a minimal deterministic macOS `.DS_Store`
+// (`Bud1` binary B-tree) recording icon locations (`Iloc`) for the app bundle,
+// `Applications` alias, and `dmg_files` without requiring Finder or WindowServer.
+pub fn (c PackageConfig) build_dmg_ds_store_bytes() ![]u8 {
+	c.validate()!
+	app_bundle := '${macos_display_name(c.name)}.app'
+	ax := if c.dmg_app_x > 0 { c.dmg_app_x } else { 180 }
+	ay := if c.dmg_app_y > 0 { c.dmg_app_y } else { 200 }
+	px := if c.dmg_applications_x > 0 { c.dmg_applications_x } else { 460 }
+	py := if c.dmg_applications_y > 0 { c.dmg_applications_y } else { 200 }
+
+	mut records := [][]u8{}
+	records << encode_ds_store_iloc_record(app_bundle, ax, ay)
+	records << encode_ds_store_iloc_record('Applications', px, py)
+	for df in c.dmg_files {
+		if df.x > 0 || df.y > 0 {
+			name := if df.dst != '' { df.dst } else { base_name(df.src) }
+			records << encode_ds_store_iloc_record(name, df.x, df.y)
+		}
+	}
+
+	// Build a single leaf B-tree node (block 2, 4096 bytes at file offset 4 + 0x3000).
+	mut leaf := []u8{len: 4096, init: 0}
+	ds_write_u32_be(mut leaf, 0, 0)
+	ds_write_u32_be(mut leaf, 4, u32(records.len))
+	mut lp := 8
+	for rec in records {
+		if lp + rec.len <= leaf.len {
+			for i in 0 .. rec.len {
+				leaf[lp + i] = rec[i]
+			}
+			lp += rec.len
+		}
+	}
+
+	// B-tree header block (block 1, 4096 bytes at file offset 4 + 0x2000).
+	mut btree_hdr := []u8{len: 4096, init: 0}
+	ds_write_u32_be(mut btree_hdr, 0, 2)
+	ds_write_u32_be(mut btree_hdr, 4, 0)
+	ds_write_u32_be(mut btree_hdr, 8, u32(records.len))
+	ds_write_u32_be(mut btree_hdr, 12, 1)
+	ds_write_u32_be(mut btree_hdr, 16, 4096)
+
+	// Allocator root block (block 0, 4096 bytes at file offset 4 + 0x1000).
+	mut root_blk := []u8{len: 4096, init: 0}
+	ds_write_u32_be(mut root_blk, 0, 3)
+	ds_write_u32_be(mut root_blk, 4, 0)
+	ds_write_u32_be(mut root_blk, 8, 0x0000100c)
+	ds_write_u32_be(mut root_blk, 12, 0x0000200c)
+	ds_write_u32_be(mut root_blk, 16, 0x0000300c)
+	ds_write_u32_be(mut root_blk, 256 * 4 + 8, 1)
+	root_blk[256 * 4 + 12] = 4
+	root_blk[256 * 4 + 13] = `D`
+	root_blk[256 * 4 + 14] = `S`
+	root_blk[256 * 4 + 15] = `D`
+	root_blk[256 * 4 + 16] = `B`
+	ds_write_u32_be(mut root_blk, 256 * 4 + 17, 1)
+
+	mut out := []u8{len: 4 + 4 * 4096, init: 0}
+	ds_write_u32_be(mut out, 0, 1)
+	out[4] = `B`
+	out[5] = `u`
+	out[6] = `d`
+	out[7] = `1`
+	ds_write_u32_be(mut out, 8, 0x1000)
+	ds_write_u32_be(mut out, 12, 0x1000)
+	ds_write_u32_be(mut out, 16, 0x1000)
+	for i in 0 .. 4096 {
+		out[4 + 0x1000 + i] = root_blk[i]
+		out[4 + 0x2000 + i] = btree_hdr[i]
+		out[4 + 0x3000 + i] = leaf[i]
+	}
+	return out
+}
+
+fn ds_write_u32_be(mut buf []u8, offset int, val u32) {
+	if offset + 4 > buf.len {
+		return
+	}
+	buf[offset] = u8((val >> 24) & 0xff)
+	buf[offset + 1] = u8((val >> 16) & 0xff)
+	buf[offset + 2] = u8((val >> 8) & 0xff)
+	buf[offset + 3] = u8(val & 0xff)
+}
+
+fn encode_ds_store_iloc_record(name string, x int, y int) []u8 {
+	runes := name.runes()
+	mut rec := []u8{}
+	mut hdr := []u8{len: 4}
+	ds_write_u32_be(mut hdr, 0, u32(runes.len))
+	rec << hdr
+	for r in runes {
+		cp := u32(r)
+		rec << u8((cp >> 8) & 0xff)
+		rec << u8(cp & 0xff)
+	}
+	rec << 'Ilocblob'.bytes()
+	mut payload := []u8{len: 20}
+	ds_write_u32_be(mut payload, 0, 16)
+	ds_write_u32_be(mut payload, 4, u32(x))
+	ds_write_u32_be(mut payload, 8, u32(y))
+	ds_write_u32_be(mut payload, 12, 0xffffffff)
+	ds_write_u32_be(mut payload, 16, 0)
+	rec << payload
+	return rec
 }

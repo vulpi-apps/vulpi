@@ -737,11 +737,14 @@ fn test_verify_bundle_manifest_and_tauri_v2_migration() {
 	assert t_rep.findings.any(it.message.contains('externalBin'))
 	assert t_rep.findings.any(it.message.contains('Tauri shell capability'))
 
-	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2/M4 mobile & snapshot + window.is_visible (126 total)
+	// Codegen specs cover Track B+D+F + Track C-1 + Track C-2 + M2/M4/M6 mobile, snapshot, and desktop additions (136 total)
 	specs := core_command_specs()
-	assert specs.len == 132
+	assert specs.len == 136
 	ts := generate_codegen_output('ts')
 	assert ts.contains('windowIsVisible') && ts.contains('work_area')
+	assert ts.contains('windowUnminimize') && ts.contains('windowMinSize')
+		&& ts.contains('frame_known') && ts.contains('menuSetAccelerators')
+		&& ts.contains('idleStart')
 	assert ts.contains('fsMove') && ts.contains('httpStream') && ts.contains('grantCheck')
 		&& ts.contains('openerOpenUrl') && ts.contains('idleUserIdleMs')
 		&& ts.contains('confinementCapabilities') && ts.contains('menuSet')
@@ -1284,4 +1287,240 @@ fn test_dev_environment_inheritance_and_before_dev_command() ! {
 		stop_before_dev_command(mut fail_proc)
 		assert early_exit
 	}
+}
+
+fn test_m6_dev_hardening_and_staging() ! {
+	// DEV-1: progress formatter
+	assert format_dev_step(1, 4, 'Starting dev server...', -1) == '[1/4] Starting dev server...'
+	assert format_dev_step(4, 4, 'Ready', 1250) == '[4/4] Ready (1.3s)'
+	assert format_dev_elapsed(0) == '0.0s'
+
+	// DEV-2: skip_frontend_build is false for build, true in dev_build_plan_for when dev_url != ''
+	b_default := make_build_plan('/tmp/app', 'app')
+	assert !b_default.skip_frontend_build
+	d_with_url := dev_build_plan_for(DevPlan{
+		project_dir:  '/tmp/app'
+		project_name: 'app'
+		dev_url:      'http://localhost:5173'
+		output:       'target/debug/app'
+		build_cmd:    ['v', '-o', 'target/debug/app', '.']
+	})
+	assert d_with_url.skip_frontend_build
+	d_no_url := dev_build_plan_for(DevPlan{
+		project_dir:  '/tmp/app'
+		project_name: 'app'
+		output:       'target/debug/app'
+		build_cmd:    ['v', '-o', 'target/debug/app', '.']
+	})
+	assert !d_no_url.skip_frontend_build
+
+	// DEV-6: initial build failure retry helper
+	assert dev_should_retry_initial_build(1, false)
+	assert !dev_should_retry_initial_build(1, true)
+	assert !dev_should_retry_initial_build(0, false)
+	assert parse_args(['dev', '--once'])!.once
+
+	// DEV-4, DEV-5, DEV-9, CLI-1, CLI-2, CLI-6: config parsing, watchPaths/watchIgnore, symlink safety, dev staging
+	root := os.join_path(os.temp_dir(), 'vulpi-cli-m6-dev-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+	proj := os.join_path(root, 'proj')
+	outside := os.join_path(root, 'outside')
+	os.mkdir_all(os.join_path(proj, 'native'))!
+	os.mkdir_all(os.join_path(proj, 'assets'))!
+	os.mkdir_all(os.join_path(proj, 'bin'))!
+	os.mkdir_all(os.join_path(proj, 'ignored'))!
+	os.mkdir_all(outside)!
+	os.write_file(os.join_path(proj, 'v.mod'), "Module {\n\tname: 'm6dev'\n\tversion: '0.22.0'\n}\n")!
+	os.write_file(os.join_path(proj, 'main.v'), 'module main\nfn main() {}\n')!
+	os.write_file(os.join_path(proj, 'native', 'shim.h'), '// header')!
+	os.write_file(os.join_path(proj, 'native', 'shim.c'), '// c')!
+	os.write_file(os.join_path(proj, 'native', 'shim.m'), '// objc')!
+	os.write_file(os.join_path(proj, 'assets', 'prompt.txt'), 'prompt-data')!
+	os.write_file(os.join_path(proj, 'ignored', 'skip.h'), '// skip')!
+	os.write_file(os.join_path(outside, 'loop.h'), '// outside')!
+	ext_name := $if windows { 'tool.exe' } $else { 'tool' }
+	os.write_file(os.join_path(proj, 'bin', ext_name), 'tool-bin')!
+	$if !windows {
+		os.symlink(outside, os.join_path(proj, 'sym_loop'))!
+	}
+
+	cfg_json := '{
+  "name": "m6dev",
+  "version": "0.22.0",
+  "resources": ["assets/prompt.txt"],
+  "build": {
+    "devUrl": "http://127.0.0.1:5173",
+    "devStopTimeoutMs": 4500,
+    "watchPaths": ["assets"],
+    "watchIgnore": ["ignored"],
+    "beforeBuildCommand": ["echo one", "echo two"],
+    "beforeDevCommand": ["echo dev"],
+    "vFlags": { "default": "-d custom_def", "dev": ["-g"], "release": ["-d", "rel_flag"] }
+  },
+  "bundle": {
+    "external_bins": ["bin/${ext_name}"],
+    "minimum_system_version": "13.0"
+  }
+}'
+	os.write_file(os.join_path(proj, 'vulpi.config.json'), cfg_json)!
+	cfg := load_project_config(proj)!
+	assert cfg.dev_stop_timeout_ms == 4500
+	assert cfg.deprecated_top_level_resources
+	assert cfg.bundle.resources.len == 1
+	assert cfg.v_flags_for_profile('dev') == ['-d', 'custom_def', '-g']
+	assert cfg.v_flags_for_profile('release') == ['-d', 'custom_def', '-d', 'rel_flag']
+
+	// CLI-2: unified shell/list invocations
+	shell_inv := resolve_command_invocations(['echo a && echo b'])
+	assert shell_inv.len == 1 && (shell_inv[0].contains('-c') || shell_inv[0].contains('/C'))
+	argv_inv := resolve_command_invocations(['npm', 'run', 'build'])
+	assert argv_inv == [['npm', 'run', 'build']]
+	multi_inv := resolve_command_invocations(['npm run lint', 'npm run build'])
+	assert multi_inv.len == 2
+
+	// DEV-5: watch snapshot detects .h/.c/.m & watchPaths, respects watchIgnore, never follows symlinks
+	snap := collect_watch_snapshot_with_config(proj, cfg.watch_paths, cfg.watch_ignore)
+	assert 'native/shim.h' in snap
+	assert 'native/shim.c' in snap
+	assert 'native/shim.m' in snap
+	assert 'assets/prompt.txt' in snap
+	assert 'ignored/skip.h' !in snap
+	assert 'sym_loop/loop.h' !in snap
+
+	// DEV-9: dev staging copies bundle.resources and bundle.external_bins
+	dev_out := 'target/debug/m6dev'
+	staged := stage_dev_resources_and_bins(proj, dev_out, cfg, host_os_name(), host_arch_name())!
+	assert 'resources/assets/prompt.txt' in staged
+	assert ext_name in staged
+	assert os.read_file(os.join_path(proj, 'target', 'debug', 'resources', 'assets', 'prompt.txt'))! == 'prompt-data'
+	assert os.read_file(os.join_path(proj, 'target', 'debug', ext_name))! == 'tool-bin'
+
+	// DEV-3 & DEV-4: cleanup_dev_processes stops child, before_proc, and removes .vulpi/dev-url
+	$if !windows {
+		marker := write_dev_url_marker(proj, 'http://127.0.0.1:5173')!
+		assert os.is_file(marker)
+		mut bproc := start_before_dev_command(proj, 'sleep 15')!
+		mut cproc := os.new_process('/bin/sh')
+		cproc.set_args(['-c', 'sleep 15'])
+		cproc.run()
+		cleanup_dev_processes(proj, mut cproc, mut bproc, 200)
+		assert !os.is_file(marker)
+	}
+}
+
+fn test_m6_sec5_sec11_cli3_to_cli11_and_pkg9() ! {
+	root := os.join_path(os.temp_dir(), 'vulpi-cli-m6-cmds-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+
+	// SEC-5: permissions validate rejects schema-invalid manifest with exit 1
+	bad_perm_proj := os.join_path(root, 'bad-perms')
+	os.mkdir_all(bad_perm_proj)!
+	os.write_file(os.join_path(bad_perm_proj, 'vulpi.capabilities.json'),
+		'{"version":"1","capabilities":[{"command":"fs.read"}]}')!
+	assert run_cli(['vulpi', 'permissions', 'validate', bad_perm_proj]) == 1
+	assert run_cli(['vulpi', 'permissions', 'validate', bad_perm_proj, '--json']) == 1
+
+	// SEC-11 & CLI-11: vulpi migrate exact mapping + findings + unknown permissions grant nothing
+	tauri_proj := os.join_path(root, 'tauri-exact')
+	os.mkdir_all(os.join_path(tauri_proj, 'src-tauri', 'capabilities'))!
+	os.mkdir_all(os.join_path(tauri_proj, 'src-tauri', 'src'))!
+	os.write_file(os.join_path(tauri_proj, 'src-tauri', 'tauri.conf.json'),
+		'{"productName":"ExactApp","identifier":"com.example.exact","version":"1.0.0","app":{"windows":[{"label":"main","visible":false,"dragDropEnabled":false,"minWidth":600,"minHeight":400}],"security":{"csp":"default-src \'self\'"}},"bundle":{"resources":["prompts/*"]},"plugins":{"custom-plug":{}}}')!
+	os.write_file(os.join_path(tauri_proj, 'src-tauri', 'capabilities', 'default.json'),
+		'{"permissions":["fs:allow-write-text-file","custom:unknown-perm"]}')!
+	os.write_file(os.join_path(tauri_proj, 'src-tauri', 'src', 'lib.rs'),
+		'#[tauri::command]\nfn my_cmd() {}\nfn setup() { builder.register_uri_scheme_protocol("myapp", |_, _| {}); }\n')!
+	os.write_file(os.join_path(tauri_proj, 'src-tauri', 'Cargo.toml'),
+		'[dependencies]\ntauri-plugin-shell = "2"\n')!
+	rep := analyze_migration(tauri_proj, 'tauri')!
+	assert rep.vulpi_config_json.contains('"fs.write"')
+	assert !rep.vulpi_config_json.contains('"fs.read"')
+	assert !rep.vulpi_config_json.contains('"fs.list"')
+	assert !rep.vulpi_config_json.contains('"fs.stat"')
+	assert !rep.vulpi_config_json.contains('unknown-perm')
+	assert rep.findings.any(it.message.contains('Granted Vulpi capability "fs.write"'))
+	assert rep.findings.any(it.message.contains('Unrecognized Tauri permission "custom:unknown-perm"'))
+	assert rep.findings.any(it.message.contains('#[tauri::command]') && it.message.contains('my_cmd'))
+	assert rep.findings.any(it.message.contains('URI scheme'))
+	assert rep.findings.any(it.message.contains('bundle.resources'))
+	assert rep.findings.any(it.message.contains('window.visible'))
+	assert rep.findings.any(it.message.contains('app.security.csp'))
+	assert rep.findings.any(it.message.contains('tauri-plugin-shell'))
+
+	// CLI-3: module version mismatch detection
+	mod_root := os.join_path(root, 'vmodules')
+	os.mkdir_all(os.join_path(mod_root, 'vulpi', 'webview'))!
+	os.write_file(os.join_path(mod_root, 'vulpi', 'v.mod'),
+		"Module {\n\tname: 'vulpi'\n\tversion: '0.19.0'\n}\n")!
+	old_vmods := os.getenv('VMODULES')
+	defer { os.setenv('VMODULES', old_vmods, true) }
+	os.setenv('VMODULES', mod_root, true)
+	mut mismatch_err := ''
+	check_vulpi_module_version(root, false) or { mismatch_err = err.msg() }
+	assert mismatch_err.contains('0.19.0') && mismatch_err.contains(cli_version)
+	check_vulpi_module_version(root, true)!
+	os.write_file(os.join_path(mod_root, 'vulpi', 'v.mod'),
+		"Module {\n\tname: 'vulpi'\n\tversion: '${cli_version}'\n}\n")!
+	check_vulpi_module_version(root, false)!
+
+	// CLI-5: desktop target triples + host mismatch diagnostics + PKG-9 minimum_system_version
+	tos, tarch := parse_target_triple('darwin-arm64')!
+	assert tos == 'macos' && tarch == 'arm64'
+	mut host_err := ''
+	validate_target_host_compatibility('windows-x86_64', 'linux', 'x86_64') or {
+		host_err = err.msg()
+	}
+	assert host_err.contains('cannot compile desktop target')
+	mac_plan := make_build_plan_with_config('/tmp/app', 'app', '.', 'release', 'darwin-arm64',
+		false, 'clang', VulpiProjectConfig{
+			bundle: VulpiBundleConfig{
+				minimum_system_version: '13.0'
+			}
+		})!
+	assert mac_plan.build_cmd.join(' ').contains('-arch arm64')
+	assert mac_plan.build_cmd.join(' ').contains('-mmacosx-version-min=13.0')
+
+	// CLI-7 & CLI-8: check excludes node_modules/target/hidden dirs and creates empty assets stub when stale
+	chk_proj := os.join_path(root, 'chk-proj')
+	os.mkdir_all(os.join_path(chk_proj, 'node_modules', 'bad'))!
+	os.mkdir_all(os.join_path(chk_proj, 'target', 'debug'))!
+	os.mkdir_all(os.join_path(chk_proj, '.vulpi'))!
+	os.write_file(os.join_path(chk_proj, 'v.mod'), "Module {\n\tname: 'chkproj'\n\tversion: '0.1.0'\n}\n")!
+	os.write_file(os.join_path(chk_proj, 'main.v'), 'module main\nfn main() {}\n')!
+	os.write_file(os.join_path(chk_proj, 'node_modules', 'bad', 'bad_test.v'), 'syntax error')!
+	os.write_file(os.join_path(chk_proj, 'target', 'debug', 'old_test.v'), 'syntax error')!
+	os.write_file(os.join_path(chk_proj, 'vulpi_assets_gen.v'),
+		"module main\nfn x() { _ = \$embed_file('dist/missing.js') }\n")!
+	cplan := check_plan(chk_proj)!
+	assert !cplan.fmt_cmd.join(' ').contains('node_modules')
+	assert !cplan.test_cmd.join(' ').contains('node_modules')
+	assert is_assets_gen_stale(chk_proj)
+	ensure_empty_assets_stub(chk_proj, 'main.v', false)!
+	assert !is_assets_gen_stale(chk_proj)
+
+	// CLI-9: vulpi capabilities prints project manifest summary when present
+	cap_proj := os.join_path(root, 'cap-proj')
+	os.mkdir_all(cap_proj)!
+	os.write_file(os.join_path(cap_proj, 'vulpi.capabilities.json'),
+		'{"app_id":"com.example.cap","allow":[{"window":"main","command":"app.ping","origins":["vulpi://localhost"]}]}')!
+	summary := project_capabilities_summary(cap_proj, false) or {
+		assert false, 'expected project capabilities summary'
+		''
+	}
+	assert summary.contains('com.example.cap') && summary.contains('main:app.ping')
+	assert warn_deprecated_localhost_origin(cap_proj).len == 1
+
+	// CLI-10 & V-5: desktop-only doctor skips Android/javac; checks tcc/libgc
+	desk_proj := os.join_path(root, 'desk-only')
+	os.mkdir_all(desk_proj)!
+	os.write_file(os.join_path(desk_proj, 'vulpi.config.json'),
+		'{"name":"deskonly","version":"0.1.0"}')!
+	desk_checks := run_doctor_for_project(desk_proj, '')
+	assert !desk_checks.any(it.name == 'android_sdk' || it.name == 'javac')
+	assert desk_checks.any(it.name == 'v_tcc_libgc')
+	missing_tcc := check_tcc_and_libgc_from_v_exe('')
+	assert missing_tcc.name == 'v_tcc_libgc'
 }

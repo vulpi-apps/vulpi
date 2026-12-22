@@ -40,6 +40,9 @@ pub const command_window_unmaximize = 'window.unmaximize'
 // command_window_minimize is the capability and IPC command name for minimizing a window.
 pub const command_window_minimize = 'window.minimize'
 
+// command_window_unminimize is the capability and IPC command name for unminimizing a window.
+pub const command_window_unminimize = 'window.unminimize'
+
 // command_window_is_maximized is the capability and IPC command name for maximized queries.
 pub const command_window_is_maximized = 'window.is_maximized'
 
@@ -57,6 +60,9 @@ pub const command_window_inner_size = 'window.inner_size'
 
 // command_window_outer_size is the capability and IPC command name for outer frame dimensions.
 pub const command_window_outer_size = 'window.outer_size'
+
+// command_window_min_size is the capability and IPC command name for minimum window dimensions.
+pub const command_window_min_size = 'window.min_size'
 
 // command_window_outer_position is the capability and IPC command name for outer screen position.
 pub const command_window_outer_position = 'window.outer_position'
@@ -341,6 +347,9 @@ pub fn register_window(mut router ipc.Router, a Adapters) {
 	router.register(command_window_minimize, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_minimize(msg)!
 	})
+	router.register(command_window_unminimize, fn [a] (msg ipc.Message) !string {
+		return a.handle_window_unminimize(msg)!
+	})
 	router.register(command_window_is_maximized, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_is_maximized(msg)!
 	})
@@ -358,6 +367,9 @@ pub fn register_window(mut router ipc.Router, a Adapters) {
 	})
 	router.register(command_window_outer_size, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_outer_size(msg)!
+	})
+	router.register(command_window_min_size, fn [a] (msg ipc.Message) !string {
+		return a.handle_window_min_size(msg)!
 	})
 	router.register(command_window_outer_position, fn [a] (msg ipc.Message) !string {
 		return a.handle_window_outer_position(msg)!
@@ -399,7 +411,7 @@ pub fn (a Adapters) handle_window_set_title(msg ipc.Message) !string {
 	}
 	mut host := a.window_host()
 	host.set_window_title(inp.window_id, inp.title)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_show handles `window.show`.
@@ -408,7 +420,7 @@ pub fn (a Adapters) handle_window_show(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.show_window(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_hide handles `window.hide`.
@@ -417,7 +429,7 @@ pub fn (a Adapters) handle_window_hide(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.hide_window(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_focus handles `window.focus`.
@@ -426,7 +438,7 @@ pub fn (a Adapters) handle_window_focus(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.focus_window(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_is_focused handles `window.is_focused`.
@@ -465,7 +477,7 @@ pub fn (a Adapters) handle_window_set_size(msg ipc.Message) !string {
 	}
 	mut host := a.window_host()
 	host.set_window_size(inp.window_id, inp.width, inp.height, inp.logical)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_set_position handles `window.set_position`.
@@ -476,7 +488,7 @@ pub fn (a Adapters) handle_window_set_position(msg ipc.Message) !string {
 	}
 	mut host := a.window_host()
 	host.set_window_position(inp.window_id, inp.x, inp.y, inp.logical)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_maximize handles `window.maximize`.
@@ -485,7 +497,7 @@ pub fn (a Adapters) handle_window_maximize(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.maximize_window(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_unmaximize handles `window.unmaximize`.
@@ -494,7 +506,7 @@ pub fn (a Adapters) handle_window_unmaximize(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.unmaximize_window(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_minimize handles `window.minimize`.
@@ -503,7 +515,19 @@ pub fn (a Adapters) handle_window_minimize(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.minimize_window(id)!
-	return 'ok'
+	return a.ok_result()
+}
+
+// handle_window_unminimize handles `window.unminimize` (`DESK-6`).
+pub fn (a Adapters) handle_window_unminimize(msg ipc.Message) !string {
+	a.require_capability(command_window_unminimize)!
+	id := parse_window_id(msg.payload)!
+	mut host := a.window_host()
+	if mut host is hosts.WindowUnminimizeHost {
+		host.unminimize_window(id)!
+		return '{"ok":true}'
+	}
+	return error('vulpi.plugins.adapters: WindowHost does not implement WindowUnminimizeHost')
 }
 
 // handle_window_is_maximized handles `window.is_maximized`.
@@ -541,7 +565,7 @@ pub fn (a Adapters) handle_window_set_fullscreen(msg ipc.Message) !string {
 	}
 	mut host := a.window_host()
 	host.set_window_fullscreen(inp.window_id, inp.fullscreen)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_inner_size handles `window.inner_size`.
@@ -558,8 +582,24 @@ pub fn (a Adapters) handle_window_outer_size(msg ipc.Message) !string {
 	a.require_capability(command_window_outer_size)!
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
+	if mut host is hosts.WindowOuterSizeStatusHost {
+		sz := host.window_outer_size_with_status(id)!
+		return json2.encode(sz)
+	}
 	sz := host.window_outer_size(id)!
 	return json2.encode(sz)
+}
+
+// handle_window_min_size handles `window.min_size` (`DESK-10`).
+pub fn (a Adapters) handle_window_min_size(msg ipc.Message) !string {
+	a.require_capability(command_window_min_size)!
+	id := parse_window_id(msg.payload)!
+	mut host := a.window_host()
+	if mut host is hosts.WindowMinSizeHost {
+		sz := host.window_min_size(id)!
+		return json2.encode(sz)
+	}
+	return error('vulpi.plugins.adapters: WindowHost does not implement WindowMinSizeHost')
 }
 
 // handle_window_outer_position handles `window.outer_position`.
@@ -604,7 +644,7 @@ pub fn (a Adapters) handle_window_open_devtools(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.open_devtools(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_gdk_backend handles `window.gdk_backend`.
@@ -621,7 +661,7 @@ pub fn (a Adapters) handle_window_close(msg ipc.Message) !string {
 	id := parse_window_id(msg.payload)!
 	mut host := a.window_host()
 	host.close_window(id)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_window_set_status_bar handles `window.set_status_bar`.
@@ -636,7 +676,7 @@ pub fn (a Adapters) handle_window_set_status_bar(msg ipc.Message) !string {
 	}
 	mut host := a.mobile_host()
 	host.set_status_bar(inp)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_webview_capture_snapshot handles `webview.capture_snapshot`.
@@ -765,6 +805,13 @@ pub fn window_command_specs() []ipc.CommandSpec {
 			output_kind:    .string_type
 		},
 		ipc.CommandSpec{
+			command:        command_window_unminimize
+			description:    'Unminimize (deiconify/restore) the native window.'
+			capability:     command_window_unminimize
+			payload_format: 'json'
+			output_kind:    .string_type
+		},
+		ipc.CommandSpec{
 			command:        command_window_is_maximized
 			description:    'Report whether the native window is maximized.'
 			capability:     command_window_is_maximized
@@ -812,6 +859,18 @@ pub fn window_command_specs() []ipc.CommandSpec {
 			command:          command_window_outer_size
 			description:      'Query the outer window frame size in physical pixels.'
 			capability:       command_window_outer_size
+			payload_format:   'json'
+			output_type_name: 'WindowOuterSize'
+			output_fields:    [
+				ipc.FieldSpec{ name: 'width', kind: .int_type },
+				ipc.FieldSpec{ name: 'height', kind: .int_type },
+				ipc.FieldSpec{ name: 'frame_known', kind: .bool_type, required: false },
+			]
+		},
+		ipc.CommandSpec{
+			command:          command_window_min_size
+			description:      'Query the minimum allowed window size in physical pixels.'
+			capability:       command_window_min_size
 			payload_format:   'json'
 			output_type_name: 'WindowSize'
 			output_fields:    [

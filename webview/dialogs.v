@@ -146,7 +146,10 @@ pub fn set_message_dialog_test_hook(hook ?MessageDialogTestHook) {
 	st.message_hook = hook
 }
 
-fn dialog_test_mode_allowed_with(is_test_or_debug bool, automation_flag bool, env_auto string, env_wv_auto string) bool {
+fn dialog_test_mode_allowed_with_release(is_release bool, allow_automation bool, is_test_or_debug bool, automation_flag bool, env_auto string, env_wv_auto string) bool {
+	if is_release && !allow_automation {
+		return false
+	}
 	if is_test_or_debug || automation_flag {
 		return true
 	}
@@ -159,7 +162,15 @@ fn dialog_test_mode_allowed_with(is_test_or_debug bool, automation_flag bool, en
 	return false
 }
 
+fn dialog_test_mode_allowed_with(is_test_or_debug bool, automation_flag bool, env_auto string, env_wv_auto string) bool {
+	return dialog_test_mode_allowed_with_release(release_build(), automation_allowed(),
+		is_test_or_debug, automation_flag, env_auto, env_wv_auto)
+}
+
 fn dialog_test_mode_allowed() bool {
+	if !automation_allowed() {
+		return false
+	}
 	mut is_test_or_debug := false
 	$if test {
 		is_test_or_debug = true

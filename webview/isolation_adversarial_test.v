@@ -1,6 +1,8 @@
 module webview
 
 import os
+import vulpi.capabilities
+import vulpi.ipc
 
 // test_adversarial_nested_iframes_and_forged_bridge_tokens tests iframe and token isolation.
 fn test_adversarial_nested_iframes_and_forged_bridge_tokens() {
@@ -162,4 +164,115 @@ fn test_navigation_filter_blocks_custom_scheme_blob_and_subframes() {
 	assert !check_navigation_frame('javascript:alert(1)', permissive_filter_cfg, true)
 	assert !check_navigation_frame('data:text/html,hi', permissive_filter_cfg, true)
 	assert !check_navigation_frame('blob:vulpi://app/1234', permissive_filter_cfg, true)
+}
+
+fn test_untrusted_frame_defaults_isolates_child_frames_from_bridge_and_schemes() ! {
+	cfg := untrusted_frame_defaults()
+	cfg.validate()!
+	assert cfg.bridge_main_frame_only
+	assert cfg.allow_subframe_origins.len == 0
+	assert cfg.disable_webrtc
+	assert cfg.disable_link_preconnect
+	assert cfg.strict_guards
+	assert cfg.csp == default_csp_header
+
+	// Child frames cannot navigate to vulpi:// or asset:// under untrusted_frame_defaults.
+	assert !check_navigation_frame('vulpi://app/index.html', cfg, false)
+	assert !check_navigation_frame('vulpi://ipc-bin/payload', cfg, false)
+	assert !check_navigation_frame('asset://localhost/tmp/secret.txt', cfg, false)
+	// Main frame can still load app scheme.
+	assert check_navigation_frame('vulpi://app/index.html', cfg, true)
+
+	// Child frames cannot initialize window.__vulpi__ unless explicitly opted in.
+	assert bridge_script_source.contains('window !== window.top && !window.__vulpi_allow_subframe__')
+
+	// ProtocolRegistry and AssetRegistry refuse child-frame requests with 403.
+	mut reg := new_protocol_registry()
+	reg.register_text_asset('index.html', '<h1>App</h1>', 'text/html')!
+	mut store := new_ipc_binary_store(1024)
+	reg.attach_binary_store(&store)
+	_, bin_uri := store.put_random('application/octet-stream', [u8(1), 2], {}, 1, false)!
+
+	assert (reg.resolve_request(ProtocolRequest{
+		uri:        'vulpi://app/index.html'
+		frame_kind: .child
+	})!).status == 403
+	assert (reg.resolve_request(ProtocolRequest{
+		uri:        bin_uri
+		frame_kind: .child
+	})!).status == 403
+
+	tmp := os.join_path(os.temp_dir(), 'vulpi_doc5_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	os.mkdir_all(tmp)!
+	defer { os.rmdir_all(tmp) or {} }
+	fp := os.join_path(tmp, 'data.txt')
+	os.write_file(fp, 'secret')!
+	mut assets := new_asset_registry()
+	asset := assets.register_asset(path: fp)!
+	assets.install(mut reg, 'asset')!
+	assert (reg.resolve_request(ProtocolRequest{
+		uri:        asset.url
+		frame_kind: .child
+	})!).status == 403
+}
+
+fn test_child_frame_cannot_invoke_ipc_bin() ! {
+	mut reg := new_protocol_registry()
+	reg.set_cors_origin('vulpi://app')
+	reg.register_ipc_bin_invoke_handler(fn (req ProtocolRequest) ProtocolResponse {
+		return ProtocolResponse{
+			status: 200
+			body:   req.body
+		}
+	})
+
+	// Child frame POST to vulpi://ipc-bin/__invoke/<cmd> must fail closed with 403.
+	child_reg_resp := reg.resolve_request(ProtocolRequest{
+		uri:        'vulpi://ipc-bin/__invoke/echo'
+		method:     'POST'
+		frame_kind: .child
+		headers:    {
+			'Origin':         'vulpi://app'
+			'Sec-Fetch-Dest': 'iframe'
+		}
+		body:       [u8(1), 2, 3]
+	})!
+	assert child_reg_resp.status == 403
+
+	// Same-origin child frame reading parent's frame_token must still be denied
+	// when bridge_main_frame_only is true and allow_subframe_origins is empty.
+	mut router := ipc.new_router()
+	router.register_binary_raw('bin.echo', fn (req ipc.BinaryRequest) ![]u8 {
+		return req.data
+	})
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: '*'
+		scopes:  ['vulpi://app']
+	})
+	ctx := &BridgeContext{
+		view:                   unsafe { voidptr(1) }
+		router:                 &router
+		perms:                  perms
+		window:                 'main'
+		origin:                 'vulpi://app'
+		enabled:                true
+		frame_token:            'tok-child-leak'
+		require_frame_token:    true
+		bridge_main_frame_only: true
+	}
+	child_bridge_resp := handle_bridge_ipc_bin_invoke(ctx, ProtocolRequest{
+		path:       'bin.echo'
+		method:     'POST'
+		frame_kind: .child
+		headers:    {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'tok-child-leak'
+			'Sec-Fetch-Dest':      'iframe'
+		}
+		body:       [u8(9), 8]
+	})
+	assert child_bridge_resp.status == 403
 }

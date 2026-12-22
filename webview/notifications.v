@@ -7,6 +7,9 @@ import x.json2
 // notification_activated_event is the bridge event emitted when a user activates a notification.
 pub const notification_activated_event = 'notification:activated'
 
+// notification_closed_event is the bridge event emitted when a desktop notification closes (`DESK-2`).
+pub const notification_closed_event = 'notification:closed'
+
 $if linux || darwin || windows {
 	fn C.vulpi_notification_set_click_actions(actions_csv &char)
 }
@@ -45,12 +48,25 @@ pub:
 // NotificationActivatedCallback receives desktop notification click/activation events.
 pub type NotificationActivatedCallback = fn (ev NotificationActivatedEvent)
 
+// NotificationClosedEvent describes a desktop notification close event (`DESK-2`).
+pub struct NotificationClosedEvent {
+pub:
+	// id is the notification identifier (`NotificationOptions.id` or native ID).
+	id string
+	// reason is the D-Bus close reason (1=expired, 2=dismissed, 3=closed, 4=undefined).
+	reason u32
+}
+
+// NotificationClosedCallback receives desktop notification close events.
+pub type NotificationClosedCallback = fn (ev NotificationClosedEvent)
+
 @[heap]
 struct NotificationHub {
 mut:
-	mu        &sync.Mutex = sync.new_mutex()
-	callbacks []NotificationActivatedCallback
-	next_id   u64 = 1
+	mu               &sync.Mutex = sync.new_mutex()
+	callbacks        []NotificationActivatedCallback
+	closed_callbacks []NotificationClosedCallback
+	next_id          u64 = 1
 }
 
 const g_notif_hub = &NotificationHub{
@@ -102,12 +118,24 @@ pub fn on_notification_activated(cb NotificationActivatedCallback) {
 	hub.callbacks << cb
 }
 
-// clear_notification_callbacks removes all registered activation callbacks.
+// on_notification_closed registers a callback invoked when a notification closes (`DESK-2`).
+pub fn on_notification_closed(cb NotificationClosedCallback) {
+	if cb == unsafe { nil } {
+		return
+	}
+	mut hub := g_notif_hub
+	hub.mu.lock()
+	defer { hub.mu.unlock() }
+	hub.closed_callbacks << cb
+}
+
+// clear_notification_callbacks removes all registered activation and close callbacks.
 pub fn clear_notification_callbacks() {
 	mut hub := g_notif_hub
 	hub.mu.lock()
 	defer { hub.mu.unlock() }
 	hub.callbacks.clear()
+	hub.closed_callbacks.clear()
 }
 
 // set_notification_focus_window registers the native window handle raised on
@@ -143,10 +171,27 @@ pub fn bridge_notification_activated_script(ev NotificationActivatedEvent) strin
 	return bridge_emit_script(notification_activated_event, json2.encode(ev))
 }
 
+// bridge_notification_closed_script builds a `window.__vulpi__.emit` call for `ev` (`DESK-2`).
+pub fn bridge_notification_closed_script(ev NotificationClosedEvent) string {
+	return bridge_emit_script(notification_closed_event, json2.encode(ev))
+}
+
 fn dispatch_notification_activated(ev NotificationActivatedEvent) {
 	mut hub := g_notif_hub
 	hub.mu.lock()
 	cbs := hub.callbacks.clone()
+	hub.mu.unlock()
+	for cb in cbs {
+		if cb != unsafe { nil } {
+			cb(ev)
+		}
+	}
+}
+
+fn dispatch_notification_closed(ev NotificationClosedEvent) {
+	mut hub := g_notif_hub
+	hub.mu.lock()
+	cbs := hub.closed_callbacks.clone()
 	hub.mu.unlock()
 	for cb in cbs {
 		if cb != unsafe { nil } {
@@ -264,6 +309,19 @@ pub fn (ticket NotificationTicket) state() !NotificationState {
 		return UnsupportedError{
 			message: 'webview: native notifications are unsupported on this platform'
 		}
+	}
+}
+
+// error_message returns the native submission failure reason if `state()` is
+// `.failed`, or `''` otherwise (`DESK-2`).
+pub fn (ticket NotificationTicket) error_message() string {
+	if ticket.handle == unsafe { nil } {
+		return ''
+	}
+	$if linux || darwin || windows {
+		return native_notification_error(ticket.handle)
+	} $else {
+		return ''
 	}
 }
 

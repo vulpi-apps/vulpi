@@ -1,5 +1,6 @@
 module adapters
 
+import compress.gzip
 import encoding.base64
 import json2
 import net
@@ -218,24 +219,24 @@ fn test_json_escaping_in_os_info_and_i18n_locale() {
 // test_command_specs_covers_all_non_reserved_plugins verifies TS codegen coverage.
 fn test_command_specs_covers_all_non_reserved_plugins() {
 	specs := command_specs()
-	assert specs.len == 132
+	assert specs.len == 136
 	ts := ipc.generate_typescript_bindings(specs)
 	for expected in ['fsRead', 'fsWrite', 'fsStat', 'storageGet', 'storageSet', 'httpGet', 'httpRequest',
 		'logWrite', 'osInfo', 'i18nLocale', 'i18nNative', 'localhostStatus', 'localhostStart',
 		'localhostStop', 'oauthStart', 'oauthCallback', 'powerInfo', 'connectivityInfo', 'printingPrint',
 		'printingExportPdf', 'processInfo', 'windowSetTitle', 'windowShow', 'windowIsVisible',
 		'windowSetSize', 'windowAvailableMonitors', 'windowGdkBackend', 'windowOpenDevtools',
-		'windowSetStatusBar', 'webviewCaptureSnapshot', 'grantCheck', 'assetRegister', 'fsMove',
-		'fsTree', 'httpRequestV2', 'httpStream', 'httpDownload', 'confinementCapabilities',
-		'openerOpenUrl', 'idleUserIdleMs', 'pathsAppDataDir', 'menuSet', 'menuSetAccelerator',
-		'dialogOpen', 'dialogSave', 'dialogMessage', 'notificationShow', 'fileDropDraggedPaths',
-		'fileDropGrantPaths', 'clipboardReadText', 'secureStorageGet', 'windowBoundsCapture',
-		'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel', 'sidecarList', 'permissionsCheck',
-		'permissionsQuery', 'permissionsRequest', 'hapticsImpact', 'hapticsNotification',
-		'hapticsSelection', 'hapticsVibrate', 'shareCanShare', 'shareShare', 'biometricsIsAvailable',
-		'biometricsAuthenticate', 'geolocationGetCurrentPosition', 'geolocationWatchPosition',
-		'geolocationClearWatch', 'keyboardShow', 'keyboardHide', 'keyboardSetResizeMode',
-		'cameraCapturePhoto', 'cameraPickImage', 'cameraScanBarcode'] {
+		'windowUnminimize', 'windowMinSize', 'menuSetAccelerators', 'windowSetStatusBar',
+		'webviewCaptureSnapshot', 'grantCheck', 'assetRegister', 'fsMove', 'fsTree', 'httpRequestV2',
+		'httpStream', 'httpDownload', 'confinementCapabilities', 'openerOpenUrl', 'idleUserIdleMs',
+		'pathsAppDataDir', 'menuSet', 'menuSetAccelerator', 'dialogOpen', 'dialogSave', 'dialogMessage',
+		'notificationShow', 'fileDropDraggedPaths', 'fileDropGrantPaths', 'clipboardReadText',
+		'secureStorageGet', 'windowBoundsCapture', 'sidecarRun', 'sidecarWriteStdin', 'sidecarCancel',
+		'sidecarList', 'permissionsCheck', 'permissionsQuery', 'permissionsRequest', 'hapticsImpact',
+		'hapticsNotification', 'hapticsSelection', 'hapticsVibrate', 'shareCanShare', 'shareShare',
+		'biometricsIsAvailable', 'biometricsAuthenticate', 'geolocationGetCurrentPosition',
+		'geolocationWatchPosition', 'geolocationClearWatch', 'keyboardShow', 'keyboardHide',
+		'keyboardSetResizeMode', 'cameraCapturePhoto', 'cameraPickImage', 'cameraScanBarcode'] {
 		assert ts.contains(expected), 'missing TS binding for ${expected}'
 	}
 }
@@ -1344,7 +1345,7 @@ int main(void) {
 	return out
 }
 
-fn test_register_dez_plugins_with_specs_and_close_resources() {
+fn test_register_extended_plugins_with_specs_and_close_resources() {
 	root := make_test_root('dez_wire')
 	defer { os.rmdir_all(root) or {} }
 	helper := compile_adapters_sleeper(root)!
@@ -1352,7 +1353,7 @@ fn test_register_dez_plugins_with_specs_and_close_resources() {
 	scoped := fs.new_scoped_fs(root)!
 	mut logger := log.new_logger(.debug)
 	mut perms := capabilities.new_permission_set()
-	for spec in dez_command_specs() {
+	for spec in extended_command_specs() {
 		perms.grant(capabilities.Capability{
 			window:  'main'
 			command: spec.command
@@ -1373,8 +1374,8 @@ fn test_register_dez_plugins_with_specs_and_close_resources() {
 	})!
 
 	mut router := ipc.new_router()
-	register_dez_plugins_with_specs(mut router, ads)!
-	for spec in dez_command_specs() {
+	register_extended_plugins_with_specs(mut router, ads)!
+	for spec in extended_command_specs() {
 		assert router.has_handler(spec.command)
 		_ = router.get_spec(spec.command)!
 	}
@@ -1762,4 +1763,620 @@ fn test_track_c2_adapter_policies_popup_coords_and_resource_dir() ! {
 	// 4. paths.resolve_resource uses the initialized/configured resource_dir.
 	resolved := router.dispatch(ipc.new_message('p1', command_paths_resolve_resource, '{"path":"asset.txt"}'))!
 	assert resolved == os.join_path(res_dir, 'asset.txt')
+}
+
+fn ext_test_root(name string) string {
+	root := os.join_path(os.temp_dir(), 'vulpi_ext_adapters_${name}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	return root
+}
+
+fn ext_grant_all() capabilities.PermissionSet {
+	mut perms := capabilities.new_permission_set()
+	for command in [command_http_get, command_http_request, command_http_request_v2,
+		command_http_stream, command_http_cancel, command_http_download, command_opener_open_url,
+		command_opener_open_path, command_opener_reveal_in_dir, command_idle_user_idle_ms,
+		command_paths_resolve_resource, command_paths_resource_dir, command_paths_executable_dir,
+		command_paths_app_data_dir, command_paths_app_config_dir, command_paths_app_cache_dir,
+		command_paths_app_log_dir, command_paths_home_dir, command_paths_temp_dir] {
+		perms.grant(capabilities.Capability{
+			window:  'main'
+			command: command
+		})
+	}
+	return perms
+}
+
+fn serve_ext_http_test(mut l net.TcpListener, port int, gz_payload []u8) {
+	for _ in 0 .. 5 {
+		mut conn := l.accept() or { break }
+		mut buf := []u8{len: 8192}
+		n := conn.read(mut buf) or {
+			conn.close() or {}
+			continue
+		}
+		req := buf[..n].clone().bytestr()
+		if req.starts_with('OPTIONS ') {
+			conn.write_string('HTTP/1.1 204 No Content\r\nAllow: GET, OPTIONS\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		} else if req.starts_with('GET /redirect ') {
+			conn.write_string('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${port}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		} else if req.starts_with('GET /final ') {
+			has_dup := req.contains('X-Multi: one') && req.contains('X-Multi: two')
+			body := if has_dup { 'dup-ok' } else { 'missing-dup' }
+			conn.write_string('HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nX-Echo: yes\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+		} else if req.starts_with('GET /raw-gz ') {
+			mut hdr := 'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${gz_payload.len}\r\nConnection: close\r\n\r\n'.bytes()
+			hdr << gz_payload
+			conn.write(hdr) or {}
+		} else if req.starts_with('GET /stream ') {
+			conn.write_string('HTTP/1.1 200 Stream OK\r\nX-Stream: alpha\r\nSet-Cookie: s=1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nchunk12345') or {}
+		}
+		conn.close() or {}
+	}
+	l.close() or {}
+}
+
+fn test_extended_http_v2_stream_and_raw_headers_wire_e2e() ! {
+	root := ext_test_root('http-e2e')
+	defer { os.rmdir_all(root) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	gz_payload := gzip.compress('hello-gz'.bytes())!
+
+	spawn serve_ext_http_test(mut listener, port, gz_payload)
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.info)
+	ads := new_adapters_with_http(scoped, http.HttpClient{
+		allowed_hosts: ['127.0.0.1']
+		max_redirects: 10
+	}, mut logger, ext_grant_all(), 'main', '')
+
+	mut events := []string{}
+	ev_ptr := &events
+	ads.set_channel_emitter(fn [ev_ptr] (ch_id string, kind ipc.ChannelEventKind, payload string) {
+		unsafe {
+			(*ev_ptr) << '${ch_id}:${kind}:${payload}'
+		}
+	})
+
+	mut router := ipc.new_router()
+	ads.register_with_specs(mut router)!
+
+	// 1. OPTIONS method support
+	opt_raw := router.dispatch(ipc.new_message('opt1', command_http_request_v2, json2.encode({
+		'method': 'OPTIONS'
+		'url':    'http://127.0.0.1:${port}/final'
+	})))!
+	assert opt_raw.contains('"status_code":204')
+
+	// 2. redirect_policy + raw_headers array input + response raw_headers / status_text / final_url
+	req_payload := '{"method":"GET","url":"http://127.0.0.1:${port}/redirect","redirect_policy":"follow","max_redirects":10,"connect_timeout_ms":2000,"request_timeout_ms":5000,"raw_headers":[["X-Multi","one"],["X-Multi","two"]]}'
+	resp_raw := router.dispatch(ipc.new_message('req1', command_http_request_v2, req_payload))!
+	resp_any := json2.decode[json2.Any](resp_raw)!
+	resp_map := resp_any.as_map()
+	assert resp_map['status_code']!.int() == 200
+	assert resp_map['status_text']!.str() == 'OK'
+	assert resp_map['body']!.str() == 'dup-ok'
+	assert resp_map['final_url']!.str() == 'http://127.0.0.1:${port}/final'
+	raw_hdrs := resp_map['raw_headers']!.as_array()
+	mut cookie_count := 0
+	for pair_any in raw_hdrs {
+		pair := pair_any.as_array()
+		if pair.len == 2 && pair[0].str() == 'set-cookie' {
+			cookie_count++
+		}
+	}
+	assert cookie_count == 2
+
+	// 3. auto_decompress: false bridges to raw_compressed: true
+	gz_raw := router.dispatch(ipc.new_message('gz1', command_http_request_v2, '{"method":"GET","url":"http://127.0.0.1:${port}/raw-gz","auto_decompress":false}'))!
+	gz_map := json2.decode[json2.Any](gz_raw)!.as_map()
+	assert gz_map['body']!.str().bytes() == gz_payload
+
+	// 4. http.stream emits headers with status_text/raw_headers/final_url before chunks
+	assert router.dispatch(ipc.new_message('st1', command_http_stream, json2.encode({
+		'channel_id': 'ch-head'
+		'stream_id':  's-head'
+		'url':        'http://127.0.0.1:${port}/stream'
+	})))! == 'ok'
+	mut header_idx := -1
+	mut chunk_idx := -1
+	mut done_idx := -1
+	for idx, ev in events {
+		if ev.contains('"kind":"headers"') {
+			header_idx = idx
+			assert ev.contains('"status_text":"Stream OK"')
+			assert ev.contains('"x-stream":"alpha"')
+			assert ev.contains('"raw_headers"')
+			assert ev.contains('"final_url":"http://127.0.0.1:${port}/stream"')
+		} else if ev.contains('"kind":"chunk"') && chunk_idx < 0 {
+			chunk_idx = idx
+		} else if ev.contains('"kind":"done"') {
+			done_idx = idx
+			assert ev.contains('"total_bytes":10')
+			assert ev.contains('"final_url":"http://127.0.0.1:${port}/stream"')
+		}
+	}
+	assert header_idx >= 0
+	assert chunk_idx > header_idx
+	assert done_idx > chunk_idx
+}
+
+fn test_extended_adapters_opener_policy_manifest_and_resource_dir_parity() ! {
+	root := ext_test_root('c2-parity')
+	defer { os.rmdir_all(root) or {} }
+	bin_dir := os.join_path(root, 'opt', 'bin')
+	res_dir := os.join_path(root, 'opt', 'resources')
+	os.mkdir_all(bin_dir)!
+	os.mkdir_all(res_dir)!
+	os.write_file(os.join_path(res_dir, 'logo.svg'), '<svg/>')!
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.info)
+	ads := new_adapters(scoped, mut logger, ext_grant_all(), 'main', '')
+	ads.set_executable_dir(bin_dir)
+	ads.set_app_id('dev.vulpi.testapp')
+	ads.set_opener_dispatch(fn (_act opener.OpenerAction, _target string, _with string) ! {})
+	ads.set_manifest_config(capabilities.ManifestConfig{
+		app_id: 'dev.vulpi.testapp'
+		opener: capabilities.OpenerPolicy{
+			allowed_url_schemes: ['https']
+			allowed_url_hosts:   ['allowed.example']
+		}
+	})
+
+	// Register only extended plugins directly (without register_track_c) to ensure extended_adapters enforces manifest/policy.
+	mut router := ipc.new_router()
+	register_extended_plugins_with_specs(mut router, ads)!
+
+	assert router.dispatch(ipc.new_message('p1', command_paths_resource_dir, ''))! == res_dir
+	assert router.dispatch(ipc.new_message('p2', command_paths_resolve_resource, 'logo.svg'))! == os.join_path(res_dir,
+		'logo.svg')
+
+	assert router.dispatch(ipc.new_message('o1', command_opener_open_url, '{"url":"https://allowed.example/docs"}'))! == 'ok'
+	mut blocked := false
+	router.dispatch(ipc.new_message('o2', command_opener_open_url, '{"url":"https://denied.example/"}')) or {
+		blocked = true
+	}
+	assert blocked
+
+	// idle.user_idle_ms returns valid JSON ('null' or non-negative integer) cleanly.
+	idle_out := router.dispatch(ipc.new_message('i1', command_idle_user_idle_ms, ''))!
+	assert idle_out == 'null' || idle_out.i64() >= 0
+}
+
+fn serve_ext_proxy_test(mut l net.TcpListener, port int) {
+	for _ in 0 .. 5 {
+		mut conn := l.accept() or { break }
+		mut buf := []u8{len: 4096}
+		n := conn.read(mut buf) or {
+			conn.close() or {}
+			continue
+		}
+		req := buf[..n].clone().bytestr()
+		if req.starts_with('GET http://example.com/proxied ') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nvia-prox') or {}
+		} else if req.starts_with('GET http://example.com/dl ') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndl-ok!') or {}
+		} else if req.starts_with('GET /dl-redir ') {
+			conn.write_string('HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${port}/dl-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		} else if req.starts_with('GET /dl-target ') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\ninh!') or {}
+		} else {
+			conn.write_string('HTTP/1.1 400 Bad Proxy Req\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+		}
+		conn.close() or {}
+	}
+	l.close() or {}
+}
+
+fn test_extended_http_proxy_url_per_request_and_download() ! {
+	root := ext_test_root('http-proxy-bug1')
+	defer { os.rmdir_all(root) or {} }
+
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := listener.addr()!.port()!
+	spawn serve_ext_proxy_test(mut listener, port)
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.info)
+	ads := new_adapters_with_http(scoped, http.HttpClient{
+		allowed_hosts:       ['example.com', '127.0.0.1']
+		allow_plain_http:    true
+		allow_private_proxy: true
+	}, mut logger, ext_grant_all(), 'main', '')
+	mut router := ipc.new_router()
+	register_extended_plugins_with_specs(mut router, ads)!
+
+	proxy_url := 'http://127.0.0.1:${port}'
+	raw_resp := router.dispatch(ipc.new_message('px1', command_http_request_v2, json2.encode({
+		'method':    'GET'
+		'url':       'http://example.com/proxied'
+		'proxy_url': proxy_url
+	})))!
+	assert raw_resp.contains('"status_code":200')
+	assert raw_resp.contains('"body":"via-prox"')
+
+	dl_resp := router.dispatch(ipc.new_message('px2', command_http_download, '{"url":"http://example.com/dl","proxy_url":"${proxy_url}","connect_timeout_ms":2000,"auto_decompress":false}'))!
+	assert dl_resp.contains('"status_code":200')
+	assert dl_resp.contains('"size":6')
+
+	// Omitting redirect_policy/redirects inherits HttpClient.default_redirect_policy (.error here, .follow if configured).
+	mut denied_dl := false
+	router.dispatch(ipc.new_message('px3', command_http_download, '{"url":"http://127.0.0.1:${port}/dl-redir"}')) or {
+		denied_dl = true
+	}
+	assert denied_dl
+
+	ads_follow := new_adapters_with_http(scoped, http.HttpClient{
+		allowed_hosts:           ['127.0.0.1']
+		default_redirect_policy: .follow
+	}, mut logger, ext_grant_all(), 'main', '')
+	mut r_follow := ipc.new_router()
+	register_extended_plugins_with_specs(mut r_follow, ads_follow)!
+	inh_resp := r_follow.dispatch(ipc.new_message('px4', command_http_download, '{"url":"http://127.0.0.1:${port}/dl-redir"}'))!
+	assert inh_resp.contains('"status_code":200')
+	assert inh_resp.contains('"size":4')
+}
+
+struct MockExtendedWindowAndMenuHost {
+mut:
+	shown          bool
+	unminimized    int
+	min_w          int = 600
+	min_h          int = 400
+	frame_known    bool
+	accel_batch    map[string]string
+	saved_dialog   bool
+	installed_menu []hosts.DesktopMenuItem
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) set_window_title(_id int, _title string) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) show_window(_id int) ! {
+	m.shown = true
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) hide_window(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) focus_window(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) is_window_focused(_id int) !bool {
+	return true
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) set_window_size(_id int, _w int, _h int, _l bool) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) set_window_position(_id int, _x int, _y int, _l bool) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) maximize_window(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) unmaximize_window(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) minimize_window(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) unminimize_window(_id int) ! {
+	m.unminimized++
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) is_window_maximized(_id int) !bool {
+	return false
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) is_window_minimized(_id int) !bool {
+	return false
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) is_window_fullscreen(_id int) !bool {
+	return false
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) set_window_fullscreen(_id int, _e bool) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_inner_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: 900, height: 700 }
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_outer_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: 900, height: 700, frame_known: m.frame_known }
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_outer_size_with_status(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: 900, height: 700, frame_known: m.frame_known }
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_min_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: m.min_w, height: m.min_h }
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_outer_position(_id int) !hosts.WindowPositionPayload {
+	return hosts.WindowPositionPayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_scale_factor(_id int) !f64 {
+	return 1.0
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) available_monitors(_id int) ![]hosts.WindowMonitorPayload {
+	return []
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) primary_monitor(_id int) !hosts.WindowMonitorPayload {
+	return hosts.WindowMonitorPayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) open_devtools(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) gdk_backend(_id int) string {
+	return 'wayland'
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) close_window(_id int) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) menu_set(items []hosts.DesktopMenuItem) ! {
+	m.installed_menu = items.clone()
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) menu_popup(_items []hosts.DesktopMenuItem) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) menu_set_accelerator(_id string, _accel string) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) menu_set_accelerators(updates map[string]string) ! {
+	m.accel_batch = updates.clone()
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) menu_set_checked(_id string, _checked bool) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) menu_set_enabled(_id string, _enabled bool) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) dialog_open(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
+	return hosts.DesktopDialogPayload{ cancelled: true }
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) dialog_save(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
+	m.saved_dialog = true
+	return hosts.DesktopDialogPayload{ cancelled: true }
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) dialog_message(_inp hosts.DesktopMessageInput) !hosts.DesktopMessagePayload {
+	return hosts.DesktopMessagePayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) notification_show(_inp hosts.DesktopNotificationInput) !hosts.DesktopNotificationPayload {
+	return hosts.DesktopNotificationPayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) file_drop_dragged_paths() []string {
+	return []
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) file_drop_consume_paths(_wv string, _req []string) ![]string {
+	return []
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) clipboard_read_text() !hosts.DesktopClipboardTextPayload {
+	return hosts.DesktopClipboardTextPayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) clipboard_write_text(_t string) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) secure_storage_get(_a string, _k string) !hosts.DesktopSecretValuePayload {
+	return hosts.DesktopSecretValuePayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) secure_storage_set(_a string, _k string, _v string) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) secure_storage_delete(_a string, _k string) ! {}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_bounds_capture(_id int) !hosts.DesktopWindowBoundsPayload {
+	return hosts.DesktopWindowBoundsPayload{}
+}
+
+fn (mut m MockExtendedWindowAndMenuHost) window_bounds_restore(_id int, _b hosts.DesktopWindowBoundsPayload) ! {}
+
+fn test_selective_adapters_options_without_fs_store_logger_and_desk_commands() ! {
+	mut perms := capabilities.new_permission_set()
+	only := [command_window_show, command_dialog_save, command_window_unminimize,
+		command_window_min_size, command_window_outer_size, command_menu_set_accelerators]
+	for cmd in only {
+		perms.grant(capabilities.Capability{
+			window:  'main'
+			command: cmd
+		})
+	}
+	ads := new_adapters_with_options(
+		only:           only
+		perms:          perms
+		window:         'main'
+		json_responses: true
+	)
+	mut host := &MockExtendedWindowAndMenuHost{
+		frame_known: false
+	}
+	ads.set_window_host(host)
+	ads.set_desktop_host(host)
+
+	mut router := ipc.new_router()
+	ads.register_with_specs(mut router)!
+	assert router.specs().len == only.len
+	assert router.has_handler(command_window_show)
+	assert router.has_handler(command_dialog_save)
+	assert router.has_handler(command_window_unminimize)
+	assert router.has_handler(command_window_min_size)
+	assert router.has_handler(command_menu_set_accelerators)
+	assert !router.has_handler(command_fs_read)
+	assert !router.has_handler(command_storage_get)
+	assert !router.has_handler(command_log_write)
+
+	// IPC-11 json_responses: true returns {"ok":true}
+	assert router.dispatch(ipc.new_message('s1', command_window_show, ''))! == '{"ok":true}'
+	assert host.shown
+
+	// DESK-6 window.unminimize
+	assert router.dispatch(ipc.new_message('u1', command_window_unminimize, ''))! == '{"ok":true}'
+	assert host.unminimized == 1
+
+	// DESK-10 window.min_size & window.outer_size (frame_known)
+	min_sz := json2.decode[WindowSizePayload](router.dispatch(ipc.new_message('m1',
+		command_window_min_size, ''))!)!
+	assert min_sz.width == 600 && min_sz.height == 400
+	out_sz := json2.decode[WindowSizePayload](router.dispatch(ipc.new_message('o1',
+		command_window_outer_size, ''))!)!
+	assert !out_sz.frame_known
+
+	// DESK-11 menu.set_accelerators (both updates and accelerators keys)
+	assert router.dispatch(ipc.new_message('mb1', command_menu_set_accelerators,
+		'{"updates":{"file.save":"CmdOrCtrl+S","file.close":"CmdOrCtrl+W"}}'))! == '{"ok":true}'
+	assert host.accel_batch['file.save'] == 'CmdOrCtrl+S'
+	assert host.accel_batch['file.close'] == 'CmdOrCtrl+W'
+	assert router.dispatch(ipc.new_message('mb2', command_menu_set_accelerators,
+		'{"accelerators":{"save":"CmdOrCtrl+S","open":"CmdOrCtrl+O"}}'))! == '{"ok":true}'
+	assert host.accel_batch['save'] == 'CmdOrCtrl+S'
+	assert host.accel_batch['open'] == 'CmdOrCtrl+O'
+	mut bad_accel := false
+	router.dispatch(ipc.new_message('mb3', command_menu_set_accelerators,
+		'{"accelerators":"invalid"}')) or { bad_accel = true }
+	assert bad_accel
+	mut bad_upd := false
+	router.dispatch(ipc.new_message('mb4', command_menu_set_accelerators,
+		'{"updates":123}')) or { bad_upd = true }
+	assert bad_upd
+
+	// Missing dependency only fails when an enabled command requires it.
+	for bad_cmd in [command_fs_read, command_storage_get, command_log_write] {
+		bad_ads := new_adapters_with_options(only: [bad_cmd], perms: perms)
+		mut bad_rt := ipc.new_router()
+		mut failed := false
+		bad_ads.register_with_specs(mut bad_rt) or { failed = true }
+		assert failed, 'expected missing dependency failure for ${bad_cmd}'
+	}
+}
+
+@[heap]
+struct Gate2OpenerCapture {
+mut:
+	targets []string
+}
+
+fn test_gate2_repairs_idle_start_menu_desk12_http_and_opener_security() ! {
+	tmp := os.join_path(os.temp_dir(), 'vulpi_gate2_adapters_${os.getpid()}')
+	os.mkdir_all(tmp)!
+	defer {
+		os.rmdir_all(tmp) or {}
+	}
+	scoped := fs.new_scoped_fs(tmp)!
+	mut logger := log.new_logger(.info)
+	mut perms := capabilities.new_permission_set()
+	for cmd in [command_idle_start, command_menu_set, command_http_stream, command_http_download,
+		command_opener_open_url, command_opener_open_path, command_opener_reveal_in_dir] {
+		perms.grant(capabilities.Capability{
+			window:  'main'
+			command: cmd
+		})
+	}
+	ads := new_adapters_with_options(
+		fs_root:        scoped
+		logger:         logger
+		perms:          perms
+		window:         'main'
+		json_responses: true
+	)
+	mut host := &MockExtendedWindowAndMenuHost{}
+	ads.set_desktop_host(host)
+	mut cap_events := &Gate2OpenerCapture{}
+	ads.set_channel_emitter(fn [mut cap_events] (ch string, kind ipc.ChannelEventKind, payload string) {
+		cap_events.targets << '${ch}:${kind}:${payload}'
+	})
+	mut opened_capture := &Gate2OpenerCapture{}
+	ads.set_opener_dispatch(fn [mut opened_capture] (_act opener.OpenerAction, target string, _app string) ! {
+		opened_capture.targets << target
+	})
+
+	mut router := ipc.new_router()
+	ads.register_only_with_specs(mut router, [command_idle_start, command_menu_set,
+		command_http_stream, command_http_download, command_opener_open_url, command_opener_open_path,
+		command_opener_reveal_in_dir])!
+	assert router.has_handler(command_idle_start)
+	assert router.dispatch(ipc.new_message('i1', command_idle_start, ''))! == '{"ok":true}'
+
+	// DESK-12: menu.set parses icon_png_b64 + icon_png and emit_event_only
+	png_b64 := base64.encode([u8(0x89), `P`, `N`, `G`])
+	menu_payload := '{"items":[{"kind":"action","id":"about","role":"about","about_options":{"app_name":"Demo","icon_png_b64":"${png_b64}"}},{"kind":"action","id":"undo","role":"undo","emit_event_only":true}]}'
+	_ = router.dispatch(ipc.new_message('ms1', command_menu_set, menu_payload))!
+	assert host.installed_menu.len == 2
+	if ao := host.installed_menu[0].about_options {
+		assert ao.icon_png == [u8(0x89), `P`, `N`, `G`]
+	} else {
+		assert false, 'missing about_options'
+	}
+	assert host.installed_menu[1].emit_event_only == true
+
+	// HTTP-5 / SEC-12: parse_method_token custom verb, negative no_timeout_ms (-1), total/idle timeouts, cross-origin redirect policy
+	req_opts, _, _ := parse_http_request_options_with_client('{"method":"PROPFIND","url":"https://example.com/dav","timeout_ms":-1,"total_timeout_ms":5000,"idle_timeout_ms":1200,"no_cross_origin_body_redirect":true,"cross_origin_body_redirect_policy":"strip_body_to_get"}',
+		http.HttpClient{})!
+	assert req_opts.method == .custom && req_opts.custom_method == 'PROPFIND'
+	assert req_opts.timeout_ms == http.no_timeout_ms
+	assert req_opts.total_timeout_ms == 5000
+	assert req_opts.idle_timeout_ms == 1200
+	assert req_opts.no_cross_origin_body_redirect == true
+	if cpol := req_opts.cross_origin_body_redirect_policy {
+		assert cpol == .strip_body_to_get
+	} else {
+		assert false, 'expected cross_origin_body_redirect_policy'
+	}
+
+	nt_opts, _, _ := parse_http_request_options_with_client('{"url":"https://example.com/slow","no_timeout":true}',
+		http.HttpClient{})!
+	assert nt_opts.timeout_ms == http.no_timeout_ms
+	assert nt_opts.total_timeout_ms == http.no_timeout_ms
+	assert nt_opts.idle_timeout_ms == http.no_timeout_ms
+
+	// HTTP-6: http.stream error events carry stage, url, and status_code
+	ads.state.mu.lock()
+	mgr_ptr := ads.state.stream_mgr
+	ads.state.mu.unlock()
+	_ = mgr_ptr
+	_ = router.dispatch(ipc.new_message('hs1', command_http_stream,
+		'{"url":"https://127.0.0.1/blocked","channel_id":"ch-http-err"}')) or { 'err' }
+	if cap_events.targets.any(it.contains('ch-http-err:error:')) {
+		err_ev := cap_events.targets.filter(it.contains('ch-http-err:error:'))[0]
+		assert err_ev.contains('"stage":') && err_ev.contains('"url":')
+			&& err_ev.contains('"status_code":')
+	}
+
+	// DESK-3: opener rejects arbitrary env/cwd overrides (e.g. LD_PRELOAD) unless permitted by policy, and accepts exact/restore_host_env
+	mut denied_env := false
+	router.dispatch(ipc.new_message('op1', command_opener_open_url,
+		'{"url":"https://example.com","env":{"LD_PRELOAD":"/tmp/evil.so"}}')) or {
+		denied_env = true
+	}
+	assert denied_env
+	mut denied_cwd := false
+	router.dispatch(ipc.new_message('op2', command_opener_open_url,
+		'{"url":"https://example.com","cwd":"/tmp"}')) or {
+		denied_cwd = true
+	}
+	assert denied_cwd
+	assert router.dispatch(ipc.new_message('op3', command_opener_open_url,
+		'{"url":"https://example.com","restore_host_env":true}'))! == 'ok'
+	assert opened_capture.targets == ['https://example.com']
+
+	// DESK-3: exact=true denies descendant when exact_paths/allowed_paths require exact match
+	sub_dir := os.join_path(tmp, 'exactdir')
+	sub_file := os.join_path(sub_dir, 'child.txt')
+	os.mkdir_all(sub_dir)!
+	os.write_file(sub_file, 'x')!
+	ads.set_opener_policy(capabilities.OpenerPolicy{
+		allowed_paths: [sub_dir]
+	})
+	_ = router.dispatch(ipc.new_message('op4', command_opener_open_path,
+		'{"path":"${sub_dir}","exact":true}'))!
+	mut child_denied := false
+	router.dispatch(ipc.new_message('op5', command_opener_open_path,
+		'{"path":"${sub_file}","exact":true}')) or {
+		child_denied = true
+	}
+	assert child_denied
 }

@@ -11,13 +11,51 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-static void vulpi_http_set_nodelay(int fd) {
+static void vulpi_http_set_nodelay(int32_t fd) {
 	if (fd < 0) return;
 	int one = 1;
 	setsockopt((SOCKET)fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
 }
 
-static int vulpi_http_connect_start(int fd, const void *addr, uint32_t addrlen, int *out_errno) {
+static int32_t vulpi_http_set_keepalive(int32_t fd, int32_t idle_sec, int32_t intvl_sec, int32_t cnt, int32_t user_timeout_ms) {
+	(void)user_timeout_ms;
+	if (fd < 0) return -1;
+	BOOL on = TRUE;
+	if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_KEEPALIVE, (const char *)&on, sizeof(on)) != 0) {
+		return -1;
+	}
+#ifdef TCP_KEEPIDLE
+	if (idle_sec > 0) {
+		int v = (int)idle_sec;
+		setsockopt((SOCKET)fd, IPPROTO_TCP, TCP_KEEPIDLE, (const char *)&v, sizeof(v));
+	}
+#endif
+#ifdef TCP_KEEPINTVL
+	if (intvl_sec > 0) {
+		int v = (int)intvl_sec;
+		setsockopt((SOCKET)fd, IPPROTO_TCP, TCP_KEEPINTVL, (const char *)&v, sizeof(v));
+	}
+#endif
+#ifdef TCP_KEEPCNT
+	if (cnt > 0) {
+		int v = (int)cnt;
+		setsockopt((SOCKET)fd, IPPROTO_TCP, TCP_KEEPCNT, (const char *)&v, sizeof(v));
+	}
+#endif
+	return 0;
+}
+
+static int32_t vulpi_http_get_keepalive_enabled(int32_t fd) {
+	if (fd < 0) return -1;
+	BOOL on = FALSE;
+	int len = sizeof(on);
+	if (getsockopt((SOCKET)fd, SOL_SOCKET, SO_KEEPALIVE, (char *)&on, &len) != 0) {
+		return -1;
+	}
+	return on ? 1 : 0;
+}
+
+static int32_t vulpi_http_connect_start(int32_t fd, const void *addr, uint32_t addrlen, int32_t *out_errno) {
 	if (out_errno) *out_errno = 0;
 	if (fd < 0 || !addr) return -1;
 	int rc = connect((SOCKET)fd, (const struct sockaddr *)addr, (int)addrlen);
@@ -26,13 +64,13 @@ static int vulpi_http_connect_start(int fd, const void *addr, uint32_t addrlen, 
 	}
 	int werr = WSAGetLastError();
 	if (werr != WSAEWOULDBLOCK && werr != WSAEINPROGRESS && werr != WSAEALREADY) {
-		if (out_errno) *out_errno = werr;
+		if (out_errno) *out_errno = (int32_t)werr;
 		return -1;
 	}
 	return 1;
 }
 
-static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
+static int32_t vulpi_http_connect_poll(int32_t fd, int32_t timeout_ms, int32_t *out_errno) {
 	if (out_errno) *out_errno = 0;
 	if (fd < 0) return -1;
 	fd_set wfds, efds;
@@ -49,31 +87,31 @@ static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
 		return -2;
 	}
 	if (sel < 0) {
-		if (out_errno) *out_errno = WSAGetLastError();
+		if (out_errno) *out_errno = (int32_t)WSAGetLastError();
 		return -1;
 	}
 	int so_err = 0;
 	int optlen = sizeof(so_err);
 	if (getsockopt((SOCKET)fd, SOL_SOCKET, SO_ERROR, (char *)&so_err, &optlen) != 0) {
-		if (out_errno) *out_errno = WSAGetLastError();
+		if (out_errno) *out_errno = (int32_t)WSAGetLastError();
 		return -1;
 	}
 	if (so_err != 0) {
-		if (out_errno) *out_errno = so_err;
+		if (out_errno) *out_errno = (int32_t)so_err;
 		return -1;
 	}
 	return 0;
 }
 
-static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int timeout_ms, int *out_errno) {
-	int st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
+static int32_t vulpi_http_connect_fd(int32_t fd, const void *addr, uint32_t addrlen, int32_t timeout_ms, int32_t *out_errno) {
+	int32_t st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
 	if (st <= 0) {
 		return st;
 	}
 	return vulpi_http_connect_poll(fd, timeout_ms, out_errno);
 }
 
-static int vulpi_http_wait_readable(int fd, int timeout_ms) {
+static int32_t vulpi_http_wait_readable(int32_t fd, int32_t timeout_ms) {
 	if (fd < 0) return -1;
 	fd_set rfds;
 	FD_ZERO(&rfds);
@@ -87,7 +125,7 @@ static int vulpi_http_wait_readable(int fd, int timeout_ms) {
 	return -1;
 }
 
-static int vulpi_http_socket_is_idle_alive(int fd) {
+static int32_t vulpi_http_socket_is_idle_alive(int32_t fd) {
 	if (fd < 0) return 0;
 	fd_set rfds;
 	FD_ZERO(&rfds);
@@ -119,13 +157,82 @@ static int vulpi_http_socket_is_idle_alive(int fd) {
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 
-static void vulpi_http_set_nodelay(int fd) {
+static void vulpi_http_set_nodelay(int32_t fd) {
 	if (fd < 0) return;
 	int one = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 }
 
-static int vulpi_http_connect_start(int fd, const void *addr, uint32_t addrlen, int *out_errno) {
+static int32_t vulpi_http_set_keepalive(int32_t fd, int32_t idle_sec, int32_t intvl_sec, int32_t cnt, int32_t user_timeout_ms) {
+	(void)user_timeout_ms;
+	if (fd < 0) return -1;
+	int on = 1;
+	if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) != 0) {
+		return -1;
+	}
+#if defined(__linux__)
+#ifdef TCP_KEEPIDLE
+	if (idle_sec > 0) {
+		int v = (int)idle_sec;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &v, sizeof(v));
+	}
+#endif
+#ifdef TCP_KEEPINTVL
+	if (intvl_sec > 0) {
+		int v = (int)intvl_sec;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &v, sizeof(v));
+	}
+#endif
+#ifdef TCP_KEEPCNT
+	if (cnt > 0) {
+		int v = (int)cnt;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &v, sizeof(v));
+	}
+#endif
+#ifdef TCP_USER_TIMEOUT
+	if (user_timeout_ms > 0) {
+		int ut = (int)user_timeout_ms;
+		setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &ut, sizeof(ut));
+	}
+#endif
+#elif defined(__APPLE__)
+#ifdef TCP_KEEPALIVE
+	if (idle_sec > 0) {
+		int v = (int)idle_sec;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &v, sizeof(v));
+	}
+#endif
+#ifdef TCP_KEEPINTVL
+	if (intvl_sec > 0) {
+		int v = (int)intvl_sec;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &v, sizeof(v));
+	}
+#endif
+#ifdef TCP_KEEPCNT
+	if (cnt > 0) {
+		int v = (int)cnt;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &v, sizeof(v));
+	}
+#endif
+#else
+	(void)idle_sec;
+	(void)intvl_sec;
+	(void)cnt;
+#endif
+	return 0;
+}
+
+static int32_t vulpi_http_get_keepalive_enabled(int32_t fd) {
+	if (fd < 0) return -1;
+	int on = 0;
+	socklen_t len = sizeof(on);
+	if (getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, &len) != 0) {
+		return -1;
+	}
+	return on ? 1 : 0;
+}
+
+static int32_t vulpi_http_connect_start(int32_t fd, const void *addr, uint32_t addrlen, int32_t *out_errno) {
 	if (out_errno) *out_errno = 0;
 	if (fd < 0 || !addr) return -1;
 	int rc = connect(fd, (const struct sockaddr *)addr, (socklen_t)addrlen);
@@ -134,13 +241,13 @@ static int vulpi_http_connect_start(int fd, const void *addr, uint32_t addrlen, 
 	}
 	int err = errno;
 	if (err != EINPROGRESS && err != EAGAIN && err != EINTR) {
-		if (out_errno) *out_errno = err;
+		if (out_errno) *out_errno = (int32_t)err;
 		return -1;
 	}
 	return 1;
 }
 
-static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
+static int32_t vulpi_http_connect_poll(int32_t fd, int32_t timeout_ms, int32_t *out_errno) {
 	if (out_errno) *out_errno = 0;
 	if (fd < 0 || fd >= FD_SETSIZE) {
 		if (out_errno) *out_errno = EINVAL;
@@ -158,7 +265,7 @@ static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
 			if (errno == EINTR) {
 				continue;
 			}
-			if (out_errno) *out_errno = errno;
+			if (out_errno) *out_errno = (int32_t)errno;
 			return -1;
 		}
 		if (sel == 0) {
@@ -168,26 +275,26 @@ static int vulpi_http_connect_poll(int fd, int timeout_ms, int *out_errno) {
 		int so_err = 0;
 		socklen_t optlen = sizeof(so_err);
 		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &optlen) != 0) {
-			if (out_errno) *out_errno = errno;
+			if (out_errno) *out_errno = (int32_t)errno;
 			return -1;
 		}
 		if (so_err != 0) {
-			if (out_errno) *out_errno = so_err;
+			if (out_errno) *out_errno = (int32_t)so_err;
 			return -1;
 		}
 		return 0;
 	}
 }
 
-static int vulpi_http_connect_fd(int fd, const void *addr, uint32_t addrlen, int timeout_ms, int *out_errno) {
-	int st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
+static int32_t vulpi_http_connect_fd(int32_t fd, const void *addr, uint32_t addrlen, int32_t timeout_ms, int32_t *out_errno) {
+	int32_t st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
 	if (st <= 0) {
 		return st;
 	}
 	return vulpi_http_connect_poll(fd, timeout_ms, out_errno);
 }
 
-static int vulpi_http_wait_readable(int fd, int timeout_ms) {
+static int32_t vulpi_http_wait_readable(int32_t fd, int32_t timeout_ms) {
 	if (fd < 0 || fd >= FD_SETSIZE) return -1;
 	for (;;) {
 		fd_set rfds;
@@ -206,7 +313,7 @@ static int vulpi_http_wait_readable(int fd, int timeout_ms) {
 	}
 }
 
-static int vulpi_http_socket_is_idle_alive(int fd) {
+static int32_t vulpi_http_socket_is_idle_alive(int32_t fd) {
 	if (fd < 0 || fd >= FD_SETSIZE) return 0;
 	fd_set rfds;
 	FD_ZERO(&rfds);

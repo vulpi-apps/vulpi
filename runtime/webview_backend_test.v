@@ -49,7 +49,15 @@ fn test_webview_backend_put_binary_and_command_registration() {
 		data:      [u8(9), 8, 7]
 	})!
 	assert uri == 'vulpi://ipc-bin/asset-1'
-	bin_resp := webview.resolve_protocol_uri(uri)!
+	untrusted_resp := webview.resolve_protocol_uri(uri)!
+	assert untrusted_resp.status == 403
+	bin_resp := webview.default_protocol_registry().resolve_request(webview.ProtocolRequest{
+		uri:     uri
+		method:  'GET'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+	})!
 	assert bin_resp.status == 200
 	assert bin_resp.body == [u8(9), 8, 7]
 }
@@ -265,7 +273,7 @@ fn test_webview_backend_wires_desktop_host_and_full_track_c_and_dez_shutdown() {
 	wb.bind_window_adapters(ads)
 	ads.register_with_specs(mut wb.router)!
 
-	assert wb.router.specs().len == 132
+	assert wb.router.specs().len == 136
 	for cmd in [adapters.command_menu_set, adapters.command_dialog_open,
 		adapters.command_notification_show, adapters.command_file_drop_dragged_paths,
 		adapters.command_file_drop_grant_paths, adapters.command_clipboard_read_text,
@@ -1037,4 +1045,36 @@ fn test_ipc_bin_invoke_enforces_origin_perms_token_limits_and_preserves_body() !
 		body:    'hello'.bytes()
 	})!
 	assert non_bin_resp.status == 501
+	assert non_bin_resp.headers['X-Vulpi-Error-Code'] or { '' } == 'not_binary_handler'
+	assert denied_resp.headers['X-Vulpi-Error-Code'] or { '' } == 'capability_denied'
+	assert big_resp.headers['X-Vulpi-Error-Code'] or { '' } == 'payload_too_large'
+
+	// (e) Child frames (Sec-Fetch-Dest: iframe or frame_kind == .child) -> 403 ipc_bin_forbidden_child_frame
+	child_frame_resp := wb.handle_ipc_bin_invoke(webview.ProtocolRequest{
+		uri:        'vulpi://ipc-bin/__invoke/bin.upload'
+		path:       'bin.upload'
+		method:     'POST'
+		frame_kind: .child
+		headers:    {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'secret-tok-123'
+		}
+		body:       [u8(1), 2]
+	})
+	assert child_frame_resp.status == 403
+	assert child_frame_resp.headers['X-Vulpi-Error-Code'] or { '' } == 'ipc_bin_forbidden_child_frame'
+
+	iframe_dest_resp := wb.handle_ipc_bin_invoke(webview.ProtocolRequest{
+		uri:     'vulpi://ipc-bin/__invoke/bin.upload'
+		path:    'bin.upload'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'secret-tok-123'
+			'Sec-Fetch-Dest':      'iframe'
+		}
+		body:    [u8(1), 2]
+	})
+	assert iframe_dest_resp.status == 403
+	assert iframe_dest_resp.headers['X-Vulpi-Error-Code'] or { '' } == 'ipc_bin_forbidden_child_frame'
 }

@@ -133,10 +133,88 @@
           "type": "string"
         },
         "beforeBuildCommand": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ],
+          "description": "Shell command or command array executed before native V compilation."
         },
         "beforeDevCommand": {
-          "type": "string"
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ],
+          "description": "Shell command or command array spawned for the frontend dev server during vulpi dev."
+        },
+        "devStopTimeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 3000,
+          "description": "Graceful stop timeout in milliseconds before SIGKILL during vulpi dev restarts."
+        },
+        "dev_stop_timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 3000,
+          "description": "SnakeCase alias for devStopTimeoutMs."
+        },
+        "watchPaths": {
+          "type": "array",
+          "default": [],
+          "description": "Additional relative file or directory paths watched by vulpi dev.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "watch_paths": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "watchIgnore": {
+          "type": "array",
+          "default": [],
+          "description": "Relative path prefixes or patterns ignored by vulpi dev file watching.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "watch_ignore": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "vFlags": {
+          "$ref": "#/$defs/vFlagsConfig"
+        },
+        "v_flags": {
+          "$ref": "#/$defs/vFlagsConfig"
         },
         "profile": {
           "type": "string",
@@ -145,7 +223,19 @@
         },
         "target": {
           "type": "string",
-          "enum": ["linux", "macos", "windows", "android", "ios", "ios-sim"]
+          "enum": [
+            "linux",
+            "macos",
+            "windows",
+            "linux-x86_64",
+            "linux-arm64",
+            "darwin-x86_64",
+            "darwin-arm64",
+            "windows-x86_64",
+            "android",
+            "ios",
+            "ios-sim"
+          ]
         }
       }
     },
@@ -196,6 +286,15 @@
         "origins": {
           "type": "array",
           "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dev_origins": {
+          "type": "array",
+          "default": [],
+          "description": "Development-only origins allowed only in non-release builds when matching devUrl.",
           "items": {
             "type": "string",
             "minLength": 1
@@ -276,6 +375,16 @@
           "type": "boolean",
           "default": false,
           "description": "Disable speculative `<link rel=\"preconnect\">` network hints where supported."
+        },
+        "devtoolsShortcut": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Ctrl+Shift+I / Cmd+Option+I developer tools shortcut when devtools are permitted."
+        },
+        "devtools_shortcut_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "SnakeCase alias for devtoolsShortcut."
         }
       }
     },
@@ -319,6 +428,15 @@
     "allowed_origins": {
       "type": "array",
       "default": [],
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "dev_origins": {
+      "type": "array",
+      "default": [],
+      "description": "Development-only origins allowed only in non-release builds when matching devUrl.",
       "items": {
         "type": "string",
         "minLength": 1
@@ -1202,9 +1320,240 @@
         "adhoc_sign": {
           "type": "boolean",
           "default": false,
-          "description": "Enable ad-hoc macOS code signing (`codesign --force --deep --sign -`) when `codesign_identity` is unset."
+          "description": "Enable ad-hoc macOS code signing (`codesign --force --sign - --options runtime`) when `codesign_identity` is unset."
+        },
+        "build_version": {
+          "type": "string",
+          "minLength": 1,
+          "description": "macOS CFBundleVersion override (defaults to package version)."
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "macOS CFBundleDisplayName override (defaults to capitalized package name)."
+        },
+        "external_bin_entitlements": {
+          "type": "object",
+          "description": "Map of external_bin name or path to its dedicated macOS entitlements plist path.",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "icon_composer_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative path to an Xcode 26 .icon document compiled with xcrun actool."
+        },
+        "appimage_full_bundle": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable full self-contained AppImage mode (linuxdeploy GTK/GStreamer plugins and WebKitGTK helper binaries)."
+        },
+        "appimagetool_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Explicit path to pinned appimagetool binary."
+        },
+        "appimage_runtime_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Explicit path to pinned AppImage runtime file passed via --runtime-file."
+        },
+        "appimagetool_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Expected SHA-256 hex digest of appimagetool_path."
+        },
+        "appimage_runtime_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Expected SHA-256 hex digest of appimage_runtime_file."
+        },
+        "appimage": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "AppImage bundler options (full bundle mode and pinned tool/runtime verification).",
+          "properties": {
+            "full_bundle": {
+              "type": "boolean",
+              "default": false
+            },
+            "self_contained": {
+              "type": "boolean",
+              "default": false
+            },
+            "appimagetool_path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "appimage_runtime_file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "appimagetool_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$"
+            },
+            "appimage_runtime_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$"
+            }
+          }
+        },
+        "dmg": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "macOS DMG staging files, background image, and headless layout configuration.",
+          "properties": {
+            "background": {
+              "type": "string",
+              "minLength": 1
+            },
+            "window_size": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["width", "height"],
+                  "properties": {
+                    "width": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                },
+                {
+                  "type": "array",
+                  "minItems": 2,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              ]
+            },
+            "window_width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "window_height": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "icon_size": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "app_x": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "app_y": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "applications_x": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "applications_y": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "files": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["src"],
+                    "properties": {
+                      "src": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "dst": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "dest": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "x": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "y": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
         }
       }
+    },
+    "vFlagListOrString": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ]
+    },
+    "vFlagsConfig": {
+      "description": "Extra V compiler flags passed during vulpi build/dev, as a string, array, or per-profile map.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default": {
+              "$ref": "#/$defs/vFlagListOrString"
+            },
+            "dev": {
+              "$ref": "#/$defs/vFlagListOrString"
+            },
+            "debug": {
+              "$ref": "#/$defs/vFlagListOrString"
+            },
+            "release": {
+              "$ref": "#/$defs/vFlagListOrString"
+            }
+          }
+        }
+      ]
     },
     "resourceEntry": {
       "type": "object",
@@ -1302,6 +1651,14 @@
             "minLength": 1
           }
         },
+        "dev_origins": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "expires": {
           "type": "integer",
           "minimum": 0,
@@ -1370,6 +1727,14 @@
           "default": false
         },
         "origins": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dev_origins": {
           "type": "array",
           "default": [],
           "items": {
@@ -1510,6 +1875,16 @@
           "type": "boolean",
           "default": false,
           "description": "Disable speculative `<link rel=\"preconnect\">` network hints where supported."
+        },
+        "devtoolsShortcut": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Ctrl+Shift+I / Cmd+Option+I developer tools shortcut when devtools are permitted."
+        },
+        "devtools_shortcut_enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "SnakeCase alias for devtoolsShortcut."
         }
       }
     },
@@ -1547,6 +1922,14 @@
           }
         },
         "origins": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dev_origins": {
           "type": "array",
           "default": [],
           "items": {

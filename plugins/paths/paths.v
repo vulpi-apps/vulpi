@@ -72,22 +72,55 @@ pub fn trusted_resource_override_with(exe_path string, env_override string, allo
 	return ''
 }
 
+// resolve_exe_symlinks resolves symlinks on `exe_path` when the path exists or
+// is a symlink, avoiding altering synthetic non-existent test paths.
+fn resolve_exe_symlinks(exe_path string) string {
+	trimmed := exe_path.trim_space()
+	if trimmed == '' {
+		return ''
+	}
+	if os.is_link(trimmed) || os.exists(trimmed) {
+		real := os.real_path(trimmed)
+		if real != '' {
+			return real
+		}
+	}
+	return trimmed
+}
+
+// discover_resource_dir_checked resolves the application's bundled resource
+// directory from `exe_path`, `app_id`, and an optional `env_override`,
+// rejecting an empty `exe_path` with an explicit error and resolving symlinks
+// via `os.real_path`.
+pub fn discover_resource_dir_checked(exe_path string, app_id string, env_override string) !string {
+	if exe_path.trim_space() == '' {
+		return error('vulpi.plugins.paths: executable path must not be empty')
+	}
+	return discover_resource_dir(exe_path, app_id, env_override)
+}
+
 // discover_resource_dir resolves the application's bundled resource directory
 // from `exe_path`, `app_id`, and an optional `env_override` (such as
-// `VULPI_RESOURCES_DIR`). It checks platform-native bundle layouts first
-// (macOS `Contents/Resources`, Linux `../lib/<app>/resources`, portable
-// `../resources`, adjacent `resources/`, and legacy `../share/<app>/dist`)
-// before falling back to `os.dir(exe_path)`. In release builds the override is
-// only honored when it lies inside the executable's installation root (see
-// `trusted_resource_override`).
+// `VULPI_RESOURCES_DIR`). It resolves executable symlinks first and never falls
+// back to `.` on an empty `exe_path` (returning `''` instead; use
+// `discover_resource_dir_checked` when an error result is desired). It checks
+// platform-native bundle layouts first (macOS `Contents/Resources`, Linux
+// `../lib/<app>/resources`, portable `../resources`, adjacent `resources/`, and
+// legacy `../share/<app>/dist`) before falling back to `os.dir(resolved_exe)`.
+// In release builds the override is only honored when it lies inside the
+// executable's installation root (see `trusted_resource_override`).
 pub fn discover_resource_dir(exe_path string, app_id string, env_override string) string {
-	trimmed_env := trusted_resource_override(exe_path, env_override)
+	if exe_path.trim_space() == '' {
+		return ''
+	}
+	resolved_exe := resolve_exe_symlinks(exe_path)
+	trimmed_env := trusted_resource_override(resolved_exe, env_override)
 	if trimmed_env != '' && os.is_dir(trimmed_env) {
 		return trimmed_env
 	}
-	norm_exe := exe_path.replace('\\', '/')
-	exe_dir := os.dir(exe_path)
-	exe_base := os.file_name(exe_path)
+	norm_exe := resolved_exe.replace('\\', '/')
+	exe_dir := os.dir(resolved_exe)
+	exe_base := os.file_name(resolved_exe)
 	app_dir_name := if exe_base != '' {
 		exe_base.trim_string_right('.exe')
 	} else {

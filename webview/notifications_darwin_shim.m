@@ -3,14 +3,20 @@
 #import <UserNotifications/UserNotifications.h>
 
 typedef void (*VulpiDarwinNotifActivatedFn)(const char *id, const char *action, const char *token);
+typedef void (*VulpiDarwinNotifClosedFn)(const char *id, unsigned int reason);
 
 static VulpiDarwinNotifActivatedFn g_darwin_notif_cb = NULL;
+static VulpiDarwinNotifClosedFn g_darwin_notif_closed_cb = NULL;
 static void *g_darwin_notif_focus_window = NULL;
 static char g_darwin_notif_app_name[128] = "Vulpi";
 static char g_darwin_notif_click_actions[256] = "default";
 
 void vulpi_notification_set_activated_cb(void *cb) {
 	g_darwin_notif_cb = (VulpiDarwinNotifActivatedFn)cb;
+}
+
+void vulpi_notification_set_closed_cb(void *cb) {
+	g_darwin_notif_closed_cb = (VulpiDarwinNotifClosedFn)cb;
 }
 
 void vulpi_notification_set_focus_window(void *win) {
@@ -116,22 +122,55 @@ static VulpiNotificationDelegate *g_darwin_notif_delegate = nil;
 // authorization/submission completes, even if the V owner closes it.
 @interface VulpiNotificationJob : NSObject
 @property(atomic, assign) int submissionState;
+@property(atomic, copy) NSString *errorMessage;
 @end
 
 @implementation VulpiNotificationJob
+- (void)dealloc {
+	[_errorMessage release];
+	[super dealloc];
+}
 @end
 
 void *vulpi_notification_show_ex(const char *id, const char *title, const char *body, const char *action_label) {
 	(void)action_label;
 	if (![NSThread isMainThread] || CGMainDisplayID() == 0) return NULL;
 	@autoreleasepool {
-		NSBundle *bundle = [NSBundle mainBundle];
-		// UNUserNotificationCenter needs a real application identity.
-		if (!bundle.bundleIdentifier ||
-		    ![bundle.bundlePath.pathExtension isEqualToString:@"app"]) return NULL;
 		NSString *heading = [NSString stringWithUTF8String:title];
 		NSString *message = [NSString stringWithUTF8String:body];
 		if (!heading || !message) return NULL;
+		NSBundle *bundle = [NSBundle mainBundle];
+		// UNUserNotificationCenter requires a bundled .app with CFBundleIdentifier.
+		// For unbundled dev binaries, try NSUserNotificationCenter fallback or report
+		// an explicit error on the ticket instead of failing silently (DESK-2).
+		if (!bundle.bundleIdentifier ||
+		    ![bundle.bundlePath.pathExtension isEqualToString:@"app"]) {
+			VulpiNotificationJob *fallbackJob = [[VulpiNotificationJob alloc] init];
+			if (!fallbackJob) return NULL;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+			@try {
+				NSUserNotificationCenter *legacyCenter = [NSUserNotificationCenter defaultUserNotificationCenter];
+				if (legacyCenter != nil) {
+					NSUserNotification *notif = [[NSUserNotification alloc] init];
+					notif.title = heading;
+					notif.informativeText = message;
+					[legacyCenter deliverNotification:notif];
+					[notif release];
+					fallbackJob.submissionState = 1;
+					fallbackJob.errorMessage = @"";
+					return (void *)fallbackJob;
+				}
+			} @catch (NSException *ex) {
+				fallbackJob.errorMessage = ex.reason ?: @"notifications require a bundled .app on macOS";
+			}
+#pragma clang diagnostic pop
+			fallbackJob.submissionState = -1;
+			if (fallbackJob.errorMessage.length == 0) {
+				fallbackJob.errorMessage = @"notifications require a bundled .app with CFBundleIdentifier on macOS";
+			}
+			return (void *)fallbackJob;
+		}
 		UNUserNotificationCenter *center = nil;
 		@try {
 			center = [UNUserNotificationCenter currentNotificationCenter];
@@ -149,6 +188,7 @@ void *vulpi_notification_show_ex(const char *id, const char *title, const char *
 		VulpiNotificationJob *job = [[VulpiNotificationJob alloc] init];
 		if (!job) return NULL;
 		job.submissionState = 0;
+		job.errorMessage = @"";
 		UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
 		content.title = heading;
 		content.body = message;
@@ -162,9 +202,19 @@ void *vulpi_notification_show_ex(const char *id, const char *title, const char *
 		if (!request) { [job release]; return NULL; }
 		[center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
 		    completionHandler:^(BOOL granted, NSError *error) {
-			if (!granted || error) { job.submissionState = -1; return; }
+			if (!granted || error) {
+				job.errorMessage = error ? error.localizedDescription : @"notification authorization denied";
+				job.submissionState = -1;
+				return;
+			}
 			[center addNotificationRequest:request withCompletionHandler:^(NSError *submitError) {
-				job.submissionState = submitError ? -1 : 1;
+				if (submitError) {
+					job.errorMessage = submitError.localizedDescription ?: @"notification submission failed";
+					job.submissionState = -1;
+				} else {
+					job.errorMessage = @"";
+					job.submissionState = 1;
+				}
 			}];
 		}];
 		return (void *)job;
@@ -182,6 +232,12 @@ void *vulpi_notification_show(const char *title, const char *body) {
 
 int vulpi_notification_state(void *handle) {
 	return ((VulpiNotificationJob *)handle).submissionState;
+}
+
+const char *vulpi_notification_error(void *handle) {
+	if (handle == NULL) return "";
+	NSString *msg = ((VulpiNotificationJob *)handle).errorMessage;
+	return msg != nil ? [msg UTF8String] : "";
 }
 
 void vulpi_notification_close(void *handle) {

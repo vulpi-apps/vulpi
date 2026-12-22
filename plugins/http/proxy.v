@@ -7,16 +7,17 @@ import strings
 import time
 
 struct ProxyEndpoint {
-	enabled  bool
-	scheme   string
-	host     string
-	port     u16
-	username string
-	password string
-	raw_url  string
+	enabled    bool
+	scheme     string
+	host       string
+	port       u16
+	username   string
+	password   string
+	raw_url    string
+	source_env string
 }
 
-// resolve_proxy_for_url resolves an optional HTTP/HTTPS proxy for `target`
+// resolve_proxy_for_url resolves an optional HTTP/HTTPS/SOCKS5 proxy for `target`
 // according to `proxy_override`, `client.proxy_url`, `client.use_system_proxy`
 // (env vars + OS settings), `NO_PROXY` rules, and `HttpClient` SSRF validation.
 fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl, proxy_override string) !ProxyEndpoint {
@@ -30,7 +31,7 @@ fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl, proxy_override
 			&& matches_no_proxy(target.host, target.port, client.no_proxy) {
 			return ProxyEndpoint{}
 		}
-		ep := parse_proxy_url(explicit)!
+		ep := parse_proxy_url_with_source(explicit, '')!
 		validate_proxy_endpoint(client, ep)!
 		return ep
 	}
@@ -39,18 +40,25 @@ fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl, proxy_override
 	}
 
 	mut no_proxy_list := client.no_proxy.trim_space()
-	if env_np := first_nonempty_env(['NO_PROXY', 'no_proxy']) {
+	if env_np, _ := first_nonempty_env_with_name(['NO_PROXY', 'no_proxy']) {
 		no_proxy_list = if no_proxy_list != '' { '${no_proxy_list},${env_np}' } else { env_np }
 	}
 
 	mut raw_proxy := ''
+	mut source_env := ''
 	if target.scheme == 'https' {
-		raw_proxy = first_nonempty_env(['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) or {
-			''
+		if val, name := first_nonempty_env_with_name(['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY',
+			'all_proxy'])
+		{
+			raw_proxy = val
+			source_env = name
 		}
 	} else {
-		raw_proxy = first_nonempty_env(['HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) or {
-			''
+		if val, name := first_nonempty_env_with_name(['HTTP_PROXY', 'http_proxy', 'ALL_PROXY',
+			'all_proxy'])
+		{
+			raw_proxy = val
+			source_env = name
 		}
 	}
 
@@ -66,6 +74,9 @@ fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl, proxy_override
 				}
 			}
 			raw_proxy = os_proxy
+			if raw_proxy != '' {
+				source_env = 'OS_PROXY_SETTINGS'
+			}
 		}
 	}
 
@@ -75,16 +86,16 @@ fn resolve_proxy_for_url(client HttpClient, target ParsedHttpUrl, proxy_override
 	if raw_proxy.trim_space() == '' {
 		return ProxyEndpoint{}
 	}
-	ep := parse_proxy_url(raw_proxy)!
+	ep := parse_proxy_url_with_source(raw_proxy, source_env)!
 	validate_proxy_endpoint(client, ep)!
 	return ep
 }
 
-fn first_nonempty_env(names []string) ?string {
+fn first_nonempty_env_with_name(names []string) ?(string, string) {
 	for name in names {
 		val := os.getenv(name).trim_space()
 		if val != '' {
-			return val
+			return val, name
 		}
 	}
 	return none
@@ -93,6 +104,7 @@ fn first_nonempty_env(names []string) ?string {
 fn parse_os_proxy_blob(blob string, target_scheme string) (string, string) {
 	mut http_p := ''
 	mut https_p := ''
+	mut socks_p := ''
 	mut fallback_p := ''
 	mut bypass := ''
 	for line in blob.split_into_lines() {
@@ -104,6 +116,8 @@ fn parse_os_proxy_blob(blob string, target_scheme string) (string, string) {
 			http_p = trimmed[5..].trim_space()
 		} else if trimmed.starts_with('https=') {
 			https_p = trimmed[6..].trim_space()
+		} else if trimmed.starts_with('socks=') {
+			socks_p = trimmed[6..].trim_space()
 		} else if trimmed.starts_with('bypass=') {
 			bypass = trimmed[7..].trim_space().replace(';', ',')
 		} else if trimmed.starts_with('proxy=') {
@@ -115,6 +129,8 @@ fn parse_os_proxy_blob(blob string, target_scheme string) (string, string) {
 						http_p = normalize_proxy_scheme(p[5..])
 					} else if p.starts_with('https=') {
 						https_p = normalize_proxy_scheme(p[6..])
+					} else if p.starts_with('socks=') {
+						socks_p = normalize_proxy_scheme('socks5://' + p[6..].trim_left('/'))
 					}
 				}
 			} else {
@@ -127,11 +143,19 @@ fn parse_os_proxy_blob(blob string, target_scheme string) (string, string) {
 			https_p
 		} else if http_p != '' {
 			http_p
+		} else if socks_p != '' {
+			socks_p
 		} else {
 			fallback_p
 		}
 	} else {
-		if http_p != '' { http_p } else { fallback_p }
+		if http_p != '' {
+			http_p
+		} else if socks_p != '' {
+			socks_p
+		} else {
+			fallback_p
+		}
 	}
 	return chosen, bypass
 }
@@ -148,6 +172,10 @@ fn normalize_proxy_scheme(raw string) string {
 }
 
 fn parse_proxy_url(raw string) !ProxyEndpoint {
+	return parse_proxy_url_with_source(raw, '')
+}
+
+fn parse_proxy_url_with_source(raw string, source_env string) !ProxyEndpoint {
 	trimmed := raw.trim_space()
 	if trimmed == '' {
 		return error('vulpi.plugins.http: proxy URL must not be empty')
@@ -161,8 +189,9 @@ fn parse_proxy_url(raw string) !ProxyEndpoint {
 		return error('vulpi.plugins.http: malformed proxy url "${redact_secrets(trimmed)}"')
 	}
 	scheme := trimmed[..sep].to_lower()
-	if scheme !in ['http', 'https'] {
-		return error('vulpi.plugins.http: unsupported proxy scheme "${scheme}"')
+	if scheme !in ['http', 'https', 'socks5', 'socks5h'] {
+		src_note := if source_env != '' { ' (from ${source_env})' } else { '' }
+		return error('vulpi.plugins.http: unsupported proxy scheme "${scheme}"${src_note}')
 	}
 	mut rest := trimmed[sep + 3..]
 	if slash := rest.index('/') {
@@ -184,15 +213,21 @@ fn parse_proxy_url(raw string) !ProxyEndpoint {
 			username = creds
 		}
 	}
-	host, port := parse_host_and_port(hostport, if scheme == 'https' { u16(443) } else { u16(80) })!
+	default_p := match scheme {
+		'https' { u16(443) }
+		'socks5', 'socks5h' { u16(1080) }
+		else { u16(80) }
+	}
+	host, port := parse_host_and_port(hostport, default_p)!
 	return ProxyEndpoint{
-		enabled:  true
-		scheme:   scheme
-		host:     host
-		port:     port
-		username: username
-		password: password
-		raw_url:  trimmed
+		enabled:    true
+		scheme:     scheme
+		host:       host
+		port:       port
+		username:   username
+		password:   password
+		raw_url:    trimmed
+		source_env: source_env
 	}
 }
 
@@ -405,7 +440,7 @@ fn parse_ipv6_bytes(raw string) ?[16]u8 {
 	return out
 }
 
-fn establish_proxy_connect_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy ProxyEndpoint, deadline time.Time, max_header_bytes int) ! {
+fn establish_proxy_connect_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy ProxyEndpoint, deadline time.Time, has_deadline bool, max_header_bytes int) ! {
 	authority := if target.host.contains(':') {
 		'[${target.host}]:${target.port}'
 	} else {
@@ -419,16 +454,138 @@ fn establish_proxy_connect_tunnel(mut conn TransportConn, target ParsedHttpUrl, 
 		sb.write_string('Proxy-Authorization: Basic ${tok}\r\n')
 	}
 	sb.write_string('\r\n')
-	conn.write_all(sb.str().bytes(), deadline)!
+	conn.write_all(sb.str().bytes(), deadline, has_deadline)!
 
 	mut reader := ConnReader{
 		conn: conn
 		buf:  []u8{len: 4096}
 	}
-	head := reader.read_head_bytes(deadline, max_header_bytes)!
+	head := reader.read_head_bytes(deadline, has_deadline, 0, max_header_bytes)!
 	status_code, status_text, _, _ := parse_response_head(head, 128)!
 	if status_code < 200 || status_code >= 300 {
 		return error('vulpi.plugins.http: proxy CONNECT failed (${status_code} ${status_text})')
+	}
+}
+
+fn socks5_read_exact(mut conn TransportConn, want int, deadline time.Time, has_deadline bool) ![]u8 {
+	mut out := []u8{cap: want}
+	mut tmp := []u8{len: if want > 64 { want } else { 64 }}
+	for out.len < want {
+		rem := want - out.len
+		n := conn.read(mut tmp[..rem], deadline, has_deadline, 0)!
+		if n == 0 {
+			return error('vulpi.plugins.http: unexpected EOF from SOCKS5 proxy')
+		}
+		out << tmp[..n]
+	}
+	return out
+}
+
+fn socks5_reply_error_text(rep u8) string {
+	return match rep {
+		0x01 { 'general SOCKS server failure' }
+		0x02 { 'connection not allowed by ruleset' }
+		0x03 { 'network unreachable' }
+		0x04 { 'host unreachable' }
+		0x05 { 'connection refused' }
+		0x06 { 'TTL expired' }
+		0x07 { 'command not supported' }
+		0x08 { 'address type not supported' }
+		else { 'unknown SOCKS5 error (0x${rep:02x})' }
+	}
+}
+
+// establish_socks5_tunnel negotiates RFC 1928 (and optional RFC 1929
+// username/password authentication) with a `socks5://` or `socks5h://` proxy.
+fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy ProxyEndpoint, deadline time.Time, has_deadline bool) ! {
+	has_creds := proxy.username != '' || proxy.password != ''
+	if has_creds {
+		if proxy.username.len > 255 || proxy.password.len > 255 {
+			return error('vulpi.plugins.http: SOCKS5 username/password exceeds 255 bytes')
+		}
+		conn.write_all([u8(0x05), 0x02, 0x00, 0x02], deadline, has_deadline)!
+	} else {
+		conn.write_all([u8(0x05), 0x01, 0x00], deadline, has_deadline)!
+	}
+
+	method_sel := socks5_read_exact(mut conn, 2, deadline, has_deadline)!
+	if method_sel[0] != 0x05 {
+		return error('vulpi.plugins.http: invalid SOCKS5 version byte ${method_sel[0]}')
+	}
+	if method_sel[1] == 0xff {
+		return error('vulpi.plugins.http: SOCKS5 proxy rejected authentication methods')
+	}
+	if method_sel[1] == 0x02 {
+		if !has_creds {
+			return error('vulpi.plugins.http: SOCKS5 proxy requires username/password authentication')
+		}
+		u_bytes := proxy.username.bytes()
+		p_bytes := proxy.password.bytes()
+		mut auth_pkt := []u8{cap: 3 + u_bytes.len + p_bytes.len}
+		auth_pkt << u8(0x01)
+		auth_pkt << u8(u_bytes.len)
+		auth_pkt << u_bytes
+		auth_pkt << u8(p_bytes.len)
+		auth_pkt << p_bytes
+		conn.write_all(auth_pkt, deadline, has_deadline)!
+		auth_resp := socks5_read_exact(mut conn, 2, deadline, has_deadline)!
+		if auth_resp[0] != 0x01 || auth_resp[1] != 0x00 {
+			return error('vulpi.plugins.http: SOCKS5 RFC 1929 authentication failed (status ${auth_resp[1]})')
+		}
+	} else if method_sel[1] != 0x00 {
+		return error('vulpi.plugins.http: SOCKS5 proxy selected unsupported auth method ${method_sel[1]}')
+	}
+
+	mut req := []u8{cap: 16 + target.host.len}
+	req << u8(0x05) // VER
+	req << u8(0x01) // CMD = CONNECT
+	req << u8(0x00) // RSV
+	bare_host := target.host.trim('[]')
+	if v4 := parse_ipv4_u32(bare_host) {
+		req << u8(0x01)
+		req << u8((v4 >> 24) & 0xff)
+		req << u8((v4 >> 16) & 0xff)
+		req << u8((v4 >> 8) & 0xff)
+		req << u8(v4 & 0xff)
+	} else if v6 := parse_ipv6_bytes(bare_host) {
+		req << u8(0x04)
+		for b in v6 {
+			req << b
+		}
+	} else {
+		if bare_host.len == 0 || bare_host.len > 255 {
+			return error('vulpi.plugins.http: SOCKS5 target hostname invalid length')
+		}
+		req << u8(0x03)
+		req << u8(bare_host.len)
+		req << bare_host.bytes()
+	}
+	req << u8((target.port >> 8) & 0xff)
+	req << u8(target.port & 0xff)
+	conn.write_all(req, deadline, has_deadline)!
+
+	rep_head := socks5_read_exact(mut conn, 4, deadline, has_deadline)!
+	if rep_head[0] != 0x05 {
+		return error('vulpi.plugins.http: invalid SOCKS5 reply version ${rep_head[0]}')
+	}
+	// Drain BND.ADDR + BND.PORT cleanly.
+	match rep_head[3] {
+		0x01 {
+			_ = socks5_read_exact(mut conn, 4 + 2, deadline, has_deadline)!
+		}
+		0x04 {
+			_ = socks5_read_exact(mut conn, 16 + 2, deadline, has_deadline)!
+		}
+		0x03 {
+			len_b := socks5_read_exact(mut conn, 1, deadline, has_deadline)!
+			_ = socks5_read_exact(mut conn, int(len_b[0]) + 2, deadline, has_deadline)!
+		}
+		else {
+			return error('vulpi.plugins.http: invalid SOCKS5 reply ATYP ${rep_head[3]}')
+		}
+	}
+	if rep_head[1] != 0x00 {
+		return error('vulpi.plugins.http: SOCKS5 CONNECT failed: ${socks5_reply_error_text(rep_head[1])}')
 	}
 }
 

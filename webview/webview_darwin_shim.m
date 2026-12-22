@@ -31,13 +31,23 @@ typedef void (*VulpiDarwinSchemeCallback)(void *ctx, void *task_ptr, const char 
 typedef void (*VulpiDarwinHeaderCallback)(void *ctx, const char *name, const char *value);
 
 // VulpiDarwinNavCallback returns 1 to allow navigation/popup, 0 to cancel.
-typedef int (*VulpiDarwinNavCallback)(void *ctx, const char *url, int is_popup);
+// phase: 0=request, 1=new_window(popup), 2=response; frame_kind: 0=main, 1=subframe.
+typedef int (*VulpiDarwinNavCallback)(void *ctx, int phase, const char *url, int frame_kind);
 
 // VulpiDarwinPageLoadCallback notifies V of main-frame navigation phases (0=started, 1=committed, 2=finished).
 typedef void (*VulpiDarwinPageLoadCallback)(void *ctx, int phase, const char *url);
 
+// VulpiDarwinLoadFailedCallback notifies V of provisional or committed navigation failures.
+typedef void (*VulpiDarwinLoadFailedCallback)(void *ctx, const char *url, const char *err_msg, int err_code, int is_provisional);
+
+// VulpiDarwinProcessTermCallback notifies V when the WKWebContent process terminates.
+typedef void (*VulpiDarwinProcessTermCallback)(void *ctx, int reason_code);
+
 // VulpiDarwinCloseCallback returns 1 to veto closing the window, 0 to allow close.
 typedef int (*VulpiDarwinCloseCallback)(void *ctx);
+
+// VulpiDarwinTerminateCallback runs idempotent app cleanup hooks on macOS termination.
+typedef void (*VulpiDarwinTerminateCallback)(void);
 
 // VulpiDarwinEvalCallback receives the eval_result outcome.
 typedef void (*VulpiDarwinEvalCallback)(unsigned long long eval_id, const char *result, const char *err_msg);
@@ -49,7 +59,7 @@ typedef void (*VulpiDarwinDispatchFn)(void *data);
 typedef void (*VulpiDarwinGeometryCallback)(void *ctx, int is_resize, int a, int b);
 
 // VulpiDarwinFilterReadyCallback signals ContentRuleList compilation completion.
-typedef void (*VulpiDarwinFilterReadyCallback)(void *user_data, int ok);
+typedef void (*VulpiDarwinFilterReadyCallback)(void *user_data, int ok, const char *err_msg);
 
 // VulpiDarwinDndCallback notifies V of main-webview OS file drag-and-drop events.
 typedef void (*VulpiDarwinDndCallback)(void *ctx, int kind, const char * const *paths, int count, double x, double y);
@@ -60,6 +70,9 @@ static NSHashTable *g_darwin_active_tasks = nil;
 static NSMutableArray<NSValue *> *g_darwin_live_handles = nil;
 static dispatch_source_t g_darwin_sigint_src = NULL;
 static dispatch_source_t g_darwin_sigterm_src = NULL;
+static VulpiDarwinTerminateCallback g_darwin_terminate_cb = NULL;
+static id g_darwin_terminate_observer = nil;
+static int g_darwin_terminate_fired = 0;
 
 static void vulpi_darwin_ensure_globals(void) {
 	static dispatch_once_t once;
@@ -107,16 +120,38 @@ static void vulpi_darwin_emit_dnd(VulpiDarwinDndCallback cb, void *ctx, int kind
 	free(ptrs);
 }
 
+void vulpi_darwin_open_devtools_ex(void *handle_ptr, int allow_in_release);
+
 // VulpiWKWebView intercepts OS file drops with coordinates while preserving
 // normal HTML5 drag-and-drop when no OS file URLs are on the drag pasteboard.
 @interface VulpiWKWebView : WKWebView
 @property(nonatomic, assign) VulpiDarwinDndCallback dndCallback;
 @property(nonatomic, assign) void *dndCtx;
 @property(nonatomic, assign) int vulpiDragDropEnabled;
+@property(nonatomic, assign) int vulpiDevtoolsShortcutEnabled;
+@property(nonatomic, assign) void *vulpiHandlePtr;
 @property(nonatomic, assign) BOOL activeFileDrag;
 @end
 
 @implementation VulpiWKWebView
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+#ifndef VULPI_RELEASE
+	if (self.vulpiDevtoolsShortcutEnabled && event != nil && event.type == NSEventTypeKeyDown) {
+		NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+		BOOL hasCmdOpt = ((mods & (NSEventModifierFlagCommand | NSEventModifierFlagOption))
+		    == (NSEventModifierFlagCommand | NSEventModifierFlagOption));
+		BOOL noShiftCtrl = ((mods & (NSEventModifierFlagShift | NSEventModifierFlagControl)) == 0);
+		if (hasCmdOpt && noShiftCtrl) {
+			NSString *chars = [event.charactersIgnoringModifiers lowercaseString];
+			if ([chars isEqualToString:@"i"]) {
+				vulpi_darwin_open_devtools_ex(self.vulpiHandlePtr, 0);
+				return YES;
+			}
+		}
+	}
+#endif
+	return [super performKeyEquivalent:event];
+}
 - (NSPoint)vulpiPointFromSender:(id<NSDraggingInfo>)sender {
 	NSPoint pt = [self convertPoint:[sender draggingLocation] fromView:nil];
 	CGFloat y = self.isFlipped ? pt.y : (self.bounds.size.height - pt.y);
@@ -349,15 +384,75 @@ void vulpi_darwin_scheme_request_headers(void *task_ptr, VulpiDarwinHeaderCallba
 	}
 }
 
-void *vulpi_darwin_scheme_request_body(void *task_ptr, int *out_len) {
+void vulpi_darwin_scheme_request_frame_info(void *task_ptr, int *out_frame_kind,
+    char *origin_buf, int origin_cap) {
+	if (out_frame_kind != NULL) *out_frame_kind = 0;
+	if (origin_buf != NULL && origin_cap > 0) origin_buf[0] = '\0';
+	if (task_ptr == NULL) return;
+	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+	NSURLRequest *req = task.request;
+	if (req == nil) return;
+	if (out_frame_kind != NULL) {
+		NSString *dest = [req valueForHTTPHeaderField:@"Sec-Fetch-Dest"];
+		if (dest != nil) {
+			NSString *dl = [dest lowercaseString];
+			if ([dl isEqualToString:@"document"]) {
+				*out_frame_kind = 1;
+			} else if ([dl isEqualToString:@"iframe"] || [dl isEqualToString:@"frame"]) {
+				*out_frame_kind = 2;
+			}
+		} else if (req.mainDocumentURL != nil && req.URL != nil) {
+			if ([req.mainDocumentURL.absoluteString isEqualToString:req.URL.absoluteString]) {
+				*out_frame_kind = 1;
+			}
+		}
+	}
+	if (origin_buf != NULL && origin_cap > 1) {
+		NSString *orig = [req valueForHTTPHeaderField:@"Origin"];
+		if ((orig == nil || [orig length] == 0) && req.mainDocumentURL != nil) {
+			NSURL *docUrl = req.mainDocumentURL;
+			NSString *scheme = docUrl.scheme != nil ? [docUrl.scheme lowercaseString] : @"";
+			if ([scheme isEqualToString:@"file"]) {
+				orig = @"file://";
+			} else if (docUrl.host != nil && [docUrl.host length] > 0) {
+				if (docUrl.port != nil && [docUrl.port intValue] > 0) {
+					orig = [NSString stringWithFormat:@"%@://%@:%@", scheme, docUrl.host, docUrl.port];
+				} else if ([scheme length] > 0) {
+					orig = [NSString stringWithFormat:@"%@://%@", scheme, docUrl.host];
+				}
+			} else if ([scheme length] > 0) {
+				orig = [NSString stringWithFormat:@"%@://", scheme];
+			}
+		}
+		if (orig != nil && [orig length] > 0) {
+			const char *u = [orig UTF8String];
+			if (u != NULL) {
+				size_t len = strlen(u);
+				size_t copy_len = len < (size_t)(origin_cap - 1) ? len : (size_t)(origin_cap - 1);
+				memcpy(origin_buf, u, copy_len); // DevSkim: ignore DS121708
+				origin_buf[copy_len] = '\0';
+			}
+		}
+	}
+}
+
+void *vulpi_darwin_scheme_request_body(void *task_ptr, int max_body_bytes,
+    int *out_len, int *out_too_large) {
 	if (out_len != NULL) *out_len = 0;
+	if (out_too_large != NULL) *out_too_large = 0;
 	if (task_ptr == NULL || out_len == NULL) return NULL;
+	const NSUInteger maxBody = max_body_bytes > 0
+	    ? (NSUInteger)max_body_bytes
+	    : (16U * 1024U * 1024U);
 	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
 	NSData *data = task.request.HTTPBody;
 	if (data != nil && [data length] > 0) {
 		NSUInteger n = [data length];
-		if (n > 16U * 1024U * 1024U) n = 16U * 1024U * 1024U;
-		void *buf = malloc((size_t)n); // DevSkim: ignore DS161085 (bounded HTTPBody length <= 16 MiB)
+		if (n > maxBody) {
+			if (out_too_large != NULL) *out_too_large = 1;
+			return NULL;
+		}
+		void *buf = malloc((size_t)n); // DevSkim: ignore DS161085 (bounded HTTPBody length <= maxBody)
 		if (buf == NULL) return NULL;
 		memcpy(buf, [data bytes], (size_t)n); // DevSkim: ignore DS121708 (exact-size copy matching allocation)
 		*out_len = (int)n;
@@ -368,17 +463,27 @@ void *vulpi_darwin_scheme_request_body(void *task_ptr, int *out_len) {
 	[stream open];
 	NSMutableData *acc = [[NSMutableData alloc] init];
 	uint8_t tmp[8192];
-	const NSUInteger maxBody = 16U * 1024U * 1024U;
-	while ([acc length] < maxBody) {
-		NSUInteger cap = MIN(sizeof(tmp), maxBody - [acc length]);
+	BOOL tooLarge = NO;
+	while ([acc length] <= maxBody) {
+		NSUInteger remaining = (maxBody + 1U) - [acc length];
+		NSUInteger cap = MIN(sizeof(tmp), remaining);
 		NSInteger n = [stream read:tmp maxLength:cap];
 		if (n <= 0) break;
 		[acc appendBytes:tmp length:(NSUInteger)n];
+		if ([acc length] > maxBody) {
+			tooLarge = YES;
+			break;
+		}
 	}
 	[stream close];
+	if (tooLarge) {
+		if (out_too_large != NULL) *out_too_large = 1;
+		[acc release];
+		return NULL;
+	}
 	void *buf = NULL;
 	if ([acc length] > 0) {
-		buf = malloc((size_t)[acc length]); // DevSkim: ignore DS161085 (bounded stream buffer <= 16 MiB)
+		buf = malloc((size_t)[acc length]); // DevSkim: ignore DS161085 (bounded stream buffer <= maxBody)
 		if (buf != NULL) {
 			memcpy(buf, [acc bytes], (size_t)[acc length]); // DevSkim: ignore DS121708 (exact-size copy matching allocation)
 			*out_len = (int)[acc length];
@@ -434,6 +539,8 @@ typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 @interface VulpiDarwinNavDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic, assign) VulpiDarwinNavCallback navCallback;
 @property(nonatomic, assign) VulpiDarwinPageLoadCallback pageLoadCallback;
+@property(nonatomic, assign) VulpiDarwinLoadFailedCallback loadFailedCallback;
+@property(nonatomic, assign) VulpiDarwinProcessTermCallback processTermCallback;
 @property(nonatomic, assign) void *ctx;
 @end
 
@@ -592,8 +699,23 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	NSString *url = navigationAction.request.URL.absoluteString;
 	const char *utf8 = url != nil ? [url UTF8String] : "";
 	BOOL isMain = (navigationAction.targetFrame != nil && navigationAction.targetFrame.isMainFrame);
-	int allowed = self.navCallback(self.ctx, utf8 != NULL ? utf8 : "", isMain ? 0 : 2);
+	int allowed = self.navCallback(self.ctx, 0, utf8 != NULL ? utf8 : "", isMain ? 0 : 1);
 	decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+	(void)webView;
+	if (self.navCallback == NULL) {
+		decisionHandler(WKNavigationResponsePolicyAllow);
+		return;
+	}
+	NSString *url = navigationResponse.response.URL.absoluteString;
+	const char *utf8 = url != nil ? [url UTF8String] : "";
+	BOOL isMain = navigationResponse.isForMainFrame;
+	int allowed = self.navCallback(self.ctx, 2, utf8 != NULL ? utf8 : "", isMain ? 0 : 1);
+	decisionHandler(allowed ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
 }
 
 - (WKWebView *)webView:(WKWebView *)webView
@@ -607,7 +729,7 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	if (self.navCallback != NULL) {
 		NSString *url = navigationAction.request.URL.absoluteString;
 		const char *utf8 = url != nil ? [url UTF8String] : "";
-		int allowed = self.navCallback(self.ctx, utf8 != NULL ? utf8 : "", 1);
+		int allowed = self.navCallback(self.ctx, 1, utf8 != NULL ? utf8 : "", 0);
 		if (allowed && navigationAction.request != nil) {
 			[webView loadRequest:navigationAction.request];
 		}
@@ -637,6 +759,59 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	NSString *u = webView.URL.absoluteString;
 	const char *utf8 = u != nil ? [u UTF8String] : "";
 	self.pageLoadCallback(self.ctx, 2, utf8 != NULL ? utf8 : "");
+}
+
+- (void)webView:(WKWebView *)webView
+    didFailProvisionalNavigation:(WKNavigation *)navigation
+                       withError:(NSError *)error {
+	(void)navigation;
+	if (error != nil && [error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) {
+		return;
+	}
+	if (error != nil && [error.domain isEqualToString:@"WebKitErrorDomain"] && error.code == 102) {
+		return;
+	}
+	NSString *u = error.userInfo[NSURLErrorFailingURLStringErrorKey];
+	if (u == nil && webView != nil) u = webView.URL.absoluteString;
+	const char *urlUtf8 = u != nil ? [u UTF8String] : "";
+	const char *errUtf8 = error != nil ? [error.localizedDescription UTF8String] : "provisional load failed";
+	fprintf(stderr, "vulpi: darwin provisional load failed (%s): %s\n",
+	    urlUtf8 != NULL ? urlUtf8 : "", errUtf8 != NULL ? errUtf8 : "unknown");
+	if (self.loadFailedCallback != NULL) {
+		self.loadFailedCallback(self.ctx,
+		    urlUtf8 != NULL ? urlUtf8 : "",
+		    errUtf8 != NULL ? errUtf8 : "provisional load failed",
+		    error != nil ? (int)error.code : 0, 1);
+	}
+}
+
+- (void)webView:(WKWebView *)webView
+    didFailNavigation:(WKNavigation *)navigation
+            withError:(NSError *)error {
+	(void)navigation;
+	if (error != nil && [error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled) {
+		return;
+	}
+	NSString *u = error.userInfo[NSURLErrorFailingURLStringErrorKey];
+	if (u == nil && webView != nil) u = webView.URL.absoluteString;
+	const char *urlUtf8 = u != nil ? [u UTF8String] : "";
+	const char *errUtf8 = error != nil ? [error.localizedDescription UTF8String] : "navigation failed";
+	fprintf(stderr, "vulpi: darwin load failed (%s): %s\n",
+	    urlUtf8 != NULL ? urlUtf8 : "", errUtf8 != NULL ? errUtf8 : "unknown");
+	if (self.loadFailedCallback != NULL) {
+		self.loadFailedCallback(self.ctx,
+		    urlUtf8 != NULL ? urlUtf8 : "",
+		    errUtf8 != NULL ? errUtf8 : "navigation failed",
+		    error != nil ? (int)error.code : 0, 0);
+	}
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+	(void)webView;
+	fprintf(stderr, "vulpi: darwin WKWebContent process terminated\n");
+	if (self.processTermCallback != NULL) {
+		self.processTermCallback(self.ctx, 0);
+	}
 }
 @end
 
@@ -718,37 +893,46 @@ int vulpi_darwin_gui_available(void) {
 	return CGMainDisplayID() != 0 ? 1 : 0;
 }
 
-// Return an autoreleased dictionary for the synchronous scheme reply.
-// A formatted block is supplied only for fields needing Foundation parsing.
+// Return a +1 retained dictionary with internal temporaries drained in a local
+// @autoreleasepool so worker threads without an enclosing Cocoa pool never leak.
+// Callers release the returned dictionary via vulpi_darwin_release_headers.
 static void *vulpi_darwin_scheme_headers(const char *mime_type, const char *headers_block) {
-	NSString *mimeStr = mime_type != NULL && mime_type[0] != '\0'
-	    ? [NSString stringWithUTF8String:mime_type]
-	    : @"application/octet-stream";
-	NSMutableDictionary *headers = [NSMutableDictionary dictionary];
-	headers[@"Content-Type"] = mimeStr;
-	headers[@"X-Content-Type-Options"] = @"nosniff";
-	headers[@"Cache-Control"] = @"no-store";
-	if (headers_block != NULL && headers_block[0] != '\0') {
-		NSString *rawHdrs = [NSString stringWithUTF8String:headers_block];
-		if (rawHdrs != nil) {
-			NSArray<NSString *> *lines = [rawHdrs componentsSeparatedByString:@"\n"];
-			for (NSString *rawLine in lines) {
-				NSString *line = [rawLine stringByTrimmingCharactersInSet:
-				    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-				if ([line length] == 0) continue;
-				NSRange sep = [line rangeOfString:@":"];
-				if (sep.location == NSNotFound) continue;
-				NSString *k = [[line substringToIndex:sep.location]
-				    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-				NSString *v = [[line substringFromIndex:sep.location + 1]
-				    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-				if ([k length] > 0) {
-					headers[k] = v;
+	NSMutableDictionary *headers = [[NSMutableDictionary alloc] init];
+	@autoreleasepool {
+		NSString *mimeStr = (mime_type != NULL && mime_type[0] != '\0')
+		    ? [NSString stringWithUTF8String:mime_type]
+		    : nil;
+		headers[@"Content-Type"] = mimeStr != nil ? mimeStr : @"application/octet-stream";
+		headers[@"X-Content-Type-Options"] = @"nosniff";
+		headers[@"Cache-Control"] = @"no-store";
+		if (headers_block != NULL && headers_block[0] != '\0') {
+			NSString *rawHdrs = [NSString stringWithUTF8String:headers_block];
+			if (rawHdrs != nil) {
+				NSArray<NSString *> *lines = [rawHdrs componentsSeparatedByString:@"\n"];
+				for (NSString *rawLine in lines) {
+					NSString *line = [rawLine stringByTrimmingCharactersInSet:
+					    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+					if ([line length] == 0) continue;
+					NSRange sep = [line rangeOfString:@":"];
+					if (sep.location == NSNotFound) continue;
+					NSString *k = [[line substringToIndex:sep.location]
+					    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+					NSString *v = [[line substringFromIndex:sep.location + 1]
+					    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+					if ([k length] > 0) {
+						headers[k] = v;
+					}
 				}
 			}
 		}
 	}
 	return headers;
+}
+
+static void vulpi_darwin_release_headers(void *headers) {
+	if (headers != NULL) {
+		[(id)headers release];
+	}
 }
 
 static void vulpi_darwin_add_header(void *headers, const char *name, size_t name_len,
@@ -773,62 +957,66 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const 
 	if (task_ptr == NULL) {
 		return;
 	}
-	vulpi_darwin_ensure_globals();
-	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	// `headers` arrives autoreleased from vulpi_darwin_scheme_headers; copy/retain
-	// it so `done_release:` balances ownership without over-releasing the pool.
-	NSDictionary *hdrs = headers != NULL ? [(NSDictionary *)headers copy] : nil;
-	NSString *fpCopy = (file_path != NULL && file_path[0] != '\0')
-	    ? [[NSString alloc] initWithUTF8String:file_path]
-	    : nil;
-	NSData *bodyCopy = (fpCopy == nil && body != NULL && body_len > 0)
-	    ? [[NSData alloc] initWithBytes:body length:(NSUInteger)body_len]
-	    : nil;
+	@autoreleasepool {
+		vulpi_darwin_ensure_globals();
+		id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+		// `headers` arrives autoreleased from vulpi_darwin_scheme_headers; copy/retain
+		// it so `done_release:` balances ownership without over-releasing the pool.
+		NSDictionary *hdrs = headers != NULL ? [(NSDictionary *)headers copy] : nil;
+		NSString *fpCopy = (file_path != NULL && file_path[0] != '\0')
+		    ? [[NSString alloc] initWithUTF8String:file_path]
+		    : nil;
+		NSData *bodyCopy = (fpCopy == nil && body != NULL && body_len > 0)
+		    ? [[NSData alloc] initWithBytes:body length:(NSUInteger)body_len]
+		    : nil;
 
-	void (^finishBlock)(void) = ^{
-		[g_darwin_scheme_lock lock];
-		BOOL active = [g_darwin_active_tasks containsObject:task];
-		if (active) {
-			[g_darwin_active_tasks removeObject:task];
-		}
-		[g_darwin_scheme_lock unlock];
-		if (active) {
-			NSURL *url = task.request.URL;
-			if (url == nil) {
-				url = [NSURL URLWithString:@"vulpi://app/"];
-			}
-			NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
-			    initWithURL:url
-			     statusCode:status
-			    HTTPVersion:@"HTTP/1.1"
-			   headerFields:hdrs];
-			[task didReceiveResponse:resp];
-			[resp release];
-
-			if (fpCopy != nil) {
-				const char *fpUtf8 = [fpCopy UTF8String];
-				int error = fpUtf8 != NULL ? vulpi_darwin_stream_range(task, fpUtf8, range_start, range_end) : ENOENT;
-				if (error != 0) {
-					[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
-					goto done_release;
+		void (^finishBlock)(void) = ^{
+			@autoreleasepool {
+				[g_darwin_scheme_lock lock];
+				BOOL active = [g_darwin_active_tasks containsObject:task];
+				if (active) {
+					[g_darwin_active_tasks removeObject:task];
 				}
-			} else {
-				NSData *sendData = bodyCopy != nil ? bodyCopy : [NSData data];
-				[task didReceiveData:sendData];
-			}
-			[task didFinish];
-		}
-	done_release:
-		if (hdrs != nil) [hdrs release];
-		if (fpCopy != nil) [fpCopy release];
-		if (bodyCopy != nil) [bodyCopy release];
-		[task release];
-	};
+				[g_darwin_scheme_lock unlock];
+				if (active) {
+					NSURL *url = task.request.URL;
+					if (url == nil) {
+						url = [NSURL URLWithString:@"vulpi://app/"];
+					}
+					NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
+					    initWithURL:url
+					     statusCode:status
+					    HTTPVersion:@"HTTP/1.1"
+					   headerFields:hdrs];
+					[task didReceiveResponse:resp];
+					[resp release];
 
-	if ([NSThread isMainThread]) {
-		finishBlock();
-	} else {
-		dispatch_async(dispatch_get_main_queue(), finishBlock);
+					if (fpCopy != nil) {
+						const char *fpUtf8 = [fpCopy UTF8String];
+						int error = fpUtf8 != NULL ? vulpi_darwin_stream_range(task, fpUtf8, range_start, range_end) : ENOENT;
+						if (error != 0) {
+							[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
+							goto done_release;
+						}
+					} else {
+						NSData *sendData = bodyCopy != nil ? bodyCopy : [NSData data];
+						[task didReceiveData:sendData];
+					}
+					[task didFinish];
+				}
+			done_release:
+				if (hdrs != nil) [hdrs release];
+				if (fpCopy != nil) [fpCopy release];
+				if (bodyCopy != nil) [bodyCopy release];
+				[task release];
+			}
+		};
+
+		if ([NSThread isMainThread]) {
+			finishBlock();
+		} else {
+			dispatch_async(dispatch_get_main_queue(), finishBlock);
+		}
 	}
 }
 
@@ -837,34 +1025,38 @@ void vulpi_darwin_scheme_fail(void *task_ptr, const char *err_msg) {
 	if (task_ptr == NULL) {
 		return;
 	}
-	vulpi_darwin_ensure_globals();
-	id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-	NSString *msgCopy = err_msg != NULL
-	    ? [[NSString alloc] initWithUTF8String:err_msg]
-	    : nil;
-	if (msgCopy == nil) {
-		msgCopy = [@"protocol error" retain];
-	}
-	void (^failBlock)(void) = ^{
-		[g_darwin_scheme_lock lock];
-		BOOL active = [g_darwin_active_tasks containsObject:task];
-		if (active) {
-			[g_darwin_active_tasks removeObject:task];
+	@autoreleasepool {
+		vulpi_darwin_ensure_globals();
+		id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
+		NSString *msgCopy = err_msg != NULL
+		    ? [[NSString alloc] initWithUTF8String:err_msg]
+		    : nil;
+		if (msgCopy == nil) {
+			msgCopy = [@"protocol error" retain];
 		}
-		[g_darwin_scheme_lock unlock];
-		if (active) {
-			NSError *err = [NSError errorWithDomain:@"vulpi.protocol"
-			                                   code:400
-			                               userInfo:@{NSLocalizedDescriptionKey: msgCopy != nil ? msgCopy : @"protocol error"}];
-			[task didFailWithError:err];
+		void (^failBlock)(void) = ^{
+			@autoreleasepool {
+				[g_darwin_scheme_lock lock];
+				BOOL active = [g_darwin_active_tasks containsObject:task];
+				if (active) {
+					[g_darwin_active_tasks removeObject:task];
+				}
+				[g_darwin_scheme_lock unlock];
+				if (active) {
+					NSError *err = [NSError errorWithDomain:@"vulpi.protocol"
+					                                   code:400
+					                               userInfo:@{NSLocalizedDescriptionKey: msgCopy != nil ? msgCopy : @"protocol error"}];
+					[task didFailWithError:err];
+				}
+				if (msgCopy != nil) [msgCopy release];
+				[task release];
+			}
+		};
+		if ([NSThread isMainThread]) {
+			failBlock();
+		} else {
+			dispatch_async(dispatch_get_main_queue(), failBlock);
 		}
-		if (msgCopy != nil) [msgCopy release];
-		[task release];
-	};
-	if ([NSThread isMainThread]) {
-		failBlock();
-	} else {
-		dispatch_async(dispatch_get_main_queue(), failBlock);
 	}
 }
 
@@ -1048,6 +1240,7 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	webView.dndCallback = dnd_cb;
 	webView.dndCtx = ctx;
 	webView.vulpiDragDropEnabled = drag_drop_enabled;
+	webView.vulpiHandlePtr = (void *)handle;
 	if (drag_drop_enabled) {
 		[webView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 	} else {
@@ -1141,34 +1334,98 @@ void *vulpi_darwin_create(const char *title, int width, int height,
 	    geo_cb, dnd_cb, NULL, ctx);
 }
 
+void vulpi_darwin_set_lifecycle_callbacks(void *handle_ptr,
+    VulpiDarwinLoadFailedCallback load_failed_cb,
+    VulpiDarwinProcessTermCallback process_term_cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->navDelegate == nil) return;
+	handle->navDelegate.loadFailedCallback = load_failed_cb;
+	handle->navDelegate.processTermCallback = process_term_cb;
+}
+
+void vulpi_darwin_set_devtools_shortcut(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->webView == nil) return;
+	if ([handle->webView isKindOfClass:[VulpiWKWebView class]]) {
+		VulpiWKWebView *vwv = (VulpiWKWebView *)handle->webView;
+		vwv.vulpiDevtoolsShortcutEnabled = enabled ? 1 : 0;
+	}
+}
+
+void vulpi_darwin_register_terminate_hook(VulpiDarwinTerminateCallback cb) {
+	g_darwin_terminate_cb = cb;
+	if (g_darwin_terminate_observer == nil) {
+		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+		g_darwin_terminate_observer = [[nc addObserverForName:NSApplicationWillTerminateNotification
+		                                               object:nil
+		                                                queue:nil
+		                                           usingBlock:^(NSNotification *note) {
+			(void)note;
+			if (__sync_bool_compare_and_swap(&g_darwin_terminate_fired, 0, 1)) {
+				if (g_darwin_terminate_cb != NULL) {
+					g_darwin_terminate_cb();
+				}
+			}
+		}] retain];
+	}
+}
+
+void vulpi_darwin_reset_terminate_hook_for_test(void) {
+	__sync_lock_test_and_set(&g_darwin_terminate_fired, 0);
+}
+
 // vulpi_darwin_install_content_rules compiles and attaches a WKContentRuleList asynchronously.
 void vulpi_darwin_install_content_rules(void *handle_ptr, const char *identifier,
-    const char *rules_json, VulpiDarwinFilterReadyCallback cb, void *user_data) {
+    const char *store_dir, const char *rules_json,
+    VulpiDarwinFilterReadyCallback cb, void *user_data) {
 	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
 	if (handle == NULL || handle->webView == nil || identifier == NULL || rules_json == NULL) {
-		if (cb != NULL) cb(user_data, 0);
+		if (cb != NULL) cb(user_data, 0, "invalid content rules arguments");
 		return;
 	}
 	NSString *nsIdent = [NSString stringWithUTF8String:identifier];
 	NSString *nsRules = [NSString stringWithUTF8String:rules_json];
 	if (nsIdent == nil || nsRules == nil) {
-		if (cb != NULL) cb(user_data, 0);
+		if (cb != NULL) cb(user_data, 0, "invalid UTF-8 content rules input");
 		return;
 	}
+	WKContentRuleListStore *store = [WKContentRuleListStore defaultStore];
+	if (store_dir != NULL && store_dir[0] != '\0') {
+		NSString *nsDir = [NSString stringWithUTF8String:store_dir];
+		if (nsDir != nil) {
+			NSURL *storeURL = [NSURL fileURLWithPath:nsDir isDirectory:YES];
+			if (storeURL != nil) {
+				WKContentRuleListStore *customStore = [WKContentRuleListStore storeWithURL:storeURL];
+				if (customStore != nil) {
+					store = customStore;
+				}
+			}
+		}
+	}
 	WKWebView *webView = handle->webView;
-	[[WKContentRuleListStore defaultStore]
-	    compileContentRuleListForIdentifier:nsIdent
-	                 encodedContentRuleList:nsRules
-	                      completionHandler:^(WKContentRuleList *ruleList, NSError *error) {
+	[store compileContentRuleListForIdentifier:nsIdent
+	                    encodedContentRuleList:nsRules
+	                         completionHandler:^(WKContentRuleList *ruleList, NSError *error) {
+		NSString *errCopy = error != nil
+		    ? [error.localizedDescription copy]
+		    : nil;
 		dispatch_async(dispatch_get_main_queue(), ^{
 			int ok = 0;
+			const char *errUtf8 = "";
 			if (error == nil && ruleList != nil && webView != nil) {
+				[webView.configuration.userContentController removeAllContentRuleLists];
 				[webView.configuration.userContentController addContentRuleList:ruleList];
 				ok = 1;
+			} else if (errCopy != nil) {
+				errUtf8 = [errCopy UTF8String];
+				if (errUtf8 == NULL) errUtf8 = "WKContentRuleList compilation failed";
+			} else {
+				errUtf8 = "WKContentRuleList compilation failed";
 			}
 			if (cb != NULL) {
-				cb(user_data, ok);
+				cb(user_data, ok, errUtf8);
 			}
+			if (errCopy != nil) [errCopy release];
 		});
 	}];
 }
@@ -1212,6 +1469,8 @@ void vulpi_darwin_destroy(void *handle_ptr) {
 	if (handle->navDelegate != nil) {
 		handle->navDelegate.navCallback = NULL;
 		handle->navDelegate.pageLoadCallback = NULL;
+		handle->navDelegate.loadFailedCallback = NULL;
+		handle->navDelegate.processTermCallback = NULL;
 		handle->navDelegate.ctx = NULL;
 	}
 	if (handle->webView != nil) {
@@ -1273,9 +1532,18 @@ void vulpi_darwin_eval(void *handle_ptr, const char *script) {
 	}
 	NSString *source = [NSString stringWithUTF8String:script];
 	if (source == nil) {
+		fprintf(stderr, "vulpi: darwin eval skipped: invalid UTF-8 script\n");
 		return;
 	}
-	[handle->webView evaluateJavaScript:source completionHandler:nil]; // DevSkim: ignore DS165746
+	[handle->webView evaluateJavaScript:source // DevSkim: ignore DS165746
+	                  completionHandler:^(id result, NSError *error) {
+		(void)result;
+		if (error != nil) {
+			const char *errUtf8 = [error.localizedDescription UTF8String];
+			fprintf(stderr, "vulpi: darwin eval failed: %s\n",
+			    errUtf8 != NULL ? errUtf8 : "unknown error");
+		}
+	}];
 }
 
 // vulpi_darwin_eval_result evaluates `script` and invokes `cb` with result/error.
@@ -1400,6 +1668,14 @@ void vulpi_darwin_minimize(void *handle_ptr) {
 	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
 	if (handle == NULL || handle->window == nil) return;
 	[handle->window miniaturize:nil];
+}
+
+void vulpi_darwin_unminimize(void *handle_ptr) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	if ([handle->window isMiniaturized]) {
+		[handle->window deminiaturize:nil];
+	}
 }
 
 int vulpi_darwin_is_maximized(void *handle_ptr) {
@@ -1615,6 +1891,7 @@ void vulpi_darwin_run(void *handle_ptr) {
 @property(nonatomic, copy) NSString *menuId;
 @property(nonatomic, assign) int vulpiRole;
 @property(nonatomic, assign) int vulpiIsCheck;
+@property(nonatomic, assign) int vulpiEmitEventOnly;
 @property(nonatomic, assign) VulpiMenuCheckToggleFn checkToggleFn;
 @property(nonatomic, assign) void *checkToggleCtx;
 @property(nonatomic, copy) NSString *aboutAppName;
@@ -1672,7 +1949,7 @@ void vulpi_darwin_run(void *handle_ptr) {
 		[[NSApplication sharedApplication] orderFrontStandardAboutPanelWithOptions:opts];
 		return;
 	}
-	if (self.vulpiRole == 0 && self.menuView != nil && self.menuView.window.isVisible
+	if ((self.vulpiEmitEventOnly || self.vulpiRole == 0) && self.menuView != nil && self.menuView.window.isVisible
 	    && self.menuScript.length > 0) {
 		[self.menuView evaluateJavaScript:self.menuScript completionHandler:nil]; // DevSkim: ignore DS165746
 	}
@@ -1794,55 +2071,55 @@ static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
 			}
 			parents[i] = child;
 			[child release];
-		} else if (entry->role == 3) {
+		} else if (!entry->emit_event_only && entry->role == 3) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(cut:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"x")];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 4) {
+		} else if (!entry->emit_event_only && entry->role == 4) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(copy:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"c")];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 5) {
+		} else if (!entry->emit_event_only && entry->role == 5) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(paste:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"v")];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 6) {
+		} else if (!entry->emit_event_only && entry->role == 6) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(selectAll:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"a")];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 7) {
+		} else if (!entry->emit_event_only && entry->role == 7) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(hide:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"h")];
 			item.target = NSApp;
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 8) {
+		} else if (!entry->emit_event_only && entry->role == 8) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(hideOtherApplications:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"h")];
 			item.target = NSApp;
 			[item setKeyEquivalentModifierMask:(keyEq.length > 0 ? accelMods : (NSEventModifierFlagCommand | NSEventModifierFlagOption))];
-		} else if (entry->role == 9) {
+		} else if (!entry->emit_event_only && entry->role == 9) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(unhideAllApplications:)
 			    keyEquivalent:keyEq];
 			item.target = NSApp;
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 11) {
+		} else if (!entry->emit_event_only && entry->role == 11) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(terminate:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"q")];
 			item.target = NSApp;
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 12) {
+		} else if (!entry->emit_event_only && entry->role == 12) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(performMiniaturize:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"m")];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 13) {
+		} else if (!entry->emit_event_only && entry->role == 13) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(performZoom:)
 			    keyEquivalent:keyEq];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 14) {
+		} else if (!entry->emit_event_only && entry->role == 14) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(undo:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"z")];
 			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
-		} else if (entry->role == 15) {
+		} else if (!entry->emit_event_only && entry->role == 15) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(redo:)
 			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"z")];
 			[item setKeyEquivalentModifierMask:(keyEq.length > 0 ? accelMods : (NSEventModifierFlagCommand | NSEventModifierFlagShift))];
@@ -1864,6 +2141,7 @@ static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
 				action.menuId = [NSString stringWithUTF8String:entry->id];
 			action.vulpiRole = entry->role;
 			action.vulpiIsCheck = entry->is_check;
+			action.vulpiEmitEventOnly = entry->emit_event_only;
 			if (handle != NULL) {
 				action.checkToggleFn = handle->checkToggleFn;
 				action.checkToggleCtx = handle->checkToggleCtx;
@@ -1880,7 +2158,15 @@ static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
 				action.aboutWebsiteLabel = [NSString stringWithUTF8String:entry->about_website_label];
 			if (entry->about_icon_path != NULL && entry->about_icon_path[0] != '\0')
 				action.aboutIconPath = [NSString stringWithUTF8String:entry->about_icon_path];
-			if (entry->about_icon_rgba != NULL && entry->about_icon_width > 0 && entry->about_icon_height > 0) {
+			if (entry->about_icon_png != NULL && entry->about_icon_png_len > 0) {
+				NSData *pngData = [NSData dataWithBytes:entry->about_icon_png
+				                                 length:(NSUInteger)entry->about_icon_png_len];
+				NSImage *pngImg = pngData != nil ? [[NSImage alloc] initWithData:pngData] : nil;
+				if (pngImg != nil) {
+					action.aboutIconImage = pngImg;
+					[pngImg release];
+				}
+			} else if (entry->about_icon_rgba != NULL && entry->about_icon_width > 0 && entry->about_icon_height > 0) {
 				NSImage *rgbaImg = vulpi_darwin_image_from_rgba(entry->about_icon_rgba,
 				    entry->about_icon_width, entry->about_icon_height);
 				if (rgbaImg != nil) {

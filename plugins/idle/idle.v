@@ -14,6 +14,20 @@ pub:
 	query IdleQueryFn = platform_user_idle_ms
 }
 
+// start eagerly initializes platform idle monitoring (such as the Wayland
+// `ext_idle_notifier_v1` listener on Linux) so idle duration is tracked from
+// application startup rather than lazily on the first query.
+pub fn start() {
+	platform_start_idle_monitor(1000)
+}
+
+// start_with_timeout eagerly initializes platform idle monitoring with an
+// explicit probe threshold in milliseconds (clamped to >= 1 ms on Wayland).
+pub fn start_with_timeout(timeout_ms u32) {
+	eff := if timeout_ms == 0 { u32(1000) } else { timeout_ms }
+	platform_start_idle_monitor(eff)
+}
+
 // new_idle_detector creates a default `IdleDetector`.
 pub fn new_idle_detector() IdleDetector {
 	return IdleDetector{}

@@ -102,6 +102,9 @@ fn test_save_dialog_default_dir_and_test_overrides() {
 	assert dialog_test_mode_allowed_with(false, false, '1', '')
 	assert dialog_test_mode_allowed_with(false, false, '', 'true')
 	assert dialog_test_mode_allowed_with(true, false, '', '')
+	// SEC-2: Release builds without -d vulpi_allow_automation reject all test/automation overrides.
+	assert !dialog_test_mode_allowed_with_release(true, false, true, true, '1', '1')
+	assert dialog_test_mode_allowed_with_release(true, true, false, false, '1', '')
 
 	old_resp := os.getenv('VULPI_TEST_DIALOG_RESPONSE')
 	defer {

@@ -5,35 +5,65 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VULPI_DROP_CAPACITY 64
+#define VULPI_DROP_INITIAL_CAPACITY 64
+#define VULPI_DROP_MAX_CAPACITY 4096
 #define VULPI_DROP_PATH_LIMIT 32768
 
 typedef struct {
-    char *paths[VULPI_DROP_CAPACITY];
-    unsigned head, count;
+    char **paths;
+    unsigned head, count, capacity, overflow_count;
 } VulpiDropQueue;
 
+static int vulpi_drop_grow(VulpiDropQueue *queue) {
+    unsigned new_cap = queue->capacity == 0 ? VULPI_DROP_INITIAL_CAPACITY : queue->capacity * 2;
+    if (new_cap > VULPI_DROP_MAX_CAPACITY) new_cap = VULPI_DROP_MAX_CAPACITY;
+    if (new_cap <= queue->capacity) return 0;
+    char **next = (char **)calloc(new_cap, sizeof(char *));
+    if (!next) return 0;
+    for (unsigned i = 0; i < queue->count; ++i) {
+        next[i] = queue->paths[(queue->head + i) % queue->capacity];
+    }
+    free(queue->paths);
+    queue->paths = next;
+    queue->head = 0;
+    queue->capacity = new_cap;
+    return 1;
+}
+
 static int vulpi_drop_push(VulpiDropQueue *queue, const char *path) {
-    if (!path || !*path || queue->count >= VULPI_DROP_CAPACITY) return 0;
+    if (!path || !*path) return 0;
+    if (queue->count >= VULPI_DROP_MAX_CAPACITY) {
+        ++queue->overflow_count;
+        return 0;
+    }
     size_t n = strnlen(path, VULPI_DROP_PATH_LIMIT + 1);
     if (n > VULPI_DROP_PATH_LIMIT) return 0;
+    if (queue->count >= queue->capacity && !vulpi_drop_grow(queue)) {
+        ++queue->overflow_count;
+        return 0;
+    }
     char *copy = (char *)calloc(n + 1, 1);
     if (!copy) return 0;
     for (size_t i = 0; i <= n; ++i) copy[i] = path[i];
-    queue->paths[(queue->head + queue->count) % VULPI_DROP_CAPACITY] = copy;
+    queue->paths[(queue->head + queue->count) % queue->capacity] = copy;
     ++queue->count;
     return 1;
 }
 static char *vulpi_drop_pop(VulpiDropQueue *queue) {
-    if (!queue->count) return NULL;
+    if (!queue->count || !queue->paths) return NULL;
     char *path = queue->paths[queue->head];
     queue->paths[queue->head] = NULL;
-    queue->head = (queue->head + 1) % VULPI_DROP_CAPACITY;
+    queue->head = (queue->head + 1) % queue->capacity;
     --queue->count;
     return path;
 }
 static void vulpi_drop_clear(VulpiDropQueue *queue) {
     while (queue->count) free(vulpi_drop_pop(queue));
+    free(queue->paths);
+    queue->paths = NULL;
+    queue->head = 0;
+    queue->capacity = 0;
+    queue->overflow_count = 0;
 }
 static void vulpi_drop_free(char *path) { free(path); }
 
@@ -57,7 +87,7 @@ static char **vulpi_dragged_file_paths(int *out_count) {
             options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
         if (!urls || urls.count == 0) return NULL;
         NSUInteger cap = urls.count;
-        if (cap > VULPI_DROP_CAPACITY) cap = VULPI_DROP_CAPACITY;
+        if (cap > VULPI_DROP_MAX_CAPACITY) cap = VULPI_DROP_MAX_CAPACITY;
         char **list = (char **)calloc(cap, sizeof(char *));
         if (!list) return NULL;
         int n = 0;
@@ -87,8 +117,9 @@ static char **vulpi_dragged_file_paths(int *out_count) {
 #include <gtk/gtk.h>
 
 static GMutex g_vulpi_linux_drag_mu;
-static char *g_vulpi_linux_drag_paths[VULPI_DROP_CAPACITY];
+static char **g_vulpi_linux_drag_paths = NULL;
 static int g_vulpi_linux_drag_count = 0;
+static int g_vulpi_linux_drag_cap = 0;
 
 static void vulpi_linux_clear_dragged_paths(void) {
     g_mutex_lock(&g_vulpi_linux_drag_mu);
@@ -108,7 +139,15 @@ static void vulpi_linux_set_dragged_paths(const char * const *paths, int count) 
     }
     g_vulpi_linux_drag_count = 0;
     if (paths != NULL && count > 0) {
-        for (int i = 0; i < count && g_vulpi_linux_drag_count < VULPI_DROP_CAPACITY; ++i) {
+        int limit = count > VULPI_DROP_MAX_CAPACITY ? VULPI_DROP_MAX_CAPACITY : count;
+        if (limit > g_vulpi_linux_drag_cap) {
+            char **next = (char **)realloc(g_vulpi_linux_drag_paths, (size_t)limit * sizeof(char *));
+            if (next) {
+                g_vulpi_linux_drag_paths = next;
+                g_vulpi_linux_drag_cap = limit;
+            }
+        }
+        for (int i = 0; i < count && g_vulpi_linux_drag_count < g_vulpi_linux_drag_cap; ++i) {
             const char *p = paths[i];
             if (!p || !*p) continue;
             size_t len = strnlen(p, VULPI_DROP_PATH_LIMIT + 1);
@@ -173,7 +212,11 @@ typedef struct {
 
 static void vulpi_drop_windows_files(VulpiDropPanel *panel, HDROP drop) {
     UINT count = DragQueryFileW(drop, 0xffffffff, NULL, 0);
-    for (UINT i = 0; i < count && panel->queue.count < VULPI_DROP_CAPACITY; ++i) {
+    for (UINT i = 0; i < count; ++i) {
+        if (panel->queue.count >= VULPI_DROP_MAX_CAPACITY) {
+            panel->queue.overflow_count += (count - i);
+            break;
+        }
         UINT n = DragQueryFileW(drop, i, NULL, 0);
         if (!n || n > VULPI_DROP_PATH_LIMIT) continue;
         wchar_t *wide = (wchar_t *)calloc((size_t)n + 1, sizeof(wchar_t));
@@ -244,6 +287,9 @@ static void *vulpi_drop_open(const char *title) {
 static char *vulpi_drop_take(void *handle) {
     return vulpi_drop_pop(&((VulpiDropPanel *)handle)->queue);
 }
+static int vulpi_drop_overflow_count(void *handle) {
+    return handle ? (int)(((VulpiDropPanel *)handle)->queue.overflow_count) : 0;
+}
 static void vulpi_drop_close(void *handle) {
     VulpiDropPanel *panel = (VulpiDropPanel *)handle;
     if (IsWindow(panel->window)) {
@@ -261,7 +307,7 @@ static void vulpi_drop_close(void *handle) {
 @end
 @implementation VulpiNativeDropView
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    if (!self.queue || self.queue->count >= VULPI_DROP_CAPACITY) return NSDragOperationNone;
+    if (!self.queue || self.queue->count >= VULPI_DROP_MAX_CAPACITY) return NSDragOperationNone;
     if ([sender.draggingPasteboard canReadObjectForClasses:@[[NSURL class]]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}])
         return NSDragOperationCopy & sender.draggingSourceOperationMask;
@@ -273,7 +319,10 @@ static void vulpi_drop_close(void *handle) {
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     BOOL accepted = NO;
     for (NSURL *url in urls) {
-        if (self.queue->count >= VULPI_DROP_CAPACITY) break;
+        if (self.queue->count >= VULPI_DROP_MAX_CAPACITY) {
+            ++self.queue->overflow_count;
+            continue;
+        }
         if (!url.isFileURL || (url.host.length && ![url.host isEqualToString:@"localhost"])) continue; // DevSkim: ignore DS162092 (file://localhost URI host check)
         NSString *path = url.path;
         if (!path.isAbsolutePath) continue;
@@ -324,6 +373,9 @@ static void *vulpi_drop_open(const char *title) {
 static char *vulpi_drop_take(void *handle) {
     return vulpi_drop_pop(&((VulpiDropPanel *)handle)->queue);
 }
+static int vulpi_drop_overflow_count(void *handle) {
+    return handle ? (int)(((VulpiDropPanel *)handle)->queue.overflow_count) : 0;
+}
 static void vulpi_drop_close(void *handle) {
     VulpiDropPanel *panel = (VulpiDropPanel *)handle;
     panel->view.queue = NULL;
@@ -350,32 +402,42 @@ static void vulpi_drop_received(GtkWidget *widget, GdkDragContext *context,
     gboolean accepted = FALSE;
     if (uris) {
         if (probing) {
-            const char *tmp_paths[VULPI_DROP_CAPACITY];
-            char *owned[VULPI_DROP_CAPACITY];
+            unsigned uri_count = 0;
+            while (uris[uri_count] && uri_count < VULPI_DROP_MAX_CAPACITY) ++uri_count;
+            const char **tmp_paths = uri_count > 0 ? (const char **)calloc(uri_count, sizeof(char *)) : NULL;
+            char **owned = uri_count > 0 ? (char **)calloc(uri_count, sizeof(char *)) : NULL;
             int n = 0;
-            for (unsigned i = 0; uris[i] && n < VULPI_DROP_CAPACITY; ++i) {
-                gchar *host = NULL;
-                gchar *path = g_filename_from_uri(uris[i], &host, NULL);
-                if (path && (!host || !*host || !g_ascii_strcasecmp(host, "localhost")) && // DevSkim: ignore DS162092 (file://localhost URI host check)
-                    g_path_is_absolute(path)) {
-                    gchar *utf8 = g_filename_to_utf8(path, -1, NULL, NULL, NULL);
-                    if (utf8 && *utf8) {
-                        owned[n] = utf8;
-                        tmp_paths[n] = utf8;
-                        n++;
-                    } else {
-                        g_free(utf8);
+            if (tmp_paths && owned) {
+                for (unsigned i = 0; i < uri_count; ++i) {
+                    gchar *host = NULL;
+                    gchar *path = g_filename_from_uri(uris[i], &host, NULL);
+                    if (path && (!host || !*host || !g_ascii_strcasecmp(host, "localhost")) && // DevSkim: ignore DS162092 (file://localhost URI host check)
+                        g_path_is_absolute(path)) {
+                        gchar *utf8 = g_filename_to_utf8(path, -1, NULL, NULL, NULL);
+                        if (utf8 && *utf8) {
+                            owned[n] = utf8;
+                            tmp_paths[n] = utf8;
+                            n++;
+                        } else {
+                            g_free(utf8);
+                        }
                     }
+                    g_free(host); g_free(path);
                 }
-                g_free(host); g_free(path);
             }
             vulpi_linux_set_dragged_paths(tmp_paths, n);
             for (int i = 0; i < n; ++i) g_free(owned[i]);
+            free(owned);
+            free((void *)tmp_paths);
             g_object_set_data(G_OBJECT(widget), "vulpi-panel-probing", GINT_TO_POINTER(0));
             g_strfreev(uris);
             return;
         }
-        for (unsigned i = 0; uris[i] && panel->queue.count < VULPI_DROP_CAPACITY; ++i) {
+        for (unsigned i = 0; uris[i]; ++i) {
+            if (panel->queue.count >= VULPI_DROP_MAX_CAPACITY) {
+                ++panel->queue.overflow_count;
+                continue;
+            }
             gchar *host = NULL;
             gchar *path = g_filename_from_uri(uris[i], &host, NULL);
             if (path && (!host || !*host || !g_ascii_strcasecmp(host, "localhost")) && // DevSkim: ignore DS162092 (file://localhost URI host check)
@@ -438,6 +500,9 @@ static void *vulpi_drop_open(const char *title) {
 }
 static char *vulpi_drop_take(void *handle) {
     return vulpi_drop_pop(&((VulpiDropPanel *)handle)->queue);
+}
+static int vulpi_drop_overflow_count(void *handle) {
+    return handle ? (int)(((VulpiDropPanel *)handle)->queue.overflow_count) : 0;
 }
 static void vulpi_drop_close(void *handle) {
     VulpiDropPanel *panel = (VulpiDropPanel *)handle;

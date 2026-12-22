@@ -25,6 +25,8 @@ pub:
 	output string
 	// build_cmd is the argv array executed in project_dir via os.exec.
 	build_cmd []string
+	// skip_frontend_build skips beforeBuildCommand and writes an empty assets stub when true (`vulpi dev` with `devUrl`).
+	skip_frontend_build bool
 }
 
 // DevPlan is the pure, testable plan for the dev command.
@@ -42,6 +44,8 @@ pub:
 	dev_url string
 	// devtools enables webview developer tools when true.
 	devtools bool
+	// once exits on initial build failure instead of entering the watch retry loop.
+	once bool
 	// output is the binary path relative to project_dir.
 	output string
 	// build_cmd is the argv array executed first, in project_dir.
@@ -50,6 +54,14 @@ pub:
 	run_cmd []string
 	// before_dev_cmd is the optional frontend dev-server command (`build.beforeDevCommand`).
 	before_dev_cmd string
+	// before_dev_cmds holds normalized command strings/args for `beforeDevCommand`.
+	before_dev_cmds []string
+	// dev_stop_timeout_ms sets graceful stop wait before SIGKILL (default 3000).
+	dev_stop_timeout_ms int = 3000
+	// watch_paths lists extra relative paths watched by `vulpi dev`.
+	watch_paths []string
+	// watch_ignore lists relative path prefixes ignored by `vulpi dev`.
+	watch_ignore []string
 }
 
 // CheckPlan is the pure, testable plan for the check command.
@@ -83,6 +95,64 @@ pub fn host_os_name() string {
 		return 'macos'
 	}
 	return 'linux'
+}
+
+// host_arch_name returns the normalized host CPU architecture (`x86_64` or `arm64`).
+pub fn host_arch_name() string {
+	$if arm64 {
+		return 'arm64'
+	}
+	return 'x86_64'
+}
+
+// parse_target_triple parses `--target` into `(os_name, arch_name)`.
+pub fn parse_target_triple(target string) !(string, string) {
+	t := target.trim_space().to_lower()
+	match t {
+		'' { return '', '' }
+		'linux', 'macos', 'windows', 'android', 'ios', 'ios-sim' { return t, '' }
+		'linux-x86_64' { return 'linux', 'x86_64' }
+		'linux-arm64' { return 'linux', 'arm64' }
+		'darwin-x86_64' { return 'macos', 'x86_64' }
+		'darwin-arm64' { return 'macos', 'arm64' }
+		'windows-x86_64' { return 'windows', 'x86_64' }
+		else {
+			return error('unknown target OS: ${target} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
+		}
+	}
+}
+
+// validate_target_host_compatibility checks whether desktop `target` can be
+// compiled on `(host_os, host_arch)` and returns an actionable diagnostic when not.
+pub fn validate_target_host_compatibility(target string, host_os string, host_arch string) ! {
+	if target.trim_space() == '' || target in ['android', 'ios', 'ios-sim'] {
+		return
+	}
+	tos, tarch := parse_target_triple(target)!
+	if tos != host_os {
+		return error('cannot compile desktop target "${target}" on ${host_os}/${host_arch} host (cross-OS desktop builds require a native ${tos} runner)')
+	}
+	if tarch != '' && tarch != host_arch && tos != 'macos' {
+		return error('cannot compile desktop target "${target}" on ${host_os}/${host_arch} host (cross-architecture ${tos} builds require a native ${tos}-${tarch} runner or matching cross-toolchain)')
+	}
+}
+
+// check_vulpi_module_version compares the active `vulpi` V module `v.mod`
+// version against `cli_version` and fails on mismatch unless `allow_mismatch` is true.
+pub fn check_vulpi_module_version(project_dir string, allow_mismatch bool) ! {
+	vulpi_root := find_vulpi_module_root(project_dir)
+	if vulpi_root == '' {
+		return
+	}
+	vmod_path := os.join_path(vulpi_root, 'v.mod')
+	vmod := os.read_file(vmod_path) or { return }
+	mod_ver := parse_vmod_field(vmod, 'version')
+	if mod_ver == '' || cli_version == '' {
+		return
+	}
+	if mod_ver != cli_version && !allow_mismatch {
+		return error('vulpi module version mismatch: CLI is ${cli_version}, active V module at "${vulpi_root}" is ${mod_ver}. Update with `v install --git https://github.com/vulpi-apps/vulpi` or pass --allow-version-mismatch.')
+	}
 }
 
 // platform_binary_output computes the relative output binary path for
@@ -257,8 +327,17 @@ pub fn make_mobile_build_plan_with_version(project_dir string, project_name stri
 // `profile` (`''`, `'dev'`, `'release'`), `target`, `is_windows`, and
 // optional C compiler override `cc` (e.g. `'gcc'` for MinGW on Windows).
 pub fn make_build_plan_with_cc(project_dir string, project_name string, entry string, profile string, target string, is_windows bool, cc string) !BuildPlan {
+	return make_build_plan_with_config(project_dir, project_name, entry, profile, target,
+		is_windows, cc, VulpiProjectConfig{})
+}
+
+// make_build_plan_with_config constructs a `BuildPlan` applying `VulpiProjectConfig`
+// (`build.vFlags`, `bundle.minimum_system_version`, desktop `<os>-<arch>` triples).
+pub fn make_build_plan_with_config(project_dir string, project_name string, entry string, profile string, target string, is_windows bool, cc string, cfg VulpiProjectConfig) !BuildPlan {
 	if target in ['android', 'ios', 'ios-sim'] {
-		return make_mobile_build_plan(project_dir, project_name, entry, profile, target)
+		ver := if cfg.version != '' { cfg.version } else { '0.1.0' }
+		return make_mobile_build_plan_with_version(project_dir, project_name, entry, profile,
+			target, ver)
 	}
 	norm_profile := if profile == '' {
 		'release'
@@ -269,11 +348,9 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 	} else {
 		return error('unknown build profile: ${profile} (want dev or release)')
 	}
-	if target != '' && target !in ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
-		return error('unknown target OS: ${target} (want linux, macos, windows, android, ios, or ios-sim)')
-	}
-	eff_target := if target != '' {
-		target
+	target_os, target_arch := parse_target_triple(target)!
+	eff_target := if target_os != '' {
+		target_os
 	} else if is_windows {
 		'windows'
 	} else {
@@ -289,6 +366,8 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 	v_target := v_compile_target(resolved_entry)
 	norm_cc := cc.trim_space().to_lower()
 	mut cmd := ['v']
+	mut macos_cflags := ''
+	mut macos_ldflags := ''
 	if norm_profile == 'release' {
 		cmd << '-prod'
 		// Compile-time guard: strips WebView developer tools from release
@@ -314,17 +393,13 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 			}
 			'macos' {
 				if norm_cc != 'tcc' {
-					cmd << '-cflags'
-					// Native Apple Clang can remove unused code across modules.
-					// Keep the existing flags for other compilers and cross builds.
 					lto := if host_os_name() == 'macos' && norm_cc in ['', 'clang'] {
 						'-flto=thin'
 					} else {
 						'-fno-lto'
 					}
-					cmd << '-Os -ffunction-sections -fdata-sections ${lto}'
-					cmd << '-ldflags'
-					cmd << '-Wl,-dead_strip'
+					macos_cflags = '-Os -ffunction-sections -fdata-sections ${lto}'
+					macos_ldflags = '-Wl,-dead_strip'
 				}
 			}
 			'windows' {
@@ -341,9 +416,40 @@ pub fn make_build_plan_with_cc(project_dir string, project_name string, entry st
 		cmd << '-cc'
 		cmd << norm_cc
 	}
-	if target != '' {
+	if eff_target == 'macos' {
+		if target_arch != '' {
+			arch_flag := '-arch ${target_arch}'
+			macos_cflags = if macos_cflags != '' {
+				'${macos_cflags} ${arch_flag}'
+			} else {
+				arch_flag
+			}
+			macos_ldflags = if macos_ldflags != '' {
+				'${macos_ldflags} ${arch_flag}'
+			} else {
+				arch_flag
+			}
+		}
+		min_ver := cfg.bundle.minimum_system_version.trim_space()
+		if min_ver != '' {
+			ver_flag := '-mmacosx-version-min=${min_ver}'
+			macos_cflags = if macos_cflags != '' { '${macos_cflags} ${ver_flag}' } else { ver_flag }
+		}
+		if macos_cflags != '' {
+			cmd << '-cflags'
+			cmd << macos_cflags
+		}
+		if macos_ldflags != '' {
+			cmd << '-ldflags'
+			cmd << macos_ldflags
+		}
+	}
+	if target_os != '' {
 		cmd << '-os'
-		cmd << target
+		cmd << target_os
+	}
+	for vf in cfg.v_flags_for_profile(norm_profile) {
+		cmd << vf
 	}
 	cmd << '-o'
 	cmd << output
@@ -392,13 +498,98 @@ pub fn make_dev_plan_with_options(project_dir string, project_name string, entry
 	}
 }
 
-// make_check_plan builds a CheckPlan without touching the filesystem.
+// discover_check_v_targets scans `project_dir` for V source/test targets while
+// skipping `node_modules`, `target`, `.git`, `.vulpi`, and hidden dot-dirs.
+pub fn discover_check_v_targets(project_dir string) ([]string, []string) {
+	if !os.is_dir(project_dir) {
+		return ['.'], ['.']
+	}
+	mut fmt_targets := []string{}
+	mut test_targets := []string{}
+	walk_check_targets(project_dir, '', mut fmt_targets, mut test_targets)
+	if fmt_targets.len == 0 {
+		fmt_targets << '.'
+	}
+	return fmt_targets, test_targets
+}
+
+fn walk_check_targets(base string, sub string, mut fmt_targets []string, mut test_targets []string) {
+	cur := if sub == '' { base } else { os.join_path(base, sub) }
+	mut entries := os.ls(cur) or { return }
+	entries.sort()
+	mut has_v := false
+	mut has_test := false
+	mut has_ignored_child := false
+	mut v_files := []string{}
+	mut test_files := []string{}
+	mut subdirs := []string{}
+	for entry in entries {
+		if entry in ['node_modules', 'target', '.git', '.vulpi', '.agents']
+			|| entry.starts_with('.') {
+			has_ignored_child = true
+			continue
+		}
+		rel := if sub == '' { entry } else { '${sub}/${entry}' }
+		full := os.join_path(base, rel)
+		if os.is_link(full) {
+			continue
+		}
+		if os.is_dir(full) {
+			subdirs << rel
+		} else if os.is_file(full) && entry.ends_with('.v') {
+			has_v = true
+			v_files << rel
+			if entry.ends_with('_test.v') {
+				has_test = true
+				test_files << rel
+			}
+		}
+	}
+	if sub == '' && has_ignored_child {
+		for vf in v_files {
+			fmt_targets << vf
+		}
+		for tf in test_files {
+			test_targets << tf
+		}
+	} else if !has_ignored_child && subdirs.len == 0 {
+		dir_rel := if sub == '' { '.' } else { sub }
+		if has_v {
+			fmt_targets << dir_rel
+		}
+		if has_test {
+			test_targets << dir_rel
+		}
+	} else {
+		for vf in v_files {
+			fmt_targets << vf
+		}
+		for tf in test_files {
+			test_targets << tf
+		}
+	}
+	for sd in subdirs {
+		walk_check_targets(base, sd, mut fmt_targets, mut test_targets)
+	}
+}
+
+// make_check_plan builds a CheckPlan without touching the filesystem when
+// `project_dir` does not exist, or filtering ignored directories when present.
 pub fn make_check_plan(project_dir string, project_name string) CheckPlan {
+	fmt_targets, test_targets := discover_check_v_targets(project_dir)
+	mut fmt_cmd := ['v', 'fmt', '-verify']
+	fmt_cmd << fmt_targets
+	mut test_cmd := []string{}
+	if test_targets.len > 0 {
+		test_cmd << 'v'
+		test_cmd << 'test'
+		test_cmd << test_targets
+	}
 	return CheckPlan{
 		project_dir:  project_dir
 		project_name: project_name
-		fmt_cmd:      ['v', 'fmt', '-verify', '.']
-		test_cmd:     ['v', 'test', '.']
+		fmt_cmd:      fmt_cmd
+		test_cmd:     test_cmd
 	}
 }
 
@@ -489,10 +680,14 @@ pub fn build_plan_with_options(dir string, profile string, target string) !Build
 		return make_mobile_build_plan_with_version(abs_dir, name, entry_arg, profile,
 			target, ver)
 	}
-	if profile == '' && target == '' && entry_arg == '.' {
+	eff_profile := if profile == '' { 'release' } else { profile }
+	has_custom_cfg := cfg.v_flags_for_profile(eff_profile).len > 0
+		|| cfg.bundle.minimum_system_version.trim_space() != ''
+	if profile == '' && target == '' && entry_arg == '.' && !has_custom_cfg {
 		return make_build_plan(abs_dir, name)
 	}
-	return make_build_plan_with_options(abs_dir, name, entry_arg, profile, target, host_is_windows())!
+	return make_build_plan_with_config(abs_dir, name, entry_arg, profile, target, host_is_windows(),
+		'', cfg)!
 }
 
 // dev_plan validates dir and returns its DevPlan.
@@ -504,21 +699,39 @@ pub fn dev_plan(dir string) !DevPlan {
 pub fn dev_plan_with_options(dir string, devtools bool) !DevPlan {
 	abs_dir, name, cfg, entry_file := resolve_project_details(dir)!
 	entry_arg := if cfg.entry != '' { entry_file } else { '.' }
-	if entry_arg == '.' && cfg.dev_url == '' && cfg.before_dev_command == '' && !devtools {
+	has_vflags := cfg.v_flags_for_profile('dev').len > 0
+	if entry_arg == '.' && cfg.dev_url == '' && cfg.before_dev_command == '' && !devtools
+		&& !has_vflags && cfg.dev_stop_timeout_ms == 3000 && cfg.watch_paths.len == 0
+		&& cfg.watch_ignore.len == 0 {
 		return make_dev_plan(abs_dir, name)
 	}
-	base := make_dev_plan_with_options(abs_dir, name, entry_arg, cfg.dev_url, devtools,
-		host_is_windows())
+	build := make_build_plan_with_config(abs_dir, name, entry_arg, 'dev', '', host_is_windows(),
+		'', cfg)!
+	compat_output := if entry_arg == '.' && cfg.dev_url == '' && !devtools && !has_vflags {
+		platform_binary_output(name, 'release', host_is_windows())
+	} else {
+		build.output
+	}
+	compat_cmd := if entry_arg == '.' && cfg.dev_url == '' && !devtools && !has_vflags {
+		['v', '-o', compat_output, '.']
+	} else {
+		build.build_cmd
+	}
+	run_bin := if host_is_windows() { compat_output } else { './${compat_output}' }
 	return DevPlan{
-		project_dir:    base.project_dir
-		project_name:   base.project_name
-		entry:          base.entry
-		dev_url:        base.dev_url
-		devtools:       base.devtools
-		output:         base.output
-		build_cmd:      base.build_cmd
-		run_cmd:        base.run_cmd
-		before_dev_cmd: cfg.before_dev_command
+		project_dir:         abs_dir
+		project_name:        name
+		entry:               build.entry
+		dev_url:             cfg.dev_url
+		devtools:            devtools
+		output:              compat_output
+		build_cmd:           compat_cmd
+		run_cmd:             [run_bin]
+		before_dev_cmd:      cfg.before_dev_command
+		before_dev_cmds:     cfg.before_dev_cmds
+		dev_stop_timeout_ms: cfg.dev_stop_timeout_ms
+		watch_paths:         cfg.watch_paths
+		watch_ignore:        cfg.watch_ignore
 	}
 }
 
@@ -619,26 +832,77 @@ pub fn strip_command_for_target(strip_exe string, out_path string, target_os str
 	return [strip_exe, '--strip-all', out_path]
 }
 
-// run_build_plan prepares output dirs, runs configured frontend build,
-// embeds `dist/` assets into `vulpi://app/`, stages Windows WebView2 shim/DLL,
-// executes `plan.build_cmd`, and strips host release binaries when `strip` is available.
+// stage_dev_resources_and_bins copies configured `bundle.resources`,
+// `bundle.resource_dirs`, and `bundle.external_bins` into the dev build output
+// directory (`<output_dir>/resources/` and `<output_dir>/`) so `paths.discover_resource_dir`
+// and sidecar lookups work identically in dev and bundle modes.
+pub fn stage_dev_resources_and_bins(project_dir string, output_bin string, cfg VulpiProjectConfig, target_os string, target_arch string) ![]string {
+	out_dir := os.dir(os.join_path(project_dir, output_bin))
+	os.mkdir_all(out_dir)!
+	mut staged := []string{}
+	mut entries := []bundler.ResourceEntry{cap: cfg.bundle.resources.len + cfg.bundle.resource_dirs.len}
+	for r in cfg.bundle.resources {
+		entries << r
+	}
+	for d in cfg.bundle.resource_dirs {
+		entries << d
+	}
+	if entries.len > 0 {
+		res_dir := os.join_path(out_dir, 'resources')
+		staged << bundler.stage_resources(project_dir, entries, res_dir, 'resources',
+			target_os, target_arch)!
+	}
+	if cfg.bundle.external_bins.len > 0 {
+		resolved := bundler.resolve_external_bins_for_target(project_dir, cfg.bundle.external_bins,
+			os.base(output_bin), target_os, target_arch)!
+		for rb in resolved {
+			dst := os.join_path(out_dir, rb.canonical_name)
+			os.cp(rb.src_abs, dst)!
+			$if !windows {
+				os.chmod(dst, 0o755)!
+			}
+			staged << rb.canonical_name
+		}
+	}
+	return staged
+}
+
+// run_build_plan prepares output dirs, runs configured frontend build (unless
+// `skip_frontend_build` is true), embeds `dist/` assets (or writes an empty
+// stub when skipping frontend build), stages dev resources/external bins,
+// stages Windows WebView2 shim/DLL, executes `plan.build_cmd`, and strips
+// host release binaries when `strip` is available.
 pub fn run_build_plan(plan BuildPlan) int {
+	validate_target_host_compatibility(plan.target, host_os_name(), host_arch_name()) or {
+		eprintln('error: ${err.msg()}')
+		return 1
+	}
 	out_abs := os.join_path(plan.project_dir, plan.output)
 	os.mkdir_all(os.dir(out_abs)) or {
 		eprintln('error: cannot create output directory in ${plan.project_dir}: ${err.msg()}')
 		return 1
 	}
 	cfg := load_project_config(plan.project_dir) or { VulpiProjectConfig{} }
-	run_frontend_build_if_configured(plan.project_dir, cfg) or {
-		eprintln('error: ${err.msg()}')
-		return 1
+	if cfg.deprecated_top_level_resources {
+		eprintln('warning: top-level "resources" in vulpi.config.json is deprecated; move it under "bundle.resources"')
 	}
-	dist_rel := resolve_dist_dir(plan.project_dir, cfg)
-	if dist_rel != '' {
-		entry_file := if plan.entry != '.' { plan.entry } else { 'main.v' }
-		generate_embedded_assets_file(plan.project_dir, entry_file, dist_rel, plan.output) or {
-			eprintln('error: asset embedding failed: ${err.msg()}')
+	entry_file := if plan.entry != '.' { plan.entry } else { 'main.v' }
+	if plan.skip_frontend_build {
+		ensure_empty_assets_stub(plan.project_dir, entry_file, true) or {
+			eprintln('error: could not write empty assets stub: ${err.msg()}')
 			return 1
+		}
+	} else {
+		run_frontend_build_if_configured(plan.project_dir, cfg) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+		dist_rel := resolve_dist_dir(plan.project_dir, cfg)
+		if dist_rel != '' {
+			generate_embedded_assets_file(plan.project_dir, entry_file, dist_rel, plan.output) or {
+				eprintln('error: asset embedding failed: ${err.msg()}')
+				return 1
+			}
 		}
 	}
 	if plan.target in ['android', 'ios', 'ios-sim'] {
@@ -649,8 +913,17 @@ pub fn run_build_plan(plan BuildPlan) int {
 		_ = artifact
 		return 0
 	}
+	if plan.profile == 'dev' {
+		tos, tarch := parse_target_triple(plan.target) or { '', '' }
+		eff_os := if tos != '' { tos } else { host_os_name() }
+		eff_arch := if tarch != '' { tarch } else { host_arch_name() }
+		stage_dev_resources_and_bins(plan.project_dir, plan.output, cfg, eff_os, eff_arch) or {
+			eprintln('error: dev resource/external_bin staging failed: ${err.msg()}')
+			return 1
+		}
+	}
 	mut extra_env := map[string]string{}
-	if plan.target in ['', 'windows'] {
+	if plan.target in ['', 'windows', 'windows-x86_64'] {
 		vmodules_override := prepare_windows_build(plan.project_dir, plan.output) or {
 			eprintln('error: Windows WebView2 setup failed: ${err.msg()}')
 			return 1
@@ -663,12 +936,14 @@ pub fn run_build_plan(plan BuildPlan) int {
 	if rc != 0 {
 		return rc
 	}
-	if plan.profile == 'release' && (plan.target == '' || plan.target == host_os_name()) {
+	if plan.profile == 'release' && (plan.target == '' || plan.target == host_os_name()
+		|| plan.target.starts_with('${host_os_name()}-')) {
 		strip_exe := os.find_abs_path_of_executable('strip') or { '' }
 		if strip_exe == '' {
 			eprintln('notice: strip executable not found in PATH; skipping binary strip for ${plan.output}')
 		} else {
-			eff_target := if plan.target != '' { plan.target } else { host_os_name() }
+			tos, _ := parse_target_triple(plan.target) or { host_os_name(), '' }
+			eff_target := if tos != '' { tos } else { host_os_name() }
 			strip_cmd := strip_command_for_target(strip_exe, out_abs, eff_target)
 			strip_rc := run_exec_in_with_env(plan.project_dir, strip_cmd, map[string]string{})
 			if strip_rc != 0 {
@@ -680,29 +955,129 @@ pub fn run_build_plan(plan BuildPlan) int {
 	return 0
 }
 
-// collect_watch_snapshot captures deterministic `relpath -> mtime:size` state
-// for V/config files inside `project_dir` (excluding `target`, `node_modules`,
-// `.git`, `.vulpi`, and generated `vulpi_assets_gen.v`).
-pub fn collect_watch_snapshot(project_dir string) map[string]string {
-	mut snap := map[string]string{}
-	walk_watch_dir(project_dir, '', mut snap)
-	return snap
+// is_watched_source_file reports whether `name` is a source/native/config file
+// monitored by `vulpi dev`.
+pub fn is_watched_source_file(name string) bool {
+	for ext in ['.v', '.h', '.c', '.m', '.mm', '.cpp'] {
+		if name.ends_with(ext) {
+			return true
+		}
+	}
+	return name in ['v.mod', 'vulpi.config.json', 'vulpi.capabilities.json']
 }
 
-fn walk_watch_dir(base string, sub string, mut snap map[string]string) {
+fn is_watch_ignored(rel string, watch_ignore []string) bool {
+	norm := rel.replace('\\', '/').trim_left('./')
+	base := os.base(norm)
+	if base in ['.git', 'target', 'node_modules', '.vulpi', 'vulpi_assets_gen.v'] {
+		return true
+	}
+	for ig in watch_ignore {
+		clean := ig.replace('\\', '/').trim_left('./').trim_right('/')
+		if clean == '' {
+			continue
+		}
+		if norm == clean || norm.starts_with('${clean}/') {
+			return true
+		}
+	}
+	return false
+}
+
+// collect_watch_dirs returns non-symlink directories watched by `vulpi dev`.
+pub fn collect_watch_dirs(project_dir string, watch_paths []string, watch_ignore []string) []string {
+	mut dirs := []string{}
+	if !os.is_dir(project_dir) || os.is_link(project_dir) {
+		return dirs
+	}
+	dirs << project_dir
+	walk_watch_dirs_only(project_dir, '', watch_ignore, mut dirs)
+	for wp in watch_paths {
+		clean := wp.replace('\\', '/').trim_left('./').trim_right('/')
+		if clean == '' || is_watch_ignored(clean, watch_ignore) {
+			continue
+		}
+		full := os.join_path(project_dir, clean)
+		if os.is_link(full) || !os.is_dir(full) {
+			continue
+		}
+		if full !in dirs {
+			dirs << full
+		}
+		walk_watch_dirs_only(project_dir, clean, watch_ignore, mut dirs)
+	}
+	return dirs
+}
+
+fn walk_watch_dirs_only(base string, sub string, watch_ignore []string, mut dirs []string) {
 	cur := if sub == '' { base } else { os.join_path(base, sub) }
 	entries := os.ls(cur) or { return }
 	for entry in entries {
-		if entry in ['.git', 'target', 'node_modules', '.vulpi', 'vulpi_assets_gen.v'] {
+		rel := if sub == '' { entry } else { '${sub}/${entry}' }
+		if is_watch_ignored(rel, watch_ignore) {
 			continue
 		}
-		rel := if sub == '' { entry } else { '${sub}/${entry}' }
 		full := os.join_path(base, rel)
+		if os.is_link(full) {
+			continue
+		}
 		if os.is_dir(full) {
-			walk_watch_dir(base, rel, mut snap)
-		} else if os.is_file(full)
-			&& (entry.ends_with('.v') || entry == 'v.mod' || entry == 'vulpi.config.json'
-				|| entry == 'vulpi.capabilities.json') {
+			if full !in dirs {
+				dirs << full
+			}
+			walk_watch_dirs_only(base, rel, watch_ignore, mut dirs)
+		}
+	}
+}
+
+// collect_watch_snapshot captures deterministic `relpath -> mtime:size` state
+// for V/native/config files inside `project_dir` (excluding symlinks, `target`,
+// `node_modules`, `.git`, `.vulpi`, and generated `vulpi_assets_gen.v`).
+pub fn collect_watch_snapshot(project_dir string) map[string]string {
+	return collect_watch_snapshot_with_config(project_dir, []string{}, []string{})
+}
+
+// collect_watch_snapshot_with_config captures deterministic `relpath -> mtime:size`
+// state including `.h`/`.c`/`.m`/`.mm`/`.cpp` and `watch_paths`, honoring
+// `watch_ignore` and never following directory symlinks.
+pub fn collect_watch_snapshot_with_config(project_dir string, watch_paths []string, watch_ignore []string) map[string]string {
+	mut snap := map[string]string{}
+	walk_watch_dir_filtered(project_dir, '', watch_ignore, false, mut snap)
+	for wp in watch_paths {
+		clean := wp.replace('\\', '/').trim_left('./').trim_right('/')
+		if clean == '' || is_watch_ignored(clean, watch_ignore) {
+			continue
+		}
+		full := os.join_path(project_dir, clean)
+		if os.is_link(full) {
+			continue
+		}
+		if os.is_dir(full) {
+			walk_watch_dir_filtered(project_dir, clean, watch_ignore, true, mut snap)
+		} else if os.is_file(full) {
+			mtime := os.file_last_mod_unix(full)
+			size := os.file_size(full)
+			snap[clean] = '${mtime}:${size}'
+		}
+	}
+	return snap
+}
+
+fn walk_watch_dir_filtered(base string, sub string, watch_ignore []string, include_all_files bool, mut snap map[string]string) {
+	cur := if sub == '' { base } else { os.join_path(base, sub) }
+	entries := os.ls(cur) or { return }
+	for entry in entries {
+		rel := if sub == '' { entry } else { '${sub}/${entry}' }
+		if is_watch_ignored(rel, watch_ignore) {
+			continue
+		}
+		full := os.join_path(base, rel)
+		if os.is_link(full) {
+			continue
+		}
+		if os.is_dir(full) {
+			walk_watch_dir_filtered(base, rel, watch_ignore, include_all_files, mut snap)
+		} else if os.is_file(full) && (include_all_files || is_watched_source_file(entry)) {
 			mtime := os.file_last_mod_unix(full)
 			size := os.file_size(full)
 			snap[rel] = '${mtime}:${size}'
@@ -743,14 +1118,36 @@ pub fn start_before_dev_command(project_dir string, cmd_str string) !&os.Process
 	if trimmed == '' {
 		return error('empty beforeDevCommand')
 	}
+	return start_before_dev_command_list(project_dir, [trimmed])
+}
+
+// start_before_dev_command_list spawns `beforeDevCommand` (string or list) in
+// its own process group inside `project_dir` using unified shell/list rules.
+pub fn start_before_dev_command_list(project_dir string, cmds []string) !&os.Process {
 	if !os.is_dir(project_dir) {
 		return error('project directory not found: ${project_dir}')
 	}
-	shell_exe := $if windows { 'cmd' } $else { '/bin/sh' }
-	shell_args := $if windows { ['/C', trimmed] } $else { ['-c', trimmed] }
-	mut proc := os.new_process(shell_exe)
+	invocations := resolve_command_invocations(cmds)
+	if invocations.len == 0 {
+		return error('empty beforeDevCommand')
+	}
+	mut argv := invocations[0]
+	if invocations.len > 1 {
+		joined := cmds.join(' && ')
+		$if windows {
+			argv = ['cmd', '/C', joined]
+		} $else {
+			argv = ['/bin/sh', '-c', joined]
+		}
+	}
+	exe := if os.is_abs_path(argv[0]) || argv[0].contains('/') || argv[0].contains('\\') {
+		argv[0]
+	} else {
+		os.find_abs_path_of_executable(argv[0]) or { argv[0] }
+	}
+	mut proc := os.new_process(exe)
 	proc.use_pgroup = true
-	proc.set_args(shell_args)
+	proc.set_args(argv[1..])
 	proc.set_work_folder(project_dir)
 	proc.set_environment(os.environ())
 	proc.run()
@@ -797,6 +1194,9 @@ pub fn wait_for_dev_url_ready(dev_url string, timeout_ms int, mut proc os.Proces
 	limit := if timeout_ms > 0 { timeout_ms } else { 30000 }
 	sw := time.new_stopwatch()
 	for sw.elapsed().milliseconds() < limit {
+		if dev_signal_requested() {
+			return error('interrupted while waiting for devUrl ${dev_url}')
+		}
 		if !proc.is_alive() {
 			proc.wait()
 			return error('beforeDevCommand exited with code ${proc.code} before ${dev_url} became ready')
@@ -810,101 +1210,239 @@ pub fn wait_for_dev_url_ready(dev_url string, timeout_ms int, mut proc os.Proces
 	return error('timed out after ${limit}ms waiting for devUrl ${dev_url}')
 }
 
+// format_dev_elapsed formats milliseconds as `X.Xs` for `vulpi dev` step logs.
+pub fn format_dev_elapsed(elapsed_ms i64) string {
+	tenths := if elapsed_ms < 0 { i64(0) } else { (elapsed_ms + 50) / 100 }
+	secs := tenths / 10
+	rem := tenths % 10
+	return '${secs}.${rem}s'
+}
+
+// format_dev_step formats a numbered `[step/total] label...` progress message.
+pub fn format_dev_step(step int, total int, label string, elapsed_ms i64) string {
+	if elapsed_ms >= 0 {
+		return '[${step}/${total}] ${label} (${format_dev_elapsed(elapsed_ms)})'
+	}
+	return '[${step}/${total}] ${label}'
+}
+
+// dev_should_retry_initial_build reports whether `vulpi dev` should wait for
+// file changes after a failed initial build (`exit_code != 0`).
+pub fn dev_should_retry_initial_build(exit_code int, once bool) bool {
+	return exit_code != 0 && !once
+}
+
+// stop_dev_child_gracefully sends SIGTERM, polls every 50 ms up to `timeout_ms`
+// (default 3000 ms), then sends SIGKILL if the child is still running.
+pub fn stop_dev_child_gracefully(mut child os.Process, timeout_ms int) {
+	if child.pid <= 0 {
+		child.close()
+		return
+	}
+	limit := if timeout_ms > 0 { timeout_ms } else { 0 }
+	if child.is_alive() {
+		child.signal_term()
+		sw := time.new_stopwatch()
+		for child.is_alive() && sw.elapsed().milliseconds() < limit {
+			time.sleep(50 * time.millisecond)
+		}
+		if child.is_alive() {
+			child.signal_kill()
+		}
+	}
+	child.wait()
+	child.close()
+}
+
+// cleanup_dev_processes stops the running app child (if any), stops the
+// `beforeDevCommand` process group (if any), and removes `.vulpi/dev-url`.
+pub fn cleanup_dev_processes(project_dir string, mut child &os.Process, mut before_proc &os.Process, stop_timeout_ms int) {
+	if child != unsafe { nil } {
+		stop_dev_child_gracefully(mut child, stop_timeout_ms)
+		child = unsafe { nil }
+	}
+	if before_proc != unsafe { nil } {
+		stop_before_dev_command(mut before_proc)
+		before_proc = unsafe { nil }
+	}
+	remove_dev_url_marker(project_dir)
+}
+
+fn dev_build_plan_for(plan DevPlan) BuildPlan {
+	return BuildPlan{
+		project_dir:         plan.project_dir
+		project_name:        plan.project_name
+		entry:               plan.entry
+		profile:             'dev'
+		output:              plan.output
+		build_cmd:           plan.build_cmd
+		skip_frontend_build: plan.dev_url.trim_space() != ''
+	}
+}
+
 // run_dev_loop coordinates `.vulpi/dev-url` HMR metadata, spawns `beforeDevCommand`
-// with process-group cleanup, builds the project, runs the binary with inherited
-// parent environment plus `VULPI_DEVTOOLS=1` / `VULPI_DEV_URL`, and watches source
-// files to rebuild and restart on changes.
+// with process-group + OS signal cleanup, builds the project (skipping frontend
+// build when `devUrl` is set), runs the binary with inherited parent environment
+// plus `VULPI_DEVTOOLS=1` / `VULPI_DEV_URL`, and watches source/native files.
 pub fn run_dev_loop(plan DevPlan, devtools bool) int {
+	install_dev_signal_handlers()
+	defer {
+		clear_dev_signal()
+	}
+	total_sw := time.new_stopwatch()
+	mut active_child := &os.Process(unsafe { nil })
+	mut before_proc := &os.Process(unsafe { nil })
+	defer {
+		cleanup_dev_processes(plan.project_dir, mut active_child, mut before_proc,
+			plan.dev_stop_timeout_ms)
+	}
+
 	if plan.dev_url != '' {
 		write_dev_url_marker(plan.project_dir, plan.dev_url) or {
 			eprintln('warning: could not write .vulpi/dev-url: ${err.msg()}')
 		}
-		defer {
-			remove_dev_url_marker(plan.project_dir)
-		}
 	}
-	mut before_proc := &os.Process(unsafe { nil })
-	if plan.before_dev_cmd.trim_space() != '' {
-		before_proc = start_before_dev_command(plan.project_dir, plan.before_dev_cmd) or {
+	dev_cmds := if plan.before_dev_cmds.len > 0 {
+		plan.before_dev_cmds.clone()
+	} else if plan.before_dev_cmd.trim_space() != '' {
+		[plan.before_dev_cmd.trim_space()]
+	} else {
+		[]string{}
+	}
+	println(format_dev_step(1, 4, 'Starting dev server...', -1))
+	if dev_cmds.len > 0 {
+		server_sw := time.new_stopwatch()
+		before_proc = start_before_dev_command_list(plan.project_dir, dev_cmds) or {
 			eprintln('error: ${err.msg()}')
 			return 1
 		}
+		if plan.dev_url.trim_space() != '' {
+			wait_for_dev_url_ready(plan.dev_url, 30000, mut before_proc) or {
+				if dev_signal_requested() {
+					return 0
+				}
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
+			println(format_dev_step(1, 4, 'Dev server ready', server_sw.elapsed().milliseconds()))
+		}
 	}
+	if dev_signal_requested() {
+		return 0
+	}
+
+	bplan := dev_build_plan_for(plan)
+	mut snap := collect_watch_snapshot_with_config(plan.project_dir, plan.watch_paths,
+		plan.watch_ignore)
+	mut watcher := new_dev_dir_watcher(plan.project_dir, plan.watch_paths, plan.watch_ignore)
 	defer {
-		if before_proc != unsafe { nil } {
-			stop_before_dev_command(mut before_proc)
+		watcher.close()
+	}
+
+	println(format_dev_step(2, 4, 'Compiling backend...', -1))
+	compile_sw := time.new_stopwatch()
+	mut build_code := run_build_plan(bplan)
+	if dev_signal_requested() {
+		return 0
+	}
+	if build_code == 0 {
+		println(format_dev_step(2, 4, 'Compiled backend', compile_sw.elapsed().milliseconds()))
+	} else {
+		if !dev_should_retry_initial_build(build_code, plan.once) {
+			return build_code
+		}
+		eprintln('initial build failed (exit ${build_code}); waiting for file change...')
+		for {
+			if dev_signal_requested() {
+				return 0
+			}
+			_ = watcher.wait_tick(150)
+			if dev_signal_requested() {
+				return 0
+			}
+			watcher.refresh_dirs(plan.project_dir, plan.watch_paths, plan.watch_ignore)
+			poll := collect_watch_snapshot_with_config(plan.project_dir, plan.watch_paths,
+				plan.watch_ignore)
+			if snapshots_changed(snap, poll) {
+				snap = poll.clone()
+				println(format_dev_step(2, 4, 'Recompiling backend...', -1))
+				re_sw := time.new_stopwatch()
+				build_code = run_build_plan(bplan)
+				if dev_signal_requested() {
+					return 0
+				}
+				if build_code == 0 {
+					println(format_dev_step(2, 4, 'Compiled backend', re_sw.elapsed().milliseconds()))
+					break
+				}
+				eprintln('build failed (exit ${build_code}); waiting for next file change...')
+			}
 		}
 	}
-	if before_proc != unsafe { nil } && plan.dev_url.trim_space() != '' {
-		wait_for_dev_url_ready(plan.dev_url, 30000, mut before_proc) or {
-			eprintln('error: ${err.msg()}')
-			return 1
-		}
-	}
-	build := make_build_plan_with_options(plan.project_dir, plan.project_name, plan.entry,
-		'dev', '', host_is_windows()) or {
-		make_build_plan(plan.project_dir, plan.project_name)
-	}
-	build_code := run_build_plan(BuildPlan{
-		project_dir:  plan.project_dir
-		project_name: plan.project_name
-		entry:        plan.entry
-		profile:      'dev'
-		output:       plan.output
-		build_cmd:    plan.build_cmd
-	})
-	if build_code != 0 {
-		return build_code
-	}
-	_ = build
-	mut snap := collect_watch_snapshot(plan.project_dir)
+
 	bin_abs := os.join_path(plan.project_dir, plan.output)
+	mut first_launch := true
 	for {
-		println('running ${plan.output}')
+		if dev_signal_requested() {
+			return 0
+		}
+		println(format_dev_step(3, 4, 'Starting app (${plan.output})...', -1))
 		mut child := os.new_process(bin_abs)
 		child.set_work_folder(plan.project_dir)
 		env_map := dev_child_environment(os.environ(), plan.dev_url, devtools)
 		child.set_environment(env_map)
 		child.run()
+		active_child = child
+		if first_launch {
+			println(format_dev_step(4, 4, 'Ready (window shown in ${format_dev_elapsed(total_sw.elapsed().milliseconds())})',
+				-1))
+			first_launch = false
+		} else {
+			println(format_dev_step(4, 4, 'Restarted app', -1))
+		}
 		mut restart := false
 		for child.is_alive() {
-			time.sleep(500 * time.millisecond)
-			next_snap := collect_watch_snapshot(plan.project_dir)
+			if dev_signal_requested() {
+				return 0
+			}
+			_ = watcher.wait_tick(150)
+			if dev_signal_requested() {
+				return 0
+			}
+			watcher.refresh_dirs(plan.project_dir, plan.watch_paths, plan.watch_ignore)
+			next_snap := collect_watch_snapshot_with_config(plan.project_dir, plan.watch_paths,
+				plan.watch_ignore)
 			if snapshots_changed(snap, next_snap) {
 				snap = next_snap.clone()
 				println('change detected; rebuilding ${plan.project_name}...')
-				child.signal_term()
-				time.sleep(150 * time.millisecond)
-				if child.is_alive() {
-					child.signal_kill()
+				stop_dev_child_gracefully(mut child, plan.dev_stop_timeout_ms)
+				active_child = unsafe { nil }
+				re_sw := time.new_stopwatch()
+				re_code := run_build_plan(bplan)
+				if dev_signal_requested() {
+					return 0
 				}
-				child.wait()
-				child.close()
-				re_code := run_build_plan(BuildPlan{
-					project_dir:  plan.project_dir
-					project_name: plan.project_name
-					entry:        plan.entry
-					profile:      'dev'
-					output:       plan.output
-					build_cmd:    plan.build_cmd
-				})
 				if re_code == 0 {
+					println(format_dev_step(2, 4, 'Rebuilt backend', re_sw.elapsed().milliseconds()))
 					restart = true
 				} else {
 					eprintln('rebuild failed (exit ${re_code}); waiting for next file change...')
 					for {
-						time.sleep(500 * time.millisecond)
-						poll := collect_watch_snapshot(plan.project_dir)
+						if dev_signal_requested() {
+							return 0
+						}
+						_ = watcher.wait_tick(150)
+						if dev_signal_requested() {
+							return 0
+						}
+						watcher.refresh_dirs(plan.project_dir, plan.watch_paths, plan.watch_ignore)
+						poll := collect_watch_snapshot_with_config(plan.project_dir, plan.watch_paths,
+							plan.watch_ignore)
 						if snapshots_changed(snap, poll) {
 							snap = poll.clone()
-							if run_build_plan(BuildPlan{
-								project_dir:  plan.project_dir
-								project_name: plan.project_name
-								entry:        plan.entry
-								profile:      'dev'
-								output:       plan.output
-								build_cmd:    plan.build_cmd
-							}) == 0 {
+							retry_sw := time.new_stopwatch()
+							if run_build_plan(bplan) == 0 {
+								println(format_dev_step(2, 4, 'Rebuilt backend', retry_sw.elapsed().milliseconds()))
 								restart = true
 								break
 							}
@@ -918,6 +1456,10 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 			child.wait()
 			code := child.code
 			child.close()
+			active_child = unsafe { nil }
+			if dev_signal_requested() {
+				return 0
+			}
 			return code
 		}
 	}

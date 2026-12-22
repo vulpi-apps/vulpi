@@ -13,14 +13,15 @@ pub fn cli_commands() []string {
 // cli_flags returns the global flags accepted by the parser in cli.v.
 pub fn cli_flags() []string {
 	return ['--json', '--format', '--profile', '--target', '--host', '--port', '--no-qr', '--devtools',
-		'--dts', '--schema', '--out', '--from', '--write', '--runner', '--template', '--dry-run',
-		'--manifest', '--key', '--pub', '--current', '--channel', '--version', '-V', '--help',
-		'-h']
+		'--once', '--allow-version-mismatch', '--no-sign', '--dts', '--schema', '--out', '--from',
+		'--write', '--runner', '--template', '--dry-run', '--manifest', '--key', '--pub', '--current',
+		'--channel', '--version', '-V', '--help', '-h']
 }
 
 // supported_build_targets lists every `--target` value accepted by `build` and `dev`.
 pub fn supported_build_targets() []string {
-	return ['linux', 'macos', 'windows', 'android', 'ios', 'ios-sim']
+	return ['linux', 'macos', 'windows', 'linux-x86_64', 'linux-arm64', 'darwin-x86_64', 'darwin-arm64',
+		'windows-x86_64', 'android', 'ios', 'ios-sim']
 }
 
 // completion_shells returns every supported completion shell name.

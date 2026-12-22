@@ -1040,3 +1040,108 @@ fn test_media_framework_assets_car_external_bins_and_dmg_layout() {
 	assert layout.contains('set icon size of viewOptions to 128')
 	assert layout.contains('.background:dmg-bg.png')
 }
+
+fn test_pkg_1_to_8_appimage_plist_dmg_and_actool() ! {
+	root := os.join_path(os.temp_dir(), 'vulpi-bundler-pkg-m6-${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'src')
+	os.mkdir_all(os.join_path(src, 'build'))!
+	os.mkdir_all(os.join_path(src, 'tools'))!
+	os.mkdir_all(os.join_path(src, 'extras'))!
+	os.mkdir_all(os.join_path(src, 'assets', 'MyApp.icon'))!
+	os.write_file(os.join_path(src, 'build', 'my-app'), 'app-bin')!
+	os.write_file(os.join_path(src, 'extras', 'README.txt'), 'readme')!
+	tool_bin := os.join_path(src, 'tools', 'appimagetool')
+	rt_bin := os.join_path(src, 'tools', 'runtime-x86_64')
+	os.write_file(tool_bin, 'tool-bytes')!
+	os.write_file(rt_bin, 'runtime-bytes')!
+	tool_sha := compute_sha256_file(tool_bin)!
+	rt_sha := compute_sha256_file(rt_bin)!
+
+	// PKG-1, PKG-2, PKG-3: full AppImage mode, pinned tool/runtime SHA-256, VULPI_HOST_* AppRun env.
+	ai_cfg := PackageConfig{
+		name:                    'my-app'
+		version:                 '1.2.3'
+		binary:                  'build/my-app'
+		appimage_full_bundle:    true
+		appimagetool_path:       'tools/appimagetool'
+		appimage_runtime_file:   'tools/runtime-x86_64'
+		appimagetool_sha256:     tool_sha
+		appimage_runtime_sha256: rt_sha
+	}
+	apprun := ai_cfg.appimage_apprun()!
+	assert apprun.contains('VULPI_HOST_LD_LIBRARY_PATH=')
+	assert apprun.contains('VULPI_HOST_PATH=')
+	assert apprun.contains('VULPI_HOST_XDG_DATA_DIRS=')
+	assert apprun.contains('WEBKIT_EXEC_PATH=')
+	assert resolve_and_verify_appimage_binary(src, 'appimagetool', ai_cfg.appimagetool_path,
+		'', ai_cfg.appimagetool_sha256)! == tool_bin
+	assert build_appimagetool_args(tool_bin, '/tmp/AppDir', '/tmp/out.AppImage', rt_bin) == [
+		tool_bin,
+		'--no-appstream',
+		'--runtime-file',
+		rt_bin,
+		'/tmp/AppDir',
+		'/tmp/out.AppImage',
+	]
+	assert build_linuxdeploy_args('/usr/bin/linuxdeploy', '/tmp/AppDir', '/tmp/app.desktop',
+		'/tmp/app.png', ['gtk', 'gstreamer']) == [
+		'/usr/bin/linuxdeploy',
+		'--appdir',
+		'/tmp/AppDir',
+		'--desktop-file',
+		'/tmp/app.desktop',
+		'--icon-file',
+		'/tmp/app.png',
+		'--plugin',
+		'gtk',
+		'--plugin',
+		'gstreamer',
+	]
+	mut bad_sha_err := ''
+	resolve_and_verify_appimage_binary(src, 'appimage_runtime_file', ai_cfg.appimage_runtime_file,
+		'', '0'.repeat(64)) or { bad_sha_err = err.msg() }
+	assert bad_sha_err.contains('SHA-256 mismatch')
+
+	// PKG-6, PKG-7, PKG-8: CFBundleVersion/CFBundleDisplayName, dmg_files + headless DS_Store, actool args.
+	mac_cfg := PackageConfig{
+		name:               'my-app'
+		version:            '1.2.3'
+		build_version:      '123'
+		display_name:       'My Custom App'
+		binary:             'build/my-app'
+		icon_composer_path: 'assets/MyApp.icon'
+		dmg_files:          [
+			DmgFileEntry{
+				src: 'extras/README.txt'
+				dst: 'README.txt'
+				x:   320
+				y:   310
+			},
+		]
+	}
+	plist := mac_cfg.info_plist()!
+	assert plist.contains('<key>CFBundleDisplayName</key>\n\t<string>My Custom App</string>')
+	assert plist.contains('<key>CFBundleVersion</key>\n\t<string>123</string>')
+	// Fallback when build_version / display_name omitted
+	fallback_plist := ai_cfg.info_plist()!
+	assert fallback_plist.contains('<key>CFBundleDisplayName</key>\n\t<string>My-app</string>')
+	assert fallback_plist.contains('<key>CFBundleVersion</key>\n\t<string>1.2.3</string>')
+
+	dmg_stage := os.join_path(root, 'dmg-stage')
+	staged_dmg := stage_dmg_files(src, dmg_stage, mac_cfg.dmg_files)!
+	assert staged_dmg == ['README.txt']
+	assert os.read_file(os.join_path(dmg_stage, 'README.txt'))! == 'readme'
+	dmg_layout := mac_cfg.macos_dmg_layout_script('MyApp')!
+	assert dmg_layout.contains('set position of item "README.txt" of container window to {320, 310}')
+	ds := mac_cfg.build_dmg_ds_store_bytes()!
+	assert ds.len == 4 + 4 * 4096
+	assert ds[4..8] == [u8(`B`), `u`, `d`, `1`]
+
+	actool_args := build_actool_args('/usr/bin/xcrun', '/proj/assets/MyApp.icon', '/out/Resources',
+		'13.0', '/tmp/partial.plist')
+	assert actool_args[..3] == ['/usr/bin/xcrun', 'actool', '/proj/assets/MyApp.icon']
+	assert '--minimum-deployment-target' in actool_args && '13.0' in actool_args
+	assert '--app-icon' in actool_args && 'MyApp' in actool_args
+}

@@ -106,3 +106,26 @@ fn test_notification_app_name_configuration() ! {
 	}
 	assert false
 }
+
+fn test_notification_closed_dispatch_script_and_error_message() {
+	clear_notification_callbacks()
+	defer { clear_notification_callbacks() }
+	mut closed := []string{}
+	mut closed_ptr := &closed
+	on_notification_closed(fn [mut closed_ptr] (ev NotificationClosedEvent) {
+		unsafe {
+			*closed_ptr << '${ev.id}:${ev.reason}'
+		}
+	})
+	cev := NotificationClosedEvent{
+		id:     'export-done'
+		reason: 2
+	}
+	dispatch_notification_closed(cev)
+	assert closed == ['export-done:2']
+	script := bridge_notification_closed_script(cev)
+	assert script.contains('window.__vulpi__.emit("notification:closed"')
+	assert script.contains('"reason":2')
+	closed_ticket := NotificationTicket{}
+	assert closed_ticket.error_message() == ''
+}

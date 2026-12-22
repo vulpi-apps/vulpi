@@ -51,6 +51,7 @@ module webview
 import os
 import vulpi.capabilities
 import vulpi.ipc
+import x.json2
 
 // PageLoadPhase identifies the lifecycle phase of a main-frame navigation.
 pub enum PageLoadPhase {
@@ -72,6 +73,68 @@ pub:
 	// generation is the monotonic per-webview page generation counter.
 	generation u64
 }
+
+// page_load_failed_event is the bridge event emitted when a main-frame page load fails.
+pub const page_load_failed_event = 'webview:load_failed'
+
+// web_process_terminated_event is the bridge event emitted when the native web content process exits unexpectedly.
+pub const web_process_terminated_event = 'webview:process_terminated'
+
+// content_rules_status_event is the bridge event emitted when content rules finish compiling.
+pub const content_rules_status_event = 'webview:content_rules_status'
+
+// PageLoadErrorEvent describes a failed navigation or provisional load error.
+pub struct PageLoadErrorEvent {
+pub:
+	// url is the failing URL.
+	url string
+	// error_message is the backend error description.
+	error_message string
+	// provisional is true if the failure happened before navigation committed.
+	provisional bool
+}
+
+// WebProcessTerminatedEvent describes an unexpected termination of the web content process.
+pub struct WebProcessTerminatedEvent {
+pub:
+	// reason describes why the web process terminated (e.g. crash, exceeded_memory, killed).
+	reason string
+}
+
+// ContentRulesStatusEvent describes the asynchronous compilation outcome of content blocker rules.
+pub struct ContentRulesStatusEvent {
+pub:
+	// ok is true when compilation succeeded.
+	ok bool
+	// error_message holds the failure reason when `ok` is false.
+	error_message string
+}
+
+// NavigationPhase identifies when a navigation decision callback is invoked.
+pub enum NavigationPhase {
+	// request is the initial navigation policy check before network/scheme load.
+	request
+	// response is the response policy check once headers and frame kind are known.
+	response
+	// new_window is a popup / target=_blank creation check.
+	new_window
+}
+
+// NavigationDecisionContext carries the URL, lifecycle phase, and frame kind
+// to a `NavigationContextFilterFn`.
+pub struct NavigationDecisionContext {
+pub:
+	// target_url is the destination URL being evaluated.
+	target_url string
+	// phase indicates whether this check is in the request, response, or new_window phase.
+	phase NavigationPhase = .request
+	// frame_kind reports whether the target frame is known to be main, child, or unknown.
+	frame_kind NavFrameKind = .unknown
+}
+
+// NavigationContextFilterFn evaluates a `NavigationDecisionContext` and returns
+// true to permit or false to deny the navigation.
+pub type NavigationContextFilterFn = fn (ctx NavigationDecisionContext) bool
 
 // GuardStatus reports which requested WebView security guards are active on
 // the underlying native web engine.
@@ -241,6 +304,32 @@ pub:
 	icon_height int
 	// on_page_load receives main-frame navigation phase transitions (`started`, `committed`, `finished`).
 	on_page_load ?fn (window_id int, ev PageLoadEvent)
+	// on_page_load_error receives main-frame load failures (LIFE-2).
+	on_page_load_error ?fn (window_id int, ev PageLoadErrorEvent)
+	// on_web_process_terminated receives web content process termination notices (LIFE-2).
+	on_web_process_terminated ?fn (window_id int, ev WebProcessTerminatedEvent)
+	// show_fallback_timeout_ms optionally auto-shows a hidden (`visible: false`) window
+	// after this many milliseconds if the page has not shown it yet (`0` = disabled).
+	show_fallback_timeout_ms int
+	// exit_on_dbus_close controls whether GLib terminates the process when the
+	// Linux session D-Bus connection closes (default true; false keeps running).
+	exit_on_dbus_close bool = true
+	// on_webview_ready is invoked after native webview construction and bridge/guard
+	// setup, strictly before the initial `navigate(cfg.url)` call (LIFE-6).
+	on_webview_ready ?fn (window_id int, view voidptr)
+	// content_rules_schemes lists schemes gated by `content_rules_json` compilation
+	// (empty defaults to `custom_schemes` excluding `vulpi` and `ipc-bin`).
+	content_rules_schemes []string
+	// content_rules_identifier overrides the persistent content rule list name on macOS.
+	content_rules_identifier string
+	// content_rules_store_dir overrides the content rule store directory on macOS/Linux.
+	content_rules_store_dir string
+	// on_content_rules_compiled receives async content rule compilation outcomes.
+	on_content_rules_compiled ?fn (window_id int, ok bool, err_msg string)
+	// navigation_context_filter optionally evaluates navigation targets with phase and frame_kind context.
+	navigation_context_filter NavigationContextFilterFn = unsafe { nil }
+	// devtools_shortcut_enabled enables Ctrl+Shift+I / Cmd+Option+I when devtools are allowed (default true).
+	devtools_shortcut_enabled bool = true
 	// on_close_requested is invoked before closing a window; returning true vetoes the close.
 	on_close_requested ?fn (window_id int) bool
 	// graceful_signal_quit installs OS signal watchers to quit cleanly on SIGINT/SIGTERM/SIGHUP (default true).
@@ -497,10 +586,24 @@ pub const bridge_script_source = '(function () {
       }
       return envelopeObj;
     }
+    function toAsciiJson(val) {
+      return JSON.stringify(val).replace(/[\\u0080-\\uffff]/g, function (ch) {
+        return "\\\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0");
+      });
+    }
+    function escapeAsciiHeader(str) {
+      return String(str).replace(/[\\u0080-\\uffff]/g, function (ch) {
+        return "\\\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0");
+      });
+    }
     function fallbackInvoke() {
       return invoke(command, JSON.stringify(buildEnvelope()), opts);
     }
-    if (typeof fetch === "function" && typeof window !== "undefined" && window.location && window.location.protocol === "vulpi:") {
+    var hasFrameToken = typeof window !== "undefined" && typeof window.__vulpi_frame_token__ === "string" && window.__vulpi_frame_token__.length > 0;
+    var proto = (typeof window !== "undefined" && window.location && window.location.protocol) ? window.location.protocol : "";
+    var isVulpiOrigin = proto === "vulpi:";
+    var isHttpDevOrigin = hasFrameToken && (proto === "http:" || proto === "https:");
+    if (typeof fetch === "function" && (isVulpiOrigin || isHttpDevOrigin)) {
       var reqHeaders = {};
       for (var hk in hdrs) {
         if (Object.prototype.hasOwnProperty.call(hdrs, hk)) {
@@ -509,9 +612,13 @@ pub const bridge_script_source = '(function () {
       }
       reqHeaders["Content-Type"] = resolvedMime;
       if (meta !== null && !("X-Vulpi-Args" in reqHeaders) && !("x-vulpi-args" in reqHeaders)) {
-        reqHeaders["X-Vulpi-Args"] = JSON.stringify(meta);
+        reqHeaders["X-Vulpi-Args"] = toAsciiJson(meta);
+      } else if ("X-Vulpi-Args" in reqHeaders) {
+        reqHeaders["X-Vulpi-Args"] = escapeAsciiHeader(reqHeaders["X-Vulpi-Args"]);
+      } else if ("x-vulpi-args" in reqHeaders) {
+        reqHeaders["x-vulpi-args"] = escapeAsciiHeader(reqHeaders["x-vulpi-args"]);
       }
-      if (typeof window.__vulpi_frame_token__ === "string" && window.__vulpi_frame_token__.length > 0 && !("X-Vulpi-Frame-Token" in reqHeaders) && !("x-vulpi-frame-token" in reqHeaders)) {
+      if (hasFrameToken && !("X-Vulpi-Frame-Token" in reqHeaders) && !("x-vulpi-frame-token" in reqHeaders)) {
         reqHeaders["X-Vulpi-Frame-Token"] = window.__vulpi_frame_token__;
       }
       var fetchInit = {
@@ -523,7 +630,16 @@ pub const bridge_script_source = '(function () {
         fetchInit.signal = opts.signal;
       }
       return fetch("vulpi://ipc-bin/__invoke/" + encodeURIComponent(command), fetchInit).then(function (resp) {
-        if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
+        if (resp.status === 404) {
+          var errCode = (resp.headers && resp.headers.get("X-Vulpi-Error-Code")) || "";
+          if (errCode !== "unknown_command") {
+            return fallbackInvoke();
+          }
+          return resp.text().then(function (msg) {
+            throw new Error(msg || "vulpi: unknown binary command");
+          });
+        }
+        if (resp.status === 405 || resp.status === 501) {
           return fallbackInvoke();
         }
         if (!resp.ok) {
@@ -592,7 +708,7 @@ pub const bridge_script_source = '(function () {
   }
   function listenChannel(id, handlers) {
     var opts = handlers || {};
-    var stopOnError = opts.stopOnError !== false;
+    var stopOnError = opts.stopOnError === true;
     var closed = false;
     var unsubs = [];
     function closeChannel() {
@@ -643,12 +759,26 @@ pub const bridge_script_source = '(function () {
     if (typeof opts.onData === "function") {
       unsubs.push(listen("channel:" + id + ":data", wrapChannelHandler(opts.onData)));
     }
-    if (typeof opts.onEnd === "function") {
-      unsubs.push(listen("channel:" + id + ":end", wrapChannelHandler(opts.onEnd)));
-    }
-    if (typeof opts.onError === "function") {
-      unsubs.push(listen("channel:" + id + ":error", wrapChannelHandler(opts.onError)));
-    }
+    var onEndWrapped = typeof opts.onEnd === "function" ? wrapChannelHandler(opts.onEnd) : null;
+    unsubs.push(listen("channel:" + id + ":end", function (payload) {
+      if (closed) {
+        return;
+      }
+      if (onEndWrapped) {
+        onEndWrapped(payload);
+      }
+      closeChannel();
+    }));
+    var onErrorWrapped = typeof opts.onError === "function" ? wrapChannelHandler(opts.onError) : null;
+    unsubs.push(listen("channel:" + id + ":error", function (payload) {
+      if (closed) {
+        return;
+      }
+      if (onErrorWrapped) {
+        onErrorWrapped(payload);
+      }
+      closeChannel();
+    }));
     return closeChannel;
   }
   function emit(event, payload) {
@@ -681,6 +811,7 @@ pub const bridge_script_source = '(function () {
     listenChannel: listenChannel,
     emit: emit,
     limits: limits,
+    frameToken: typeof window.__vulpi_frame_token__ === "string" ? window.__vulpi_frame_token__ : "",
     _resolve: _resolve,
     _reject: _reject
   });
@@ -793,6 +924,14 @@ pub:
 	y int
 }
 
+// MonitorPrimaryState distinguishes explicit primary/secondary monitor flags
+// from OS backends (such as Wayland compositors) that do not report primary status.
+pub enum MonitorPrimaryState {
+	unknown
+	primary
+	secondary
+}
+
 // MonitorInfo describes an OS display monitor and its DPI scale factor.
 pub struct MonitorInfo {
 pub:
@@ -810,8 +949,17 @@ pub:
 	scale_factor f64 = 1.0
 	// is_primary reports whether this monitor is the primary desktop display.
 	is_primary bool
+	// primary_state indicates whether primary status was explicitly reported or unknown.
+	primary_state MonitorPrimaryState = .unknown
 	// work_area is the usable monitor work area in physical pixels.
 	work_area MonitorWorkArea
+}
+
+// WebViewUnminimizer is an optional sub-interface implemented by backends
+// that support restoring a minimized window (`unminimize`).
+pub interface WebViewUnminimizer {
+	// unminimize restores a minimized (iconified) window.
+	unminimize() !
 }
 
 // EventEmitterHost is an optional sub-interface implemented by backends
@@ -1053,11 +1201,28 @@ pub fn (cfg Config) validate() ! {
 			message: 'webview: max_payload_bytes must be non-negative, got ${cfg.max_payload_bytes}'
 		}
 	}
+	if cfg.show_fallback_timeout_ms < 0 {
+		return InvalidConfigError{
+			message: 'webview: show_fallback_timeout_ms must be non-negative, got ${cfg.show_fallback_timeout_ms}'
+		}
+	}
 	for s in cfg.custom_schemes {
 		if !is_valid_custom_scheme(s) && s.trim_space().to_lower() != 'vulpi' {
 			return InvalidConfigError{
 				message: 'webview: invalid custom_scheme "${s}"'
 			}
+		}
+	}
+	for s in cfg.content_rules_schemes {
+		if !is_valid_custom_scheme(s) && s.trim_space().to_lower() != 'vulpi' {
+			return InvalidConfigError{
+				message: 'webview: invalid content_rules_scheme "${s}"'
+			}
+		}
+	}
+	if cfg.content_rules_identifier.contains('\0') || cfg.content_rules_store_dir.contains('\0') {
+		return InvalidConfigError{
+			message: 'webview: content rules identifier and store dir must not contain null bytes'
 		}
 	}
 	for origin in cfg.trusted_origins {
@@ -1519,6 +1684,17 @@ pub fn minimize_view(view WebView) ! {
 	}
 }
 
+// unminimize_view restores `view`'s window from minimized state.
+pub fn unminimize_view(view WebView) ! {
+	if view is WebViewUnminimizer {
+		view.unminimize()!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WebViewUnminimizer'
+	}
+}
+
 // is_view_maximized reports whether `view`'s window is maximized.
 pub fn is_view_maximized(view WebView) !bool {
 	if view is WindowControlHost {
@@ -1627,6 +1803,50 @@ pub fn primary_monitor(view WebView) !MonitorInfo {
 	return UnsupportedError{
 		message: 'webview: backend does not implement MonitorHost'
 	}
+}
+
+// resolve_primary_monitor_info selects the primary monitor from `monitors`,
+// returning `none` when no monitors exist and handling Wayland compositors
+// that omit `is_primary` on a sole monitor by reporting `primary_state: .unknown`.
+pub fn resolve_primary_monitor_info(monitors []MonitorInfo, is_wayland bool) ?MonitorInfo {
+	if monitors.len == 0 {
+		return none
+	}
+	for m in monitors {
+		if m.is_primary || m.primary_state == .primary {
+			return MonitorInfo{
+				...m
+				is_primary:    true
+				primary_state: .primary
+			}
+		}
+	}
+	if monitors.len == 1 {
+		m := monitors[0]
+		return MonitorInfo{
+			...m
+			is_primary:    if is_wayland { true } else { m.is_primary }
+			primary_state: .unknown
+		}
+	}
+	return MonitorInfo{
+		...monitors[0]
+		primary_state: .unknown
+	}
+}
+
+// primary_monitor_opt returns the primary OS display through `view`, returning
+// `none` (not an error) when zero monitors are connected or unavailable.
+pub fn primary_monitor_opt(view WebView) ?MonitorInfo {
+	is_wl := gdk_backend(view) == 'wayland'
+	if view is MonitorHost {
+		mons := view.available_monitors() or { return none }
+		if mons.len == 0 {
+			return none
+		}
+		return resolve_primary_monitor_info(mons, is_wl)
+	}
+	return none
 }
 
 // open_devtools opens the developer inspector on `view`.
@@ -1738,15 +1958,15 @@ pub fn view_page_generation(view WebView) u64 {
 }
 
 // platform_gdk_backend detects the active display server backend without a
-// live view handle (`'wayland'` or `'x11'` on Linux, `'macos'` on Darwin,
-// `'windows'` on Windows).
+// live view handle (`'wayland'`, `'x11'`, or `'unknown'` on Linux, `'macos'`
+// on Darwin, `'windows'` on Windows).
 pub fn platform_gdk_backend() string {
 	$if linux {
 		info := detect_linux_session()
 		return match info.backend {
 			.wayland { 'wayland' }
 			.x11, .xwayland { 'x11' }
-			.unknown { 'x11' }
+			.unknown { 'unknown' }
 		}
 	} $else $if darwin {
 		return 'macos'
@@ -1759,6 +1979,48 @@ pub fn platform_gdk_backend() string {
 	} $else {
 		return 'unknown'
 	}
+}
+
+// effective_app_id returns the normalized application identifier for `cfg`.
+pub fn effective_app_id(cfg Config) string {
+	trimmed := cfg.app_id.trim_space()
+	return if trimmed != '' { trimmed } else { 'vulpi' }
+}
+
+// effective_content_rules_identifier returns the deterministic content blocker
+// rule list identifier for `cfg` (`WEB-2`).
+pub fn effective_content_rules_identifier(cfg Config) string {
+	trimmed := cfg.content_rules_identifier.trim_space()
+	if trimmed != '' {
+		return trimmed
+	}
+	return '${effective_app_id(cfg)}-rules'
+}
+
+// effective_content_rules_schemes returns the schemes that should be gated by
+// `content_rules_json` compilation (`WEB-1`). By default `vulpi` and `ipc-bin`
+// are never gated unless explicitly listed in `cfg.content_rules_schemes`.
+pub fn effective_content_rules_schemes(cfg Config) []string {
+	mut seen := map[string]bool{}
+	mut out := []string{}
+	if cfg.content_rules_schemes.len > 0 {
+		for s in cfg.content_rules_schemes {
+			norm := s.trim_space().to_lower()
+			if norm != '' && norm !in seen {
+				seen[norm] = true
+				out << norm
+			}
+		}
+		return out
+	}
+	for s in cfg.custom_schemes {
+		norm := s.trim_space().to_lower()
+		if norm != '' && norm != 'vulpi' && norm != 'ipc-bin' && norm !in seen {
+			seen[norm] = true
+			out << norm
+		}
+	}
+	return out
 }
 
 // merge_custom_schemes returns the deduplicated list of custom schemes starting
@@ -1785,13 +2047,114 @@ fn merge_custom_schemes(cfg Config) []string {
 }
 
 // automation_enabled reports whether WebDriver automation is enabled via
-// `cfg.automation` or `VULPI_WEBVIEW_AUTOMATION=1`.
+// `cfg.automation` or `VULPI_WEBVIEW_AUTOMATION=1` when `automation_allowed()` is true.
 fn automation_enabled(cfg Config) bool {
+	return automation_enabled_with_gate(cfg, automation_allowed(), os.getenv('VULPI_WEBVIEW_AUTOMATION'))
+}
+
+fn automation_enabled_with_gate(cfg Config, allow_automation bool, env_val string) bool {
+	if !allow_automation {
+		return false
+	}
 	if cfg.automation {
 		return true
 	}
-	val := os.getenv('VULPI_WEBVIEW_AUTOMATION').trim_space().to_lower()
+	val := env_val.trim_space().to_lower()
 	return val == '1' || val == 'true'
+}
+
+// untrusted_frame_navigation_filter blocks `vulpi://` and `asset://` from
+// being navigated inside non-main child frames (`DOC-5`).
+pub fn untrusted_frame_navigation_filter(target_url string, is_main_frame bool) bool {
+	if !is_main_frame {
+		lower := target_url.trim_space().to_lower()
+		if lower.starts_with('vulpi://') || lower.starts_with('asset://') {
+			return false
+		}
+	}
+	return true
+}
+
+// untrusted_frame_defaults returns a hardened `Config` baseline for isolating
+// untrusted child frames (`DOC-5`): strict CSP, top-frame-only bridge injection,
+// empty subframe origin allowlist, WebRTC and link preconnect disabled, child
+// frame third-party subresource blocker rules, and child-frame scheme blocking.
+pub fn untrusted_frame_defaults() Config {
+	return Config{
+		csp:                     default_csp_header
+		csp_disabled:            false
+		bridge_main_frame_only:  true
+		allow_subframe_origins:  []string{}
+		disable_webrtc:          true
+		disable_link_preconnect: true
+		strict_guards:           true
+		content_rules_json:      default_child_frame_block_rules_json()
+		navigation_filter:       untrusted_frame_navigation_filter
+	}
+}
+
+// with_untrusted_frame_defaults applies `untrusted_frame_defaults` security
+// constraints on top of `base` while preserving window/app/URL metadata.
+pub fn with_untrusted_frame_defaults(base Config) Config {
+	return Config{
+		...base
+		csp:                     if base.csp.trim_space() != '' && !base.csp_disabled {
+			base.csp
+		} else {
+			default_csp_header
+		}
+		csp_disabled:            false
+		bridge_main_frame_only:  true
+		allow_subframe_origins:  []string{}
+		disable_webrtc:          true
+		disable_link_preconnect: true
+		strict_guards:           true
+		content_rules_json:      if base.content_rules_json.trim_space() != '' {
+			base.content_rules_json
+		} else {
+			default_child_frame_block_rules_json()
+		}
+		navigation_filter:       if base.navigation_filter != unsafe { nil } {
+			base.navigation_filter
+		} else {
+			untrusted_frame_navigation_filter
+		}
+	}
+}
+
+// bridge_page_load_error_script builds a `window.__vulpi__.emit` script for `PageLoadErrorEvent`.
+pub fn bridge_page_load_error_script(ev PageLoadErrorEvent) string {
+	return bridge_emit_script(page_load_failed_event, json2.encode(ev))
+}
+
+// bridge_web_process_terminated_script builds a `window.__vulpi__.emit` script for `WebProcessTerminatedEvent`.
+pub fn bridge_web_process_terminated_script(ev WebProcessTerminatedEvent) string {
+	return bridge_emit_script(web_process_terminated_event, json2.encode(ev))
+}
+
+// bridge_content_rules_status_script builds a `window.__vulpi__.emit` script for `ContentRulesStatusEvent`.
+pub fn bridge_content_rules_status_script(ev ContentRulesStatusEvent) string {
+	return bridge_emit_script(content_rules_status_event, json2.encode(ev))
+}
+
+// check_navigation_with_context evaluates `ctx` against `cfg`, honoring
+// `cfg.navigation_context_filter` (when set) before delegating to
+// `check_navigation_frame`.
+pub fn check_navigation_with_context(ctx NavigationDecisionContext, cfg Config) bool {
+	if cfg.navigation_context_filter != unsafe { nil } && !cfg.navigation_context_filter(ctx) {
+		return false
+	}
+	return check_navigation_frame(ctx.target_url, cfg, ctx.frame_kind == .main_frame)
+}
+
+// navigation_context_decision evaluates `ctx` against `cfg`, consulting
+// `cfg.navigation_context_filter` with exact `phase` and `frame_kind` first,
+// then applying `navigation_frame_decision`.
+pub fn navigation_context_decision(ctx NavigationDecisionContext, cfg Config) NavVerdict {
+	if cfg.navigation_context_filter != unsafe { nil } && !cfg.navigation_context_filter(ctx) {
+		return .deny
+	}
+	return navigation_frame_decision(ctx.target_url, cfg, ctx.frame_kind)
 }
 
 // emit_window_moved_event formats and emits `window:moved` via `eval_fn`.

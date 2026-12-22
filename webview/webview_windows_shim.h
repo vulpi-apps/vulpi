@@ -29,11 +29,18 @@ typedef void (*VulpiWv2OversizeCallback)(void *ctx, const char *prefix);
 // VulpiWv2PageLoadCallback notifies V of main-frame navigation phases (0=started, 1=committed, 2=finished).
 typedef void (*VulpiWv2PageLoadCallback)(void *ctx, int phase, const char *url);
 
+// VulpiWv2LoadFailedCallback notifies V when navigation completes with a non-cancelled error.
+typedef void (*VulpiWv2LoadFailedCallback)(void *ctx, const char *url, const char *err_msg, int err_code);
+
+// VulpiWv2ProcessTermCallback notifies V when the WebView2 browser/renderer process fails.
+typedef void (*VulpiWv2ProcessTermCallback)(void *ctx, int kind_code);
+
 // VulpiWv2CloseCallback returns 1 to veto closing the window, 0 to allow close.
 typedef int (*VulpiWv2CloseCallback)(void *ctx);
 
 // VulpiWv2NavCallback returns 1 to allow navigation/popup, 0 to cancel.
-typedef int (*VulpiWv2NavCallback)(void *ctx, const char *url, int is_popup, int is_main_frame);
+// phase: 0=request, 1=new_window(popup); is_main_frame: 1=main, 0=subframe.
+typedef int (*VulpiWv2NavCallback)(void *ctx, int phase, const char *url, int is_main_frame);
 
 // VulpiWv2RuleCallback returns 1 to block a subresource request under content rules.
 typedef int (*VulpiWv2RuleCallback)(void *ctx, const char *url, const char *resource_type);
@@ -59,6 +66,9 @@ void vulpi_wv2_init_dispatcher(void);
 
 // vulpi_wv2_scheme_request_headers iterates incoming HTTP request headers.
 void vulpi_wv2_scheme_request_headers(void *req_ctx, VulpiWv2HeaderCallback cb, void *ctx);
+
+// vulpi_wv2_scheme_request_frame_info extracts frame kind and Origin header.
+void vulpi_wv2_scheme_request_frame_info(void *req_ctx, int *out_frame_kind, char *origin_buf, int origin_cap);
 
 // vulpi_wv2_scheme_request_body copies incoming HTTP request body bytes (`vulpi_wv2_free_bytes`).
 void *vulpi_wv2_scheme_request_body(void *req_ctx, int *out_len);
@@ -98,6 +108,15 @@ void *vulpi_wv2_create_ex(const char *title, int width, int height,
 
 // vulpi_wv2_set_content_rules_active toggles WebView2 WebResourceRequested rule filtering.
 void vulpi_wv2_set_content_rules_active(void *handle, int active);
+
+// vulpi_wv2_set_lifecycle_callbacks registers navigation failure and process failed callbacks.
+void vulpi_wv2_set_lifecycle_callbacks(void *handle, VulpiWv2LoadFailedCallback load_failed_cb, VulpiWv2ProcessTermCallback process_term_cb);
+
+// vulpi_wv2_set_devtools_shortcut toggles Ctrl+Shift+I devtools shortcut in non-release builds.
+void vulpi_wv2_set_devtools_shortcut(void *handle, int enabled);
+
+// vulpi_wv2_schedule_show_fallback schedules auto-show of a hidden window after `timeout_ms`.
+void vulpi_wv2_schedule_show_fallback(void *handle, int timeout_ms);
 
 // vulpi_wv2_destroy closes the controller/window and quits only on the last window.
 void vulpi_wv2_destroy(void *handle);
@@ -147,6 +166,9 @@ void vulpi_wv2_unmaximize(void *handle);
 
 // vulpi_wv2_minimize minimizes the Win32 window.
 void vulpi_wv2_minimize(void *handle);
+
+// vulpi_wv2_unminimize restores a minimized Win32 window.
+void vulpi_wv2_unminimize(void *handle);
 
 // vulpi_wv2_is_maximized reports whether the Win32 window is zoomed (1/0).
 int vulpi_wv2_is_maximized(void *handle);

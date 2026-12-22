@@ -71,12 +71,12 @@ fn is_windows_asset_path(p string) bool {
 // `asset://localhost/...` (or custom `protocol://localhost/...`) URL,
 // encoding each segment with `encodeURIComponent` semantics and rejecting `..`.
 pub fn convert_file_src(file_path string, protocol string) !string {
-	trimmed := file_path.trim_space()
-	if trimmed == '' {
+	if file_path.trim_space() == '' {
 		return error('webview.asset: file_path must not be empty')
 	}
-	if trimmed.contains('\0') || trimmed.contains('\n') || trimmed.contains('\r') {
-		return error('webview.asset: file_path contains invalid control characters')
+	trimmed := file_path.trim(' \t')
+	if trimmed.contains('\0') {
+		return error('webview.asset: file_path contains null byte')
 	}
 	scheme := if protocol.trim_space() == '' {
 		default_asset_scheme
@@ -138,6 +138,11 @@ pub:
 	// sniff_mime enables magic-byte MIME sniffing fallback when the path
 	// extension yields `application/octet-stream`.
 	sniff_mime bool = true
+	// allow_child_frame_assets permits non-main child frames to fetch `asset://`
+	// resources (default false; SEC-10).
+	allow_child_frame_assets bool
+	// allowed_origins optionally restricts `Origin`/`request_origin` callers.
+	allowed_origins []string
 }
 
 // AssetRegistry manages explicitly registered local file assets (`asset://`)
@@ -315,10 +320,50 @@ pub fn (mut a AssetRegistry) resolve_request(req ProtocolRequest) !ProtocolRespo
 	return a.resolve_request_at(req, time.unix_now())
 }
 
+fn is_allowed_asset_caller_origin(origin string, extra []string) bool {
+	if origin == '' {
+		return true
+	}
+	low := origin.trim_space().to_lower()
+	if low == 'null' {
+		return false
+	}
+	for o in extra {
+		if o.trim_space().to_lower() == low {
+			return true
+		}
+	}
+	if low == 'vulpi://app' || low == 'vulpi://localhost' || low == 'asset://localhost' {
+		return true
+	}
+	if !release_build() && (low.starts_with('http://localhost:') || low == 'http://localhost'
+		|| low.starts_with('http://127.0.0.1:') || low == 'http://127.0.0.1') {
+		return true
+	}
+	return false
+}
+
 // resolve_request_at resolves `req` at Unix time `now_unix`.
 pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i64) !ProtocolResponse {
 	if req.host != '' && req.host != 'localhost' {
 		return asset_error_response(403, 'Forbidden', 'Forbidden asset host')
+	}
+	a.mu.rlock()
+	cfg_guard := a.cfg
+	a.mu.runlock()
+	if !cfg_guard.allow_child_frame_assets {
+		if req.frame_kind == .child
+			|| req.header('Sec-Fetch-Dest').trim_space().to_lower() == 'iframe' {
+			return asset_error_response(403, 'Forbidden', 'Child frame asset access denied')
+		}
+	}
+	req_orig := if req.request_origin.trim_space() != '' {
+		req.request_origin.trim_space()
+	} else {
+		req.header('Origin').trim_space()
+	}
+	if !is_allowed_asset_caller_origin(req_orig, cfg_guard.allowed_origins) {
+		return asset_error_response(403, 'Forbidden', 'Untrusted origin asset access denied')
 	}
 	scheme := if req.scheme.trim_space() != '' {
 		req.scheme.trim_space().to_lower()
@@ -491,10 +536,10 @@ fn asset_error_response(status int, reason string, msg string) ProtocolResponse 
 }
 
 fn decode_asset_uri_path(raw_path string) !string {
-	trimmed := raw_path.trim_space()
-	if trimmed == '' || trimmed.contains('\0') {
+	if raw_path.trim_space() == '' || raw_path.contains('\0') {
 		return error('empty or null asset path')
 	}
+	trimmed := raw_path.trim(' \t')
 	$if windows {
 		mut segs := []string{}
 		for raw_seg in trimmed.replace('\\', '/').split('/') {

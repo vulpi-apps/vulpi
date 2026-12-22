@@ -236,16 +236,20 @@ pub fn (r Registry) clone() Registry {
 // A nonzero process exit code is returned as data, not a launch error.
 pub fn (r Registry) run(name string) !int {
 	cmd := r.commands[name] or { return error('sidecar: command not registered') }
-	mut proc := os.new_process(cmd.executable)
-	defer { proc.close() }
-	proc.set_args(cmd.args.clone())
-	proc.run()
-	if proc.err != '' || proc.pid <= 0 {
-		return error('sidecar: process launch failed')
+	$if linux || macos {
+		return platform_run_inherit_nix(cmd.executable, cmd.args)
+	} $else {
+		mut proc := os.new_process(cmd.executable)
+		defer { proc.close() }
+		proc.set_args(cmd.args.clone())
+		proc.run()
+		if proc.err != '' || proc.pid <= 0 {
+			return error('sidecar: process launch failed')
+		}
+		proc.wait()
+		if proc.err != '' {
+			return error('sidecar: process wait failed')
+		}
+		return proc.code
 	}
-	proc.wait()
-	if proc.err != '' {
-		return error('sidecar: process wait failed')
-	}
-	return proc.code
 }

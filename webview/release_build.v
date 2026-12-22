@@ -12,6 +12,8 @@
 //     sources, so the capability cannot be re-enabled at runtime.
 module webview
 
+import os
+
 $if (prod || vulpi_release ?) && !vulpi_allow_devtools ? {
 	#flag -DVULPI_RELEASE=1
 }
@@ -35,6 +37,26 @@ pub fn devtools_allowed() bool {
 	return !release_build()
 }
 
+// automation_allowed reports whether WebDriver automation and test dialog
+// overrides are allowed. It is false in release builds unless explicitly
+// opted in at compile time with `-d vulpi_allow_automation`.
+pub fn automation_allowed() bool {
+	$if vulpi_allow_automation ? {
+		return true
+	}
+	return !release_build()
+}
+
+fn is_truthy_env(raw string) bool {
+	val := raw.trim_space().to_lower()
+	return val == '1' || val == 'true' || val == 'yes'
+}
+
+// devtools_env_requested reports whether `VULPI_DEVTOOLS` is set to a truthy value.
+pub fn devtools_env_requested() bool {
+	return is_truthy_env(os.getenv('VULPI_DEVTOOLS'))
+}
+
 // effective_debug returns the debug setting that backends must apply:
 // the requested value in development builds (or opted-in `-d vulpi_allow_devtools`
 // builds), always false in standard release builds.
@@ -43,15 +65,27 @@ pub fn effective_debug(requested bool) bool {
 }
 
 // effective_debug_for_config returns the debug setting that backends must apply
-// for `cfg`, honoring `cfg.allow_devtools_release` when devtools are compiled in.
+// for `cfg`, honoring `cfg.allow_devtools_release` when devtools are compiled in
+// and `VULPI_DEVTOOLS=1` in non-release builds.
 pub fn effective_debug_for_config(cfg Config) bool {
-	if !devtools_allowed() {
+	return effective_debug_for_config_with_env(cfg, release_build(), devtools_allowed(),
+		os.getenv('VULPI_DEVTOOLS'))
+}
+
+fn effective_debug_for_config_with_env(cfg Config, is_release bool, allow_devtools bool, devtools_env string) bool {
+	if !allow_devtools {
 		return false
 	}
-	if release_build() {
+	if is_release {
 		return cfg.debug || cfg.allow_devtools_release
 	}
-	return cfg.debug
+	return cfg.debug || is_truthy_env(devtools_env)
+}
+
+// effective_devtools_shortcut_enabled reports whether the built-in devtools
+// shortcut (`Ctrl+Shift+I` / `Cmd+Option+I`) should be active for `cfg`.
+pub fn effective_devtools_shortcut_enabled(cfg Config) bool {
+	return cfg.devtools_shortcut_enabled && effective_debug_for_config(cfg)
 }
 
 // devtools_disabled_error is returned by `open_devtools` in release builds.

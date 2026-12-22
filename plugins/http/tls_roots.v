@@ -1,5 +1,6 @@
 module http
 
+import dl
 import os
 import strings
 import sync
@@ -125,13 +126,154 @@ fn load_platform_system_ca_pem() string {
 	}
 }
 
-// query_os_proxy_settings returns raw OS proxy configuration lines on macOS and Windows.
+type FnHttpGSettingsSchemaSourceGetDefault = fn () voidptr
+type FnHttpGSettingsSchemaSourceLookup = fn (source voidptr, schema_id &char, recursive i32) voidptr
+type FnHttpGSettingsSchemaUnref = fn (schema voidptr)
+type FnHttpGSettingsNew = fn (schema_id &char) voidptr
+type FnHttpGSettingsGetString = fn (settings voidptr, key &char) &char
+type FnHttpGSettingsGetInt = fn (settings voidptr, key &char) i32
+type FnHttpGSettingsGetStrv = fn (settings voidptr, key &char) &&char
+type FnHttpGFree = fn (mem voidptr)
+type FnHttpGStrfreev = fn (str_array &&char)
+type FnHttpGObjectUnref = fn (obj voidptr)
+
+// linux_query_system_proxy reads GNOME GSettings proxy settings
+// (`org.gnome.system.proxy`) directly via libgio when available. Returns empty
+// string in headless or non-GNOME environments without spawning subprocesses.
+fn linux_query_system_proxy() string {
+	$if linux && !android {
+		gio := dl.open('libgio-2.0.so.0', dl.rtld_lazy)
+		if isnil(gio) {
+			return ''
+		}
+		defer { dl.close(gio) }
+		glib := dl.open('libglib-2.0.so.0', dl.rtld_lazy)
+		if isnil(glib) {
+			return ''
+		}
+		defer { dl.close(glib) }
+		gobj := dl.open('libgobject-2.0.so.0', dl.rtld_lazy)
+		if isnil(gobj) {
+			return ''
+		}
+		defer { dl.close(gobj) }
+
+		src_def_sym := dl.sym(gio, 'g_settings_schema_source_get_default')
+		lookup_sym := dl.sym(gio, 'g_settings_schema_source_lookup')
+		sunref_sym := dl.sym(gio, 'g_settings_schema_unref')
+		snew_sym := dl.sym(gio, 'g_settings_new')
+		sget_str_sym := dl.sym(gio, 'g_settings_get_string')
+		sget_int_sym := dl.sym(gio, 'g_settings_get_int')
+		sget_strv_sym := dl.sym(gio, 'g_settings_get_strv')
+		gfree_sym := dl.sym(glib, 'g_free')
+		strfreev_sym := dl.sym(glib, 'g_strfreev')
+		ounref_sym := dl.sym(gobj, 'g_object_unref')
+		if isnil(src_def_sym) || isnil(lookup_sym) || isnil(sunref_sym) || isnil(snew_sym)
+			|| isnil(sget_str_sym) || isnil(sget_int_sym) || isnil(sget_strv_sym)
+			|| isnil(gfree_sym) || isnil(strfreev_sym) || isnil(ounref_sym) {
+			return ''
+		}
+
+		src_def := FnHttpGSettingsSchemaSourceGetDefault(src_def_sym)
+		lookup := FnHttpGSettingsSchemaSourceLookup(lookup_sym)
+		schema_unref := FnHttpGSettingsSchemaUnref(sunref_sym)
+		settings_new := FnHttpGSettingsNew(snew_sym)
+		get_str := FnHttpGSettingsGetString(sget_str_sym)
+		get_int := FnHttpGSettingsGetInt(sget_int_sym)
+		get_strv := FnHttpGSettingsGetStrv(sget_strv_sym)
+		g_free := FnHttpGFree(gfree_sym)
+		g_strfreev := FnHttpGStrfreev(strfreev_sym)
+		obj_unref := FnHttpGObjectUnref(ounref_sym)
+
+		src := src_def()
+		if isnil(src) {
+			return ''
+		}
+		base_schema := lookup(src, c'org.gnome.system.proxy', 1)
+		if isnil(base_schema) {
+			return ''
+		}
+		schema_unref(base_schema)
+
+		base_gs := settings_new(c'org.gnome.system.proxy')
+		if isnil(base_gs) {
+			return ''
+		}
+		defer { obj_unref(base_gs) }
+
+		mode_ptr := get_str(base_gs, c'mode')
+		if isnil(mode_ptr) {
+			return ''
+		}
+		mode := unsafe { cstring_to_vstring(mode_ptr) }.clone()
+		g_free(voidptr(mode_ptr))
+		if mode != 'manual' {
+			return ''
+		}
+
+		mut sb := strings.new_builder(256)
+		for kind in ['http', 'https', 'socks'] {
+			schema_name := 'org.gnome.system.proxy.${kind}'
+			sub_schema := lookup(src, &char(schema_name.str), 1)
+			if isnil(sub_schema) {
+				continue
+			}
+			schema_unref(sub_schema)
+			sub_gs := settings_new(&char(schema_name.str))
+			if isnil(sub_gs) {
+				continue
+			}
+			h_ptr := get_str(sub_gs, c'host')
+			port := int(get_int(sub_gs, c'port'))
+			obj_unref(sub_gs)
+			if !isnil(h_ptr) {
+				host := unsafe { cstring_to_vstring(h_ptr) }.trim_space()
+				g_free(voidptr(h_ptr))
+				if host != '' && port > 0 {
+					proxy_scheme := if kind == 'socks' { 'socks5' } else { 'http' }
+					formatted_host := if host.contains(':') && !host.starts_with('[') {
+						'[${host}]'
+					} else {
+						host
+					}
+					sb.write_string('${kind}=${proxy_scheme}://${formatted_host}:${port}\n')
+				}
+			}
+		}
+
+		ign_ptr := get_strv(base_gs, c'ignore-hosts')
+		if !isnil(ign_ptr) {
+			mut bypass_items := []string{}
+			mut idx := 0
+			for {
+				item_ptr := unsafe { ign_ptr[idx] }
+				if isnil(item_ptr) {
+					break
+				}
+				item := unsafe { cstring_to_vstring(item_ptr) }.trim_space()
+				if item != '' {
+					bypass_items << item
+				}
+				idx++
+			}
+			g_strfreev(ign_ptr)
+			if bypass_items.len > 0 {
+				sb.write_string('bypass=' + bypass_items.join(',') + '\n')
+			}
+		}
+		return sb.str()
+	}
+	return ''
+}
+
+// query_os_proxy_settings returns raw OS proxy configuration lines on macOS,
+// Windows, and Linux desktop sessions (GNOME GSettings fallback).
 fn query_os_proxy_settings() string {
 	$if macos && !ios {
 		return darwin_query_system_proxy()
 	} $else $if windows {
 		return windows_query_system_proxy()
 	} $else {
-		return ''
+		return linux_query_system_proxy()
 	}
 }

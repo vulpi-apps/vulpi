@@ -24,6 +24,9 @@ pub:
 	paths []string
 	// origins holds explicit allowed webview origins merged with scopes.
 	origins []string
+	// dev_origins holds development-only origins permitted only in non-release
+	// builds when matching the active devUrl (`DEV-8`).
+	dev_origins []string
 	// expires is the Unix expiry timestamp in seconds (0 = no expiry).
 	expires i64
 	// effect is `allow` (default) or `deny`.
@@ -55,6 +58,9 @@ pub:
 	url string
 	// origins lists origins allowed for this window.
 	origins []string
+	// dev_origins lists development-only origins permitted for this window only
+	// in non-release builds when matching the active devUrl (`DEV-8`).
+	dev_origins []string
 	// allow holds rules granted for this window.
 	allow []PermissionRule
 	// deny holds rules revoked for this window.
@@ -135,6 +141,11 @@ pub:
 	deny []PermissionRule
 	// allowed_origins holds global allowed origins.
 	allowed_origins []string
+	// dev_origins holds global development-only origins allowed only in
+	// non-release builds when matching the active devUrl (`DEV-8`).
+	dev_origins []string
+	// dev_url holds the configured development server URL (`devUrl` / `build.devUrl`).
+	dev_url string
 	// http_allowed_hosts holds exact host names permitted for HTTP requests.
 	http_allowed_hosts []string
 	// path_scopes holds global filesystem path scopes.
@@ -145,6 +156,29 @@ pub:
 	opener OpenerPolicy
 	// fs holds explicit filesystem scope and named-root grant controls.
 	fs FsPolicy
+}
+
+// PermissionSetOptions controls optional manifest compilation behavior (`DEV-8`).
+@[params]
+pub struct PermissionSetOptions {
+pub:
+	// include_dev_origins includes `dev_origins` in non-release builds when true.
+	include_dev_origins bool
+	// active_dev_origin restricts included `dev_origins` to those matching this
+	// active dev server origin (e.g. `http://localhost:5173`).
+	active_dev_origin string
+}
+
+fn is_release_build() bool {
+	$if prod || vulpi_release ? {
+		return true
+	}
+	return false
+}
+
+fn sanitize_manifest_json_error(_raw_err string) string {
+	// Omit raw JSON/secret snippets from x.json2 decode errors (V-6).
+	return 'malformed JSON syntax'
 }
 
 // load_manifest_json parses `raw` JSON (`vulpi.config.json` or
@@ -159,7 +193,7 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 		return error('capabilities: manifest must be a JSON object')
 	}
 	root_any := json2.decode_standard[json2.Any](trimmed) or {
-		return error('capabilities: invalid manifest JSON: ${err.msg()}')
+		return error('capabilities: invalid manifest JSON: ${sanitize_manifest_json_error(err.msg())}')
 	}
 	root := root_any.as_map()
 
@@ -228,6 +262,23 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 	allowed_origins << json_str_list(cap_section, 'allowed_origins')
 	allowed_origins << json_str_list(cap_section, 'origins')
 
+	mut dev_origins := json_str_list(root, 'dev_origins')
+	dev_origins << json_str_list(cap_section, 'dev_origins')
+
+	mut dev_url := json_str(root, 'devUrl')
+	if dev_url == '' {
+		dev_url = json_str(root, 'dev_url')
+	}
+	if dev_url == '' {
+		if build_any := root['build'] {
+			build_map := build_any.as_map()
+			dev_url = json_str(build_map, 'devUrl')
+			if dev_url == '' {
+				dev_url = json_str(build_map, 'dev_url')
+			}
+		}
+	}
+
 	mut http_hosts := json_str_list(root, 'http_allowed_hosts')
 	http_hosts << json_str_list(cap_section, 'http_allowed_hosts')
 	if http_any := cap_section['http'] {
@@ -258,6 +309,8 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 		allow:              allow_rules
 		deny:               deny_rules
 		allowed_origins:    dedup_strings(allowed_origins)
+		dev_origins:        dedup_strings(dev_origins)
+		dev_url:            dev_url.trim_space()
 		http_allowed_hosts: dedup_strings(http_hosts)
 		path_scopes:        dedup_strings(path_scopes)
 		remote:             remote
@@ -275,12 +328,18 @@ pub fn (m ManifestConfig) validate() ! {
 		if w.id.trim_space() == '' {
 			return error('capabilities: window manifest entry must have a non-empty id')
 		}
+		for o in w.dev_origins {
+			validate_dev_origin(o)!
+		}
 		for r in w.allow {
 			validate_rule(r)!
 		}
 		for r in w.deny {
 			validate_rule(r)!
 		}
+	}
+	for o in m.dev_origins {
+		validate_dev_origin(o)!
 	}
 	for r in m.allow {
 		validate_rule(r)!
@@ -303,50 +362,134 @@ pub fn (m ManifestConfig) validate() ! {
 
 // to_permission_set compiles the manifest rules into a deny-by-default
 // `PermissionSet`. Deny rules always override allow rules.
+// `dev_origins` are ignored unless opted in via `to_permission_set_with_options`
+// in a non-release build (`DEV-8`).
 pub fn (m ManifestConfig) to_permission_set() PermissionSet {
+	return m.to_permission_set_with_options(PermissionSetOptions{})
+}
+
+// to_permission_set_with_options compiles the manifest rules into a deny-by-default
+// `PermissionSet`. Release builds (`-prod` or `-d vulpi_release`) always ignore
+// `dev_origins` regardless of `opts` (`DEV-8`).
+pub fn (m ManifestConfig) to_permission_set_with_options(opts PermissionSetOptions) PermissionSet {
+	return m.to_permission_set_internal(opts, is_release_build())
+}
+
+fn (m ManifestConfig) to_permission_set_internal(opts PermissionSetOptions, release bool) PermissionSet {
+	allow_dev := !release && (opts.include_dev_origins || opts.active_dev_origin.trim_space() != '')
+	active_dev := opts.active_dev_origin.trim_space().trim_right('/')
+	mut base_origins := m.allowed_origins.clone()
+	if allow_dev {
+		base_origins << filter_dev_origins(m.dev_origins, active_dev)
+		base_origins = dedup_strings(base_origins)
+	}
 	mut set := new_permission_set()
 	for r in m.allow {
-		set.grant(rule_to_capability(r, m.allowed_origins, m.path_scopes))
+		if cap := rule_to_capability_opt(r, base_origins, m.path_scopes, allow_dev, active_dev) {
+			set.grant(cap)
+		}
 	}
 	for r in m.deny {
-		set.revoke(rule_to_capability(r, m.allowed_origins, m.path_scopes))
+		if cap := rule_to_capability_opt(r, base_origins, m.path_scopes, allow_dev, active_dev) {
+			set.revoke(cap)
+		}
 	}
 	for w in m.windows {
-		mut win_origins := m.allowed_origins.clone()
+		mut win_origins := base_origins.clone()
 		win_origins << w.origins
+		if allow_dev {
+			win_origins << filter_dev_origins(w.dev_origins, active_dev)
+		}
 		win_origins = dedup_strings(win_origins)
 		for r in w.allow {
 			mut bound := r
 			if bound.window == '' || bound.window == '*' {
 				bound = PermissionRule{
-					window:  w.id
-					command: r.command
-					scopes:  r.scopes
-					paths:   r.paths
-					origins: r.origins
-					expires: r.expires
-					effect:  r.effect
+					window:              w.id
+					command:             r.command
+					scopes:              r.scopes
+					paths:               r.paths
+					origins:             r.origins
+					dev_origins:         r.dev_origins
+					expires:             r.expires
+					effect:              r.effect
+					allowed_roots:       r.allowed_roots
+					allowed_paths:       r.allowed_paths
+					allowed_url_schemes: r.allowed_url_schemes
+					allowed_url_hosts:   r.allowed_url_hosts
+					require_grant:       r.require_grant
 				}
 			}
-			set.grant(rule_to_capability(bound, win_origins, m.path_scopes))
+			if cap := rule_to_capability_opt(bound, win_origins, m.path_scopes, allow_dev,
+				active_dev) {
+				set.grant(cap)
+			}
 		}
 		for r in w.deny {
 			mut bound := r
 			if bound.window == '' || bound.window == '*' {
 				bound = PermissionRule{
-					window:  w.id
-					command: r.command
-					scopes:  r.scopes
-					paths:   r.paths
-					origins: r.origins
-					expires: r.expires
-					effect:  r.effect
+					window:              w.id
+					command:             r.command
+					scopes:              r.scopes
+					paths:               r.paths
+					origins:             r.origins
+					dev_origins:         r.dev_origins
+					expires:             r.expires
+					effect:              r.effect
+					allowed_roots:       r.allowed_roots
+					allowed_paths:       r.allowed_paths
+					allowed_url_schemes: r.allowed_url_schemes
+					allowed_url_hosts:   r.allowed_url_hosts
+					require_grant:       r.require_grant
 				}
 			}
-			set.revoke(rule_to_capability(bound, win_origins, m.path_scopes))
+			if cap := rule_to_capability_opt(bound, win_origins, m.path_scopes, allow_dev,
+				active_dev) {
+				set.revoke(cap)
+			}
 		}
 	}
 	return set
+}
+
+// active_dev_origins_for returns all `dev_origins` declared across the manifest
+// matching `active_dev_origin` in non-release builds (`[]` in release builds).
+pub fn (m ManifestConfig) active_dev_origins_for(active_dev_origin string) []string {
+	if is_release_build() {
+		return []string{}
+	}
+	norm := active_dev_origin.trim_space().trim_right('/')
+	if norm == '' {
+		return []string{}
+	}
+	mut all := []string{}
+	all << filter_dev_origins(m.dev_origins, norm)
+	for r in m.allow {
+		all << filter_dev_origins(r.dev_origins, norm)
+	}
+	for w in m.windows {
+		all << filter_dev_origins(w.dev_origins, norm)
+		for r in w.allow {
+			all << filter_dev_origins(r.dev_origins, norm)
+		}
+	}
+	return dedup_strings(all)
+}
+
+fn filter_dev_origins(raw []string, active_dev string) []string {
+	mut out := []string{}
+	for o in raw {
+		t := o.trim_space().trim_right('/')
+		if t == '' {
+			continue
+		}
+		if active_dev != '' && t != active_dev {
+			continue
+		}
+		out << t
+	}
+	return dedup_strings(out)
 }
 
 // is_http_host_allowed reports whether `host` exactly matches the
@@ -545,6 +688,44 @@ fn rule_to_capability(r PermissionRule, default_origins []string, default_paths 
 	}
 }
 
+fn rule_to_capability_opt(r PermissionRule, default_origins []string, default_paths []string, allow_dev bool, active_dev string) ?Capability {
+	mut dev_scopes := []string{}
+	if allow_dev && r.dev_origins.len > 0 {
+		dev_scopes = filter_dev_origins(r.dev_origins, active_dev)
+	}
+	mut scopes := []string{}
+	scopes << r.scopes
+	scopes << r.origins
+	scopes << dev_scopes
+	scopes << r.paths
+	// If the rule explicitly declared only dev_origins and none matched (e.g. release
+	// build or mismatched devUrl), do not fall back to default production origins.
+	if r.dev_origins.len > 0 && r.scopes.len == 0 && r.origins.len == 0 && r.paths.len == 0
+		&& dev_scopes.len == 0 {
+		return none
+	}
+	if scopes.len == 0 {
+		scopes << default_origins
+		scopes << default_paths
+	}
+	return Capability{
+		window:  if r.window == '' { '*' } else { r.window }
+		command: r.command
+		scopes:  dedup_strings(scopes)
+		expires: r.expires
+	}
+}
+
+fn validate_dev_origin(origin string) ! {
+	trimmed := origin.trim_space()
+	if trimmed == '' || trimmed.contains('\0') {
+		return error('capabilities: dev_origins entries must be non-empty and NUL-free')
+	}
+	if trimmed == '*' {
+		return error('capabilities: dev_origins must not contain wildcard "*"')
+	}
+}
+
 // validate_rule checks one `PermissionRule` for structural validity.
 fn validate_rule(r PermissionRule) ! {
 	if r.command.trim_space() == '' {
@@ -555,6 +736,9 @@ fn validate_rule(r PermissionRule) ! {
 	}
 	if r.expires < 0 {
 		return error('capabilities: permission expires must be non-negative')
+	}
+	for o in r.dev_origins {
+		validate_dev_origin(o)!
 	}
 	for p in r.paths {
 		clean_path(p)!
@@ -671,14 +855,15 @@ fn parse_window_manifest(m map[string]json2.Any) !WindowManifest {
 		}
 	}
 	return WindowManifest{
-		id:      id
-		title:   json_str(m, 'title')
-		width:   json_int(m, 'width')
-		height:  json_int(m, 'height')
-		url:     json_str(m, 'url')
-		origins: json_str_list(m, 'origins')
-		allow:   allow_rules
-		deny:    deny_rules
+		id:          id
+		title:       json_str(m, 'title')
+		width:       json_int(m, 'width')
+		height:      json_int(m, 'height')
+		url:         json_str(m, 'url')
+		origins:     json_str_list(m, 'origins')
+		dev_origins: dedup_strings(json_str_list(m, 'dev_origins'))
+		allow:       allow_rules
+		deny:        deny_rules
 	}
 }
 
@@ -709,6 +894,7 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 				scopes := json_str_list(obj, 'scopes')
 				paths := json_str_list(obj, 'paths')
 				origins := json_str_list(obj, 'origins')
+				dev_origins := json_str_list(obj, 'dev_origins')
 				allowed_roots := json_str_list(obj, 'allowed_roots')
 				allowed_paths := json_str_list(obj, 'allowed_paths')
 				allowed_url_schemes := json_str_list(obj, 'allowed_url_schemes')
@@ -724,6 +910,7 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 							scopes:              scopes
 							paths:               paths
 							origins:             origins
+							dev_origins:         dev_origins
 							expires:             exp
 							effect:              eff
 							allowed_roots:       allowed_roots
@@ -740,6 +927,7 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 						scopes:              scopes
 						paths:               paths
 						origins:             origins
+						dev_origins:         dev_origins
 						expires:             exp
 						effect:              eff
 						allowed_roots:       allowed_roots

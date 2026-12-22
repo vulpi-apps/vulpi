@@ -58,8 +58,14 @@ mut:
 	page_generation u64
 	// bridge_main_frame_only restricts bridge registration and injection to the main frame.
 	bridge_main_frame_only bool = true
+	// require_frame_token requires `X-Vulpi-Frame-Token` on `vulpi://ipc-bin/__invoke/` calls.
+	require_frame_token bool
 	// on_page_load receives main-frame navigation phase transitions (`started`, `committed`, `finished`).
 	on_page_load ?fn (window_id int, ev PageLoadEvent)
+	// on_page_load_error receives main-frame load failures.
+	on_page_load_error ?fn (window_id int, ev PageLoadErrorEvent)
+	// on_web_process_terminated receives unexpected web process exit notices.
+	on_web_process_terminated ?fn (window_id int, ev WebProcessTerminatedEvent)
 	// on_close_requested is invoked before closing the window; returning true vetoes close.
 	on_close_requested ?fn (window_id int) bool
 	// graceful_signal_quit enables OS signal quit handling via the main loop.
@@ -288,6 +294,19 @@ pub fn handle_bridge_message(raw string, router ipc.Router, perms capabilities.P
 		ipc.default_max_message_bytes)
 }
 
+fn capability_denied_error_msg_with_release(cmd string, is_registered bool, is_release bool) string {
+	if !is_release && !is_registered {
+		return 'webview: capability denied for command "${cmd}" (ipc: unknown command)'
+	}
+	return 'webview: capability denied for command "${cmd}"'
+}
+
+fn capability_denied_error_msg(cmd string, router &ipc.Router) string {
+	is_reg := router != unsafe { nil }
+		&& (router.has_handler(cmd) || router.has_binary_handler(cmd))
+	return capability_denied_error_msg_with_release(cmd, is_reg, release_build())
+}
+
 // handle_bridge_message_with_limits enforces `max_payload_bytes` before
 // JSON decoding, verifies capability grants, handles `ipc.cancel`, and
 // dispatches through `router`.
@@ -309,7 +328,7 @@ pub fn handle_bridge_message_with_limits(raw string, router ipc.Router, perms ca
 	if !perms.check(msg.command, window, origin) {
 		return BridgeOutcome{
 			id:        msg.id
-			error_msg: 'webview: capability denied for command "${msg.command}"'
+			error_msg: capability_denied_error_msg(msg.command, &router)
 		}
 	}
 	result := router.dispatch(msg) or {
@@ -374,7 +393,7 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 	if !ctx.perms.check(msg.command, ctx.window, effective_origin) {
 		return BridgeOutcome{
 			id:        msg.id
-			error_msg: 'webview: capability denied for command "${msg.command}"'
+			error_msg: capability_denied_error_msg(msg.command, ctx.router)
 		}
 	}
 	if ctx.dispatch_queue != unsafe { nil } && ctx.eval_script_fn != unsafe { nil } {
@@ -426,6 +445,78 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 	}
 }
 
+// sanitize_utf8_lossy replaces any invalid UTF-8 byte sequence in `value` with
+// U+FFFD (`0xEF 0xBF 0xBD`) so JS evaluation scripts never fail silently on
+// malformed UTF-8 bytes from handlers or external tools (`SEC-3`).
+pub fn sanitize_utf8_lossy(value string) string {
+	if value.len == 0 || value.is_pure_ascii() || utf8.validate_str(value) {
+		return value
+	}
+	bytes := value.bytes()
+	mut out := []u8{cap: bytes.len + 16}
+	mut i := 0
+	for i < bytes.len {
+		b0 := bytes[i]
+		if b0 < 0x80 {
+			out << b0
+			i++
+			continue
+		}
+		if b0 >= 0xC2 && b0 <= 0xDF {
+			if i + 1 < bytes.len {
+				b1 := bytes[i + 1]
+				if (b1 & 0xC0) == 0x80 {
+					out << b0
+					out << b1
+					i += 2
+					continue
+				}
+			}
+		} else if b0 >= 0xE0 && b0 <= 0xEF {
+			if i + 2 < bytes.len {
+				b1 := bytes[i + 1]
+				b2 := bytes[i + 2]
+				valid_b1 := match b0 {
+					0xE0 { b1 >= 0xA0 && b1 <= 0xBF }
+					0xED { b1 >= 0x80 && b1 <= 0x9F }
+					else { (b1 & 0xC0) == 0x80 }
+				}
+				if valid_b1 && (b2 & 0xC0) == 0x80 {
+					out << b0
+					out << b1
+					out << b2
+					i += 3
+					continue
+				}
+			}
+		} else if b0 >= 0xF0 && b0 <= 0xF4 {
+			if i + 3 < bytes.len {
+				b1 := bytes[i + 1]
+				b2 := bytes[i + 2]
+				b3 := bytes[i + 3]
+				valid_b1 := match b0 {
+					0xF0 { b1 >= 0x90 && b1 <= 0xBF }
+					0xF4 { b1 >= 0x80 && b1 <= 0x8F }
+					else { (b1 & 0xC0) == 0x80 }
+				}
+				if valid_b1 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+					out << b0
+					out << b1
+					out << b2
+					out << b3
+					i += 4
+					continue
+				}
+			}
+		}
+		out << u8(0xEF)
+		out << u8(0xBF)
+		out << u8(0xBD)
+		i++
+	}
+	return out.bytestr()
+}
+
 // escape_js_json_literal escapes `</`, U+2028, and U+2029 in a JSON-encoded
 // string or structured JSON literal so it can never break out of inline `<script>`
 // tags or JS string literals during script evaluation.
@@ -440,15 +531,16 @@ fn escape_js_json_literal(encoded string) string {
 // Short IDs and replies often need only the surrounding JSON quotes.
 // Bound the scan so large strings go straight to the JSON encoder.
 fn js_string_literal(value string) string {
-	if value.len <= 32 {
-		for b in value {
+	clean := sanitize_utf8_lossy(value)
+	if clean.len <= 32 {
+		for b in clean {
 			if b < 0x20 || b > 0x7e || b in [`"`, `\\`, `<`] {
-				return escape_js_json_literal(json2.encode(value))
+				return escape_js_json_literal(json2.encode(clean))
 			}
 		}
-		return '"${value}"'
+		return '"${clean}"'
 	}
-	return escape_js_json_literal(json2.encode(value))
+	return escape_js_json_literal(json2.encode(clean))
 }
 
 // serialize_emit_payload_js formats `payload` for `window.__vulpi__.emit(event, payload)`.
@@ -457,12 +549,13 @@ fn js_string_literal(value string) string {
 // JSON literal so JS listeners receive objects directly (avoiding double-encoded
 // JSON strings). Plain non-JSON strings fall back to JSON-quoted string literals.
 fn serialize_emit_payload_js(payload string) string {
-	trimmed := payload.trim_space()
+	clean := sanitize_utf8_lossy(payload)
+	trimmed := clean.trim_space()
 	if trimmed == '' {
-		return js_string_literal(payload)
+		return js_string_literal(clean)
 	}
 	parsed := json2.decode_standard[json2.Any](trimmed) or {
-		return js_string_literal(payload)
+		return js_string_literal(clean)
 	}
 	return escape_js_json_literal(parsed.json_str())
 }
@@ -482,11 +575,12 @@ pub fn bridge_emit_script(event string, payload string) string {
 // safely fall back to a quoted JS string literal.
 pub fn bridge_emit_raw_script(event string, raw_json string) string {
 	safe_event := js_string_literal(event)
-	trimmed := raw_json.trim_space()
+	clean := sanitize_utf8_lossy(raw_json)
+	trimmed := clean.trim_space()
 	if trimmed != '' && is_valid_json_syntax(trimmed) {
 		return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${escape_js_json_literal(trimmed)});'
 	}
-	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${js_string_literal(raw_json)});'
+	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${js_string_literal(clean)});'
 }
 
 // Single-pass JSON syntax verifier (no heap allocations for AST/maps) so
@@ -734,37 +828,69 @@ fn bridge_token_match(a string, b string) bool {
 	return diff == 0
 }
 
-fn bridge_ipc_bin_error(status int, reason string, msg string) ProtocolResponse {
+fn bridge_ipc_bin_error(status int, reason string, msg string, err_code string) ProtocolResponse {
+	mut hdrs := map[string]string{}
+	if err_code != '' {
+		hdrs['X-Vulpi-Error-Code'] = err_code
+	}
 	return ProtocolResponse{
 		status:    status
 		reason:    reason
 		mime_type: 'text/plain; charset=utf-8'
 		body:      msg.bytes()
+		headers:   hdrs
 	}
 }
 
-// handle_bridge_ipc_bin_invoke enforces per-view Origin, optional `X-Vulpi-Frame-Token`,
-// `max_payload_bytes`, and `PermissionSet` gates for direct `POST`/`PUT`
-// `vulpi://ipc-bin/__invoke/<cmd>` calls on a view's `BridgeContext`,
-// returning `501` for non-binary handlers so `invokeBinary` falls back cleanly.
-fn handle_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) ProtocolResponse {
+// validate_bridge_ipc_bin_invoke validates BridgeContext attachment, command syntax,
+// Origin, child-frame isolation (`SEC-8`, `SEC-10`), `X-Vulpi-Frame-Token`,
+// `max_payload_bytes`, `PermissionSet`, and binary handler registration.
+fn validate_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) ?ProtocolResponse {
 	if ctx == unsafe { nil } || !ctx.enabled || ctx.router == unsafe { nil } {
-		return bridge_ipc_bin_error(403, 'Forbidden', 'Forbidden: bridge is not attached')
+		return bridge_ipc_bin_error(403, 'Forbidden', 'Forbidden: bridge is not attached',
+			'capability_denied')
 	}
 	cmd := req.path.trim_space()
 	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
 		|| cmd.contains('/') {
-		return bridge_ipc_bin_error(400, 'Bad Request', 'webview: invalid ipc-bin invoke command "${req.path}"')
+		return bridge_ipc_bin_error(400, 'Bad Request', 'webview: invalid ipc-bin invoke command "${req.path}"',
+			'bad_request')
 	}
 	req_origin := req.header('Origin').trim_space()
 	if req_origin == '' || req_origin.to_lower() == 'null'
 		|| !is_bridge_origin_allowed(req_origin, ctx.origin, ctx.allow_subframe_origins) {
-		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: origin "${req_origin}" denied for ipc-bin invoke')
+		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: origin "${req_origin}" denied for ipc-bin invoke',
+			'capability_denied')
+	}
+	sec_fetch_dest := req.header('Sec-Fetch-Dest').trim_space().to_lower()
+	is_child_frame := req.frame_kind == .child
+		|| sec_fetch_dest in ['iframe', 'frame', 'embed', 'object']
+	if is_child_frame {
+		mut subframe_allowed := false
+		if !ctx.bridge_main_frame_only {
+			for allowed in ctx.allow_subframe_origins {
+				if allowed.trim_space() == req_origin {
+					subframe_allowed = true
+					break
+				}
+			}
+		}
+		if !subframe_allowed {
+			return bridge_ipc_bin_error(403, 'Forbidden', 'webview: child frames are not allowed to invoke ipc-bin',
+				'capability_denied')
+		}
 	}
 	req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
-	if req_tok != '' && (ctx.frame_token.trim_space() == ''
+	if ctx.require_frame_token {
+		if ctx.frame_token.trim_space() == '' || req_tok == ''
+			|| !bridge_token_match(req_tok, ctx.frame_token) {
+			return bridge_ipc_bin_error(403, 'Forbidden', 'webview: missing or invalid frame token for ipc-bin invoke',
+				'capability_denied')
+		}
+	} else if req_tok != '' && (ctx.frame_token.trim_space() == ''
 		|| !bridge_token_match(req_tok, ctx.frame_token)) {
-		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke')
+		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke',
+			'capability_denied')
 	}
 	limit := if ctx.max_payload_bytes > 0 {
 		ctx.max_payload_bytes
@@ -772,26 +898,26 @@ fn handle_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) Protoco
 		ipc.default_max_message_bytes
 	}
 	if req.body.len > limit {
-		return bridge_ipc_bin_error(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${limit}')
+		return bridge_ipc_bin_error(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${limit}',
+			'payload_too_large')
 	}
 	if !ctx.perms.check(cmd, ctx.window, req_origin) {
-		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: capability denied for command "${cmd}"')
+		return bridge_ipc_bin_error(403, 'Forbidden', capability_denied_error_msg(cmd,
+			ctx.router), 'capability_denied')
 	}
 	router := unsafe { ctx.router }
 	if !router.has_binary_handler(cmd) {
 		if router.has_handler(cmd) {
-			return bridge_ipc_bin_error(501, 'Not Implemented', 'webview: command "${cmd}" is not a binary handler')
+			return bridge_ipc_bin_error(501, 'Not Implemented', 'webview: command "${cmd}" is not a binary handler',
+				'not_binary_handler')
 		}
-		return bridge_ipc_bin_error(404, 'Not Found', 'ipc: unknown command "${cmd}"')
+		return bridge_ipc_bin_error(404, 'Not Found', 'ipc: unknown command "${cmd}"',
+			'unknown_command')
 	}
-	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
-	if msg_id == '' {
-		msg_id = 'ipc-bin-invoke'
-	}
-	args_json := req.header('X-Vulpi-Args')
-	raw_bytes := router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
-		return bridge_ipc_bin_error(500, 'Internal Server Error', err.msg())
-	}
+	return none
+}
+
+fn bridge_ipc_bin_ok_response(raw_bytes []u8) ProtocolResponse {
 	return ProtocolResponse{
 		status:     200
 		reason:     'OK'
@@ -802,4 +928,66 @@ fn handle_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) Protoco
 		}
 		total_size: u64(raw_bytes.len)
 	}
+}
+
+// handle_bridge_ipc_bin_invoke enforces per-view Origin, child-frame policy,
+// required `X-Vulpi-Frame-Token`, `max_payload_bytes`, and `PermissionSet` gates
+// for direct `POST`/`PUT` `vulpi://ipc-bin/__invoke/<cmd>` calls on a view's
+// `BridgeContext`, returning `501` for non-binary handlers so `invokeBinary`
+// falls back cleanly.
+fn handle_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) ProtocolResponse {
+	if err_resp := validate_bridge_ipc_bin_invoke(ctx, req) {
+		return err_resp
+	}
+	cmd := req.path.trim_space()
+	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
+	if msg_id == '' {
+		msg_id = 'ipc-bin-invoke'
+	}
+	args_json := req.header('X-Vulpi-Args')
+	router := unsafe { ctx.router }
+	raw_bytes := router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
+		return bridge_ipc_bin_error(500, 'Internal Server Error', err.msg(), 'handler_error')
+	}
+	return bridge_ipc_bin_ok_response(raw_bytes)
+}
+
+// handle_bridge_ipc_bin_invoke_async enforces per-view Origin, child-frame policy,
+// `X-Vulpi-Frame-Token`, `max_payload_bytes`, and `PermissionSet` gates, then
+// offloads execution onto `ctx.dispatch_queue.submit_binary(...)` when configured
+// (`IPC-3`) before replying via `responder`.
+pub fn handle_bridge_ipc_bin_invoke_async(ctx &BridgeContext, req ProtocolRequest, mut responder SchemeResponder) {
+	if err_resp := validate_bridge_ipc_bin_invoke(ctx, req) {
+		responder.reply(err_resp)
+		return
+	}
+	cmd := req.path.trim_space()
+	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
+	if msg_id == '' {
+		msg_id = 'ipc-bin-invoke'
+	}
+	args_json := req.header('X-Vulpi-Args')
+	if ctx.dispatch_queue != unsafe { nil } {
+		mut queue := unsafe { ctx.dispatch_queue }
+		mut resp_ptr := unsafe { &responder }
+		queue.submit_binary(cmd, msg_id, req.body, req.headers, args_json, fn [mut resp_ptr] (raw_bytes []u8, err_msg string) {
+			if err_msg != '' {
+				resp_ptr.reply(bridge_ipc_bin_error(500, 'Internal Server Error',
+					err_msg, 'handler_error'))
+				return
+			}
+			resp_ptr.reply(bridge_ipc_bin_ok_response(raw_bytes))
+		}) or {
+			responder.reply(bridge_ipc_bin_error(503, 'Service Unavailable', err.msg(),
+				'queue_unavailable'))
+		}
+		return
+	}
+	router := unsafe { ctx.router }
+	raw_bytes := router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
+		responder.reply(bridge_ipc_bin_error(500, 'Internal Server Error', err.msg(),
+			'handler_error'))
+		return
+	}
+	responder.reply(bridge_ipc_bin_ok_response(raw_bytes))
 }

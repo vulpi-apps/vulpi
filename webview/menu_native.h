@@ -23,6 +23,9 @@ typedef struct VulpiMenuEntry {
     const unsigned char *about_icon_rgba;
     int about_icon_width;
     int about_icon_height;
+    const unsigned char *about_icon_png;
+    int about_icon_png_len;
+    int emit_event_only;
 } VulpiMenuEntry;
 
 // Callback invoked when a native check menu item toggles state.

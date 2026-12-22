@@ -80,3 +80,37 @@ fn test_grant_dropped_paths_and_dragged_pasteboard() {
 		assert dragged_file_paths().len == 0
 	}
 }
+
+fn test_file_drop_exceeds_64_paths_without_truncation() {
+	mut many_paths := []string{cap: 100}
+	for i in 0 .. 100 {
+		many_paths << '/tmp/file-drop-item-${i}.txt'
+	}
+	ev := FileDropEvent{
+		kind:           .drop
+		paths:          many_paths
+		overflow_count: 0
+	}
+	payload := file_drop_event_json(ev)
+	assert payload.contains('file-drop-item-99.txt')
+	assert payload.contains('"overflow_count":0')
+
+	$if linux {
+		mut dummy_ctx := &BridgeContext{
+			router: unsafe { nil }
+		}
+		emit_file_drop_event(dummy_ctx, FileDropEvent{
+			kind:  .enter
+			paths: many_paths
+		})
+		defer {
+			emit_file_drop_event(dummy_ctx, FileDropEvent{
+				kind: .leave
+			})
+		}
+		dragged := dragged_file_paths()
+		assert dragged.len == 100
+		assert dragged[0] == '/tmp/file-drop-item-0.txt'
+		assert dragged[99] == '/tmp/file-drop-item-99.txt'
+	}
+}

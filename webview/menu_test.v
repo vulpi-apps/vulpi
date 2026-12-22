@@ -395,3 +395,77 @@ fn test_menu_popup_options_and_closed_script() {
 	assert menu_closed_event == 'menu:closed'
 	assert menu_closed_script() == 'window.__vulpi__ && window.__vulpi__.emit("menu:closed", "");'
 }
+
+fn test_menu_batch_accelerators_about_png_cache_and_emit_event_only() ! {
+	assert default_linux_role_accelerator(.copy) == 'Ctrl+C'
+	assert default_linux_role_accelerator(.cut) == 'Ctrl+X'
+	assert default_linux_role_accelerator(.paste) == 'Ctrl+V'
+	assert default_linux_role_accelerator(.select_all) == 'Ctrl+A'
+	assert default_linux_role_accelerator(.undo) == 'Ctrl+Z'
+	assert default_linux_role_accelerator(.redo) == 'Ctrl+Shift+Z'
+	assert default_linux_role_accelerator(.quit) == 'Ctrl+Q'
+
+	// DESK-12: PNG bytes & backend icon cache + emit_event_only on Undo/Redo.
+	png_bytes := [u8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]
+	set_about_icon_cache(png_bytes, '')!
+	defer { clear_about_icon_cache() }
+
+	items := [
+		MenuItem{
+			kind:     .submenu
+			label:    'Edit'
+			children: [
+				MenuItem{
+					role:          .about
+					about_options: AboutOptions{
+						app_name: 'Dez'
+					}
+				},
+				MenuItem{
+					id:              'custom_undo'
+					role:            .undo
+					emit_event_only: true
+				},
+				MenuItem{
+					role:            .redo
+					emit_event_only: true
+				},
+				MenuItem{
+					id:          'save'
+					label:       'Save'
+					accelerator: 'CmdOrCtrl+S'
+				},
+			]
+		},
+	]
+	prepared := prepare_menu_owned(items, true)!
+	assert prepared.entries[1].about_icon_png != unsafe { nil }
+	assert prepared.entries[1].about_icon_png_len == i32(png_bytes.len)
+	assert prepared.entries[2].emit_event_only == 1
+	assert prepared.scripts[2].contains('"custom_undo"')
+	assert prepared.entries[3].emit_event_only == 1
+	assert prepared.scripts[3].contains('"redo"')
+
+	// DESK-11: Batch accelerator update validates atomically and updates multiple items.
+	key := u64(554433)
+	store_menu_tree(key, items)
+	defer { store_menu_tree(key, []MenuItem{}) }
+	updated, norm := mutate_stored_menu_accelerators(key, {
+		'custom_undo': ''
+		'save':        'ctrl + shift + s'
+	})!
+	assert norm['custom_undo'] == ''
+	assert norm['save'] == 'Ctrl+Shift+S'
+	assert updated[0].children[1].accelerator == ''
+	assert updated[0].children[3].accelerator == 'Ctrl+Shift+S'
+
+	// Unknown ID in batch fails atomically.
+	mutate_stored_menu_accelerators(key, {
+		'save':    'Ctrl+K'
+		'missing': 'Ctrl+M'
+	}) or {
+		assert err is InvalidConfigError
+		return
+	}
+	assert false, 'expected InvalidConfigError for unknown id in batch'
+}

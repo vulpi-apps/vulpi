@@ -10,8 +10,10 @@ pub struct WindowSizePayload {
 pub:
 	// width is the width in physical pixels.
 	width int
-	// height is the height in physical pixels.
+	// height is the height in pixels.
 	height int
+	// frame_known indicates whether outer window frame extents are known (`DESK-10`).
+	frame_known bool = true
 }
 
 // WindowPositionPayload is the JSON-serializable coordinate payload (`outer_position`).
@@ -125,6 +127,30 @@ pub interface WindowVisibilityHostBinder {
 	set_window_visibility_host(host WindowVisibilityHost)
 }
 
+// WindowUnminimizeHost is an optional sub-interface implemented by runtime hosts
+// that support restoring a minimized window (`window.unminimize`, `DESK-6`).
+pub interface WindowUnminimizeHost {
+mut:
+	// unminimize_window restores a minimized window.
+	unminimize_window(window_id int) !
+}
+
+// WindowMinSizeHost is an optional sub-interface implemented by runtime hosts
+// that expose the configured minimum window dimensions (`window.min_size`, `DESK-10`).
+pub interface WindowMinSizeHost {
+mut:
+	// window_min_size returns the minimum allowed window dimensions in physical pixels.
+	window_min_size(window_id int) !WindowSizePayload
+}
+
+// WindowOuterSizeStatusHost is an optional sub-interface implemented by runtime hosts
+// that report `frame_known` alongside `window.outer_size` (`DESK-10`).
+pub interface WindowOuterSizeStatusHost {
+mut:
+	// window_outer_size_with_status returns outer window dimensions with `frame_known`.
+	window_outer_size_with_status(window_id int) !WindowSizePayload
+}
+
 // DesktopAboutOptions configures the native About dialog metadata over IPC.
 pub struct DesktopAboutOptions {
 pub:
@@ -146,6 +172,8 @@ pub:
 	icon_width int
 	// icon_height is the pixel height of `icon_rgba`.
 	icon_height int
+	// icon_png is an optional PNG-encoded icon byte slice (`DESK-12`).
+	icon_png []u8
 }
 
 // DesktopMenuItem is the JSON-serializable menu entry descriptor for `menu.*`.
@@ -175,6 +203,9 @@ pub:
 	icon_path string
 	// about_options holds metadata for `role == 'about'`.
 	about_options ?DesktopAboutOptions
+	// emit_event_only emits `menu:action` instead of executing native editing
+	// commands on predefined roles such as `undo`/`redo` (`DESK-12`).
+	emit_event_only bool
 }
 
 // DesktopDialogFilter represents a file extension filter in `dialog.open` / `dialog.save`.
@@ -270,6 +301,8 @@ pub:
 	id string
 	// state is `pending`, `submitted`, or `failed`.
 	state string
+	// error_message holds the failure reason when `state == 'failed'` (`DESK-2`).
+	error_message string
 }
 
 // DesktopClipboardTextPayload is the JSON-serializable output for `clipboard.read_text`.
@@ -354,6 +387,14 @@ pub interface DesktopMenuPopupHost {
 mut:
 	// menu_popup_at displays a native popup context menu at optional `(x, y)` coordinates.
 	menu_popup_at(items []DesktopMenuItem, x ?f64, y ?f64) !
+}
+
+// DesktopMenuBatchHost is an optional sub-interface implemented by runtime hosts
+// that support atomically updating multiple menu accelerators (`menu.set_accelerators`, `DESK-11`).
+pub interface DesktopMenuBatchHost {
+mut:
+	// menu_set_accelerators updates multiple menu item accelerators by ID.
+	menu_set_accelerators(updates map[string]string) !
 }
 
 // AssetRegisterResult holds the canonical `asset://` URL and ID for a registered file.
@@ -474,4 +515,10 @@ pub interface Bindings {
 	set_channel_emitter(cb ChannelEmitFn)
 	close_resources()
 	register_with_specs(mut router ipc.Router) !
+}
+
+// SelectiveBindings is an optional sub-interface implemented by adapter sets
+// that support registering only a specific list of IPC commands (`IPC-12`).
+pub interface SelectiveBindings {
+	register_only_with_specs(mut router ipc.Router, only []string) !
 }

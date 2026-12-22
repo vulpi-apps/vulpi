@@ -66,6 +66,40 @@ pub:
 	copyright string
 	// adhoc_sign enables ad-hoc macOS codesign (`--sign -`) when codesign_identity is empty.
 	adhoc_sign bool
+	// external_bin_entitlements maps external binary names/paths to dedicated entitlements plists.
+	external_bin_entitlements map[string]string
+	// build_version sets macOS CFBundleVersion (defaults to version).
+	build_version string
+	// display_name sets macOS CFBundleDisplayName.
+	display_name string
+	// dmg_files lists extra files/folders staged into macOS DMG images.
+	dmg_files []bundler.DmgFileEntry
+	// dmg_window_width sets custom DMG window width.
+	dmg_window_width int = 640
+	// dmg_window_height sets custom DMG window height.
+	dmg_window_height int = 400
+	// dmg_icon_size sets custom DMG icon size.
+	dmg_icon_size int = 96
+	// dmg_app_x sets custom DMG app icon X coordinate.
+	dmg_app_x int = 180
+	// dmg_app_y sets custom DMG app icon Y coordinate.
+	dmg_app_y int = 200
+	// dmg_applications_x sets custom DMG Applications link X coordinate.
+	dmg_applications_x int = 460
+	// dmg_applications_y sets custom DMG Applications link Y coordinate.
+	dmg_applications_y int = 200
+	// icon_composer_path specifies a `.icon` document compiled via `xcrun actool`.
+	icon_composer_path string
+	// appimage_full_bundle enables full self-contained AppImage mode.
+	appimage_full_bundle bool
+	// appimagetool_path sets a pinned appimagetool path.
+	appimagetool_path string
+	// appimage_runtime_file sets a pinned AppImage runtime file (`--runtime-file`).
+	appimage_runtime_file string
+	// appimagetool_sha256 verifies SHA-256 of appimagetool_path.
+	appimagetool_sha256 string
+	// appimage_runtime_sha256 verifies SHA-256 of appimage_runtime_file.
+	appimage_runtime_sha256 string
 }
 
 // VulpiMobileIosConfig holds iOS-specific mobile configuration from `vulpi.config.json`.
@@ -196,6 +230,10 @@ pub:
 	incognito bool
 	// origins lists additional allowed origins.
 	origins []string
+	// dev_origins lists development-only origins permitted in non-release builds.
+	dev_origins []string
+	// devtools_shortcut_enabled enables Ctrl+Shift+I / Cmd+Option+I when devtools are permitted.
+	devtools_shortcut_enabled bool = true
 	// csp holds an optional Content-Security-Policy string.
 	csp string
 	// csp_disabled is true when `csp` was explicitly set to `false` or `null`.
@@ -270,6 +308,8 @@ pub:
 	dev_url string
 	// frontend_build is the optional command run before `v` compile (e.g. `npm run build`).
 	frontend_build string
+	// frontend_build_cmds holds normalized string/array commands from beforeBuildCommand.
+	frontend_build_cmds []string
 	// capabilities lists granted capability identifiers.
 	capabilities []string
 	// plugins lists declared plugin names in `vulpi.config.json`.
@@ -278,8 +318,26 @@ pub:
 	bundle VulpiBundleConfig
 	// mobile holds optional Android and iOS mobile packaging settings.
 	mobile VulpiMobileConfig
+	// has_mobile_config is true when `mobile` is explicitly configured in `vulpi.config.json`.
+	has_mobile_config bool
 	// before_dev_command is the optional command spawned by `vulpi dev` (`build.beforeDevCommand`).
 	before_dev_command string
+	// before_dev_cmds holds normalized string/array commands from beforeDevCommand.
+	before_dev_cmds []string
+	// dev_stop_timeout_ms sets graceful stop timeout before SIGKILL in `vulpi dev` (default 3000).
+	dev_stop_timeout_ms int = 3000
+	// watch_paths lists extra relative paths watched by `vulpi dev`.
+	watch_paths []string
+	// watch_ignore lists relative path prefixes ignored by `vulpi dev`.
+	watch_ignore []string
+	// v_flags_default holds default V compiler flags from `build.vFlags`.
+	v_flags_default []string
+	// v_flags_dev holds dev-profile V compiler flags from `build.vFlags`.
+	v_flags_dev []string
+	// v_flags_release holds release-profile V compiler flags from `build.vFlags`.
+	v_flags_release []string
+	// deprecated_top_level_resources is true when deprecated top-level `resources` was merged into `bundle.resources`.
+	deprecated_top_level_resources bool
 	// window holds primary window configuration from top-level `window`.
 	window VulpiWindowConfig
 	// windows holds multi-window configuration entries from top-level `windows`.
@@ -368,6 +426,14 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 	if before_dev_command == '' {
 		before_dev_command = cfg_str(root, 'before_dev_command')
 	}
+	mut frontend_build_cmds := if frontend_build != '' { [frontend_build] } else { []string{} }
+	mut before_dev_cmds := if before_dev_command != '' { [before_dev_command] } else { []string{} }
+	mut dev_stop_timeout_ms := 3000
+	mut watch_paths := []string{}
+	mut watch_ignore := []string{}
+	mut v_flags_default := []string{}
+	mut v_flags_dev := []string{}
+	mut v_flags_release := []string{}
 	if build_any := root['build'] {
 		build_map := build_any.as_map()
 		if dist_dir == '' {
@@ -383,11 +449,46 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 			dev_url = cfg_str(build_map, 'dev_url')
 		}
 		if frontend_build == '' {
-			frontend_build = cfg_str(build_map, 'beforeBuildCommand')
+			cmds := cfg_cmd_list(build_map, 'beforeBuildCommand')
+			if cmds.len > 0 {
+				frontend_build_cmds = cmds.clone()
+				frontend_build = cmds.join(' && ')
+			} else {
+				fb := first_non_empty(cfg_str(build_map, 'frontendBuild'), first_non_empty(cfg_str(build_map,
+					'frontend_build'), cfg_str(build_map, 'buildCmd')))
+				if fb != '' {
+					frontend_build = fb
+					frontend_build_cmds = [fb]
+				}
+			}
 		}
 		if before_dev_command == '' {
-			before_dev_command = cfg_str(build_map, 'beforeDevCommand')
+			dcmds := cfg_cmd_list(build_map, 'beforeDevCommand')
+			if dcmds.len > 0 {
+				before_dev_cmds = dcmds.clone()
+				before_dev_command = dcmds.join(' && ')
+			}
 		}
+		if 'devStopTimeoutMs' in build_map {
+			dev_stop_timeout_ms = cfg_int(build_map, 'devStopTimeoutMs', 3000)
+		} else if 'dev_stop_timeout_ms' in build_map {
+			dev_stop_timeout_ms = cfg_int(build_map, 'dev_stop_timeout_ms', 3000)
+		}
+		if dev_stop_timeout_ms < 0 {
+			dev_stop_timeout_ms = 0
+		}
+		watch_paths = cfg_str_list(build_map, 'watchPaths')
+		if watch_paths.len == 0 {
+			watch_paths = cfg_str_list(build_map, 'watch_paths')
+		}
+		watch_ignore = cfg_str_list(build_map, 'watchIgnore')
+		if watch_ignore.len == 0 {
+			watch_ignore = cfg_str_list(build_map, 'watch_ignore')
+		}
+		vf_def, vf_dev, vf_rel := parse_v_flags_config(build_map)
+		v_flags_default = vf_def.clone()
+		v_flags_dev = vf_dev.clone()
+		v_flags_release = vf_rel.clone()
 	}
 
 	if entry != '' {
@@ -447,39 +548,120 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 	if bundle_id == '' {
 		bundle_id = app_id
 	}
+	mut bundle_resources := cfg_resource_entries(b_map, 'resources')
+	mut deprecated_top_level_resources := false
+	if top_res_any := root['resources'] {
+		if top_res_any is []json2.Any || top_res_any is map[string]json2.Any {
+			top_res := cfg_resource_entries(root, 'resources')
+			if top_res.len > 0 {
+				deprecated_top_level_resources = true
+				for tr in top_res {
+					bundle_resources << tr
+				}
+			}
+		}
+	}
+	mut dmg_map := map[string]json2.Any{}
+	if dmg_any := b_map['dmg'] {
+		dmg_map = dmg_any.as_map()
+	}
+	dmg_bg := first_non_empty(cfg_str(dmg_map, 'background'), cfg_str(b_map, 'dmg_background'))
+	mut dmg_w := cfg_int(dmg_map, 'window_width', cfg_int(b_map, 'dmg_window_width', 640))
+	mut dmg_h := cfg_int(dmg_map, 'window_height', cfg_int(b_map, 'dmg_window_height', 400))
+	if ws_any := dmg_map['window_size'] {
+		match ws_any {
+			map[string]json2.Any {
+				w := cfg_int(ws_any, 'width', 0)
+				h := cfg_int(ws_any, 'height', 0)
+				if w > 0 {
+					dmg_w = w
+				}
+				if h > 0 {
+					dmg_h = h
+				}
+			}
+			[]json2.Any {
+				if ws_any.len >= 2 {
+					w := ws_any[0].int()
+					h := ws_any[1].int()
+					if w > 0 {
+						dmg_w = w
+					}
+					if h > 0 {
+						dmg_h = h
+					}
+				}
+			}
+			else {}
+		}
+	}
+	mut ai_map := map[string]json2.Any{}
+	if ai_any := b_map['appimage'] {
+		ai_map = ai_any.as_map()
+	}
+	ai_full := cfg_bool(b_map, 'appimage_full_bundle') || cfg_bool(ai_map, 'full_bundle')
+		|| cfg_bool(ai_map, 'self_contained')
+	ai_tool := first_non_empty(cfg_str(ai_map, 'appimagetool_path'), cfg_str(b_map, 'appimagetool_path'))
+	ai_rt := first_non_empty(cfg_str(ai_map, 'appimage_runtime_file'), cfg_str(b_map, 'appimage_runtime_file'))
+	ai_tool_sha := first_non_empty(cfg_str(ai_map, 'appimagetool_sha256'), cfg_str(b_map,
+		'appimagetool_sha256'))
+	ai_rt_sha := first_non_empty(cfg_str(ai_map, 'appimage_runtime_sha256'), cfg_str(b_map,
+		'appimage_runtime_sha256'))
+
 	bundle_cfg := VulpiBundleConfig{
-		bundle_id:              bundle_id
-		icon:                   cfg_str(b_map, 'icon')
-		icns:                   cfg_str(b_map, 'icns')
-		ico:                    cfg_str(b_map, 'ico')
-		architecture:           cfg_str(b_map, 'architecture')
-		maintainer:             cfg_str(b_map, 'maintainer')
-		category:               cfg_str(b_map, 'category')
-		mime_types:             cfg_str_list(b_map, 'mime_types')
-		license:                cfg_str(b_map, 'license')
-		homepage:               cfg_str(b_map, 'homepage')
-		webview2_loader:        cfg_str(b_map, 'webview2_loader')
-		webview2_bootstrapper:  cfg_str(b_map, 'webview2_bootstrapper')
-		entitlements:           cfg_str(b_map, 'entitlements')
-		codesign_identity:      cfg_str(b_map, 'codesign_identity')
-		notarize_profile:       cfg_str(b_map, 'notarize_profile')
-		wix_upgrade_code:       cfg_str(b_map, 'wix_upgrade_code')
-		formats:                cfg_str_list(b_map, 'formats')
-		bundle_media_framework: cfg_bool(b_map, 'bundle_media_framework')
-		assets_car:             cfg_str(b_map, 'assets_car')
-		external_bins:          cfg_str_list(b_map, 'external_bins')
-		dmg_background:         cfg_str(b_map, 'dmg_background')
-		resources:              cfg_resource_entries(b_map, 'resources')
-		resource_dirs:          cfg_resource_entries(b_map, 'resource_dirs')
-		info_plist_merge:       cfg_str(b_map, 'info_plist_merge')
-		info_plist_extra:       cfg_str_map(b_map, 'info_plist_extra')
-		minimum_system_version: cfg_str(b_map, 'minimum_system_version')
-		copyright:              cfg_str(b_map, 'copyright')
-		adhoc_sign:             cfg_bool(b_map, 'adhoc_sign')
+		bundle_id:                 bundle_id
+		icon:                      cfg_str(b_map, 'icon')
+		icns:                      cfg_str(b_map, 'icns')
+		ico:                       cfg_str(b_map, 'ico')
+		architecture:              cfg_str(b_map, 'architecture')
+		maintainer:                cfg_str(b_map, 'maintainer')
+		category:                  cfg_str(b_map, 'category')
+		mime_types:                cfg_str_list(b_map, 'mime_types')
+		license:                   cfg_str(b_map, 'license')
+		homepage:                  cfg_str(b_map, 'homepage')
+		webview2_loader:           cfg_str(b_map, 'webview2_loader')
+		webview2_bootstrapper:     cfg_str(b_map, 'webview2_bootstrapper')
+		entitlements:              cfg_str(b_map, 'entitlements')
+		codesign_identity:         cfg_str(b_map, 'codesign_identity')
+		notarize_profile:          cfg_str(b_map, 'notarize_profile')
+		wix_upgrade_code:          cfg_str(b_map, 'wix_upgrade_code')
+		formats:                   cfg_str_list(b_map, 'formats')
+		bundle_media_framework:    cfg_bool(b_map, 'bundle_media_framework')
+		assets_car:                cfg_str(b_map, 'assets_car')
+		external_bins:             cfg_str_list(b_map, 'external_bins')
+		dmg_background:            dmg_bg
+		resources:                 bundle_resources
+		resource_dirs:             cfg_resource_entries(b_map, 'resource_dirs')
+		info_plist_merge:          cfg_str(b_map, 'info_plist_merge')
+		info_plist_extra:          cfg_str_map(b_map, 'info_plist_extra')
+		minimum_system_version:    cfg_str(b_map, 'minimum_system_version')
+		copyright:                 cfg_str(b_map, 'copyright')
+		adhoc_sign:                cfg_bool(b_map, 'adhoc_sign')
+		external_bin_entitlements: cfg_str_map(b_map, 'external_bin_entitlements')
+		build_version:             cfg_str(b_map, 'build_version')
+		display_name:              cfg_str(b_map, 'display_name')
+		dmg_files:                 cfg_dmg_files(dmg_map, 'files')
+		dmg_window_width:          dmg_w
+		dmg_window_height:         dmg_h
+		dmg_icon_size:             cfg_int(dmg_map, 'icon_size', cfg_int(b_map, 'dmg_icon_size', 96))
+		dmg_app_x:                 cfg_int(dmg_map, 'app_x', cfg_int(b_map, 'dmg_app_x', 180))
+		dmg_app_y:                 cfg_int(dmg_map, 'app_y', cfg_int(b_map, 'dmg_app_y', 200))
+		dmg_applications_x:        cfg_int(dmg_map, 'applications_x', cfg_int(b_map,
+			'dmg_applications_x', 460))
+		dmg_applications_y:        cfg_int(dmg_map, 'applications_y', cfg_int(b_map,
+			'dmg_applications_y', 200))
+		icon_composer_path:        cfg_str(b_map, 'icon_composer_path')
+		appimage_full_bundle:      ai_full
+		appimagetool_path:         ai_tool
+		appimage_runtime_file:     ai_rt
+		appimagetool_sha256:       ai_tool_sha
+		appimage_runtime_sha256:   ai_rt_sha
 	}
 
+	mut has_mobile_config := false
 	mut m_map := map[string]json2.Any{}
 	if m_any := root['mobile'] {
+		has_mobile_config = true
 		m_map = m_any.as_map()
 	}
 	mut m_ios_map := map[string]json2.Any{}
@@ -621,51 +803,68 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 			wv_allowed_schemes << s
 		}
 	}
+	devtools_shortcut := if 'devtoolsShortcut' in wv_map {
+		cfg_bool_default(wv_map, 'devtoolsShortcut', true)
+	} else {
+		cfg_bool_default(wv_map, 'devtools_shortcut_enabled', true)
+	}
 	webview_cfg := VulpiWebviewConfig{
-		devtools:                cfg_bool(wv_map, 'devtools') || window_cfg.devtools
-		user_agent:              cfg_str(wv_map, 'user_agent')
-		zoom_hotkeys:            cfg_bool_default(wv_map, 'zoom_hotkeys', true)
-		background_color:        cfg_str(wv_map, 'background_color')
-		autoplay:                cfg_bool(wv_map, 'autoplay')
-		incognito:               cfg_bool(wv_map, 'incognito')
-		origins:                 cfg_str_list(wv_map, 'origins')
-		csp:                     eff_wv_csp
-		csp_disabled:            eff_wv_csp_disabled
-		disable_webrtc:          cfg_bool(wv_map, 'disable_webrtc')
-		disable_link_preconnect: cfg_bool(wv_map, 'disable_link_preconnect')
-		data_dir:                first_non_empty(cfg_str(wv_map, 'data_dir'), window_cfg.data_dir)
-		cache_dir:               first_non_empty(cfg_str(wv_map, 'cache_dir'), window_cfg.cache_dir)
-		user_data_folder:        first_non_empty(cfg_str(wv_map, 'user_data_folder'), window_cfg.user_data_folder)
-		allow_devtools_release:  cfg_bool(wv_map, 'allow_devtools_release')
+		devtools:                  cfg_bool(wv_map, 'devtools') || window_cfg.devtools
+		user_agent:                cfg_str(wv_map, 'user_agent')
+		zoom_hotkeys:              cfg_bool_default(wv_map, 'zoom_hotkeys', true)
+		background_color:          cfg_str(wv_map, 'background_color')
+		autoplay:                  cfg_bool(wv_map, 'autoplay')
+		incognito:                 cfg_bool(wv_map, 'incognito')
+		origins:                   cfg_str_list(wv_map, 'origins')
+		dev_origins:               cfg_str_list(wv_map, 'dev_origins')
+		devtools_shortcut_enabled: devtools_shortcut
+		csp:                       eff_wv_csp
+		csp_disabled:              eff_wv_csp_disabled
+		disable_webrtc:            cfg_bool(wv_map, 'disable_webrtc')
+		disable_link_preconnect:   cfg_bool(wv_map, 'disable_link_preconnect')
+		data_dir:                  first_non_empty(cfg_str(wv_map, 'data_dir'), window_cfg.data_dir)
+		cache_dir:                 first_non_empty(cfg_str(wv_map, 'cache_dir'), window_cfg.cache_dir)
+		user_data_folder:          first_non_empty(cfg_str(wv_map, 'user_data_folder'), window_cfg.user_data_folder)
+		allow_devtools_release:    cfg_bool(wv_map, 'allow_devtools_release')
 			|| security_cfg.allow_devtools_release || window_cfg.allow_devtools_release
-		require_sandbox:         cfg_bool(wv_map, 'require_sandbox') || security_cfg.require_sandbox
-		min_engine_version:      wv_min_ver
-		engine_policy:           wv_engine_policy
-		strict_guards:           cfg_bool(wv_map, 'strict_guards')
-		bridge_main_frame_only:  cfg_bool_default(wv_map, 'bridge_main_frame_only',
+		require_sandbox:           cfg_bool(wv_map, 'require_sandbox') || security_cfg.require_sandbox
+		min_engine_version:        wv_min_ver
+		engine_policy:             wv_engine_policy
+		strict_guards:             cfg_bool(wv_map, 'strict_guards')
+		bridge_main_frame_only:    cfg_bool_default(wv_map, 'bridge_main_frame_only',
 			security_cfg.bridge_main_frame_only)
-		allowed_schemes:         wv_allowed_schemes
+		allowed_schemes:           wv_allowed_schemes
 	}
 
 	return VulpiProjectConfig{
-		has_config_file:    true
-		entry:              entry
-		app_id:             app_id
-		name:               name
-		version:            version
-		description:        description
-		dist_dir:           dist_dir
-		dev_url:            dev_url
-		frontend_build:     frontend_build
-		capabilities:       caps
-		plugins:            plugins
-		bundle:             bundle_cfg
-		mobile:             mobile_cfg
-		before_dev_command: before_dev_command
-		window:             window_cfg
-		windows:            windows_cfg
-		webview:            webview_cfg
-		security:           security_cfg
+		has_config_file:                true
+		entry:                          entry
+		app_id:                         app_id
+		name:                           name
+		version:                        version
+		description:                    description
+		dist_dir:                       dist_dir
+		dev_url:                        dev_url
+		frontend_build:                 frontend_build
+		frontend_build_cmds:            frontend_build_cmds
+		capabilities:                   caps
+		plugins:                        plugins
+		bundle:                         bundle_cfg
+		mobile:                         mobile_cfg
+		has_mobile_config:              has_mobile_config
+		before_dev_command:             before_dev_command
+		before_dev_cmds:                before_dev_cmds
+		dev_stop_timeout_ms:            dev_stop_timeout_ms
+		watch_paths:                    watch_paths
+		watch_ignore:                   watch_ignore
+		v_flags_default:                v_flags_default
+		v_flags_dev:                    v_flags_dev
+		v_flags_release:                v_flags_release
+		deprecated_top_level_resources: deprecated_top_level_resources
+		window:                         window_cfg
+		windows:                        windows_cfg
+		webview:                        webview_cfg
+		security:                       security_cfg
 	}
 }
 
@@ -840,4 +1039,160 @@ fn cfg_bool_default(m map[string]json2.Any, key string, fallback bool) bool {
 		string { return v.trim_space().to_lower() == 'true' }
 		else { return fallback }
 	}
+}
+
+fn cfg_cmd_list(m map[string]json2.Any, key string) []string {
+	v := m[key] or { return []string{} }
+	match v {
+		string {
+			t := v.trim_space()
+			return if t != '' { [t] } else { []string{} }
+		}
+		[]json2.Any {
+			mut out := []string{}
+			for item in v {
+				if item is string {
+					t := item.trim_space()
+					if t != '' {
+						out << t
+					}
+				}
+			}
+			return out
+		}
+		else {
+			return []string{}
+		}
+	}
+}
+
+// split_shell_flag_string splits a compiler flag string respecting single/double quotes.
+pub fn split_shell_flag_string(raw string) []string {
+	mut out := []string{}
+	mut cur := ''
+	mut in_single := false
+	mut in_double := false
+	mut has_token := false
+	for ch in raw.bytes() {
+		if ch == `'` && !in_double {
+			in_single = !in_single
+			has_token = true
+			continue
+		}
+		if ch == `"` && !in_single {
+			in_double = !in_double
+			has_token = true
+			continue
+		}
+		if !in_single && !in_double && (ch == ` ` || ch == `\t` || ch == `\n` || ch == `\r`) {
+			if has_token {
+				out << cur
+				cur = ''
+				has_token = false
+			}
+			continue
+		}
+		cur += ch.ascii_str()
+		has_token = true
+	}
+	if has_token {
+		out << cur
+	}
+	return out
+}
+
+fn parse_v_flags_node(v json2.Any) []string {
+	match v {
+		string {
+			return split_shell_flag_string(v)
+		}
+		[]json2.Any {
+			mut out := []string{}
+			for item in v {
+				if item is string {
+					t := item.trim_space()
+					if t != '' {
+						out << t
+					}
+				}
+			}
+			return out
+		}
+		else {
+			return []string{}
+		}
+	}
+}
+
+fn parse_v_flags_config(build_map map[string]json2.Any) ([]string, []string, []string) {
+	v := build_map['vFlags'] or { build_map['v_flags'] or { return []string{}, []string{}, []string{} } }
+	match v {
+		string, []json2.Any {
+			flags := parse_v_flags_node(v)
+			return flags, []string{}, []string{}
+		}
+		map[string]json2.Any {
+			mut def := []string{}
+			mut dev := []string{}
+			mut rel := []string{}
+			if d := v['default'] {
+				def = parse_v_flags_node(d)
+			}
+			if dv := v['dev'] {
+				dev = parse_v_flags_node(dv)
+			} else if dbg := v['debug'] {
+				dev = parse_v_flags_node(dbg)
+			}
+			if rl := v['release'] {
+				rel = parse_v_flags_node(rl)
+			}
+			return def, dev, rel
+		}
+		else {
+			return []string{}, []string{}, []string{}
+		}
+	}
+}
+
+// v_flags_for_profile returns the configured `build.vFlags` for `profile` (`dev` or `release`).
+pub fn (c VulpiProjectConfig) v_flags_for_profile(profile string) []string {
+	mut out := c.v_flags_default.clone()
+	norm := if profile in ['dev', 'debug'] { 'dev' } else { 'release' }
+	extra := if norm == 'dev' { c.v_flags_dev } else { c.v_flags_release }
+	for f in extra {
+		out << f
+	}
+	return out
+}
+
+fn cfg_dmg_files(m map[string]json2.Any, key string) []bundler.DmgFileEntry {
+	v := m[key] or { return []bundler.DmgFileEntry{} }
+	mut out := []bundler.DmgFileEntry{}
+	if v is []json2.Any {
+		for item in v {
+			match item {
+				string {
+					if item.trim_space() != '' {
+						out << bundler.DmgFileEntry{
+							src: item.trim_space()
+						}
+					}
+				}
+				map[string]json2.Any {
+					src := cfg_str(item, 'src')
+					if src.trim_space() != '' {
+						dst := first_non_empty(cfg_str(item, 'dst'), cfg_str(item, 'dest'))
+						out << bundler.DmgFileEntry{
+							src: src.trim_space()
+							dst: dst.trim_space()
+							x:   cfg_int(item, 'x', 0)
+							y:   cfg_int(item, 'y', 0)
+						}
+					}
+				}
+				else {}
+			}
+		}
+	}
+	return out
 }

@@ -630,9 +630,14 @@ fn test_register_binary_one_shot_store_and_metadata_headers() {
 	assert raw_direct == 'raw-ok'.bytes()
 
 	uri_json := router.dispatch(new_message('b-2', 'bytes.echo', 'one-shot'))!
-	assert uri_json.contains('"__vulpi_bin_uri":"vulpi://ipc-bin/res-')
+	assert uri_json.contains('"__vulpi_bin_uri":"vulpi://ipc-bin/')
 	assert uri_json.contains('"bytes":8')
 	token := uri_json.all_after('vulpi://ipc-bin/').all_before('"')
+	assert token.len == 32
+	assert !token.starts_with('res-')
+	for ch in token {
+		assert (ch >= `0` && ch <= `9`) || (ch >= `a` && ch <= `f`)
+	}
 	got := store.get_or_consume(token)!
 	assert got.data == 'one-shot'.bytes()
 	assert store.total_bytes_used() == 0

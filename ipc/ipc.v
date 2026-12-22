@@ -66,6 +66,20 @@ pub type RawBinaryHandler = fn (req BinaryRequest) ![]u8
 // When `err_msg` is empty, `result` holds the handler return value.
 pub type AsyncCallback = fn (id string, result string, err_msg string)
 
+// RawBinaryCallback receives the raw bytes or error of an asynchronous binary dispatch.
+pub type RawBinaryCallback = fn (data []u8, err_msg string)
+
+// CancelHook is invoked when `Router.cancel(id)` runs so attached runtimes
+// can cancel active stream runs and emit a single terminal frame (`IPC-8`).
+pub type CancelHook = fn (id string) bool
+
+// StreamTerminalKind identifies the single terminal outcome of a channel stream run.
+pub enum StreamTerminalKind {
+	end
+	error
+	cancelled
+}
+
 enum DispatchKind {
 	sync
 	async
@@ -118,6 +132,9 @@ struct DispatchJob {
 	msg        Message
 	timeout_ms i64
 	cb         AsyncCallback = unsafe { nil }
+	is_bin     bool
+	bin_req    BinaryRequest
+	bin_cb     RawBinaryCallback = unsafe { nil }
 	stop       bool
 }
 
@@ -135,10 +152,14 @@ mut:
 	binary_seq          u64
 	pending             map[string]Message
 	pending_meta        map[string]PendingMeta
+	active_requests     map[string]bool
 	cancelled           map[string]int
 	cancelled_order     []string
 	cancelled_head      int
 	channels            map[string]&Channel
+	stream_seq          u64
+	active_streams      map[string]u64
+	cancel_hooks        []CancelHook
 	schemas             map[string]CommandSpec
 }
 
@@ -320,6 +341,42 @@ pub fn (r Router) has_binary_handler(command string) bool {
 	return command in st.binary_handlers || command in st.raw_binary_handlers
 }
 
+// copy_handlers copies registered handlers for `commands` into `dst`, returning
+// an error if any command in `commands` has no handler registered on `r`.
+pub fn (r Router) copy_handlers(commands []string, mut dst Router) ! {
+	mut st := r.ensure_state()
+	mut dst_st := dst.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	dst_st.mu.lock()
+	defer { dst_st.mu.unlock() }
+	for cmd in commands {
+		if h := st.handlers[cmd] {
+			dst_st.handlers[cmd] = h
+			dst_st.async_handlers.delete(cmd)
+			dst_st.binary_handlers.delete(cmd)
+			dst_st.raw_binary_handlers.delete(cmd)
+		} else if ah := st.async_handlers[cmd] {
+			dst_st.async_handlers[cmd] = ah
+			dst_st.handlers.delete(cmd)
+			dst_st.binary_handlers.delete(cmd)
+			dst_st.raw_binary_handlers.delete(cmd)
+		} else if bh := st.binary_handlers[cmd] {
+			dst_st.binary_handlers[cmd] = bh
+			dst_st.handlers.delete(cmd)
+			dst_st.async_handlers.delete(cmd)
+			dst_st.raw_binary_handlers.delete(cmd)
+		} else if rbh := st.raw_binary_handlers[cmd] {
+			dst_st.raw_binary_handlers[cmd] = rbh
+			dst_st.handlers.delete(cmd)
+			dst_st.async_handlers.delete(cmd)
+			dst_st.binary_handlers.delete(cmd)
+		} else {
+			return error('ipc: unknown command "${cmd}"')
+		}
+	}
+}
+
 // lookup_dispatch_target resolves the handler kind and metadata for `command`
 // while verifying `id` is not cancelled, releasing the lock before invocation.
 fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget {
@@ -378,7 +435,7 @@ fn invoke_binary_target(target DispatchTarget, msg Message) !string {
 	} else {
 		target.binary_handler(msg)!
 	}
-	token := 'res-${target.binary_seq}'
+	token := generate_binary_id()!
 	if target.binary_store != unsafe { nil } {
 		mut store := unsafe { target.binary_store }
 		uri := store.put_one_shot(BinaryPayload{
@@ -530,6 +587,10 @@ pub fn (r Router) dispatch(msg Message) !string {
 // timer). On timeout or cancellation, any pending entry for `msg.id` is
 // evicted so `pending` cannot leak.
 pub fn (r Router) dispatch_with_timeout(msg Message, timeout_ms i64) !string {
+	r.mark_active_request(msg.id, true)
+	defer {
+		r.mark_active_request(msg.id, false)
+	}
 	target := r.lookup_dispatch_target(msg.id, msg.command)!
 	if target.kind == .async {
 		res := invoke_async_target_blocking(target.async_handler, msg, timeout_ms) or {
@@ -603,10 +664,12 @@ pub fn (r Router) dispatch_async(msg Message, timeout_ms i64, cb AsyncCallback) 
 			mut once := &AsyncReplyOnce{}
 			rt := r
 			msg_id := msg.id
+			rt.mark_active_request(msg_id, true)
 			target.async_handler(msg, fn [mut once, cb, msg_id, rt] (result string, err_msg string) {
 				if !once.try_claim() {
 					return
 				}
+				rt.mark_active_request(msg_id, false)
 				if msg_id != '' && rt.is_cancelled(msg_id) {
 					rt.evict_pending(msg_id)
 					if cb != unsafe { nil } {
@@ -621,8 +684,12 @@ pub fn (r Router) dispatch_async(msg Message, timeout_ms i64, cb AsyncCallback) 
 			return
 		}
 	}
+	r.mark_active_request(msg.id, true)
 	router_copy := r
 	spawn fn (rt Router, m Message, t_ms i64, callback AsyncCallback) {
+		defer {
+			rt.mark_active_request(m.id, false)
+		}
 		res := rt.dispatch_with_timeout(m, t_ms) or {
 			if callback != unsafe { nil } {
 				callback(m.id, '', err.msg())
@@ -690,6 +757,20 @@ fn run_dispatch_job(mut q DispatchQueue, router Router, job DispatchJob) {
 	q.mu.unlock()
 	defer {
 		q.finish_in_flight()
+		router.mark_active_request(job.msg.id, false)
+	}
+	if job.is_bin {
+		bytes := router.dispatch_binary_raw(job.msg.command, job.msg.id, job.bin_req.data,
+			job.bin_req.headers, job.bin_req.args_json) or {
+			if job.bin_cb != unsafe { nil } {
+				job.bin_cb([]u8{}, err.msg())
+			}
+			return
+		}
+		if job.bin_cb != unsafe { nil } {
+			job.bin_cb(bytes, '')
+		}
+		return
 	}
 	target := router.lookup_dispatch_target(job.msg.id, job.msg.command) or {
 		if job.cb != unsafe { nil } {
@@ -805,6 +886,7 @@ pub fn (mut q DispatchQueue) submit(msg Message, timeout_ms i64, cb AsyncCallbac
 		q.mu.unlock()
 		return error('ipc: dispatch queue is closed')
 	}
+	q.router.mark_active_request(msg.id, true)
 	job := DispatchJob{
 		msg:        msg
 		timeout_ms: timeout_ms
@@ -817,6 +899,42 @@ pub fn (mut q DispatchQueue) submit(msg Message, timeout_ms i64, cb AsyncCallbac
 		}
 		else {
 			q.mu.unlock()
+			q.router.mark_active_request(msg.id, false)
+			return error('ipc: dispatch queue is full')
+		}
+	}
+}
+
+// submit_binary enqueues a raw binary command execution onto the bounded worker pool (`IPC-3`).
+pub fn (mut q DispatchQueue) submit_binary(command string, msg_id string, data []u8, headers map[string]string, args_json string, cb RawBinaryCallback) ! {
+	q.mu.lock()
+	if q.closed {
+		q.mu.unlock()
+		return error('ipc: dispatch queue is closed')
+	}
+	q.router.mark_active_request(msg_id, true)
+	job := DispatchJob{
+		msg:     Message{
+			id:      msg_id
+			command: command
+		}
+		is_bin:  true
+		bin_req: BinaryRequest{
+			id:        msg_id
+			headers:   headers
+			args_json: args_json
+			data:      data
+		}
+		bin_cb:  cb
+	}
+	select {
+		q.jobs <- job {
+			q.mu.unlock()
+			return
+		}
+		else {
+			q.mu.unlock()
+			q.router.mark_active_request(msg_id, false)
 			return error('ipc: dispatch queue is full')
 		}
 	}
@@ -940,9 +1058,92 @@ fn (mut st RouterState) remember_cancellation(id string) {
 	st.cancelled_order << id
 }
 
+fn (r Router) mark_active_request(id string, active bool) {
+	if id == '' {
+		return
+	}
+	mut st := r.ensure_state()
+	st.mu.lock()
+	if active {
+		st.active_requests[id] = true
+	} else {
+		st.active_requests.delete(id)
+	}
+	st.mu.unlock()
+}
+
+// begin_stream assigns a unique monotonic internal run instance token for
+// streaming channel `channel_id` (`IPC-8`), superseding any prior run on the same ID.
+pub fn (mut r Router) begin_stream(channel_id string) !u64 {
+	if channel_id.trim_space() == '' {
+		return error('ipc: stream channel_id must not be empty')
+	}
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.stream_seq++
+	if st.stream_seq == 0 {
+		st.stream_seq = 1
+	}
+	tok := st.stream_seq
+	st.active_streams[channel_id] = tok
+	return tok
+}
+
+// begin_stream_with_token binds an explicit run instance token for `channel_id` (`IPC-8`).
+pub fn (mut r Router) begin_stream_with_token(channel_id string, token u64) !u64 {
+	if channel_id.trim_space() == '' || token == 0 {
+		return error('ipc: stream channel_id and token must be non-empty')
+	}
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.active_streams[channel_id] = token
+	return token
+}
+
+// finish_stream atomically claims the single terminal frame (`end`, `error`, or
+// `cancelled`) for `(channel_id, run_token)`. Returns true once when `run_token`
+// is still the active run for `channel_id`, and false on duplicate/stale completions.
+pub fn (mut r Router) finish_stream(channel_id string, run_token u64, _kind StreamTerminalKind) bool {
+	if channel_id == '' || run_token == 0 {
+		return false
+	}
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	cur := st.active_streams[channel_id] or { return false }
+	if cur != run_token {
+		return false
+	}
+	st.active_streams.delete(channel_id)
+	return true
+}
+
+// is_stream_active reports whether `run_token` (or any token when `run_token == 0`)
+// is currently active for `channel_id`.
+pub fn (r Router) is_stream_active(channel_id string, run_token u64) bool {
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	cur := st.active_streams[channel_id] or { return false }
+	return if run_token == 0 { true } else { cur == run_token }
+}
+
+// on_cancel registers a hook invoked when `Router.cancel(id)` is called (`IPC-8`).
+pub fn (mut r Router) on_cancel(cb CancelHook) {
+	if cb == unsafe { nil } {
+		return
+	}
+	mut st := r.ensure_state()
+	st.mu.lock()
+	st.cancel_hooks << cb
+	st.mu.unlock()
+}
+
 // cancel marks request `id` as cancelled, evicts it from `pending`, and
-// cancels any streaming channel registered with the same `id`. It
-// returns true if a pending request or active channel was cancelled.
+// cancels any streaming channel or active request/stream registered with `id`.
+// Returns true whenever a pending request, active dispatch, or active stream was cancelled.
 pub fn (mut r Router) cancel(id string) bool {
 	if id == '' {
 		return false
@@ -950,8 +1151,12 @@ pub fn (mut r Router) cancel(id string) bool {
 	mut st := r.ensure_state()
 	st.mu.lock()
 	was_pending := id in st.pending
+	was_active_req := id in st.active_requests
+	was_stream := id in st.active_streams
 	st.pending.delete(id)
 	st.pending_meta.delete(id)
+	st.active_requests.delete(id)
+	st.active_streams.delete(id)
 	st.remember_cancellation(id)
 	mut ch_found := false
 	mut ch := &Channel(unsafe { nil })
@@ -960,11 +1165,18 @@ pub fn (mut r Router) cancel(id string) bool {
 		ch_found = true
 		st.channels.delete(id)
 	}
+	hooks := st.cancel_hooks.clone()
 	st.mu.unlock()
 	if ch_found {
 		ch.cancel()
 	}
-	return was_pending || ch_found
+	mut hook_cancelled := false
+	for h in hooks {
+		if h != unsafe { nil } && h(id) {
+			hook_cancelled = true
+		}
+	}
+	return was_pending || was_active_req || was_stream || ch_found || hook_cancelled
 }
 
 // is_cancelled reports whether `id` has been marked cancelled.

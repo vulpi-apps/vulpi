@@ -36,3 +36,23 @@ fn test_xscreensaver_info_struct_layout() {
 		}
 	}
 }
+
+// test_idle_start_and_linux_wayland_logic verifies DESK-1: start() API,
+// Wayland vs X11 session detection, and tracked timeout + elapsed idle calculation.
+fn test_idle_start_and_linux_wayland_logic() {
+	start()
+	start_with_timeout(500)
+
+	$if linux {
+		assert is_wayland_session_env('wayland', '')
+		assert is_wayland_session_env('Wayland', '')
+		assert is_wayland_session_env('', 'wayland-0')
+		assert !is_wayland_session_env('x11', '')
+		assert !is_wayland_session_env('', '')
+
+		assert compute_wayland_idle_ms(false, false, 0, 5000, 1000) == none
+		assert compute_wayland_idle_ms(true, false, 0, 5000, 1000)? == 0
+		assert compute_wayland_idle_ms(true, true, 4000, 6500, 1000)? == 3500
+		assert compute_wayland_idle_ms(true, true, 5000, 4500, 1000)? == 1000
+	}
+}

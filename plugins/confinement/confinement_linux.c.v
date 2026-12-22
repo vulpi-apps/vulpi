@@ -46,17 +46,27 @@ mut:
 	port           u64
 }
 
+// PreparedLandlock holds a pre-built Landlock ruleset FD created in the parent
+// process before `fork()`, ready for async-signal-safe enforcement in the child.
+pub struct PreparedLandlock {
+pub:
+	ruleset_fd i32 = -1
+	abi        int
+	warnings   []string
+}
+
 fn C.syscall(number i64, ...voidptr) i64
-fn C.prctl(option int, arg2 u64, arg3 u64, arg4 u64, arg5 u64) int
-fn C.setpgid(pid i32, pgid i32) int
-fn C.killpg(pgrp i32, sig int) int
-fn C.setrlimit(resource int, rlim &C.rlimit) int
-fn C.getrlimit(resource int, rlim &C.rlimit) int
+fn C.prctl(option i32, arg2 u64, arg3 u64, arg4 u64, arg5 u64) i32
+fn C.setpgid(pid i32, pgid i32) i32
+fn C.killpg(pgrp i32, sig i32) i32
+fn C.setrlimit(resource i32, rlim &C.rlimit) i32
+fn C.getrlimit(resource i32, rlim &C.rlimit) i32
 
 const nr_landlock_create_ruleset = i64(444)
 const nr_landlock_add_rule = i64(445)
 const nr_landlock_restrict_self = i64(446)
 const nr_close_range = i64(436)
+const close_range_cloexec = u64(4)
 
 const nr_io_uring_setup = u32(425)
 const nr_fchmodat2 = u32(452)
@@ -121,7 +131,7 @@ fn detect_landlock_abi() int {
 
 // detect_seccomp_support reports whether seccomp mode filtering is supported.
 fn detect_seccomp_support() bool {
-	res := C.prctl(u64(C.PR_GET_SECCOMP), 0, 0, 0, 0)
+	res := C.prctl(i32(C.PR_GET_SECCOMP), 0, 0, 0, 0)
 	return res >= 0
 }
 
@@ -143,39 +153,126 @@ fn platform_capabilities() ConfinementCapabilities {
 	}
 }
 
-// platform_terminate_process_group sends SIGKILL to process group `pgid`.
-fn platform_terminate_process_group(pgid int) ! {
-	if C.killpg(i32(pgid), C.SIGKILL) != 0 {
-		err_no := int(C.errno)
-		if err_no != C.ESRCH {
-			return error('vulpi.plugins.confinement: killpg(${pgid}) failed: ${os.posix_get_error_msg(err_no)}')
+// platform_check_policy_support verifies Linux Landlock/Seccomp availability
+// and checks that required paths exist.
+fn platform_check_policy_support(policy ConfinementPolicy, caps ConfinementCapabilities) ! {
+	if policy.mandatory {
+		if !caps.landlock_fs {
+			return IError(ConfinementError{
+				reason:  .landlock_unsupported
+				message: 'vulpi.plugins.confinement: mandatory confinement requires Linux Landlock ABI >= 1 (kernel returned ABI ${caps.landlock_abi})'
+			})
+		}
+		if !caps.seccomp_bpf {
+			return IError(ConfinementError{
+				reason:  .seccomp_unsupported
+				message: 'vulpi.plugins.confinement: mandatory confinement requires Linux Seccomp-BPF support'
+			})
+		}
+	}
+	for rule in expand_path_rules(policy) {
+		if rule.required && !os.exists(rule.path) {
+			return IError(ConfinementError{
+				reason:  .rule_path_missing
+				path:    rule.path
+				message: 'vulpi.plugins.confinement: required confinement path does not exist: "${rule.path}"'
+			})
 		}
 	}
 }
 
-// close_inherited_fds closes fds >= 3 via `close_range(3, ~0U, 0)` with a safe
-// `/proc/self/fd` fallback when running on older kernels returning `ENOSYS`.
-fn close_inherited_fds() ! {
-	if C.syscall(nr_close_range, u64(3), u64(0xffffffff), u64(0)) == 0 {
-		return
+// platform_terminate_process_group sends SIGKILL to process group `pgid`.
+fn platform_terminate_process_group(pgid int) ! {
+	if C.killpg(i32(pgid), i32(C.SIGKILL)) != 0 {
+		err_no := int(C.errno)
+		if err_no != C.ESRCH {
+			return IError(ConfinementError{
+				reason:  .process_group_failed
+				err_no:  err_no
+				message: 'vulpi.plugins.confinement: killpg(${pgid}) failed: ${os.posix_get_error_msg(err_no)}'
+			})
+		}
 	}
-	err_no := int(C.errno)
-	if err_no != C.ENOSYS {
-		return error('vulpi.plugins.confinement: close_range failed: ${os.posix_get_error_msg(err_no)}')
+}
+
+fn mark_fd_cloexec(fd i32) {
+	flags := C.fcntl(fd, C.F_GETFD, 0)
+	if flags >= 0 && (flags & C.FD_CLOEXEC) == 0 {
+		C.fcntl(fd, C.F_SETFD, flags | C.FD_CLOEXEC)
 	}
-	// Fallback: inspect open descriptor entries in /proc/self/fd and mark CLOEXEC or close >= 3.
-	if entries := os.ls('/proc/self/fd') {
-		for entry in entries {
-			fd := entry.int()
-			if fd >= 3 {
-				C.close(fd)
+}
+
+// mark_fds_cloexec_fallback marks all open descriptors >= `start_fd` with
+// `FD_CLOEXEC` using async-signal-safe `/proc/self/fd` `getdents64` enumeration
+// (zero heap allocations) or an `RLIMIT_NOFILE` `fcntl` loop fallback.
+fn mark_fds_cloexec_fallback(start_fd i32) ! {
+	proc_fd := C.open(c'/proc/self/fd', C.O_RDONLY | C.O_DIRECTORY | C.O_CLOEXEC)
+	if proc_fd >= 0 {
+		mut dbuf := [2048]u8{}
+		for {
+			nread := C.syscall(i64(C.SYS_getdents64), i64(proc_fd), voidptr(&dbuf[0]), u64(2048))
+			if nread <= 0 {
+				break
+			}
+			mut pos := i64(0)
+			for pos < nread {
+				mut reclen := u16(0)
+				unsafe {
+					C.memcpy(&reclen, &dbuf[pos + 16], 2)
+				}
+				if reclen == 0 {
+					break
+				}
+				mut fd := i32(0)
+				mut valid := true
+				mut idx := pos + 19
+				if dbuf[idx] < `0` || dbuf[idx] > `9` {
+					valid = false
+				}
+				for valid && idx < pos + i64(reclen) && dbuf[idx] != 0 {
+					ch := dbuf[idx]
+					if ch < `0` || ch > `9` {
+						valid = false
+						break
+					}
+					if fd > 10000000 {
+						valid = false
+						break
+					}
+					fd = fd * 10 + i32(ch - `0`)
+					idx++
+				}
+				if valid && fd >= start_fd && fd != proc_fd {
+					mark_fd_cloexec(fd)
+				}
+				pos += i64(reclen)
 			}
 		}
+		C.close(proc_fd)
 		return
 	}
-	for fd := 3; fd < 1024; fd++ {
-		C.close(fd)
+	mut rl := C.rlimit{}
+	mut max_fd := i32(1024)
+	if C.getrlimit(i32(C.RLIMIT_NOFILE), &rl) == 0 && rl.rlim_cur != u64(C.RLIM_INFINITY) {
+		if rl.rlim_cur > 65536 {
+			max_fd = 65536
+		} else {
+			max_fd = i32(rl.rlim_cur)
+		}
 	}
+	for fd := start_fd; fd < max_fd; fd++ {
+		mark_fd_cloexec(fd)
+	}
+}
+
+// close_inherited_fds marks fds >= 3 with `CLOSE_RANGE_CLOEXEC` and falls back
+// on ANY error (`ENOSYS`, `EINVAL`, `EPERM`, etc.) to `/proc/self/fd` or
+// `fcntl(F_SETFD, FD_CLOEXEC)` loop so start-error pipes remain open until `execve`.
+fn close_inherited_fds() ! {
+	if C.syscall(nr_close_range, u64(3), u64(0xffffffff), close_range_cloexec) == 0 {
+		return
+	}
+	mark_fds_cloexec_fallback(3)!
 }
 
 // apply_clamp_rlimit clamps resource `res` without exceeding current hard limit.
@@ -184,8 +281,13 @@ fn apply_clamp_rlimit(res int, requested u64) ! {
 		return
 	}
 	mut cur := C.rlimit{}
-	if C.getrlimit(res, &cur) != 0 {
-		return error('vulpi.plugins.confinement: getrlimit(${res}) failed: ${os.posix_get_error_msg(int(C.errno))}')
+	if C.getrlimit(i32(res), &cur) != 0 {
+		err_no := int(C.errno)
+		return IError(ConfinementError{
+			reason:  .rlimit_failed
+			err_no:  err_no
+			message: 'vulpi.plugins.confinement: getrlimit(${res}) failed: ${os.posix_get_error_msg(err_no)}'
+		})
 	}
 	mut target := requested
 	if cur.rlim_max != u64(C.RLIM_INFINITY) && target > cur.rlim_max {
@@ -195,8 +297,13 @@ fn apply_clamp_rlimit(res int, requested u64) ! {
 		rlim_cur: target
 		rlim_max: target
 	}
-	if C.setrlimit(res, &next) != 0 {
-		return error('vulpi.plugins.confinement: setrlimit(${res}, ${target}) failed: ${os.posix_get_error_msg(int(C.errno))}')
+	if C.setrlimit(i32(res), &next) != 0 {
+		err_no := int(C.errno)
+		return IError(ConfinementError{
+			reason:  .rlimit_failed
+			err_no:  err_no
+			message: 'vulpi.plugins.confinement: setrlimit(${res}, ${target}) failed: ${os.posix_get_error_msg(err_no)}'
+		})
 	}
 }
 
@@ -285,7 +392,7 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		enosys_syscalls << nr_io_uring_setup
 	}
 
-	// CONF-1: Use an explicit allowlist of socket domains whenever any socket
+	// Use an explicit allowlist of socket domains whenever any socket
 	// restriction is active (no network, deny raw sockets, strict seccomp, or
 	// deny unix sockets). All unlisted families (AF_SMC, AF_VSOCK, AF_PACKET, etc.)
 	// return EPERM while preserving socketpair(AF_UNIX, ...).
@@ -308,7 +415,7 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		}
 	}
 
-	mut prog := []SeccompInstruction{cap: 96}
+	mut prog := []SeccompInstruction{cap: 96 + policy.extra_denied_syscalls.len * 2}
 	// 1. Validate architecture.
 	if arch != 0 {
 		prog << SeccompInstruction{
@@ -333,7 +440,7 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		k:    seccomp_data_nr_offset
 	}
 	$if amd64 {
-		// CONF-3: Reject x32 ABI syscall numbers (nr >= 0x40000000) on x86_64.
+		// Reject x32 ABI syscall numbers (nr >= 0x40000000) on x86_64.
 		prog << SeccompInstruction{
 			code: bpf_jmp | bpf_jge | bpf_k
 			jt:   0
@@ -346,15 +453,27 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 		}
 	}
 
+	// 2b. Caller-supplied extra_denied_syscalls with per-rule custom errno.
+	// Emitted inline before default blocked_syscalls so user errno overrides apply
+	// and fixed jump offsets below remain invariant.
+	for sc in policy.extra_denied_syscalls {
+		if sc.syscall_nr < 0 {
+			continue
+		}
+		eff_errno := if sc.err_no > 0 { u32(sc.err_no) } else { u32(C.EPERM) }
+		prog << SeccompInstruction{
+			code: bpf_jmp | bpf_jeq | bpf_k
+			jt:   0
+			jf:   1
+			k:    u32(sc.syscall_nr)
+		}
+		prog << SeccompInstruction{
+			code: bpf_ret | bpf_k
+			k:    seccomp_ret_errno | eff_errno
+		}
+	}
+
 	// Calculate offset of terminal return statements at the tail.
-	// Layout after syscall load:
-	//   - blocked_syscalls checks (each jumps jt->deny_eperm if eq, jf->next)
-	//   - enosys_syscalls checks (each jumps jt->deny_enosys if eq, jf->next)
-	//   - optional socket domain allowlist guard (3 + allowed_domains.len)
-	//   - optional SYS_prlimit64 arg0 == 0 guard
-	//   - allow_stmt
-	//   - deny_eperm
-	//   - optional deny_enosys
 	socket_guard_len := if restrict_sockets && allowed_domains.len > 0 {
 		3 + allowed_domains.len
 	} else {
@@ -385,14 +504,12 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 
 	// 3. Optional SYS_socket domain allowlist checks.
 	if restrict_sockets && allowed_domains.len > 0 {
-		// If syscall != SYS_socket, skip past ld arg0, allowed checks, and ret EPERM.
 		prog << SeccompInstruction{
 			code: bpf_jmp | bpf_jeq | bpf_k
 			jt:   0
 			jf:   u8(2 + allowed_domains.len)
 			k:    u32(C.SYS_socket)
 		}
-		// Load socket domain (arg0 low 32 bits).
 		prog << SeccompInstruction{
 			code: bpf_ld | bpf_w | bpf_abs
 			k:    seccomp_data_arg0_lo_offset
@@ -450,6 +567,101 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 	return prog
 }
 
+// prepare_seccomp_c_filter constructs the flat `C.sock_filter` array in the
+// parent process so the child can install it with zero heap allocations.
+pub fn prepare_seccomp_c_filter(policy ConfinementPolicy) []C.sock_filter {
+	insns := build_seccomp_filter(policy)
+	mut c_insns := []C.sock_filter{len: insns.len}
+	for i, ins in insns {
+		c_insns[i] = C.sock_filter{
+			code: ins.code
+			jt:   ins.jt
+			jf:   ins.jf
+			k:    ins.k
+		}
+	}
+	return c_insns
+}
+
+// enforce_seccomp_noalloc installs a pre-built Seccomp-BPF filter array using
+// strictly async-signal-safe syscalls with zero V heap allocations.
+pub fn enforce_seccomp_noalloc(insns &C.sock_filter, count i32) i32 {
+	if count <= 0 || isnil(insns) {
+		return 0
+	}
+	mut prog := unsafe {
+		C.sock_fprog{
+			len:    u16(count)
+			filter: insns
+		}
+	}
+	if C.prctl(i32(C.PR_SET_NO_NEW_PRIVS), 1, 0, 0, 0) != 0 {
+		return i32(C.errno)
+	}
+	if C.prctl(i32(C.PR_SET_SECCOMP), u64(C.SECCOMP_MODE_FILTER), u64(voidptr(&prog)),
+		0, 0) != 0 {
+		return i32(C.errno)
+	}
+	return 0
+}
+
+// landlock_rights_to_mask converts `LandlockRights` flags into a Landlock FS access bitmask.
+pub fn landlock_rights_to_mask(r LandlockRights) u64 {
+	mut mask := u64(0)
+	if r.execute {
+		mask |= landlock_fs_execute
+	}
+	if r.write_file {
+		mask |= landlock_fs_write_file
+	}
+	if r.read_file {
+		mask |= landlock_fs_read_file
+	}
+	if r.read_dir {
+		mask |= landlock_fs_read_dir
+	}
+	if r.remove_dir {
+		mask |= landlock_fs_remove_dir
+	}
+	if r.remove_file {
+		mask |= landlock_fs_remove_file
+	}
+	if r.make_char {
+		mask |= landlock_fs_make_char
+	}
+	if r.make_dir {
+		mask |= landlock_fs_make_dir
+	}
+	if r.make_reg {
+		mask |= landlock_fs_make_reg
+	}
+	if r.make_sock {
+		mask |= landlock_fs_make_sock
+	}
+	if r.make_fifo {
+		mask |= landlock_fs_make_fifo
+	}
+	if r.make_block {
+		mask |= landlock_fs_make_block
+	}
+	if r.make_sym {
+		mask |= landlock_fs_make_sym
+	}
+	if r.refer {
+		mask |= landlock_fs_refer
+	}
+	if r.truncate {
+		mask |= landlock_fs_truncate
+	}
+	if r.ioctl_dev {
+		mask |= landlock_fs_ioctl_dev
+	}
+	if r.resolve_unix {
+		mask |= landlock_fs_resolve_unix
+	}
+	return mask
+}
+
 // landlock_fs_mask_for_abi returns the supported FS access mask for `abi`.
 fn landlock_fs_mask_for_abi(abi int) u64 {
 	mut mask := landlock_fs_execute | landlock_fs_write_file | landlock_fs_read_file | landlock_fs_read_dir | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_char | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_make_sock | landlock_fs_make_fifo | landlock_fs_make_block | landlock_fs_make_sym
@@ -474,11 +686,27 @@ const landlock_dir_only_mask = landlock_fs_read_dir | landlock_fs_remove_dir | l
 // add_landlock_path_rule opens `path` with O_PATH and registers `rights`.
 fn add_landlock_path_rule(ruleset_fd i32, path string, rights u64, abi int) ! {
 	if !os.exists(path) {
-		return error('vulpi.plugins.confinement: landlock rule path does not exist: "${path}"')
+		return IError(ConfinementError{
+			reason:  .rule_path_missing
+			path:    path
+			err_no:  C.ENOENT
+			message: 'vulpi.plugins.confinement: landlock rule path does not exist: "${path}"'
+		})
 	}
 	fd := C.open(&char(path.str), C.O_PATH | C.O_CLOEXEC)
 	if fd < 0 {
-		return error('vulpi.plugins.confinement: cannot open "${path}" for landlock: ${os.posix_get_error_msg(int(C.errno))}')
+		err_no := int(C.errno)
+		reason := if err_no == C.ENOENT || err_no == C.ENOTDIR {
+			ConfinementFailureReason.rule_path_missing
+		} else {
+			ConfinementFailureReason.landlock_unsupported
+		}
+		return IError(ConfinementError{
+			reason:  reason
+			path:    path
+			err_no:  err_no
+			message: 'vulpi.plugins.confinement: cannot open "${path}" for landlock: ${os.posix_get_error_msg(err_no)}'
+		})
 	}
 	defer { C.close(fd) }
 	is_dir := os.is_dir(path)
@@ -499,14 +727,32 @@ fn add_landlock_path_rule(ruleset_fd i32, path string, rights u64, abi int) ! {
 	}
 	if C.syscall(nr_landlock_add_rule, i64(ruleset_fd), i64(landlock_rule_path_beneath),
 		voidptr(&attr[0]), u64(0)) != 0 {
-		return error('vulpi.plugins.confinement: landlock_add_rule failed for "${path}": ${os.posix_get_error_msg(int(C.errno))}')
+		err_no := int(C.errno)
+		return IError(ConfinementError{
+			reason:  .landlock_unsupported
+			path:    path
+			err_no:  err_no
+			message: 'vulpi.plugins.confinement: landlock_add_rule failed for "${path}": ${os.posix_get_error_msg(err_no)}'
+		})
 	}
 }
 
-// apply_landlock enforces Landlock filesystem/network/scope confinement.
-fn apply_landlock(policy ConfinementPolicy, abi int) ! {
+// prepare_landlock_ruleset creates and populates a Landlock ruleset FD in the
+// parent process before `fork()` so the child only calls `landlock_restrict_self`.
+pub fn prepare_landlock_ruleset(policy ConfinementPolicy) !PreparedLandlock {
+	abi := detect_landlock_abi()
 	if abi < 1 {
-		return error('vulpi.plugins.confinement: Landlock is unsupported by this Linux kernel')
+		if policy.mandatory {
+			return IError(ConfinementError{
+				reason:  .landlock_unsupported
+				message: 'vulpi.plugins.confinement: mandatory confinement requires Landlock ABI >= 1 (kernel returned ABI ${abi})'
+			})
+		}
+		return PreparedLandlock{
+			ruleset_fd: -1
+			abi:        abi
+			warnings:   ['Landlock is unsupported by this Linux kernel']
+		}
 	}
 	fs_mask := landlock_fs_mask_for_abi(abi)
 	mut net_mask := u64(0)
@@ -531,61 +777,31 @@ fn apply_landlock(policy ConfinementPolicy, abi int) ! {
 	ruleset_fd := i32(C.syscall(nr_landlock_create_ruleset, voidptr(&attr[0]), attr_size,
 		u64(0)))
 	if ruleset_fd < 0 {
-		return error('vulpi.plugins.confinement: landlock_create_ruleset failed: ${os.posix_get_error_msg(int(C.errno))}')
+		err_no := int(C.errno)
+		if policy.mandatory {
+			return IError(ConfinementError{
+				reason:  .landlock_unsupported
+				err_no:  err_no
+				message: 'vulpi.plugins.confinement: landlock_create_ruleset failed: ${os.posix_get_error_msg(err_no)}'
+			})
+		}
+		return PreparedLandlock{
+			ruleset_fd: -1
+			abi:        abi
+			warnings:   ['landlock_create_ruleset failed: ${os.posix_get_error_msg(err_no)}']
+		}
 	}
-	defer { C.close(ruleset_fd) }
+	mark_fd_cloexec(ruleset_fd)
 
-	special_and_sym := landlock_fs_make_sym | landlock_fs_make_fifo | landlock_fs_make_sock | landlock_fs_make_char | landlock_fs_make_block
-	mut read_rights := landlock_fs_read_file | landlock_fs_read_dir
-	mut write_rights := read_rights | landlock_fs_write_file | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_make_sym | landlock_fs_truncate | landlock_fs_refer
-	if policy.deny_symlinks {
-		write_rights &= ~special_and_sym
-	}
-	owned_write_rights := (read_rights | landlock_fs_write_file | landlock_fs_remove_dir | landlock_fs_remove_file | landlock_fs_make_dir | landlock_fs_make_reg | landlock_fs_truncate) & ~special_and_sym
-	append_create_rights := landlock_fs_read_file | landlock_fs_read_dir | landlock_fs_write_file | landlock_fs_make_reg | landlock_fs_truncate
-	mut exec_rights := landlock_fs_read_file | landlock_fs_execute
-	if policy.allow_read_dir_on_lib {
-		exec_rights |= landlock_fs_read_dir
-	}
-
-	for p in policy.read_paths {
-		add_landlock_path_rule(ruleset_fd, p, read_rights, abi) or {
-			if policy.mandatory {
+	mut warnings := []string{}
+	for rule in expand_path_rules(policy) {
+		rights_mask := landlock_rights_to_mask(rule.rights)
+		add_landlock_path_rule(ruleset_fd, rule.path, rights_mask, abi) or {
+			if rule.required {
+				C.close(ruleset_fd)
 				return err
 			}
-			eprintln('vulpi.plugins.confinement: warning: skipping read rule: ${err.msg()}')
-		}
-	}
-	for p in policy.write_paths {
-		add_landlock_path_rule(ruleset_fd, p, write_rights, abi) or {
-			if policy.mandatory {
-				return err
-			}
-			eprintln('vulpi.plugins.confinement: warning: skipping write rule: ${err.msg()}')
-		}
-	}
-	for p in policy.owned_write_paths {
-		add_landlock_path_rule(ruleset_fd, p, owned_write_rights, abi) or {
-			if policy.mandatory {
-				return err
-			}
-			eprintln('vulpi.plugins.confinement: warning: skipping owned_write rule: ${err.msg()}')
-		}
-	}
-	for p in policy.append_create_paths {
-		add_landlock_path_rule(ruleset_fd, p, append_create_rights, abi) or {
-			if policy.mandatory {
-				return err
-			}
-			eprintln('vulpi.plugins.confinement: warning: skipping append_create rule: ${err.msg()}')
-		}
-	}
-	for p in policy.exec_paths {
-		add_landlock_path_rule(ruleset_fd, p, exec_rights, abi) or {
-			if policy.mandatory {
-				return err
-			}
-			eprintln('vulpi.plugins.confinement: warning: skipping exec rule: ${err.msg()}')
+			warnings << err.msg()
 		}
 	}
 	if abi >= 4 && policy.allow_network && policy.allowed_tcp_ports.len > 0 {
@@ -596,41 +812,85 @@ fn apply_landlock(policy ConfinementPolicy, abi int) ! {
 			}
 			if C.syscall(nr_landlock_add_rule, i64(ruleset_fd), i64(landlock_rule_net_port),
 				voidptr(&net_attr), u64(0)) != 0 {
-				return error('vulpi.plugins.confinement: landlock_add_rule(net_port:${port}) failed: ${os.posix_get_error_msg(int(C.errno))}')
+				err_no := int(C.errno)
+				if policy.mandatory {
+					C.close(ruleset_fd)
+					return IError(ConfinementError{
+						reason:  .landlock_unsupported
+						err_no:  err_no
+						message: 'vulpi.plugins.confinement: landlock_add_rule(net_port:${port}) failed: ${os.posix_get_error_msg(err_no)}'
+					})
+				}
+				warnings << 'landlock_add_rule(net_port:${port}) failed: ${os.posix_get_error_msg(err_no)}'
 			}
 		}
 	}
 
-	if C.prctl(u64(C.PR_SET_NO_NEW_PRIVS), 1, 0, 0, 0) != 0 {
-		return error('vulpi.plugins.confinement: PR_SET_NO_NEW_PRIVS failed: ${os.posix_get_error_msg(int(C.errno))}')
+	return PreparedLandlock{
+		ruleset_fd: ruleset_fd
+		abi:        abi
+		warnings:   warnings
+	}
+}
+
+// close_landlock_ruleset closes a pre-built Landlock ruleset FD in the parent after `fork()`.
+pub fn close_landlock_ruleset(ruleset_fd i32) {
+	if ruleset_fd >= 0 {
+		C.close(ruleset_fd)
+	}
+}
+
+// enforce_landlock_ruleset_noalloc restricts the calling process using a pre-built
+// Landlock ruleset FD with zero V heap allocations (returns 0 or POSIX errno).
+pub fn enforce_landlock_ruleset_noalloc(ruleset_fd i32) i32 {
+	if ruleset_fd < 0 {
+		return 0
+	}
+	if C.prctl(i32(C.PR_SET_NO_NEW_PRIVS), 1, 0, 0, 0) != 0 {
+		return i32(C.errno)
 	}
 	if C.syscall(nr_landlock_restrict_self, i64(ruleset_fd), u64(0)) != 0 {
-		return error('vulpi.plugins.confinement: landlock_restrict_self failed: ${os.posix_get_error_msg(int(C.errno))}')
+		return i32(C.errno)
+	}
+	return 0
+}
+
+// apply_landlock enforces Landlock filesystem/network/scope confinement.
+fn apply_landlock(policy ConfinementPolicy, _abi int) ! {
+	prep := prepare_landlock_ruleset(policy)!
+	if prep.ruleset_fd < 0 {
+		if policy.mandatory {
+			return IError(ConfinementError{
+				reason:  .landlock_unsupported
+				message: 'vulpi.plugins.confinement: Landlock is unsupported by this Linux kernel'
+			})
+		}
+		return
+	}
+	defer { close_landlock_ruleset(prep.ruleset_fd) }
+	for w in prep.warnings {
+		eprintln('vulpi.plugins.confinement: warning: ${w}')
+	}
+	rc := enforce_landlock_ruleset_noalloc(prep.ruleset_fd)
+	if rc != 0 {
+		return IError(ConfinementError{
+			reason:  .landlock_unsupported
+			err_no:  int(rc)
+			message: 'vulpi.plugins.confinement: landlock_restrict_self failed: ${os.posix_get_error_msg(int(rc))}'
+		})
 	}
 }
 
 // apply_seccomp installs the BPF filter on the calling thread/process.
 fn apply_seccomp(policy ConfinementPolicy) ! {
-	insns := build_seccomp_filter(policy)
-	mut c_insns := []C.sock_filter{len: insns.len}
-	for i, ins in insns {
-		c_insns[i] = C.sock_filter{
-			code: ins.code
-			jt:   ins.jt
-			jf:   ins.jf
-			k:    ins.k
-		}
-	}
-	mut prog := C.sock_fprog{
-		len:    u16(c_insns.len)
-		filter: unsafe { &C.sock_filter(c_insns.data) }
-	}
-	if C.prctl(u64(C.PR_SET_NO_NEW_PRIVS), 1, 0, 0, 0) != 0 {
-		return error('vulpi.plugins.confinement: PR_SET_NO_NEW_PRIVS failed: ${os.posix_get_error_msg(int(C.errno))}')
-	}
-	if C.prctl(u64(C.PR_SET_SECCOMP), u64(C.SECCOMP_MODE_FILTER), u64(voidptr(&prog)),
-		0, 0) != 0 {
-		return error('vulpi.plugins.confinement: PR_SET_SECCOMP failed: ${os.posix_get_error_msg(int(C.errno))}')
+	c_insns := prepare_seccomp_c_filter(policy)
+	rc := enforce_seccomp_noalloc(unsafe { &C.sock_filter(c_insns.data) }, i32(c_insns.len))
+	if rc != 0 {
+		return IError(ConfinementError{
+			reason:  .seccomp_unsupported
+			err_no:  int(rc)
+			message: 'vulpi.plugins.confinement: PR_SET_SECCOMP failed: ${os.posix_get_error_msg(int(rc))}'
+		})
 	}
 }
 
@@ -640,11 +900,13 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 	if policy.isolate_process_group {
 		if C.setpgid(0, 0) != 0 {
 			err_no := int(C.errno)
-			// Session leaders already own their process group; EPERM on setsid/session leader is ok if getpgrp() == getpid().
-			if err_no != C.EPERM || policy.mandatory {
-				if err_no != C.EPERM {
-					return error('vulpi.plugins.confinement: setpgid failed: ${os.posix_get_error_msg(err_no)}')
-				}
+			// Session leaders already own their process group; EPERM on setsid/session leader is ok.
+			if err_no != C.EPERM {
+				return IError(ConfinementError{
+					reason:  .process_group_failed
+					err_no:  err_no
+					message: 'vulpi.plugins.confinement: setpgid failed: ${os.posix_get_error_msg(err_no)}'
+				})
 			}
 		}
 		isolated_pgid = os.getpid()
@@ -698,7 +960,10 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 		}
 		enforced_landlock = ll_ok
 	} else if policy.mandatory {
-		return error('vulpi.plugins.confinement: mandatory confinement requires Landlock ABI >= 1 (kernel returned ABI ${abi})')
+		return IError(ConfinementError{
+			reason:  .landlock_unsupported
+			message: 'vulpi.plugins.confinement: mandatory confinement requires Landlock ABI >= 1 (kernel returned ABI ${abi})'
+		})
 	}
 
 	mut enforced_seccomp := false
@@ -712,7 +977,10 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 		}
 		enforced_seccomp = sc_ok
 	} else if policy.mandatory {
-		return error('vulpi.plugins.confinement: mandatory confinement requires Seccomp-BPF support')
+		return IError(ConfinementError{
+			reason:  .seccomp_unsupported
+			message: 'vulpi.plugins.confinement: mandatory confinement requires Seccomp-BPF support'
+		})
 	}
 
 	return ConfinementReport{

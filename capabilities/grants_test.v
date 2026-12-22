@@ -128,3 +128,75 @@ fn test_grant_backslash_is_literal_on_posix() {
 		assert reg.check('${tmp_dir}/sub\\dir/ok.txt', .read, '')
 	}
 }
+
+fn test_exact_picked_target_token_issue_mismatch_and_replay() ! {
+	mut reg := new_grant_registry()
+	exact_path := '/tmp/exports/report-final.pdf'
+	tok := reg.grant_exact_picked_target_at(exact_path, .write, 'main', 2000, 1000)!
+	assert tok.token.len == 32
+	assert tok.raw_path == exact_path
+
+	// Directory-prefix mode is rejected for exact picked target tokens.
+	mut dir_rejected := false
+	reg.grant_exact_picked_target('/tmp/exports', .dir_read_write, 'main', 0) or {
+		dir_rejected = true
+	}
+	assert dir_rejected
+
+	// Equivalent normalized path ('/tmp/exports/./report-final.pdf') or different path fails exact match.
+	mut norm_mismatch := false
+	reg.consume_picked_target_token_at(tok.token, '/tmp/exports/./report-final.pdf', 1100) or {
+		norm_mismatch = err.msg().contains('mismatch')
+	}
+	assert norm_mismatch
+
+	mut other_mismatch := false
+	reg.consume_picked_target_token_at(tok.token, '/tmp/exports/other.pdf', 1100) or {
+		other_mismatch = err.msg().contains('mismatch')
+	}
+	assert other_mismatch
+
+	// Exact string succeeds once.
+	consumed := reg.consume_picked_target_token_at(tok.token, exact_path, 1200)!
+	assert consumed.raw_path == exact_path
+	assert consumed.mode == .write
+
+	// Replay is rejected after consumption.
+	mut replay_denied := false
+	reg.consume_picked_target_token_at(tok.token, exact_path, 1201) or {
+		replay_denied = err.msg().contains('unknown or already consumed')
+	}
+	assert replay_denied
+
+	// Scoped token enforces webview_id, mode, and expiry.
+	tok2 := reg.grant_exact_picked_target_at('/tmp/out.txt', .read, 'editor', 1500, 1000)!
+	mut wrong_wv := false
+	reg.consume_picked_target_token_scoped(tok2.token, '/tmp/out.txt', .read, 'other',
+		1100) or {
+		wrong_wv = err.msg().contains('webview mismatch')
+	}
+	assert wrong_wv
+
+	mut wrong_mode := false
+	reg.consume_picked_target_token_scoped(tok2.token, '/tmp/out.txt', .write, 'editor',
+		1100) or {
+		wrong_mode = err.msg().contains('mode denied')
+	}
+	assert wrong_mode
+
+	mut expired := false
+	reg.consume_picked_target_token_scoped(tok2.token, '/tmp/out.txt', .read, 'editor',
+		1500) or {
+		expired = err.msg().contains('expired')
+	}
+	assert expired
+
+	// revoke_webview clears remaining picked target tokens for that webview.
+	tok3 := reg.grant_exact_picked_target_at('/tmp/rev.txt', .write, 'wv-rev', 0, 1000)!
+	_ = reg.revoke_webview('wv-rev')
+	mut revoked_err := false
+	reg.consume_picked_target_token_at(tok3.token, '/tmp/rev.txt', 1001) or {
+		revoked_err = true
+	}
+	assert revoked_err
+}

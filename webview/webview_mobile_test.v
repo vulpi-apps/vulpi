@@ -264,23 +264,32 @@ fn test_mobile_asset_range_206_and_binary_store_parity() ! {
 	})!
 
 	full_bin := reg.resolve_request(ProtocolRequest{
-		uri:    bin_id
-		method: 'GET'
+		uri:     bin_id
+		method:  'GET'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
 	})!
 	assert full_bin.status == 200
 	assert full_bin.body == payload
 
 	partial_bin := reg.resolve_request(ProtocolRequest{
-		uri:    bin_id
-		method: 'GET'
-		range:  'bytes=10-15'
+		uri:     bin_id
+		method:  'GET'
+		range:   'bytes=10-15'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
 	})!
 	assert partial_bin.status == 206
 	assert partial_bin.body.bytestr() == 'ABCDEF'
 
 	missing_bin := reg.resolve_request(ProtocolRequest{
-		uri:    'vulpi://ipc-bin/missing-id'
-		method: 'GET'
+		uri:     'vulpi://ipc-bin/missing-id'
+		method:  'GET'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
 	})!
 	assert missing_bin.status == 404
 }

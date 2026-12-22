@@ -54,6 +54,8 @@ pub:
 	icon_width int
 	// icon_height is the pixel height of `icon_rgba`.
 	icon_height int
+	// icon_png is an optional PNG-encoded icon byte slice (`DESK-12`).
+	icon_png []u8
 }
 
 // PopupMenuOptions configures optional coordinates for displaying a native
@@ -94,6 +96,9 @@ pub:
 	icon_path string
 	// about_options supplies metadata when `role == .about`.
 	about_options ?AboutOptions
+	// emit_event_only emits `menu:action` instead of executing native WebKit
+	// editing commands on predefined roles such as `undo`/`redo` (`DESK-12`).
+	emit_event_only bool
 }
 
 // NormalizedAccelerator holds a validated, cross-platform keyboard accelerator.
@@ -124,6 +129,13 @@ pub interface MenuUpdateHost {
 	set_checked(id string, checked bool) !
 	// set_enabled updates the enabled state of item `id`.
 	set_enabled(id string, enabled bool) !
+}
+
+// MenuBatchUpdateHost is an optional sub-interface implemented by webviews that
+// support atomically updating multiple menu item accelerators (`DESK-11`).
+pub interface MenuBatchUpdateHost {
+	// set_accelerators updates multiple menu item accelerators by ID in one call.
+	set_accelerators(updates map[string]string) !
 }
 
 // PopupMenuPositionHost is an optional sub-interface implemented by webviews
@@ -157,6 +169,21 @@ pub fn set_menu_accelerator(view WebView, id string, accel string) ! {
 		return
 	}
 	return unsupported_error('menu update')
+}
+
+// set_menu_accelerators atomically updates multiple menu item accelerators on `view` (`DESK-11`).
+pub fn set_menu_accelerators(view WebView, updates map[string]string) ! {
+	if view is MenuBatchUpdateHost {
+		view.set_accelerators(updates)!
+		return
+	}
+	if view is MenuUpdateHost {
+		for id, accel in updates {
+			view.set_accelerator(id, accel)!
+		}
+		return
+	}
+	return unsupported_error('menu batch update')
 }
 
 // set_menu_checked updates the checked state of menu item `id` on `view`.
@@ -425,6 +452,102 @@ pub fn default_role_label(role MenuItemRole) string {
 	}
 }
 
+// default_role_id returns a canonical lowercase ID for predefined roles when
+// `emit_event_only` is enabled without an explicit `id` (`DESK-12`).
+pub fn default_role_id(role MenuItemRole) string {
+	return match role {
+		.none { '' }
+		.separator { '' }
+		.about { 'about' }
+		.cut { 'cut' }
+		.copy { 'copy' }
+		.paste { 'paste' }
+		.select_all { 'select_all' }
+		.hide { 'hide' }
+		.hide_others { 'hide_others' }
+		.show_all { 'show_all' }
+		.services { 'services' }
+		.quit { 'quit' }
+		.minimize { 'minimize' }
+		.maximize { 'maximize' }
+		.undo { 'undo' }
+		.redo { 'redo' }
+		.window_menu { 'window_menu' }
+		.help_menu { 'help_menu' }
+	}
+}
+
+// default_linux_role_accelerator returns the default Linux/GTK accelerator
+// for predefined editing/app menu roles when no explicit accelerator is set (`DESK-12`).
+pub fn default_linux_role_accelerator(role MenuItemRole) string {
+	return match role {
+		.cut { 'Ctrl+X' }
+		.copy { 'Ctrl+C' }
+		.paste { 'Ctrl+V' }
+		.select_all { 'Ctrl+A' }
+		.quit { 'Ctrl+Q' }
+		.undo { 'Ctrl+Z' }
+		.redo { 'Ctrl+Shift+Z' }
+		else { '' }
+	}
+}
+
+@[heap]
+struct AboutIconCache {
+mut:
+	mu        &sync.Mutex = sync.new_mutex()
+	icon_png  []u8
+	icon_path string
+}
+
+const g_about_icon_cache = &AboutIconCache{
+	mu: sync.new_mutex()
+}
+
+fn is_valid_png_bytes(data []u8) bool {
+	return data.len >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E
+		&& data[3] == 0x47 && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A
+		&& data[7] == 0x0A
+}
+
+// set_about_icon_cache stores a backend-cached About icon (`png_bytes` and/or
+// `icon_path`) so callers do not need to resend large icon payloads on every
+// `set_menu` call (`DESK-12`).
+pub fn set_about_icon_cache(png_bytes []u8, icon_path string) ! {
+	if png_bytes.len > 16 * 1024 * 1024 {
+		return InvalidConfigError{
+			message: 'webview: about icon PNG exceeds 16 MiB limit'
+		}
+	}
+	if png_bytes.len > 0 && !is_valid_png_bytes(png_bytes) {
+		return InvalidConfigError{
+			message: 'webview: invalid about icon PNG signature'
+		}
+	}
+	check_menu_text(icon_path, 'about_icon_cache.icon_path')!
+	mut cache := g_about_icon_cache
+	cache.mu.lock()
+	defer { cache.mu.unlock() }
+	cache.icon_png = png_bytes.clone()
+	cache.icon_path = icon_path
+}
+
+// clear_about_icon_cache removes any cached About icon.
+pub fn clear_about_icon_cache() {
+	mut cache := g_about_icon_cache
+	cache.mu.lock()
+	defer { cache.mu.unlock() }
+	cache.icon_png = []u8{}
+	cache.icon_path = ''
+}
+
+fn cached_about_icon() ([]u8, string) {
+	mut cache := g_about_icon_cache
+	cache.mu.lock()
+	defer { cache.mu.unlock() }
+	return cache.icon_png.clone(), cache.icon_path
+}
+
 enum MenuMutationKind {
 	set_accelerator
 	set_checked
@@ -480,6 +603,76 @@ fn mutate_stored_menu_tree(key u64, id string, op MenuMutationKind, str_val stri
 	return updated
 }
 
+// mutate_stored_menu_accelerators validates and applies a batch of `(id -> accel)`
+// updates to the stored menu tree for `key`, returning normalized `(id -> canonical)`
+// pairs alongside the updated tree (`DESK-11`).
+fn mutate_stored_menu_accelerators(key u64, updates map[string]string) !([]MenuItem, map[string]string) {
+	mut normalized := map[string]string{}
+	for id, accel in updates {
+		if id.trim_space() == '' {
+			return InvalidConfigError{
+				message: 'webview: menu item id must not be empty'
+			}
+		}
+		if accel.trim_space() == '' {
+			normalized[id] = ''
+		} else {
+			normalized[id] = parse_accelerator(accel)!.canonical
+		}
+	}
+	mut reg := g_menu_trees
+	reg.mu.lock()
+	current := reg.trees[key] or {
+		reg.mu.unlock()
+		return BackendError{
+			message: 'webview: no application menu is currently installed'
+		}
+	}
+	reg.mu.unlock()
+	mut seen := map[string]bool{}
+	updated := update_menu_accelerators_in_tree(current, normalized, mut seen)
+	for id, _ in normalized {
+		if !seen[id] {
+			return InvalidConfigError{
+				message: 'webview: unknown menu item id "${id}"'
+			}
+		}
+	}
+	return updated, normalized
+}
+
+fn update_menu_accelerators_in_tree(items []MenuItem, updates map[string]string, mut seen map[string]bool) []MenuItem {
+	mut out := []MenuItem{cap: items.len}
+	for item in items {
+		mut next_children := item.children.clone()
+		if item.children.len > 0 {
+			next_children = update_menu_accelerators_in_tree(item.children, updates, mut
+				seen)
+		}
+		mut next_accel := item.accelerator
+		if item.id != '' && item.id in updates {
+			seen[item.id] = true
+			next_accel = updates[item.id]
+		}
+		out << MenuItem{
+			kind:            item.kind
+			id:              item.id
+			label:           item.label
+			enabled:         item.enabled
+			children:        next_children
+			accelerator:     next_accel
+			role:            item.role
+			checked:         item.checked
+			is_check:        item.is_check
+			visible:         item.visible
+			icon_path:       item.icon_path
+			about_options:   item.about_options
+			emit_event_only: item.emit_event_only
+		}
+	}
+	return out
+}
+
 // update_menu_item_in_tree returns a copy of `items` with the matching item `id`
 // updated according to `op`.
 fn update_menu_item_in_tree(items []MenuItem, id string, op MenuMutationKind, str_val string, bool_val bool) ([]MenuItem, bool) {
@@ -498,33 +691,35 @@ fn update_menu_item_in_tree(items []MenuItem, id string, op MenuMutationKind, st
 		if item.id == id {
 			found = true
 			out << MenuItem{
-				kind:          item.kind
-				id:            item.id
-				label:         item.label
-				enabled:       if op == .set_enabled { bool_val } else { item.enabled }
-				children:      next_children
-				accelerator:   if op == .set_accelerator { str_val } else { item.accelerator }
-				role:          item.role
-				checked:       if op == .set_checked { bool_val } else { item.checked }
-				is_check:      if op == .set_checked { true } else { item.is_check }
-				visible:       item.visible
-				icon_path:     item.icon_path
-				about_options: item.about_options
+				kind:            item.kind
+				id:              item.id
+				label:           item.label
+				enabled:         if op == .set_enabled { bool_val } else { item.enabled }
+				children:        next_children
+				accelerator:     if op == .set_accelerator { str_val } else { item.accelerator }
+				role:            item.role
+				checked:         if op == .set_checked { bool_val } else { item.checked }
+				is_check:        if op == .set_checked { true } else { item.is_check }
+				visible:         item.visible
+				icon_path:       item.icon_path
+				about_options:   item.about_options
+				emit_event_only: item.emit_event_only
 			}
 		} else {
 			out << MenuItem{
-				kind:          item.kind
-				id:            item.id
-				label:         item.label
-				enabled:       item.enabled
-				children:      next_children
-				accelerator:   item.accelerator
-				role:          item.role
-				checked:       item.checked
-				is_check:      item.is_check
-				visible:       item.visible
-				icon_path:     item.icon_path
-				about_options: item.about_options
+				kind:            item.kind
+				id:              item.id
+				label:           item.label
+				enabled:         item.enabled
+				children:        next_children
+				accelerator:     item.accelerator
+				role:            item.role
+				checked:         item.checked
+				is_check:        item.is_check
+				visible:         item.visible
+				icon_path:       item.icon_path
+				about_options:   item.about_options
+				emit_event_only: item.emit_event_only
 			}
 		}
 	}
@@ -549,6 +744,7 @@ struct PreparedMenu {
 	scripts   []string
 	strings   []string
 	rgba_bufs [][]u8
+	png_bufs  [][]u8
 }
 
 // prepare_menu_owned validates and flattens `items` while retaining backing
@@ -563,14 +759,16 @@ fn prepare_menu_owned(items []MenuItem, application bool) !PreparedMenu {
 	mut scripts := []string{}
 	mut strings := []string{}
 	mut rgba_bufs := [][]u8{}
+	mut png_bufs := [][]u8{}
 	mut ids := map[string]bool{}
 	flatten_menu(items, -1, 0, application, mut entries, mut scripts, mut strings, mut rgba_bufs, mut
-		ids)!
+		png_bufs, mut ids)!
 	return PreparedMenu{
 		entries:   entries
 		scripts:   scripts
 		strings:   strings
 		rgba_bufs: rgba_bufs
+		png_bufs:  png_bufs
 	}
 }
 
@@ -582,7 +780,7 @@ fn check_menu_text(val string, field string) ! {
 	}
 }
 
-fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut entries []C.VulpiMenuEntry, mut scripts []string, mut strings []string, mut rgba_bufs [][]u8, mut ids map[string]bool) ! {
+fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut entries []C.VulpiMenuEntry, mut scripts []string, mut strings []string, mut rgba_bufs [][]u8, mut png_bufs [][]u8, mut ids map[string]bool) ! {
 	if depth >= 16 {
 		return InvalidConfigError{
 			message: 'webview: menu nesting exceeds 16 levels'
@@ -612,6 +810,7 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 		mut about_rgba := []u8{}
 		mut about_rgba_w := 0
 		mut about_rgba_h := 0
+		mut about_png := []u8{}
 		if ab := item.about_options {
 			check_menu_text(ab.app_name, 'about_options.app_name')!
 			check_menu_text(ab.version, 'about_options.version')!
@@ -635,12 +834,28 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 					message: 'webview: invalid about_options icon dimensions'
 				}
 			}
+			if ab.icon_png.len > 0 {
+				if ab.icon_png.len > 16 * 1024 * 1024 || !is_valid_png_bytes(ab.icon_png) {
+					return InvalidConfigError{
+						message: 'webview: invalid about_options icon_png'
+					}
+				}
+				about_png = ab.icon_png.clone()
+			}
 			about_app = ab.app_name
 			about_ver = ab.version
 			about_copy = ab.copyright
 			about_web = ab.website
 			about_icon = ab.icon_path
 			about_web_label = ab.website_label
+			if about_png.len == 0 && about_icon == '' && about_rgba.len == 0 {
+				cached_png, cached_path := cached_about_icon()
+				if cached_png.len > 0 {
+					about_png = cached_png.clone()
+				} else if cached_path != '' {
+					about_icon = cached_path
+				}
+			}
 		}
 		mut accel := ''
 		if item.accelerator.trim_space() != '' {
@@ -692,6 +907,9 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 				if eff_label.trim_space() == '' {
 					eff_label = default_role_label(item.role)
 				}
+				if item.emit_event_only && eff_id.trim_space() == '' {
+					eff_id = default_role_id(item.role)
+				}
 				if eff_id != '' {
 					if eff_id in ids {
 						return InvalidConfigError{
@@ -699,6 +917,9 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 						}
 					}
 					ids[eff_id] = true
+				}
+				if item.emit_event_only && eff_id != '' {
+					script = menu_action_script(eff_id)
 				}
 			} else {
 				if eff_id.trim_space() == '' || eff_label.trim_space() == '' || eff_id in ids {
@@ -727,18 +948,23 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 			rgba_bufs << about_rgba
 			rgba_ptr = unsafe { &u8(rgba_bufs[rgba_bufs.len - 1].data) }
 		}
+		mut png_ptr := unsafe { &u8(nil) }
+		if about_png.len > 0 {
+			png_bufs << about_png
+			png_ptr = unsafe { &u8(png_bufs[png_bufs.len - 1].data) }
+		}
 		entries << C.VulpiMenuEntry{
-			parent:              parent
-			kind:                int(eff_kind)
-			enabled:             if item.enabled { 1 } else { 0 }
+			parent:              i32(parent)
+			kind:                i32(eff_kind)
+			enabled:             if item.enabled { i32(1) } else { i32(0) }
 			label:               eff_label.str
 			script:              script.str
 			id:                  eff_id.str
 			accelerator:         accel.str
-			role:                int(item.role)
-			checked:             if item.checked { 1 } else { 0 }
-			is_check:            if item.is_check || item.checked { 1 } else { 0 }
-			visible:             if item.visible { 1 } else { 0 }
+			role:                i32(item.role)
+			checked:             if item.checked { i32(1) } else { i32(0) }
+			is_check:            if item.is_check || item.checked { i32(1) } else { i32(0) }
+			visible:             if item.visible { i32(1) } else { i32(0) }
 			icon_path:           item.icon_path.str
 			about_app_name:      about_app.str
 			about_version:       about_ver.str
@@ -747,12 +973,15 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 			about_icon_path:     about_icon.str
 			about_website_label: about_web_label.str
 			about_icon_rgba:     rgba_ptr
-			about_icon_width:    about_rgba_w
-			about_icon_height:   about_rgba_h
+			about_icon_width:    i32(about_rgba_w)
+			about_icon_height:   i32(about_rgba_h)
+			about_icon_png:      png_ptr
+			about_icon_png_len:  i32(about_png.len)
+			emit_event_only:     if item.emit_event_only { i32(1) } else { i32(0) }
 		}
 		if eff_kind == .submenu {
 			flatten_menu(item.children, index, depth + 1, application, mut entries, mut
-				scripts, mut strings, mut rgba_bufs, mut ids)!
+				scripts, mut strings, mut rgba_bufs, mut png_bufs, mut ids)!
 		}
 	}
 }

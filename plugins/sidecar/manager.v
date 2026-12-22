@@ -39,6 +39,15 @@ pub enum SidecarEventKind {
 	error
 }
 
+// SidecarEndReason classifies the terminal outcome of a sidecar execution.
+pub enum SidecarEndReason {
+	exited
+	timed_out
+	output_exceeded
+	cancelled
+	spawn_failed
+}
+
 // SidecarStreamEvent carries one streamed frame from a running sidecar.
 pub struct SidecarStreamEvent {
 pub:
@@ -50,6 +59,8 @@ pub:
 	command string
 	// kind classifies the event (`stdout`, `stderr`, `exit`, `error`).
 	kind SidecarEventKind
+	// end_reason classifies terminal `.exit` / `.error` events.
+	end_reason SidecarEndReason = .exited
 	// chunk holds raw binary payload bytes for `.stdout` / `.stderr`.
 	chunk []u8
 	// text holds UTF-8 text when applicable.
@@ -60,7 +71,7 @@ pub:
 	signal int
 	// message carries the error description for `.error`.
 	message string
-	// code carries a machine-readable error code (`cancelled`, `timeout`, etc.).
+	// code carries a machine-readable error code (`cancelled`, `timeout`, `output_limit`, `spawn_failed`, etc.).
 	code string
 }
 
@@ -125,6 +136,8 @@ pub:
 	exit_code int
 	// signal is the terminating POSIX signal if signaled.
 	signal int
+	// end_reason classifies why the sidecar run terminated.
+	end_reason SidecarEndReason = .exited
 	// cancelled reports whether `cancel_run` terminated the process.
 	cancelled bool
 	// timed_out reports whether `timeout_ms` expired and killed the process tree.
@@ -167,8 +180,8 @@ mut:
 	stdin_closed    bool
 	exited          bool
 	cancelled       bool
-	cancel_flag     int
-	stop_read_flag  int
+	cancel_flag     i32
+	stop_read_flag  i32
 	timed_out       bool
 	output_exceeded bool
 	bytes_stdout    u64
@@ -280,6 +293,7 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 				channel_id: if opts.channel_id != '' { opts.channel_id } else { run_id }
 				command:    name
 				kind:       .error
+				end_reason: .cancelled
 				message:    'sidecar run "${run_id}" cancelled before spawn'
 				code:       'cancelled'
 			})
@@ -360,6 +374,11 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 			|| (prof.confinement.strict_seccomp && !ov.strict_seccomp) {
 			return error('vulpi.plugins.sidecar: confinement_override cannot weaken profile confinement protections')
 		}
+		for sc in prof.confinement.extra_denied_syscalls {
+			if sc !in ov.extra_denied_syscalls {
+				return error('vulpi.plugins.sidecar: confinement_override cannot remove extra_denied_syscalls')
+			}
+		}
 		policy = ov
 	}
 	if prof.mandatory_confinement && !policy.mandatory {
@@ -380,9 +399,35 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	}
 	child := $if linux || macos {
 		platform_spawn_confined_nix(spawn_cfg, opts.kill_on_parent_exit, opts.pre_exec_fn,
-			opts.pre_exec_ctx)!
+			opts.pre_exec_ctx) or {
+			if emit != unsafe { nil } {
+				emit(SidecarStreamEvent{
+					run_id:     run_id
+					channel_id: channel_id
+					command:    name
+					kind:       .error
+					end_reason: .spawn_failed
+					message:    err.msg()
+					code:       'spawn_failed'
+				})
+			}
+			return err
+		}
 	} $else {
-		platform_spawn_confined(spawn_cfg)!
+		platform_spawn_confined(spawn_cfg) or {
+			if emit != unsafe { nil } {
+				emit(SidecarStreamEvent{
+					run_id:     run_id
+					channel_id: channel_id
+					command:    name
+					kind:       .error
+					end_reason: .spawn_failed
+					message:    err.msg()
+					code:       'spawn_failed'
+				})
+			}
+			return err
+		}
 	}
 
 	drain_ms := if opts.drain_timeout_ms > 0 {
@@ -410,6 +455,17 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 		platform_terminate_tree(&run.child) or {}
 		_ = platform_wait_child(&run.child) or { ChildWaitOutcome{} }
 		platform_release_child(mut run.child)
+		if emit != unsafe { nil } {
+			emit(SidecarStreamEvent{
+				run_id:     run_id
+				channel_id: channel_id
+				command:    name
+				kind:       .error
+				end_reason: .cancelled
+				message:    'sidecar run "${run_id}" was cancelled'
+				code:       'cancelled'
+			})
+		}
 		return error('vulpi.plugins.sidecar: run "${run_id}" was cancelled')
 	}
 	m.active[run_id] = run
@@ -455,7 +511,7 @@ fn build_clean_env_with_overrides(profile SidecarProfile, env_override map[strin
 	return out
 }
 
-fn write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &int) !int {
+fn write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &i32) !int {
 	$if linux || macos {
 		return platform_write_pipe_cancellable(child, data, cancelled)
 	} $else {
@@ -463,7 +519,7 @@ fn write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &int) !int {
 	}
 }
 
-fn read_stdout_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) int {
+fn read_stdout_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &i32) int {
 	$if linux || macos {
 		return platform_read_stdout_cancellable(child, mut buf, stop_flag)
 	} $else {
@@ -471,7 +527,7 @@ fn read_stdout_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) in
 	}
 }
 
-fn read_stderr_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) int {
+fn read_stderr_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &i32) int {
 	$if linux || macos {
 		return platform_read_stderr_cancellable(child, mut buf, stop_flag)
 	} $else {
@@ -479,9 +535,157 @@ fn read_stderr_cancellable(child &SpawnedChild, mut buf []u8, stop_flag &int) in
 	}
 }
 
+// Utf8StreamDecoder incrementally decodes arbitrary byte chunks into valid UTF-8
+// strings while buffering incomplete trailing multi-byte sequences across
+// pipe read boundaries until the next chunk arrives (or `flush()` at EOF).
+pub struct Utf8StreamDecoder {
+mut:
+	pending []u8
+}
+
+fn is_utf8_cont(b u8) bool {
+	return b >= 0x80 && b <= 0xbf
+}
+
+fn utf8_seq_expected_len(b0 u8) int {
+	if b0 <= 0x7f {
+		return 1
+	}
+	if b0 >= 0xc2 && b0 <= 0xdf {
+		return 2
+	}
+	if b0 >= 0xe0 && b0 <= 0xef {
+		return 3
+	}
+	if b0 >= 0xf0 && b0 <= 0xf4 {
+		return 4
+	}
+	return 0
+}
+
+fn utf8_valid_2nd_byte(b0 u8, b1 u8) bool {
+	if b0 == 0xe0 {
+		return b1 >= 0xa0 && b1 <= 0xbf
+	}
+	if b0 == 0xed {
+		return b1 >= 0x80 && b1 <= 0x9f
+	}
+	if b0 == 0xf0 {
+		return b1 >= 0x90 && b1 <= 0xbf
+	}
+	if b0 == 0xf4 {
+		return b1 >= 0x80 && b1 <= 0x8f
+	}
+	return is_utf8_cont(b1)
+}
+
+// decode_chunk decodes `chunk` together with any buffered trailing prefix bytes,
+// returning valid UTF-8 text and buffering any incomplete trailing sequence.
+pub fn (mut d Utf8StreamDecoder) decode_chunk(chunk []u8) string {
+	if chunk.len == 0 && d.pending.len == 0 {
+		return ''
+	}
+	data := if d.pending.len > 0 {
+		mut buf := []u8{cap: d.pending.len + chunk.len}
+		buf << d.pending
+		buf << chunk
+		d.pending.clear()
+		buf
+	} else {
+		chunk
+	}
+	mut out := []u8{cap: data.len}
+	mut i := 0
+	for i < data.len {
+		b0 := data[i]
+		if b0 <= 0x7f {
+			out << b0
+			i++
+			continue
+		}
+		seq_len := utf8_seq_expected_len(b0)
+		if seq_len == 0 {
+			out << u8(0xef)
+			out << u8(0xbf)
+			out << u8(0xbd)
+			i++
+			continue
+		}
+		avail := data.len - i
+		if avail == 1 {
+			d.pending << b0
+			break
+		}
+		b1 := data[i + 1]
+		if !utf8_valid_2nd_byte(b0, b1) {
+			out << u8(0xef)
+			out << u8(0xbf)
+			out << u8(0xbd)
+			i++
+			continue
+		}
+		if seq_len == 2 {
+			out << b0
+			out << b1
+			i += 2
+			continue
+		}
+		if avail == 2 {
+			d.pending << b0
+			d.pending << b1
+			break
+		}
+		b2 := data[i + 2]
+		if !is_utf8_cont(b2) {
+			out << u8(0xef)
+			out << u8(0xbf)
+			out << u8(0xbd)
+			i += 2
+			continue
+		}
+		if seq_len == 3 {
+			out << b0
+			out << b1
+			out << b2
+			i += 3
+			continue
+		}
+		if avail == 3 {
+			d.pending << b0
+			d.pending << b1
+			d.pending << b2
+			break
+		}
+		b3 := data[i + 3]
+		if !is_utf8_cont(b3) {
+			out << u8(0xef)
+			out << u8(0xbf)
+			out << u8(0xbd)
+			i += 3
+			continue
+		}
+		out << b0
+		out << b1
+		out << b2
+		out << b3
+		i += 4
+	}
+	return out.bytestr()
+}
+
+// flush emits a U+FFFD replacement character if any incomplete sequence remains at EOF.
+pub fn (mut d Utf8StreamDecoder) flush() string {
+	if d.pending.len == 0 {
+		return ''
+	}
+	d.pending.clear()
+	return '\ufffd'
+}
+
 fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &ipc.Channel, done_ch chan bool) {
 	defer { done_ch <- true }
 	mut buf := []u8{len: stream_read_chunk_bytes}
+	mut utf8_dec := Utf8StreamDecoder{}
 	kind := if is_stdout { SidecarEventKind.stdout } else { SidecarEventKind.stderr }
 	for {
 		n := if is_stdout {
@@ -524,6 +728,7 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 		run.io_mu.unlock()
 
 		if chunk.len > 0 {
+			decoded_text := utf8_dec.decode_chunk(chunk)
 			if !isnil(ch) {
 				mut mut_ch := unsafe { ch }
 				if mut_ch.is_cancelled() {
@@ -533,19 +738,21 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 					platform_terminate_tree(&run.child) or {}
 					break
 				}
-				// Wait briefly if channel credits are temporarily exhausted (backpressure).
-				mut waits := 0
-				for mut_ch.available_credits() <= 0 && !mut_ch.is_closed() && waits < 50 {
-					run.io_mu.lock()
-					stop := run.cancelled || run.timed_out || run.output_exceeded
-					run.io_mu.unlock()
-					if stop {
-						break
+				if decoded_text.len > 0 {
+					// Wait briefly if channel credits are temporarily exhausted (backpressure).
+					mut waits := 0
+					for mut_ch.available_credits() <= 0 && !mut_ch.is_closed() && waits < 50 {
+						run.io_mu.lock()
+						stop := run.cancelled || run.timed_out || run.output_exceeded
+						run.io_mu.unlock()
+						if stop {
+							break
+						}
+						time.sleep(2 * time.millisecond)
+						waits++
 					}
-					time.sleep(2 * time.millisecond)
-					waits++
+					mut_ch.send_data(decoded_text) or {}
 				}
-				mut_ch.send_data(chunk.bytestr()) or {}
 			}
 			if emit != unsafe { nil } {
 				emit(SidecarStreamEvent{
@@ -554,23 +761,60 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 					command:    run.command
 					kind:       kind
 					chunk:      chunk
-					text:       chunk.bytestr()
+					text:       decoded_text
 				})
 			}
 		}
 		if hit_cap {
+			flushed := utf8_dec.flush()
+			if flushed != '' {
+				if !isnil(ch) {
+					mut mut_ch := unsafe { ch }
+					mut_ch.send_data(flushed) or {}
+				}
+				if emit != unsafe { nil } {
+					emit(SidecarStreamEvent{
+						run_id:     run.run_id
+						channel_id: run.channel_id
+						command:    run.command
+						kind:       kind
+						chunk:      []u8{}
+						text:       flushed
+					})
+				}
+			}
 			if emit_cap_err && emit != unsafe { nil } {
 				emit(SidecarStreamEvent{
 					run_id:     run.run_id
 					channel_id: run.channel_id
 					command:    run.command
 					kind:       .error
+					end_reason: .output_exceeded
 					message:    'sidecar output exceeded max_output_bytes (${run.max_output})'
 					code:       'output_limit'
 				})
 			}
 			platform_terminate_tree(&run.child) or {}
 			break
+		}
+	}
+	eof_flushed := utf8_dec.flush()
+	if eof_flushed != '' {
+		if !isnil(ch) {
+			mut mut_ch := unsafe { ch }
+			if !mut_ch.is_cancelled() && !mut_ch.is_closed() {
+				mut_ch.send_data(eof_flushed) or {}
+			}
+		}
+		if emit != unsafe { nil } {
+			emit(SidecarStreamEvent{
+				run_id:     run.run_id
+				channel_id: run.channel_id
+				command:    run.command
+				kind:       kind
+				chunk:      []u8{}
+				text:       eof_flushed
+			})
 		}
 	}
 }
@@ -649,6 +893,7 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 					channel_id: run.channel_id
 					command:    run.command
 					kind:       .error
+					end_reason: .timed_out
 					message:    'sidecar timed out after ${timeout_ms}ms'
 					code:       'timeout'
 				})
@@ -720,6 +965,15 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 	} else if was_cancelled {
 		err_msg = 'sidecar run "${run.run_id}" cancelled'
 	}
+	end_reason := if timed_out {
+		SidecarEndReason.timed_out
+	} else if was_output_exceeded {
+		SidecarEndReason.output_exceeded
+	} else if was_cancelled {
+		SidecarEndReason.cancelled
+	} else {
+		SidecarEndReason.exited
+	}
 
 	final_res := SidecarExitResult{
 		run_id:          run.run_id
@@ -727,6 +981,7 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 		pid:             run.child.pid
 		exit_code:       outcome.exit_code
 		signal:          outcome.signal
+		end_reason:      end_reason
 		cancelled:       was_cancelled
 		timed_out:       timed_out
 		output_exceeded: was_output_exceeded
@@ -743,21 +998,23 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 	platform_release_child(mut run.child)
 
 	if emit != unsafe { nil } {
-		if !timed_out && !was_output_exceeded && !was_cancelled {
+		if end_reason == .exited {
 			emit(SidecarStreamEvent{
 				run_id:     run.run_id
 				channel_id: run.channel_id
 				command:    run.command
 				kind:       .exit
+				end_reason: .exited
 				exit_code:  outcome.exit_code
 				signal:     outcome.signal
 			})
-		} else if was_cancelled {
+		} else if end_reason == .cancelled {
 			emit(SidecarStreamEvent{
 				run_id:     run.run_id
 				channel_id: run.channel_id
 				command:    run.command
 				kind:       .error
+				end_reason: .cancelled
 				message:    err_msg
 				code:       'cancelled'
 			})

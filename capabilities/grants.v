@@ -4,6 +4,8 @@
 // file drops, HTTP downloads, and scoped filesystem access.
 module capabilities
 
+import crypto.rand
+import encoding.hex
 import json2
 import os
 import sync
@@ -78,6 +80,24 @@ pub:
 	created_at i64
 }
 
+// PickedTargetToken represents a one-time opaque capability token bound to the
+// exact raw path string chosen by a user in a native file dialog (`SEC-6`).
+pub struct PickedTargetToken {
+pub:
+	// token is the opaque 128-bit hex token returned to the caller.
+	token string
+	// raw_path is the exact un-normalized dialog-selected path string.
+	raw_path string
+	// mode specifies the authorized access mode (`read`, `write`, `read_write`).
+	mode GrantMode = .write
+	// webview_id scopes the token to one webview (`''` or `'*'` = any).
+	webview_id string
+	// expires_at is the Unix expiry timestamp in seconds (`0` = no expiry).
+	expires_at i64
+	// created_at is the Unix creation timestamp in seconds.
+	created_at i64
+}
+
 // clean_grant_path removes redundant `/` and `.` segments, preserves leading `/`
 // (and Windows drive letter + `/` separator normalization on Windows only), and
 // rejects `\0`, `..` traversal, and percent-encoded traversal. Backslashes are
@@ -132,9 +152,10 @@ pub fn clean_grant_path(raw string) !string {
 @[heap]
 pub struct GrantRegistry {
 mut:
-	mu      &sync.RwMutex = sync.new_rwmutex()
-	grants  []DynamicGrant
-	next_id u64 = 1
+	mu            &sync.RwMutex = sync.new_rwmutex()
+	grants        []DynamicGrant
+	picked_tokens map[string]PickedTargetToken
+	next_id       u64 = 1
 }
 
 // new_grant_registry allocates an empty `GrantRegistry`.
@@ -252,6 +273,96 @@ pub fn (mut r GrantRegistry) revoke(id_or_path string) bool {
 	return removed
 }
 
+// grant_exact_picked_target issues a one-time opaque token bound to the exact
+// `raw_path` string without path normalization or directory-prefix expansion (`SEC-6`).
+pub fn (mut r GrantRegistry) grant_exact_picked_target(raw_path string, mode GrantMode, webview_id string, expires_at i64) !PickedTargetToken {
+	return r.grant_exact_picked_target_at(raw_path, mode, webview_id, expires_at, time.unix_now())
+}
+
+// grant_exact_picked_target_at issues an exact picked-target token at `now_unix`.
+pub fn (mut r GrantRegistry) grant_exact_picked_target_at(raw_path string, mode GrantMode, webview_id string, expires_at i64, now_unix i64) !PickedTargetToken {
+	if raw_path == '' || raw_path.contains('\0') {
+		return error('capabilities.grants: picked target path must be non-empty and NUL-free')
+	}
+	if mode in [.dir, .dir_read, .dir_read_write] {
+		return error('capabilities.grants: exact picked target token does not allow directory-prefix modes')
+	}
+	tok_bytes := rand.bytes(16) or {
+		return error('capabilities.grants: failed to generate picked target token: ${err.msg()}')
+	}
+	token := hex.encode(tok_bytes)
+	entry := PickedTargetToken{
+		token:      token
+		raw_path:   raw_path
+		mode:       mode
+		webview_id: webview_id.trim_space()
+		expires_at: expires_at
+		created_at: now_unix
+	}
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.picked_tokens[token] = entry
+	return entry
+}
+
+// consume_picked_target_token validates and atomically consumes a one-time
+// `PickedTargetToken` iff `raw_path` matches the exact original path string (`SEC-6`).
+pub fn (mut r GrantRegistry) consume_picked_target_token(token string, raw_path string) !PickedTargetToken {
+	return r.consume_picked_target_token_at(token, raw_path, time.unix_now())
+}
+
+// consume_picked_target_token_at validates and consumes `token` at `now_unix`.
+pub fn (mut r GrantRegistry) consume_picked_target_token_at(token string, raw_path string, now_unix i64) !PickedTargetToken {
+	clean_tok := token.trim_space()
+	if clean_tok == '' {
+		return error('capabilities.grants: picked target token must not be empty')
+	}
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	entry := r.picked_tokens[clean_tok] or {
+		return error('capabilities.grants: unknown or already consumed picked target token')
+	}
+	if entry.expires_at > 0 && now_unix >= entry.expires_at {
+		r.picked_tokens.delete(clean_tok)
+		return error('capabilities.grants: picked target token expired')
+	}
+	if entry.raw_path != raw_path {
+		return error('capabilities.grants: picked target path mismatch')
+	}
+	r.picked_tokens.delete(clean_tok)
+	return entry
+}
+
+// consume_picked_target_token_scoped validates mode, webview_id, expiry, and exact
+// `raw_path` equality before consuming the one-time token (`SEC-6`).
+pub fn (mut r GrantRegistry) consume_picked_target_token_scoped(token string, raw_path string, mode GrantMode, webview_id string, now_unix i64) !PickedTargetToken {
+	clean_tok := token.trim_space()
+	if clean_tok == '' {
+		return error('capabilities.grants: picked target token must not be empty')
+	}
+	wv := webview_id.trim_space()
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	entry := r.picked_tokens[clean_tok] or {
+		return error('capabilities.grants: unknown or already consumed picked target token')
+	}
+	if entry.expires_at > 0 && now_unix >= entry.expires_at {
+		r.picked_tokens.delete(clean_tok)
+		return error('capabilities.grants: picked target token expired')
+	}
+	if entry.webview_id != '' && entry.webview_id != '*' && entry.webview_id != wv {
+		return error('capabilities.grants: picked target token webview mismatch')
+	}
+	if !grant_mode_satisfies(entry.mode, mode) {
+		return error('capabilities.grants: picked target token mode denied')
+	}
+	if entry.raw_path != raw_path {
+		return error('capabilities.grants: picked target path mismatch')
+	}
+	r.picked_tokens.delete(clean_tok)
+	return entry
+}
+
 // revoke_webview removes all grants owned by `webview_id` and returns how many
 // grants were revoked.
 pub fn (mut r GrantRegistry) revoke_webview(webview_id string) int {
@@ -271,6 +382,15 @@ pub fn (mut r GrantRegistry) revoke_webview(webview_id string) int {
 		kept << g
 	}
 	r.grants = kept
+	mut tok_keys := []string{}
+	for tok, pt in r.picked_tokens {
+		if pt.webview_id == wv {
+			tok_keys << tok
+		}
+	}
+	for tok in tok_keys {
+		r.picked_tokens.delete(tok)
+	}
 	return count
 }
 
@@ -288,6 +408,15 @@ pub fn (mut r GrantRegistry) prune_expired(now_unix i64) int {
 		kept << g
 	}
 	r.grants = kept
+	mut exp_toks := []string{}
+	for tok, pt in r.picked_tokens {
+		if pt.expires_at > 0 && now_unix >= pt.expires_at {
+			exp_toks << tok
+		}
+	}
+	for tok in exp_toks {
+		r.picked_tokens.delete(tok)
+	}
 	return count
 }
 
@@ -328,7 +457,7 @@ pub fn (mut r GrantRegistry) load_persistent(file_path string) !int {
 		return 0
 	}
 	entries := json2.decode[[]DynamicGrant](raw) or {
-		return error('capabilities.grants: invalid persistent grants JSON: ${err.msg()}')
+		return error('capabilities.grants: invalid persistent grants JSON (malformed syntax)')
 	}
 	now := time.unix_now()
 	r.mu.lock()

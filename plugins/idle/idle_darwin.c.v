@@ -3,7 +3,9 @@ module idle
 #include <CoreGraphics/CoreGraphics.h>
 #flag darwin -framework CoreGraphics
 
-fn C.CGEventSourceSecondsSinceLastEventType(stateID int, eventType u32) f64
+fn C.CGEventSourceSecondsSinceLastEventType(stateID i32, eventType u32) f64
+
+fn platform_start_idle_monitor(_timeout_ms u32) {}
 
 // platform_user_idle_ms returns macOS combined-session user idle milliseconds.
 fn platform_user_idle_ms() ?u64 {

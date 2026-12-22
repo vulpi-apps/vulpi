@@ -17,10 +17,12 @@ $if linux || darwin || windows {
 	fn C.vulpi_notification_show_ex(id &char, title &char, body &char, action_label &char) voidptr
 	fn C.vulpi_notification_show_with_app(id &char, title &char, body &char, action_label &char, app_name &char) voidptr
 	fn C.vulpi_notification_set_activated_cb(cb voidptr)
+	fn C.vulpi_notification_set_closed_cb(cb voidptr)
 	fn C.vulpi_notification_set_focus_window(win voidptr)
 	fn C.vulpi_notification_set_app_name(app_name &char)
-	fn C.vulpi_notification_get_app_name(buf &char, cap int)
-	fn C.vulpi_notification_state(handle voidptr) int
+	fn C.vulpi_notification_get_app_name(buf &char, cap i32)
+	fn C.vulpi_notification_state(handle voidptr) i32
+	fn C.vulpi_notification_error(handle voidptr) &char
 	fn C.vulpi_notification_close(handle voidptr)
 
 	fn on_native_notification_activated(c_id &char, c_action &char, c_token &char) {
@@ -36,6 +38,16 @@ $if linux || darwin || windows {
 		}
 	}
 
+	fn on_native_notification_closed(c_id &char, reason u32) {
+		unsafe {
+			id := if c_id != nil { c_id.vstring().clone() } else { '' }
+			dispatch_notification_closed(NotificationClosedEvent{
+				id:     id
+				reason: reason
+			})
+		}
+	}
+
 	fn native_notification_set_focus_window(window_handle voidptr) {
 		C.vulpi_notification_set_focus_window(window_handle)
 	}
@@ -47,13 +59,14 @@ $if linux || darwin || windows {
 	fn native_notification_get_app_name() string {
 		mut buf := []u8{len: 128}
 		unsafe {
-			C.vulpi_notification_get_app_name(&char(buf.data), buf.len)
+			C.vulpi_notification_get_app_name(&char(buf.data), i32(buf.len))
 			return cstring_to_vstring(&char(buf.data)).clone()
 		}
 	}
 
 	fn native_notification_show(opts NotificationOptions) !NotificationTicket {
 		C.vulpi_notification_set_activated_cb(voidptr(on_native_notification_activated))
+		C.vulpi_notification_set_closed_cb(voidptr(on_native_notification_closed))
 		id := next_notification_id(opts.id)
 		app := opts.app_name.trim_space()
 		handle := C.vulpi_notification_show_with_app(id.str, opts.title.str, opts.body.str,
@@ -74,6 +87,16 @@ $if linux || darwin || windows {
 			0 { NotificationState.pending }
 			1 { NotificationState.submitted }
 			else { NotificationState.failed }
+		}
+	}
+
+	fn native_notification_error(handle voidptr) string {
+		unsafe {
+			c_msg := C.vulpi_notification_error(handle)
+			if c_msg == nil {
+				return ''
+			}
+			return c_msg.vstring().clone()
 		}
 	}
 

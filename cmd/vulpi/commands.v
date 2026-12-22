@@ -229,17 +229,27 @@ pub fn handle_test(parsed ParsedArgs) int {
 			test_cmd << '--prod'
 		}
 	} else {
-		_, _ := resolve_project(abs_dir) or {
+		_, _, cfg, entry_file := resolve_project_details(abs_dir) or {
 			eprintln('error: ${err.msg()}')
 			return 1
 		}
+		_ = cfg
+		ensure_empty_assets_stub(abs_dir, entry_file, false) or {
+			eprintln('error: could not prepare vulpi_assets_gen.v stub: ${err.msg()}')
+			return 1
+		}
+		_, test_targets := discover_check_v_targets(abs_dir)
 		test_cmd << 'v'
 		test_cmd << '-no-parallel'
 		if parsed.profile == 'release' {
 			test_cmd << '-prod'
 		}
 		test_cmd << 'test'
-		test_cmd << '.'
+		if test_targets.len > 0 {
+			test_cmd << test_targets
+		} else {
+			test_cmd << '.'
+		}
 	}
 	code := run_exec_in(abs_dir, test_cmd)
 	if parsed.json {
@@ -624,6 +634,22 @@ pub fn handle_permissions(parsed ParsedArgs) int {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
+			rel_name := os.base(manifest_path)
+			schema_name := if rel_name == 'vulpi.config.json' { 'config' } else { 'capabilities' }
+			if sub == 'validate' {
+				schema_issues := validate_json_against_schema(raw, schema_name, rel_name)
+				if schema_issues.len > 0 {
+					if parsed.json {
+						println(schema_issues_json('permissions', abs_dir, rel_name,
+							schema_issues))
+					} else {
+						for issue in schema_issues {
+							eprintln('schema error (${issue.file} ${issue.path}): ${issue.message}')
+						}
+					}
+					return 1
+				}
+			}
 			manifest := capabilities.load_manifest_json(raw) or {
 				if parsed.json {
 					println('{"command":"permissions","action":"${sub}","ok":false,"error":"${json_escape(err.msg())}"}')
@@ -631,6 +657,12 @@ pub fn handle_permissions(parsed ParsedArgs) int {
 					eprintln('error: ${err.msg()}')
 				}
 				return 1
+			}
+			localhost_warnings := warn_deprecated_localhost_in_raw(rel_name, raw)
+			if !parsed.json {
+				for w in localhost_warnings {
+					eprintln('warning: ${w}')
+				}
 			}
 			pset := manifest.to_permission_set()
 			mut allow_cmds := []string{}
@@ -642,7 +674,7 @@ pub fn handle_permissions(parsed ParsedArgs) int {
 				deny_cmds << '${r.window}:${r.command}'
 			}
 			if parsed.json {
-				println('{"command":"permissions","action":"${sub}","ok":true,"manifest":"${json_escape(manifest_path)}","allow":${json_string_array(allow_cmds)},"deny":${json_string_array(deny_cmds)},"http_allowed_hosts":${json_string_array(manifest.http_allowed_hosts)},"path_scopes":${json_string_array(manifest.path_scopes)},"allowed_origins":${json_string_array(manifest.allowed_origins)}}')
+				println('{"command":"permissions","action":"${sub}","ok":true,"manifest":"${json_escape(manifest_path)}","allow":${json_string_array(allow_cmds)},"deny":${json_string_array(deny_cmds)},"http_allowed_hosts":${json_string_array(manifest.http_allowed_hosts)},"path_scopes":${json_string_array(manifest.path_scopes)},"allowed_origins":${json_string_array(manifest.allowed_origins)},"warnings":${json_string_array(localhost_warnings)}}')
 			} else {
 				println('manifest: ${manifest_path}')
 				println('policy: deny-by-default')
@@ -666,6 +698,84 @@ pub fn handle_permissions(parsed ParsedArgs) int {
 			return 2
 		}
 	}
+}
+
+// warn_deprecated_localhost_in_raw flags deprecated `vulpi://localhost` origins (`DOC-2`).
+pub fn warn_deprecated_localhost_in_raw(file_label string, raw string) []string {
+	if raw.contains('vulpi://localhost') {
+		return ['${file_label} uses deprecated origin "vulpi://localhost"; use "vulpi://app" instead']
+	}
+	return []string{}
+}
+
+// warn_deprecated_localhost_origin checks project manifests for `vulpi://localhost`.
+pub fn warn_deprecated_localhost_origin(project_dir string) []string {
+	abs_dir := os.abs_path(project_dir)
+	mut out := []string{}
+	for name in ['vulpi.capabilities.json', 'vulpi.config.json'] {
+		p := os.join_path(abs_dir, name)
+		if os.is_file(p) {
+			raw := os.read_file(p) or { continue }
+			out << warn_deprecated_localhost_in_raw(name, raw)
+		}
+	}
+	return out
+}
+
+// project_capabilities_summary returns a project-specific capability summary when
+// `vulpi.capabilities.json` or `vulpi.config.json` exists in `project_dir` (`CLI-9`).
+pub fn project_capabilities_summary(project_dir string, as_json bool) ?string {
+	abs_dir := os.abs_path(project_dir)
+	mut manifest_path := ''
+	for cand in ['vulpi.capabilities.json', 'vulpi.config.json'] {
+		p := os.join_path(abs_dir, cand)
+		if os.is_file(p) {
+			manifest_path = p
+			break
+		}
+	}
+	if manifest_path == '' {
+		return none
+	}
+	raw := os.read_file(manifest_path) or { return none }
+	manifest := capabilities.load_manifest_json(raw) or { return none }
+	pset := manifest.to_permission_set()
+	mut allow_cmds := []string{}
+	for r in pset.allow {
+		allow_cmds << '${r.window}:${r.command}'
+	}
+	mut deny_cmds := []string{}
+	for r in pset.deny {
+		deny_cmds << '${r.window}:${r.command}'
+	}
+	if as_json {
+		return '{"command":"capabilities","policy":"deny-by-default","manifest":"${json_escape(manifest_path)}","app_id":"${json_escape(manifest.app_id)}","allow":${json_string_array(allow_cmds)},"deny":${json_string_array(deny_cmds)},"allowed_origins":${json_string_array(manifest.allowed_origins)},"http_allowed_hosts":${json_string_array(manifest.http_allowed_hosts)},"path_scopes":${json_string_array(manifest.path_scopes)}}\n'
+	}
+	mut lines := []string{}
+	lines << 'policy: deny-by-default'
+	lines << 'manifest: ${manifest_path}'
+	if manifest.app_id != '' {
+		lines << 'app_id: ${manifest.app_id}'
+	}
+	lines << 'allow: ${if allow_cmds.len > 0 { allow_cmds.join(', ') } else { 'none' }}'
+	lines << 'deny: ${if deny_cmds.len > 0 { deny_cmds.join(', ') } else { 'none' }}'
+	lines << 'allowed_origins: ${if manifest.allowed_origins.len > 0 {
+		manifest.allowed_origins.join(', ')
+	} else {
+		'none'
+	}}'
+	lines << 'http_allowed_hosts: ${if manifest.http_allowed_hosts.len > 0 {
+		manifest.http_allowed_hosts.join(', ')
+	} else {
+		'none'
+	}}'
+	lines << 'path_scopes: ${if manifest.path_scopes.len > 0 {
+		manifest.path_scopes.join(', ')
+	} else {
+		'none'
+	}}'
+	lines << 'hint: run `vulpi permissions validate` to verify schema and manifest rules'
+	return lines.join('\n') + '\n'
 }
 
 // default_capabilities_manifest_json generates a minimal deny-by-default
@@ -1002,9 +1112,72 @@ pub fn analyze_migration(project_dir string, from_framework string) !MigrationRe
 							}
 						}
 					}
+					if res_any := bdlm['resources'] {
+						findings << MigrationFinding{
+							severity:    'medium'
+							source_file: conf_path
+							message:     'Tauri bundle.resources detected (${res_any.str()}): declare under vulpi.config.json "bundle.resources" and verify paths.'
+						}
+					}
+				}
+				if app_any := m['app'] {
+					am := app_any.as_map()
+					if wins_any := am['windows'] {
+						for win_item in wins_any.as_array() {
+							wm := win_item.as_map()
+							if 'visible' in wm {
+								findings << MigrationFinding{
+									severity:    'info'
+									source_file: conf_path
+									message:     'Tauri window.visible option detected: configure window.visible in vulpi.config.json and show window from page if false.'
+								}
+							}
+							if 'dragDropEnabled' in wm {
+								findings << MigrationFinding{
+									severity:    'info'
+									source_file: conf_path
+									message:     'Tauri window.dragDropEnabled detected: map to window.drag_drop_enabled in vulpi.config.json.'
+								}
+							}
+							if 'minWidth' in wm || 'minHeight' in wm {
+								findings << MigrationFinding{
+									severity:    'info'
+									source_file: conf_path
+									message:     'Tauri window minWidth/minHeight detected: map to window.min_width / window.min_height in vulpi.config.json.'
+								}
+							}
+						}
+					}
+					if sec_any := am['security'] {
+						sm := sec_any.as_map()
+						if 'csp' in sm {
+							findings << MigrationFinding{
+								severity:    'medium'
+								source_file: conf_path
+								message:     'Tauri app.security.csp detected: migrate CSP explicitly to security.csp / webview.csp in vulpi.config.json.'
+							}
+						}
+						if 'assetProtocol' in sm {
+							findings << MigrationFinding{
+								severity:    'medium'
+								source_file: conf_path
+								message:     'Tauri assetProtocol detected: configure webview.new_asset_registry() and GrantRegistry scopes explicitly.'
+							}
+						}
+					}
+				}
+				if plug_any := m['plugins'] {
+					pm := plug_any.as_map()
+					for pk, _ in pm {
+						findings << MigrationFinding{
+							severity:    'info'
+							source_file: conf_path
+							message:     'Tauri plugin "${pk}" configured: verify corresponding Vulpi plugin or native capability.'
+						}
+					}
 				}
 			}
-			// Inspect Tauri v2 capability JSON files under src-tauri/capabilities/
+			// Inspect Tauri v2 capability JSON files under src-tauri/capabilities/ by exact permission name (SEC-11)
 			caps_dir := os.join_path(abs_dir, 'src-tauri', 'capabilities')
 			if os.is_dir(caps_dir) {
 				for cf in os.ls(caps_dir) or { []string{} } {
@@ -1013,36 +1186,60 @@ pub fn analyze_migration(project_dir string, from_framework string) !MigrationRe
 					}
 					cf_path := os.join_path(caps_dir, cf)
 					c_raw := os.read_file(cf_path) or { continue }
-					if c_raw.contains('fs:allow') || c_raw.contains('fs:default') {
-						for fc in ['fs.read', 'fs.write', 'fs.list', 'fs.stat'] {
-							if fc !in granted_caps {
-								granted_caps << fc
+					c_doc := json2.decode[json2.Any](c_raw) or { continue }
+					c_map := c_doc.as_map()
+					if perms_any := c_map['permissions'] {
+						for perm_item in perms_any.as_array() {
+							perm_id := match perm_item {
+								string {
+									perm_item.trim_space()
+								}
+								map[string]json2.Any {
+									cfg_str(perm_item, 'identifier').trim_space()
+								}
+								else {
+									''
+								}
+							}
+							if perm_id == '' {
+								continue
+							}
+							if perm_id.starts_with('shell:allow') {
+								findings << MigrationFinding{
+									severity:    'high'
+									source_file: cf_path
+									message:     'Tauri shell capability "${perm_id}" found; migrate arbitrary shell commands to scoped sidecar + confinement (no grant emitted).'
+								}
+								continue
+							}
+							if mapped := map_tauri_v2_permission(perm_id) {
+								if mapped !in granted_caps {
+									granted_caps << mapped
+								}
+								findings << MigrationFinding{
+									severity:    'info'
+									source_file: cf_path
+									message:     'Granted Vulpi capability "${mapped}" from exact Tauri permission "${perm_id}".'
+								}
+							} else {
+								findings << MigrationFinding{
+									severity:    'medium'
+									source_file: cf_path
+									message:     'Unrecognized Tauri permission "${perm_id}": no Vulpi capability granted; review manually.'
+								}
 							}
 						}
 					}
-					if c_raw.contains('http:') {
-						if 'http.request' !in granted_caps {
-							granted_caps << 'http.request'
-						}
-					}
-					if c_raw.contains('opener:') {
-						if 'opener.open_url' !in granted_caps {
-							granted_caps << 'opener.open_url'
-						}
-					}
-					if c_raw.contains('core:path:') || c_raw.contains('path:') {
-						if 'paths.app_data_dir' !in granted_caps {
-							granted_caps << 'paths.app_data_dir'
-						}
-					}
-					if c_raw.contains('shell:allow') {
-						findings << MigrationFinding{
-							severity:    'high'
-							source_file: cf_path
-							message:     'Tauri shell capability found; migrate arbitrary shell commands to scoped sidecar + confinement.'
-						}
-					}
 				}
+			}
+			// Inspect src-tauri/src/*.rs and Cargo.toml for unmigrated commands, custom schemes, and plugins (CLI-11)
+			tauri_src_dir := os.join_path(abs_dir, 'src-tauri', 'src')
+			if os.is_dir(tauri_src_dir) {
+				findings << scan_tauri_rust_sources(tauri_src_dir)
+			}
+			cargo_toml := os.join_path(abs_dir, 'src-tauri', 'Cargo.toml')
+			if os.is_file(cargo_toml) {
+				findings << scan_tauri_cargo_plugins(cargo_toml)
 			}
 		}
 		'electron' {
@@ -1441,4 +1638,186 @@ pub fn handle_init(parsed ParsedArgs) int {
 		return 0
 	}
 	return run_exec_in(os.getwd(), cmd)
+}
+
+// map_tauri_v2_permission maps an exact Tauri v2 permission identifier to its
+// single corresponding Vulpi capability. Unknown identifiers return `none`
+// and never grant broad wildcard/prefix capabilities (`SEC-11`).
+pub fn map_tauri_v2_permission(perm_id string) ?string {
+	match perm_id.trim_space() {
+		'fs:default', 'fs:allow-read-text-file', 'fs:allow-read-file' {
+			return 'fs.read'
+		}
+		'fs:allow-write-text-file', 'fs:allow-write-file' {
+			return 'fs.write'
+		}
+		'fs:allow-read-dir' {
+			return 'fs.list'
+		}
+		'fs:allow-stat', 'fs:allow-lstat', 'fs:allow-exists' {
+			return 'fs.stat'
+		}
+		'fs:allow-mkdir' {
+			return 'fs.mkdir'
+		}
+		'fs:allow-remove' {
+			return 'fs.remove'
+		}
+		'fs:allow-copy-file' {
+			return 'fs.copy'
+		}
+		'fs:allow-rename' {
+			return 'fs.move'
+		}
+		'http:default', 'http:allow-fetch', 'http:allow-fetch-send' {
+			return 'http.request'
+		}
+		'opener:default', 'opener:allow-open-url', 'opener:allow-default-urls' {
+			return 'opener.open_url'
+		}
+		'opener:allow-open-path' {
+			return 'opener.open_path'
+		}
+		'opener:allow-reveal-item-in-dir' {
+			return 'opener.reveal_in_dir'
+		}
+		'dialog:default', 'dialog:allow-open' {
+			return 'dialog.open'
+		}
+		'dialog:allow-save' {
+			return 'dialog.save'
+		}
+		'dialog:allow-message', 'dialog:allow-ask', 'dialog:allow-confirm' {
+			return 'dialog.message'
+		}
+		'notification:default', 'notification:allow-notify' {
+			return 'notification.show'
+		}
+		'clipboard-manager:allow-read-text' {
+			return 'clipboard.read_text'
+		}
+		'clipboard-manager:allow-write-text' {
+			return 'clipboard.write_text'
+		}
+		'core:path:default', 'path:default' {
+			return 'paths.app_data_dir'
+		}
+		'core:window:allow-show' {
+			return 'window.show'
+		}
+		'core:window:allow-hide' {
+			return 'window.hide'
+		}
+		'core:window:allow-set-title' {
+			return 'window.set_title'
+		}
+		'core:window:allow-minimize' {
+			return 'window.minimize'
+		}
+		'core:window:allow-unminimize' {
+			return 'window.unminimize'
+		}
+		'core:window:allow-maximize' {
+			return 'window.maximize'
+		}
+		'core:window:allow-unmaximize' {
+			return 'window.unmaximize'
+		}
+		'core:window:allow-close' {
+			return 'window.close'
+		}
+		else {
+			return none
+		}
+	}
+}
+
+fn scan_tauri_rust_sources(src_dir string) []MigrationFinding {
+	mut findings := []MigrationFinding{}
+	mut rust_files := []string{}
+	collect_rust_files(src_dir, mut rust_files)
+	rust_files.sort()
+	for rf in rust_files {
+		content := os.read_file(rf) or { continue }
+		lines := content.split('\n')
+		mut cmds := []string{}
+		for idx, line in lines {
+			trimmed := line.trim_space()
+			if trimmed.contains('#[tauri::command]') {
+				for look := idx + 1; look < lines.len && look <= idx + 4; look++ {
+					fn_line := lines[look].trim_space()
+					if fn_idx := fn_line.index('fn ') {
+						after := fn_line[fn_idx + 3..].trim_space()
+						fn_name := after.split_any('( <')[0].trim_space()
+						if fn_name != '' && fn_name !in cmds {
+							cmds << fn_name
+						}
+						break
+					}
+				}
+			}
+			if trimmed.contains('register_uri_scheme_protocol(')
+				|| trimmed.contains('register_asynchronous_uri_scheme_protocol(') {
+				findings << MigrationFinding{
+					severity:    'medium'
+					source_file: rf
+					message:     'Custom Tauri URI scheme registration detected: migrate to ProtocolRegistry.register_scheme_handler[_with_options] in V.'
+				}
+			}
+			if trimmed.contains('tauri_plugin_') {
+				findings << MigrationFinding{
+					severity:    'info'
+					source_file: rf
+					message:     'Rust Tauri plugin reference detected (${trimmed}): check equivalent Vulpi module or native webview API.'
+				}
+			}
+		}
+		if cmds.len > 0 {
+			findings << MigrationFinding{
+				severity:    'medium'
+				source_file: rf
+				message:     'Unmigrated #[tauri::command] handlers detected (${cmds.join(', ')}): port each handler to ipc.Router.register(...) and grant in vulpi.capabilities.json.'
+			}
+		}
+	}
+	return findings
+}
+
+fn collect_rust_files(dir string, mut out []string) {
+	entries := os.ls(dir) or { return }
+	for entry in entries {
+		full := os.join_path(dir, entry)
+		if os.is_link(full) {
+			continue
+		}
+		if os.is_dir(full) {
+			collect_rust_files(full, mut out)
+		} else if os.is_file(full) && entry.ends_with('.rs') {
+			out << full
+		}
+	}
+}
+
+fn scan_tauri_cargo_plugins(cargo_path string) []MigrationFinding {
+	mut findings := []MigrationFinding{}
+	content := os.read_file(cargo_path) or { return findings }
+	mut plugins := []string{}
+	for line in content.split('\n') {
+		tr := line.trim_space()
+		if tr.starts_with('#') || !tr.contains('tauri-plugin-') {
+			continue
+		}
+		dep := tr.split_any(' =')[0].trim_space()
+		if dep.starts_with('tauri-plugin-') && dep !in plugins {
+			plugins << dep
+		}
+	}
+	if plugins.len > 0 {
+		findings << MigrationFinding{
+			severity:    'medium'
+			source_file: cargo_path
+			message:     'Tauri Cargo plugins detected (${plugins.join(', ')}): replace with Vulpi plugins or native webview capabilities.'
+		}
+	}
+	return findings
 }

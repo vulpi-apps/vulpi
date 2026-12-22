@@ -252,3 +252,70 @@ fn test_clean_path_checks_each_encoded_layer_before_returning_name() {
 		assert rejected, 'expected rejection for ${path}'
 	}
 }
+
+fn test_dev_origins_manifest_gating_and_release_exclusion() ! {
+	raw := '{
+		"id": "dev.vulpi.app",
+		"devUrl": "http://localhost:5173",
+		"allowed_origins": ["vulpi://app"],
+		"dev_origins": ["http://localhost:5173"],
+		"windows": [
+			{
+				"id": "main",
+				"dev_origins": ["http://localhost:4173"],
+				"allow": [
+					{ "command": "window.show", "dev_origins": ["http://localhost:5173"] },
+					{ "command": "window.hide" }
+				]
+			}
+		],
+		"allow": [
+			{ "window": "main", "command": "app.ping", "dev_origins": ["http://localhost:5173"] },
+			{ "window": "main", "command": "app.prod_only", "origins": ["vulpi://app"] }
+		]
+	}'
+	cfg := load_manifest_json(raw)!
+	assert cfg.dev_url == 'http://localhost:5173'
+	assert cfg.dev_origins == ['http://localhost:5173']
+	assert cfg.windows[0].dev_origins == ['http://localhost:4173']
+
+	// Default to_permission_set() excludes dev_origins.
+	default_perms := cfg.to_permission_set()
+	assert default_perms.check('app.prod_only', 'main', 'vulpi://app')
+	assert !default_perms.check('app.ping', 'main', 'http://localhost:5173')
+	assert !default_perms.check('app.ping', 'main', 'vulpi://app')
+	assert !default_perms.check('window.show', 'main', 'http://localhost:5173')
+	assert !default_perms.check('window.hide', 'main', 'http://localhost:5173')
+
+	// Non-release with matching active_dev_origin grants ONLY matching dev origin.
+	dev_perms := cfg.to_permission_set_with_options(
+		include_dev_origins: true
+		active_dev_origin:   'http://localhost:5173'
+	)
+	assert dev_perms.check('app.ping', 'main', 'http://localhost:5173')
+	assert dev_perms.check('window.show', 'main', 'http://localhost:5173')
+	assert dev_perms.check('window.hide', 'main', 'http://localhost:5173')
+	assert !dev_perms.check('window.hide', 'main', 'http://localhost:4173')
+	assert !dev_perms.check('app.prod_only', 'main', 'http://localhost:5173')
+
+	// Release builds ignore dev_origins completely even if include_dev_origins is true.
+	rel_perms := cfg.to_permission_set_internal(PermissionSetOptions{
+		include_dev_origins: true
+		active_dev_origin:   'http://localhost:5173'
+	}, true)
+	assert rel_perms.check('app.prod_only', 'main', 'vulpi://app')
+	assert !rel_perms.check('app.ping', 'main', 'http://localhost:5173')
+	assert !rel_perms.check('app.ping', 'main', 'vulpi://app')
+	assert !rel_perms.check('window.show', 'main', 'http://localhost:5173')
+	assert !rel_perms.check('window.hide', 'main', 'http://localhost:5173')
+}
+
+fn test_manifest_json_decode_error_omits_secret_snippets() {
+	secret_raw := '{"api_secret":"SUPER_SECRET_VALUE_999", broken_token}'
+	mut err_msg := ''
+	load_manifest_json(secret_raw) or { err_msg = err.msg() }
+	assert err_msg != ''
+	assert !err_msg.contains('SUPER_SECRET_VALUE_999')
+	assert !err_msg.contains('api_secret')
+	assert !err_msg.contains('broken_token')
+}

@@ -55,7 +55,7 @@ mut:
 }
 
 fn C.CreateJobObjectW(lpJobAttributes voidptr, lpName &u16) voidptr
-fn C.SetInformationJobObject(hJob voidptr, JobObjectInformationClass int, lpJobObjectInformation voidptr, cbJobObjectInformationLength u32) bool
+fn C.SetInformationJobObject(hJob voidptr, JobObjectInformationClass i32, lpJobObjectInformation voidptr, cbJobObjectInformationLength u32) bool
 fn C.AssignProcessToJobObject(hJob voidptr, hProcess voidptr) bool
 fn C.TerminateJobObject(hJob voidptr, uExitCode u32) bool
 fn C.TerminateProcess(hProcess voidptr, uExitCode u32) bool
@@ -87,6 +87,25 @@ fn platform_capabilities() ConfinementCapabilities {
 		job_objects:            true
 		restricted_token:       true
 		app_container_strategy: 'win32_job_kill_on_close+restricted_token'
+	}
+}
+
+// platform_check_policy_support verifies Windows confinement capabilities.
+fn platform_check_policy_support(policy ConfinementPolicy, caps ConfinementCapabilities) ! {
+	if policy.mandatory && !caps.job_objects {
+		return IError(ConfinementError{
+			reason:  .unsupported_os
+			message: 'vulpi.plugins.confinement: mandatory confinement requires Windows Job Objects'
+		})
+	}
+	for rule in expand_path_rules(policy) {
+		if rule.required && !os.exists(rule.path) {
+			return IError(ConfinementError{
+				reason:  .rule_path_missing
+				path:    rule.path
+				message: 'vulpi.plugins.confinement: required confinement path does not exist: "${rule.path}"'
+			})
+		}
 	}
 }
 
@@ -180,7 +199,7 @@ fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 			info.BasicLimitInformation.LimitFlags |= job_object_limit_process_time
 			info.BasicLimitInformation.PerProcessUserTimeLimit = i64(policy.max_cpu_seconds) * 10000000
 		}
-		if !C.SetInformationJobObject(job, job_object_extended_limit_info, &info, u32(sizeof(C.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))) {
+		if !C.SetInformationJobObject(job, i32(job_object_extended_limit_info), &info, u32(sizeof(C.JOBOBJECT_EXTENDED_LIMIT_INFORMATION))) {
 			err_code := C.GetLastError()
 			C.CloseHandle(job)
 			if policy.mandatory {

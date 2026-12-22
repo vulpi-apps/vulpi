@@ -15,7 +15,7 @@ $if windows {
 		size     u64
 		mtime_ns i64
 		ctime_ns i64
-		is_reg   int
+		is_reg   i32
 	}
 
 	fn C.vulpi_sidecar_win_open_nofollow(path &u16, out &C.VulpiSidecarWinFileStat) voidptr

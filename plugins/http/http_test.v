@@ -3,6 +3,7 @@ module http
 import compress.gzip
 import encoding.base64
 import net
+import net.ssl
 import os
 import time
 import vulpi.plugins.fs
@@ -1008,15 +1009,504 @@ fn test_repair_batch_ipv6_ssrf_cidr_redirect_case_and_policies() ! {
 	}) or { override_denied = true }
 	assert override_denied
 
-	// Shard 2 #4: HTTPS target over HTTPS proxy fails cleanly without corrupting outer TLS.
-	nested_client := HttpClient{
-		allowed_hosts:       ['example.com']
-		allow_private_proxy: true
-		proxy_url:           'https://127.0.0.1:4443'
+	// HTTP-3: HTTPS proxy URL parsing and TLS CONNECT over HTTPS proxy.
+	ep_https := parse_proxy_url('https://proxy.example.com:8443')!
+	assert ep_https.scheme == 'https'
+	assert ep_https.port == 8443
+	assert ep_https.host == 'proxy.example.com'
+
+	// Test HTTPS proxy TLS CONNECT -> plain HTTP target and nested HTTPS target over real TLS loopback proxy.
+	cert_path := os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'server.crt')
+	key_path := os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'server.key')
+	if os.is_file(cert_path) && os.is_file(key_path) {
+		mut probe_ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+		ssl_port := probe_ln.addr()!.port()!
+		probe_ln.close() or {}
+
+		mut ssl_ln := ssl.new_ssl_listener('127.0.0.1:${ssl_port}', ssl.SSLConnectConfig{
+			cert:     cert_path
+			cert_key: key_path
+		})!
+		defer { ssl_ln.shutdown() or {} }
+
+		mut probe_tgt := net.listen_tcp(.ip, '127.0.0.1:0')!
+		tgt_tls_port := probe_tgt.addr()!.port()!
+		probe_tgt.close() or {}
+
+		mut tgt_ssl_ln := ssl.new_ssl_listener('127.0.0.1:${tgt_tls_port}', ssl.SSLConnectConfig{
+			cert:     cert_path
+			cert_key: key_path
+		})!
+		defer { tgt_ssl_ln.shutdown() or {} }
+
+		spawn fn (mut l ssl.SSLListener) {
+			mut c := l.accept() or { return }
+			defer { c.shutdown() or {} }
+			mut buf := []u8{len: 2048}
+			_ = c.read(mut buf) or { 0 }
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nnested-tls') or {}
+		}(mut tgt_ssl_ln)
+
+		https_proxy_wire := chan string{cap: 1}
+		spawn fn (mut l ssl.SSLListener, out chan string) {
+			// Connection 1: plain HTTP over HTTPS proxy.
+			if mut c := l.accept() {
+				mut buf := []u8{len: 2048}
+				n := c.read(mut buf) or { 0 }
+				if n > 0 {
+					out <- buf[..n].bytestr()
+				}
+				c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhttps-proxy') or {}
+				c.shutdown() or {}
+			}
+			// Connection 2: CONNECT tunnel to HTTPS target (TLS inside TLS).
+			if mut c2 := l.accept() {
+				defer { c2.shutdown() or {} }
+				mut buf2 := []u8{len: 2048}
+				n2 := c2.read(mut buf2) or { 0 }
+				if n2 <= 0 {
+					return
+				}
+				req2 := buf2[..n2].bytestr()
+				first2 := req2.all_before('\r\n')
+				if first2.starts_with('CONNECT ') {
+					dest := first2.split(' ')[1]
+					mut up := net.dial_tcp(dest) or { return }
+					defer { up.close() or {} }
+					up.set_read_timeout(20 * time.millisecond)
+					c2.set_read_timeout(20 * time.millisecond)
+					c2.write_string('HTTP/1.1 200 Connection Established\r\n\r\n') or { return }
+					mut done := false
+					done_ptr := &done
+					spawn fn (mut pc ssl.SSLConn, mut uc net.TcpConn, dptr &bool) {
+						mut ubuf := []u8{len: 4096}
+						for {
+							if unsafe { *dptr } {
+								break
+							}
+							un := uc.read(mut ubuf) or {
+								if err.msg().contains('timed out') {
+									continue
+								}
+								break
+							}
+							if un <= 0 {
+								break
+							}
+							pc.write(ubuf[..un]) or { break }
+						}
+					}(mut c2, mut up, done_ptr)
+					mut pbuf := []u8{len: 4096}
+					for {
+						pn := c2.read(mut pbuf) or {
+							if err.msg().contains('timed out') || err.code() == -26624 {
+								continue
+							}
+							break
+						}
+						if pn <= 0 {
+							break
+						}
+						up.write(pbuf[..pn]) or { break }
+					}
+					unsafe {
+						*done_ptr = true
+					}
+				}
+			}
+		}(mut ssl_ln, https_proxy_wire)
+
+		https_proxy_client := HttpClient{
+			allowed_hosts:            ['example.com', '127.0.0.1']
+			allow_plain_http:         true
+			allow_private_proxy:      true
+			allow_private_network:    true
+			insecure_skip_tls_verify: true
+			disable_keep_alive:       true
+			proxy_url:                'https://127.0.0.1:${ssl_port}'
+			resolve_host:             fn (_h string) ![]string {
+				return ['93.184.216.34']
+			}
+		}
+		hp_resp := https_proxy_client.request(RequestOptions{
+			url: 'http://example.com/via-https-proxy'
+		})!
+		assert hp_resp.body == 'https-proxy'
+		hp_wire := <-https_proxy_wire
+		assert hp_wire.starts_with('GET http://example.com/via-https-proxy HTTP/1.1\r\n')
+
+		nested_resp := https_proxy_client.request(RequestOptions{
+			url: 'https://127.0.0.1:${tgt_tls_port}/nested'
+		})!
+		assert nested_resp.body == 'nested-tls'
 	}
-	mut nested_err := ''
-	nested_client.request(RequestOptions{
-		url: 'https://example.com/'
-	}) or { nested_err = err.msg() }
-	assert nested_err.contains('not supported')
+}
+
+// test_http1_keepalive_and_http9_pool_idle_timeout verifies HTTP-1 & HTTP-9.
+fn test_http1_keepalive_and_http9_pool_idle_timeout() ! {
+	assert HttpClient{}.pool_idle_timeout_ms == 90_000
+
+	mut ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { ln.close() or {} }
+	port := ln.addr()!.port()!
+	conn_count := chan int{cap: 4}
+	spawn fn (mut l net.TcpListener, counts chan int) {
+		mut seq := 0
+		for {
+			mut c := l.accept() or { return }
+			seq++
+			counts <- seq
+			mut buf := []u8{len: 1024}
+			_ = c.read(mut buf) or { 0 }
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok') or {}
+			time.sleep(80 * time.millisecond)
+			c.close() or {}
+		}
+	}(mut ln, conn_count)
+
+	// Verify TCP keepalive socket option is enabled on dialed TCP sockets (HTTP-1).
+	mut ka_tok := &StreamToken{}
+	mut probe_tcp := dial_tcp_with_deadline('127.0.0.1:${port}', time.now().add(2 * time.second),
+		true, ka_tok, KeepaliveTuning{
+			idle_s:          15
+			interval_s:      5
+			count:           3
+			user_timeout_ms: 30_000
+		})!
+	assert C.vulpi_http_get_keepalive_enabled(i32(probe_tcp.sock.handle)) == 1
+	probe_tcp.close() or {}
+	_ = <-conn_count
+
+	// Short custom pool_idle_timeout_ms expires pooled connection so 2nd request dials anew.
+	client := HttpClient{
+		allowed_hosts:        ['127.0.0.1']
+		pool_idle_timeout_ms: 25
+	}
+	assert client.request(RequestOptions{ url: 'http://127.0.0.1:${port}/p1' })!.body == 'ok'
+	c1 := <-conn_count
+	time.sleep(60 * time.millisecond)
+	assert client.request(RequestOptions{ url: 'http://127.0.0.1:${port}/p2' })!.body == 'ok'
+	c2 := <-conn_count
+	assert c2 == c1 + 1
+}
+
+// test_http2_socks5_and_env_var_error verifies HTTP-2 (RFC 1928 + RFC 1929 auth)
+// and unsupported proxy env var reporting.
+fn test_http2_socks5_and_env_var_error() ! {
+	// Unsupported proxy scheme must include env var name.
+	old_all := os.getenv('ALL_PROXY')
+	old_http := os.getenv('HTTP_PROXY')
+	old_https := os.getenv('HTTPS_PROXY')
+	defer {
+		if old_all == '' {
+			os.unsetenv('ALL_PROXY')
+		} else {
+			os.setenv('ALL_PROXY', old_all, true)
+		}
+		if old_http == '' {
+			os.unsetenv('HTTP_PROXY')
+		} else {
+			os.setenv('HTTP_PROXY', old_http, true)
+		}
+		if old_https == '' {
+			os.unsetenv('HTTPS_PROXY')
+		} else {
+			os.setenv('HTTPS_PROXY', old_https, true)
+		}
+	}
+	os.unsetenv('HTTP_PROXY')
+	os.unsetenv('HTTPS_PROXY')
+	os.setenv('ALL_PROXY', 'socks4://127.0.0.1:1080', true)
+	sys_c := HttpClient{
+		allowed_hosts:       ['example.com']
+		allow_plain_http:    true
+		use_system_proxy:    true
+		allow_private_proxy: true
+	}
+	mut bad_proxy_err := ''
+	sys_c.request(RequestOptions{ url: 'http://example.com/' }) or { bad_proxy_err = err.msg() }
+	assert bad_proxy_err.contains('ALL_PROXY')
+	assert bad_proxy_err.contains('socks4')
+	os.unsetenv('ALL_PROXY')
+
+	// Mock SOCKS5 server testing both no-auth (socks5://) and RFC 1929 user/pass (socks5h://).
+	mut s5_ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { s5_ln.close() or {} }
+	s5_port := s5_ln.addr()!.port()!
+	s5_targets := chan string{cap: 2}
+
+	spawn fn (mut l net.TcpListener, out chan string) {
+		for idx in 0 .. 2 {
+			mut c := l.accept() or { return }
+			mut gbuf := []u8{len: 16}
+			gn := c.read(mut gbuf) or {
+				c.close() or {}
+				continue
+			}
+			if gn < 3 || gbuf[0] != 0x05 {
+				c.close() or {}
+				continue
+			}
+			if idx == 1 {
+				// Require RFC 1929 user/pass auth on second connection.
+				c.write([u8(0x05), 0x02]) or {}
+				mut abuf := []u8{len: 64}
+				an := c.read(mut abuf) or { 0 }
+				if an < 5 || abuf[0] != 0x01 {
+					c.write([u8(0x01), 0x01]) or {}
+					c.close() or {}
+					continue
+				}
+				ulen := int(abuf[1])
+				user := abuf[2..2 + ulen].bytestr()
+				plen := int(abuf[2 + ulen])
+				pass := abuf[3 + ulen..3 + ulen + plen].bytestr()
+				if user != 'alice' || pass != 'secret' {
+					c.write([u8(0x01), 0x01]) or {}
+					c.close() or {}
+					continue
+				}
+				c.write([u8(0x01), 0x00]) or {}
+			} else {
+				c.write([u8(0x05), 0x00]) or {}
+			}
+
+			mut cbuf := []u8{len: 256}
+			cn := c.read(mut cbuf) or { 0 }
+			mut dest := ''
+			if cn >= 7 && cbuf[0] == 0x05 && cbuf[1] == 0x01 {
+				atyp := cbuf[3]
+				if atyp == 0x03 {
+					dlen := int(cbuf[4])
+					dest = cbuf[5..5 + dlen].bytestr()
+				}
+			}
+			out <- dest
+			c.write([u8(0x05), 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 80]) or {}
+			mut hbuf := []u8{len: 2048}
+			_ = c.read(mut hbuf) or { 0 }
+			c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsocks5') or {}
+			c.close() or {}
+		}
+	}(mut s5_ln, s5_targets)
+
+	c_noauth := HttpClient{
+		allowed_hosts:       ['remote.example']
+		allow_plain_http:    true
+		allow_private_proxy: true
+		disable_keep_alive:  true
+		proxy_url:           'socks5://127.0.0.1:${s5_port}'
+		resolve_host:        fn (_h string) ![]string {
+			return ['93.184.216.34']
+		}
+	}
+	r1 := c_noauth.request(RequestOptions{ url: 'http://remote.example/a' })!
+	assert r1.body == 'socks5'
+	s5_t1 := <-s5_targets
+	assert s5_t1 == 'remote.example'
+
+	c_auth := HttpClient{
+		allowed_hosts:       ['onion.example']
+		allow_plain_http:    true
+		allow_private_proxy: true
+		disable_keep_alive:  true
+		proxy_url:           'socks5h://alice:secret@127.0.0.1:${s5_port}'
+		resolve_host:        fn (_h string) ![]string {
+			return ['93.184.216.34']
+		}
+	}
+	r2 := c_auth.request(RequestOptions{ url: 'http://onion.example/b' })!
+	assert r2.body == 'socks5'
+	s5_t2 := <-s5_targets
+	assert s5_t2 == 'onion.example'
+
+	// Test socks= OS proxy blob parsing (HTTP-3).
+	chosen, bypass := parse_os_proxy_blob('socks=socks5://127.0.0.1:9050\nbypass=localhost',
+		'https')
+	assert chosen == 'socks5://127.0.0.1:9050'
+	assert bypass == 'localhost'
+}
+
+// test_http4_5_6_7_8_and_sec12 verifies HTTP-4, HTTP-5, HTTP-6, HTTP-7, HTTP-8, and SEC-12.
+fn test_http4_5_6_7_8_and_sec12() ! {
+	// HTTP-4: forward-compatible http2 boolean option.
+	h2_client := HttpClient{
+		allowed_hosts: ['example.com']
+		http2:         true
+		fetch:         fake_ok
+	}
+	assert h2_client.http2
+	assert h2_client.get('https://example.com/h2')! == 'body:https://example.com/h2'
+
+	// HTTP-7: RFC 9110 tchar header validation.
+	assert is_valid_http_token("X-Custom.Name+1!#$%&'*^_`|~")
+	assert !is_valid_http_token('Bad Header')
+	assert !is_valid_http_token('Bad:Header')
+	assert !is_valid_http_token('')
+	validate_headers({
+		"X-Custom.Name+1!#$%&'*^_`|~": 'ok'
+	})!
+
+	// HTTP-6: Typed HttpError with stage, redacted url, os_error.
+	err_client := HttpClient{
+		allowed_hosts: ['127.0.0.1']
+		timeout_ms:    500
+	}
+	mut got_http_err := false
+	_ = err_client.request(RequestOptions{
+		url: 'http://127.0.0.1:1/cb?access_token=secret123&ok=1'
+	}) or {
+		if err is HttpError {
+			got_http_err = true
+			assert err.stage == 'connect'
+			assert err.url.contains('access_token=[REDACTED]')
+			assert !err.url.contains('secret123')
+			assert err.os_error != ''
+		}
+		HttpResponse{}
+	}
+	assert got_http_err
+
+	// Loopback server for HTTP-5, HTTP-7, HTTP-8, SEC-12.
+	mut ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { ln.close() or {} }
+	port := ln.addr()!.port()!
+	spawn fn (mut l net.TcpListener) {
+		for {
+			mut c := l.accept() or { return }
+			mut buf := []u8{len: 4096}
+			n := c.read(mut buf) or { 0 }
+			if n <= 0 {
+				c.close() or {}
+				continue
+			}
+			req := buf[..n].bytestr()
+			first := req.all_before('\r\n')
+			if first.starts_with('PROPFIND ') {
+				c.write_string('HTTP/1.1 207 Multi-Status\r\nX-Weird.Header+1!: yes\r\nContent-Length: 4\r\nConnection: close\r\n\r\nprop') or {}
+			} else if first.contains('/userinfo') {
+				has_basic := req.contains('Authorization: Basic dXNlcjpwYXNz\r\n')
+				body := if has_basic { 'auth-ok' } else { 'no-auth' }
+				c.write_string('HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			} else if first.contains('/303-head') {
+				c.write_string('HTTP/1.1 303 See Other\r\nLocation: /303-target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') or {}
+			} else if first.contains('/303-target') {
+				body := if first.starts_with('HEAD ') { '' } else { 'not-head' }
+				hdr := if first.starts_with('HEAD ') { 'ok-head' } else { 'was-get' }
+				c.write_string('HTTP/1.1 200 OK\r\nX-Seen-Method: ${hdr}\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}') or {}
+			} else if first.contains('/302-no-loc') {
+				c.write_string('HTTP/1.1 302 Found\r\nContent-Length: 6\r\nConnection: close\r\n\r\nno-loc') or {}
+			} else if first.contains('/idle-stall') {
+				c.write_string('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n') or {}
+				c.write_string('2\r\nhi\r\n') or {}
+				time.sleep(400 * time.millisecond)
+			} else {
+				c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
+			}
+			c.close() or {}
+		}
+	}(mut ln)
+
+	// HTTP-8: Arbitrary RFC 9110 token method + HTTP-7 response header preserved.
+	c8 := HttpClient{
+		allowed_hosts:           ['127.0.0.1']
+		allow_url_userinfo:      true
+		default_redirect_policy: .follow
+	}
+	r_prop := c8.request(RequestOptions{
+		custom_method: 'PROPFIND'
+		url:           'http://127.0.0.1:${port}/dav'
+		headers:       {
+			'X-Req.Token+1': 'v'
+		}
+	})!
+	assert r_prop.status_code == 207
+	assert r_prop.body == 'prop'
+	assert r_prop.headers['x-weird.header+1!'] == 'yes'
+
+	// HTTP-8: allow_url_userinfo sends Basic auth and strips credentials from final_url.
+	r_ui := c8.request(RequestOptions{
+		url: 'http://user:pass@127.0.0.1:${port}/userinfo'
+	})!
+	assert r_ui.body == 'auth-ok'
+	assert !r_ui.final_url.contains('user:pass')
+	assert !r_ui.final_url.contains('@')
+	assert !r_ui.final_url.contains('pass')
+
+	// HTTP-8: 303 preserves HEAD.
+	r_303 := c8.request(RequestOptions{
+		method: .head
+		url:    'http://127.0.0.1:${port}/303-head'
+	})!
+	assert r_303.status_code == 200
+	assert r_303.headers['x-seen-method'] == 'ok-head'
+
+	// HTTP-8: 3xx without Location returns response as-is.
+	r_noloc := c8.request(RequestOptions{
+		url: 'http://127.0.0.1:${port}/302-no-loc'
+	})!
+	assert r_noloc.status_code == 302
+	assert r_noloc.body == 'no-loc'
+
+	// HTTP-5: no_timeout_ms (-1) and idle_timeout_ms triggers read timeout before total_timeout_ms.
+	assert no_timeout_ms == -1
+	assert c8.effective_total_timeout_ms(RequestOptions{ timeout_ms: no_timeout_ms }) == no_timeout_ms
+	mut idle_timed_out := false
+	_ = c8.request(RequestOptions{
+		url:              'http://127.0.0.1:${port}/idle-stall'
+		total_timeout_ms: no_timeout_ms
+		idle_timeout_ms:  75
+	}) or {
+		if err is HttpError {
+			idle_timed_out = err.stage == 'read' && err.os_error.contains('timed out')
+		}
+		HttpResponse{}
+	}
+	assert idle_timed_out
+
+	// SEC-12: CrossOriginBodyRedirectPolicy (.refuse / no_cross_origin_body_redirect / .strip_body_to_get).
+	sec12_client := HttpClient{
+		allowed_hosts: ['a.example.com', 'b.example.com']
+		request_fn:    fn (opts RequestOptions, _limit int) !HttpResponse {
+			if opts.url.starts_with('https://a.example.com') {
+				return HttpResponse{
+					status_code: 302
+					headers:     {
+						'location': 'https://b.example.com/target'
+					}
+				}
+			}
+			return HttpResponse{
+				status_code: 200
+				body:        '${opts.method}:${opts.body}'
+			}
+		}
+	}
+	for m in [HttpMethod.put, HttpMethod.patch, HttpMethod.delete] {
+		mut refused := false
+		_ = sec12_client.request(RequestOptions{
+			method:                        m
+			url:                           'https://a.example.com/upload'
+			body:                          'sensitive-payload'
+			redirect_policy:               .follow
+			no_cross_origin_body_redirect: true
+		}) or {
+			if err is HttpError {
+				if err.stage == 'redirect' && err.os_error.contains('redirect_denied') {
+					refused = true
+				}
+			}
+			HttpResponse{}
+		}
+		assert refused, 'expected SEC-12 redirect_denied for ${m}'
+
+		stripped := sec12_client.request(RequestOptions{
+			method:                            m
+			url:                               'https://a.example.com/upload'
+			body:                              'sensitive-payload'
+			redirect_policy:                   .follow
+			cross_origin_body_redirect_policy: .strip_body_to_get
+		})!
+		assert stripped.body == 'get:'
+	}
 }

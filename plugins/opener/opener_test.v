@@ -280,3 +280,134 @@ fn test_spawn_detached_no_shell_does_not_block() ! {
 		}
 	}
 }
+
+$if !windows {
+	#include <signal.h>
+
+	fn C.pipe(fds &i32) i32
+	fn C.signal(sig i32, handler voidptr) voidptr
+}
+
+// test_desk3_tel_exact_paths_public_policy_and_host_env verifies DESK-3:
+// `tel:` scheme, `exact_paths` without prefix descent, undeclared absolute
+// paths under policy, public `_with_policy` helpers, and AppImage host env restoration.
+fn test_desk3_tel_exact_paths_public_policy_and_host_env() ! {
+	assert validate_external_url('tel:+1-555-010-9988')! == 'tel:+1-555-010-9988'
+	assert validate_external_url('tel:00441234567890')! == 'tel:00441234567890'
+	for bad_tel in ['tel:', 'tel://+15551234', 'tel:abc', 'tel:+1;rm -rf /', 'tel:123$(id)'] {
+		mut denied := false
+		validate_external_url(bad_tel) or { denied = true }
+		assert denied, 'expected tel denial for "${bad_tel}"'
+	}
+
+	tmp := os.join_path(os.temp_dir(), 'vulpi_opener_desk3_${os.getpid()}')
+	os.rmdir_all(tmp) or {}
+	defer { os.rmdir_all(tmp) or {} }
+	own_dir := os.join_path(tmp, 'own_data')
+	child_file := os.join_path(own_dir, 'secret.txt')
+	os.mkdir_all(own_dir)!
+	os.write_file(child_file, 'secret')!
+
+	mut recorded := &RecordedCall{}
+	cfg := OpenerConfig{
+		root_config: fs.RootConfig{
+			app_id:       'demo'
+			app_dir:      tmp
+			app_data_dir: tmp
+		}
+		exact_paths: [own_dir]
+		policy:      capabilities.OpenerPolicy{
+			allowed_url_schemes: ['https', 'tel']
+			allowed_url_hosts:   ['docs.example.com']
+		}
+		dispatch:    fn [mut recorded] (action OpenerAction, target string, open_with string) ! {
+			recorded.action = action
+			recorded.target = target
+			recorded.open_with = open_with
+		}
+	}
+
+	open_url_with_policy('tel:+15550109988', '', cfg)!
+	assert recorded.action == .open_url
+	assert recorded.target == 'tel:+15550109988'
+
+	// Undeclared absolute path matching `exact_paths` succeeds without GrantRegistry.
+	opened_dir := open_path_with_policy('', own_dir, '', 'wv-1', cfg)!
+	assert opened_dir == os.real_path(own_dir)
+	revealed_dir := reveal_in_dir_with_policy('', own_dir, 'wv-1', cfg)!
+	assert revealed_dir == os.real_path(own_dir)
+
+	// Child file beneath `exact_paths` directory must be denied (no prefix descent).
+	mut child_denied := false
+	open_path_with_policy('', child_file, '', 'wv-1', cfg) or { child_denied = true }
+	assert child_denied
+
+	// AppImage host env restoration via LaunchOptions.
+	restored := build_child_env_map({
+		'APPDIR':                       '/tmp/.mount_DemoXYZ'
+		'LD_LIBRARY_PATH':              '/tmp/.mount_DemoXYZ/usr/lib:/custom/lib'
+		'VULPI_HOST_LD_LIBRARY_PATH':   '/usr/lib/host'
+		'PATH':                         '/tmp/.mount_DemoXYZ/usr/bin:/usr/bin'
+		'VULPI_HOST_PATH':              '/usr/local/bin:/usr/bin'
+		'XDG_DATA_DIRS':                '/tmp/.mount_DemoXYZ/usr/share:/usr/share'
+		'VULPI_HOST_XDG_DATA_DIRS':     ''
+		'VULPI_HOST_XDG_DATA_DIRS_SET': '0'
+	}, LaunchOptions{
+		env:              {
+			'VULPI_CUSTOM_ARG': '1'
+		}
+		restore_host_env: true
+	})
+	assert restored['LD_LIBRARY_PATH'] == '/usr/lib/host'
+	assert restored['PATH'] == '/usr/local/bin:/usr/bin'
+	assert 'XDG_DATA_DIRS' !in restored
+	assert restored['VULPI_CUSTOM_ARG'] == '1'
+}
+
+// test_sec7_life4_cloexec_and_sig_dfl_on_posix verifies SEC-7, V-4, LIFE-4, and
+// LaunchOptions cwd/env in child processes.
+fn test_sec7_life4_cloexec_and_sig_dfl_on_posix() ! {
+	$if !windows {
+		sh := os.find_abs_path_of_executable('sh') or { return }
+		tmp := os.join_path(os.temp_dir(), 'vulpi_opener_spawn_${os.getpid()}')
+		os.rmdir_all(tmp) or {}
+		defer { os.rmdir_all(tmp) or {} }
+		os.mkdir_all(tmp)!
+
+		// Open a non-CLOEXEC pipe FD in the parent process.
+		mut fds := [2]i32{}
+		assert C.pipe(&fds[0]) == 0
+		leak_r := int(fds[0])
+		leak_w := int(fds[1])
+		defer {
+			os.fd_close(leak_r)
+			os.fd_close(leak_w)
+		}
+
+		// Verify child preserves stdio (0,1,2), does NOT inherit leak_r/leak_w, and honors cwd + env.
+		out_file := os.join_path(tmp, 'child_check.txt')
+		script := 'pwd > "${out_file}"; echo "ENV=\$VULPI_TEST_VAR" >> "${out_file}"; ' +
+			'if (: <&0 >&1 >&2) 2>/dev/null; then echo "STDIO=1" >> "${out_file}"; else echo "STDIO=0" >> "${out_file}"; fi; ' +
+			'if (: <&${leak_r}) 2>/dev/null; then echo "LEAK=1" >> "${out_file}"; else echo "LEAK=0" >> "${out_file}"; fi'
+		code := run_command_with_options(sh, ['-c', script], LaunchOptions{
+			cwd: tmp
+			env: {
+				'VULPI_TEST_VAR': 'ok_val'
+			}
+		})!
+		assert code == 0
+		report := os.read_file(out_file)!
+		assert report.contains(os.real_path(tmp)) || report.contains(tmp)
+		assert report.contains('ENV=ok_val')
+		assert report.contains('STDIO=1')
+		assert report.contains('LEAK=0')
+
+		// Verify LIFE-4: SIGTERM/SIGINT reset to SIG_DFL even when parent ignores SIGTERM.
+		prev_term := C.signal(i32(os.Signal.term), voidptr(1)) // SIG_IGN = (void*)1
+		defer {
+			C.signal(i32(os.Signal.term), prev_term)
+		}
+		sig_code := run_command_with_options(sh, ['-c', 'kill -TERM \$\$'], LaunchOptions{})!
+		assert sig_code == 128 + int(os.Signal.term)
+	}
+}

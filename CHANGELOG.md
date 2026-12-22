@@ -4,6 +4,49 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-22
+
+### Added
+
+- **`vulpi dev` Hardening & Developer Ergonomics (`DEV-1` .. `DEV-9`):** Added numbered `[1/4]`
+  to `[4/4]` dev progress logs with elapsed timings (`DEV-1`), automatic frontend build skipping
+  with empty `vulpi_assets_gen.v` stub when `devUrl` is set (`DEV-2`), `SIGINT`/`SIGTERM`/`SIGHUP`
+  signal cleanup for the child app, `beforeDevCommand` process group, and `.vulpi/dev-url`
+  (`DEV-3`), configurable `build.devStopTimeoutMs` (default 3000 ms polling every 50 ms, `DEV-4`),
+  native `.h`/`.c`/`.m`/`.mm`/`.cpp` + `build.watchPaths`/`watchIgnore` + symlink-safe Linux
+  `inotify` watching (`DEV-5`), initial-build-failure retry loop unless `--once` (`DEV-6`),
+  `dev_origins` manifest/schema support (`DEV-8`), and dev staging of `bundle.resources` and
+  `bundle.external_bins` (`DEV-9`).
+- **CLI, Packaging, Schemas & Docs (`CLI-1` .. `CLI-11`, `PKG-1` .. `PKG-9`, `SEC-5`, `SEC-11`,
+  `DOC-1`, `DOC-2`, `DOC-4`):**
+  - Added `build.vFlags` per-profile support (`CLI-1`), unified shell/list `beforeBuildCommand`
+    and `beforeDevCommand` execution (`CLI-2`), active `vulpi` module version alignment checks
+    (`CLI-3`, `--allow-version-mismatch`), glibc 2.35 Linux CLI release builds + required
+    `linux-arm64-musl` (`CLI-4`), `--target <os>-<arch>` desktop triples (`CLI-5`), deprecated
+    top-level `resources` fallback with warning (`CLI-6`), filtered `vulpi check` targets (`CLI-7`),
+    automatic empty `vulpi_assets_gen.v` stub on `check`/`test` (`CLI-8`), project-aware `vulpi
+    capabilities` (`CLI-9`), desktop-aware `vulpi doctor` with `tcc`/`use_bundled_libgc` checks
+    (`CLI-10`, `V-5`), and comprehensive Tauri migration findings (`CLI-11`, `SEC-11`).
+  - Enforced Draft 2020-12 JSON Schema validation first in `vulpi permissions validate` (`SEC-5`).
+  - Extended `cmd/vulpi/codegen_specs.v` with `window.unminimize` (`DESK-6`), `window.min_size`
+    and `window.outer_size.frame_known` (`DESK-10`), `menu.set_accelerators` (`DESK-11`), and
+    `webview.devtoolsShortcut` schema support (`DESK-13`).
+  - Added full AppImage bundling (`linuxdeploy` + WebKit helper staging), pinned
+    `appimagetool`/`--runtime-file` SHA-256 verification, and `VULPI_HOST_*` `AppRun` preservation
+    (`PKG-1`..`PKG-3`); signed `--format app` with inside-out codesigning without `--deep`,
+    per-binary `external_bin_entitlements`, and `--options runtime` (`PKG-4`, `PKG-5`); emitted
+    `CFBundleVersion` and `CFBundleDisplayName` (`PKG-6`); added `bundle.dmg.files`, background,
+    and headless `.DS_Store` layout (`PKG-7`); added `xcrun actool` `.icon` compilation (`PKG-8`);
+    and propagated `bundle.minimum_system_version` to `-mmacosx-version-min` (`PKG-9`).
+  - Fixed `skills/` manifests and `vulpi://app` origin usage (`DOC-1`, `DOC-2`), added
+    [`docs/KNOWN_LIMITS.md`](docs/KNOWN_LIMITS.md) (`DOC-4`, `V-1`..`V-8`), and added CI probes
+    for `IPC-1`, `LIFE-1`, `LIFE-7`, and `DOC-1`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.21.0`
+  to `0.22.0`.
+
 ## [0.21.0] - 2026-12-21
 
 ### Added

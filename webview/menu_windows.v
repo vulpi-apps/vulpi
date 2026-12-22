@@ -3,7 +3,7 @@ module webview
 $if windows {
 	// on_windows_menu_check_toggle syncs native check-item toggles back into
 	// the stored V menu tree so subsequent rebuilds preserve the checked state.
-	fn on_windows_menu_check_toggle(ctx voidptr, c_id &char, checked int) {
+	fn on_windows_menu_check_toggle(ctx voidptr, c_id &char, checked i32) {
 		if ctx == unsafe { nil } || c_id == unsafe { nil } {
 			return
 		}
@@ -37,6 +37,7 @@ $if windows {
 		_ = prepared.scripts.len
 		_ = prepared.strings.len
 		_ = prepared.rgba_bufs.len
+		_ = prepared.png_bufs.len
 	}
 
 	// set_accelerator updates the keyboard shortcut of menu item `id`.
@@ -47,6 +48,15 @@ $if windows {
 		}
 		updated := mutate_stored_menu_tree(u64(wv.handle), id, .set_accelerator, canonical,
 			false)!
+		wv.set_menu(updated)!
+	}
+
+	// set_accelerators atomically updates multiple keyboard shortcuts (`DESK-11`).
+	pub fn (wv WindowsWebView) set_accelerators(updates map[string]string) ! {
+		updated, normalized := mutate_stored_menu_accelerators(u64(wv.handle), updates)!
+		if normalized.len == 0 {
+			return
+		}
 		wv.set_menu(updated)!
 	}
 
@@ -92,5 +102,6 @@ $if windows {
 		_ = prepared.scripts.len
 		_ = prepared.strings.len
 		_ = prepared.rgba_bufs.len
+		_ = prepared.png_bufs.len
 	}
 }

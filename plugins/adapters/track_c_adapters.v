@@ -5,6 +5,7 @@
 // dependencies into `vulpi.plugins.adapters`.
 module adapters
 
+import encoding.base64
 import json2
 import vulpi.capabilities
 import vulpi.ipc
@@ -396,51 +397,173 @@ fn (a Adapters) make_opener_for_command(cmd string) opener.Opener {
 }
 
 fn (a Adapters) handle_opener_open_url_with_policy(msg ipc.Message) !string {
-	a.require_capability(command_opener_open_url)!
-	trimmed := msg.payload.trim_space()
-	inp := if trimmed.starts_with('{') {
-		json2.decode[OpenerUrlInput](trimmed) or {
-			return error('vulpi.plugins.adapters: invalid opener.open_url JSON: ${err.msg()}')
-		}
-	} else {
-		OpenerUrlInput{
-			url: trimmed
-		}
-	}
-	a.make_opener_for_command(command_opener_open_url).open_url(inp.url, inp.open_with)!
-	return 'ok'
+	return a.handle_opener_open_url_impl(msg, command_opener_open_url)
 }
 
 fn (a Adapters) handle_opener_open_path_with_policy(msg ipc.Message) !string {
-	a.require_capability(command_opener_open_path)!
-	trimmed := msg.payload.trim_space()
-	inp := if trimmed.starts_with('{') {
-		json2.decode[OpenerPathInput](trimmed) or {
-			return error('vulpi.plugins.adapters: invalid opener.open_path JSON: ${err.msg()}')
-		}
-	} else {
-		OpenerPathInput{
-			path: trimmed
-		}
-	}
-	return a.make_opener_for_command(command_opener_open_path).open_path(inp.root, inp.path,
-		inp.open_with, a.window)
+	return a.handle_opener_open_path_impl(msg, command_opener_open_path)
 }
 
 fn (a Adapters) handle_opener_reveal_in_dir_with_policy(msg ipc.Message) !string {
-	a.require_capability(command_opener_reveal_in_dir)!
-	trimmed := msg.payload.trim_space()
-	inp := if trimmed.starts_with('{') {
-		json2.decode[OpenerPathInput](trimmed) or {
-			return error('vulpi.plugins.adapters: invalid opener.reveal_in_dir JSON: ${err.msg()}')
-		}
-	} else {
-		OpenerPathInput{
-			path: trimmed
+	return a.handle_opener_reveal_in_dir_impl(msg, command_opener_reveal_in_dir)
+}
+
+fn menu_json_str(m map[string]json2.Any, snake string, camel string) string {
+	if v := m[snake] {
+		if v !is json2.Null {
+			return v.str()
 		}
 	}
-	return a.make_opener_for_command(command_opener_reveal_in_dir).reveal_in_dir(inp.root,
-		inp.path, a.window)
+	if camel != '' {
+		if v := m[camel] {
+			if v !is json2.Null {
+				return v.str()
+			}
+		}
+	}
+	return ''
+}
+
+fn menu_json_bool(m map[string]json2.Any, snake string, camel string, def bool) bool {
+	if v := m[snake] {
+		if v is bool {
+			return v
+		}
+	}
+	if camel != '' {
+		if v := m[camel] {
+			if v is bool {
+				return v
+			}
+		}
+	}
+	return def
+}
+
+fn menu_json_int(m map[string]json2.Any, snake string, camel string, def int) int {
+	if v := m[snake] {
+		if v !is json2.Null {
+			return v.int()
+		}
+	}
+	if camel != '' {
+		if v := m[camel] {
+			if v !is json2.Null {
+				return v.int()
+			}
+		}
+	}
+	return def
+}
+
+fn menu_json_bytes(m map[string]json2.Any, snake string, camel string) ![]u8 {
+	raw_val := if v := m[snake] {
+		v
+	} else if camel != '' {
+		if v2 := m[camel] {
+			v2
+		} else {
+			return []u8{}
+		}
+	} else {
+		return []u8{}
+	}
+	if raw_val is json2.Null {
+		return []u8{}
+	}
+	if raw_val is string {
+		if raw_val == '' {
+			return []u8{}
+		}
+		return base64.decode_strict(raw_val) or {
+			return error('vulpi.plugins.adapters: invalid base64 in menu icon: ${err.msg()}')
+		}
+	}
+	if raw_val is []json2.Any {
+		mut out := []u8{cap: raw_val.len}
+		for elem in raw_val {
+			b := elem.int()
+			if b < 0 || b > 255 {
+				return error('vulpi.plugins.adapters: menu icon byte value ${b} out of range')
+			}
+			out << u8(b)
+		}
+		return out
+	}
+	return error('vulpi.plugins.adapters: invalid menu icon byte payload')
+}
+
+fn parse_desktop_about_options_any(raw json2.Any) !hosts.DesktopAboutOptions {
+	if raw !is map[string]json2.Any {
+		return error('vulpi.plugins.adapters: menu about_options must be a JSON object')
+	}
+	m := raw.as_map()
+	icon_rgba := menu_json_bytes(m, 'icon_rgba', 'iconRgba')!
+	mut icon_png := menu_json_bytes(m, 'icon_png', 'iconPng')!
+	if icon_png.len == 0 {
+		b64 := menu_json_str(m, 'icon_png_b64', 'iconPngB64').trim_space()
+		if b64 != '' {
+			icon_png = base64.decode_strict(b64) or {
+				return error('vulpi.plugins.adapters: invalid icon_png_b64 in menu about_options: ${err.msg()}')
+			}
+		}
+	}
+	return hosts.DesktopAboutOptions{
+		app_name:      menu_json_str(m, 'app_name', 'appName')
+		version:       menu_json_str(m, 'version', '')
+		copyright:     menu_json_str(m, 'copyright', '')
+		website:       menu_json_str(m, 'website', '')
+		icon_path:     menu_json_str(m, 'icon_path', 'iconPath')
+		website_label: menu_json_str(m, 'website_label', 'websiteLabel')
+		icon_rgba:     icon_rgba
+		icon_width:    menu_json_int(m, 'icon_width', 'iconWidth', 0)
+		icon_height:   menu_json_int(m, 'icon_height', 'iconHeight', 0)
+		icon_png:      icon_png
+	}
+}
+
+fn parse_desktop_menu_items_any(raw_arr []json2.Any) ![]hosts.DesktopMenuItem {
+	mut out := []hosts.DesktopMenuItem{cap: raw_arr.len}
+	for elem in raw_arr {
+		if elem !is map[string]json2.Any {
+			return error('vulpi.plugins.adapters: menu item must be a JSON object')
+		}
+		m := elem.as_map()
+		mut children := []hosts.DesktopMenuItem{}
+		if ch_any := m['children'] {
+			if ch_any is []json2.Any {
+				children = parse_desktop_menu_items_any(ch_any)!
+			}
+		}
+		mut about_opts := ?hosts.DesktopAboutOptions(none)
+		if ao := m['about_options'] {
+			if ao !is json2.Null {
+				about_opts = parse_desktop_about_options_any(ao)!
+			}
+		} else if ao2 := m['aboutOptions'] {
+			if ao2 !is json2.Null {
+				about_opts = parse_desktop_about_options_any(ao2)!
+			}
+		}
+		kind_raw := menu_json_str(m, 'kind', '')
+		role_raw := menu_json_str(m, 'role', '')
+		out << hosts.DesktopMenuItem{
+			kind:            if kind_raw != '' { kind_raw } else { 'action' }
+			id:              menu_json_str(m, 'id', '')
+			label:           menu_json_str(m, 'label', '')
+			enabled:         menu_json_bool(m, 'enabled', '', true)
+			children:        children
+			accelerator:     menu_json_str(m, 'accelerator', '')
+			role:            if role_raw != '' { role_raw } else { 'none' }
+			checked:         menu_json_bool(m, 'checked', '', false)
+			is_check:        menu_json_bool(m, 'is_check', 'isCheck', false)
+			visible:         menu_json_bool(m, 'visible', '', true)
+			icon_path:       menu_json_str(m, 'icon_path', 'iconPath')
+			about_options:   about_opts
+			emit_event_only: menu_json_bool(m, 'emit_event_only', 'emitEventOnly', false)
+		}
+	}
+	return out
 }
 
 fn decode_menu_items_payload(raw string) ![]hosts.DesktopMenuItem {
@@ -453,17 +576,41 @@ fn decode_menu_popup_payload(raw string) !([]hosts.DesktopMenuItem, bool, ?f64, 
 	if trimmed == '' {
 		return []hosts.DesktopMenuItem{}, false, none, none
 	}
-	if trimmed.starts_with('[') {
-		items := json2.decode[[]hosts.DesktopMenuItem](trimmed) or {
-			return error('vulpi.plugins.adapters: invalid menu JSON array: ${err.msg()}')
-		}
+	decoded := json2.decode[json2.Any](trimmed) or {
+		return error('vulpi.plugins.adapters: invalid menu JSON: ${err.msg()}')
+	}
+	if decoded is []json2.Any {
+		items := parse_desktop_menu_items_any(decoded)!
 		return items, false, none, none
 	}
-	inp := json2.decode[DesktopMenuItemsInput](trimmed) or {
-		return error('vulpi.plugins.adapters: invalid menu JSON object: ${err.msg()}')
+	if decoded !is map[string]json2.Any {
+		return error('vulpi.plugins.adapters: invalid menu JSON object')
 	}
-	has_coords := inp.x != none || inp.y != none
-	return inp.items, has_coords, inp.x, inp.y
+	obj := decoded.as_map()
+	mut items := []hosts.DesktopMenuItem{}
+	if items_any := obj['items'] {
+		if items_any is []json2.Any {
+			items = parse_desktop_menu_items_any(items_any)!
+		} else if items_any !is json2.Null {
+			return error('vulpi.plugins.adapters: menu items must be a JSON array')
+		}
+	}
+	mut has_coords := false
+	mut x_opt := ?f64(none)
+	mut y_opt := ?f64(none)
+	if xv := obj['x'] {
+		if xv !is json2.Null {
+			x_opt = xv.f64()
+			has_coords = true
+		}
+	}
+	if yv := obj['y'] {
+		if yv !is json2.Null {
+			y_opt = yv.f64()
+			has_coords = true
+		}
+	}
+	return items, has_coords, x_opt, y_opt
 }
 
 // handle_menu_set handles `menu.set`.

@@ -30,7 +30,8 @@ mut:
 	view webview.WebView
 }
 
-fn call_on_main_thread[T](op fn () !T) !T {
+// call_on_main_thread runs `op` synchronously on the native UI main thread and returns its result (`DESK-7`).
+pub fn call_on_main_thread[T](op fn () !T) !T {
 	if webview.is_main_thread() {
 		return op()
 	}
@@ -53,7 +54,8 @@ fn call_on_main_thread[T](op fn () !T) !T {
 	return got.val
 }
 
-fn run_on_main_thread(op fn () !) ! {
+// run_on_main_thread runs `op` synchronously on the native UI main thread (`DESK-7`).
+pub fn run_on_main_thread(op fn () !) ! {
 	_ = call_on_main_thread[bool](fn [op] () !bool {
 		op()!
 		return true
@@ -61,6 +63,25 @@ fn run_on_main_thread(op fn () !) ! {
 }
 
 const max_stale_channels = 4096
+
+// default_ipc_bin_ttl_ms is the default TTL in milliseconds for `vulpi://ipc-bin/` entries purged on navigation (`IPC-9`).
+pub const default_ipc_bin_ttl_ms = i64(60000)
+
+// OuterSizeStatus reports `window.outer_size` pixel dimensions alongside `frame_known` (`DESK-10`).
+pub struct OuterSizeStatus {
+pub:
+	width       int
+	height      int
+	frame_known bool = true
+}
+
+struct ChannelRun {
+	run_token  u64
+	window_id  int
+	generation u64
+mut:
+	terminated bool
+}
 
 // WebviewBackendConfig configures a `WebviewBackend` runtime host.
 pub struct WebviewBackendConfig {
@@ -175,10 +196,38 @@ pub:
 	graceful_signal_quit bool = true
 	// graceful_webdriver_quit quits the native main loop when a WebDriver `DELETE /session/:id` completes (default true).
 	graceful_webdriver_quit bool = true
+	// dev_url specifies the active dev server URL matched against manifest `dev_origins` in non-release builds (`DEV-8`).
+	dev_url string
+	// ipc_bin_ttl_ms sets an expiration TTL in milliseconds for `vulpi://ipc-bin/` entries purged on navigation (`IPC-9`).
+	ipc_bin_ttl_ms i64 = default_ipc_bin_ttl_ms
 	// on_page_load receives main-frame navigation phase transitions (`started`, `committed`, `finished`).
 	on_page_load ?fn (window_id int, ev webview.PageLoadEvent)
 	// on_close_requested is invoked before closing a window; returning true vetoes the close.
 	on_close_requested ?fn (window_id int) bool
+	// on_webview_ready is invoked after native webview construction and bridge/guard setup (`LIFE-6`).
+	on_webview_ready ?fn (window_id int, view voidptr)
+	// on_page_load_error receives main-frame load failures (`LIFE-2`).
+	on_page_load_error ?fn (window_id int, ev webview.PageLoadErrorEvent)
+	// on_web_process_terminated receives web content process termination notices (`LIFE-2`).
+	on_web_process_terminated ?fn (window_id int, ev webview.WebProcessTerminatedEvent)
+	// show_fallback_timeout_ms optionally auto-shows a hidden (`visible: false`) window (`LIFE-2`).
+	show_fallback_timeout_ms int
+	// exit_on_dbus_close controls whether GLib terminates when session D-Bus closes (`LIFE-5`, default true).
+	exit_on_dbus_close bool = true
+	// content_rules_schemes lists schemes gated by `content_rules_json` compilation (`WEB-1`).
+	content_rules_schemes []string
+	// content_rules_identifier overrides the persistent content rule list name (`WEB-2`).
+	content_rules_identifier string
+	// content_rules_store_dir overrides the content rule store directory (`WEB-2`).
+	content_rules_store_dir string
+	// on_content_rules_compiled receives async content rule compilation outcomes (`WEB-1`).
+	on_content_rules_compiled ?fn (window_id int, ok bool, err_msg string)
+	// devtools_shortcut_enabled enables Ctrl+Shift+I / Cmd+Option+I when devtools are allowed (`DESK-13`, default true).
+	devtools_shortcut_enabled bool = true
+	// on_notification_activated is invoked after focusing the window on notification activation (`DESK-2`).
+	on_notification_activated ?fn (ev webview.NotificationActivatedEvent)
+	// on_notification_closed receives desktop notification close events (`DESK-2`).
+	on_notification_closed ?fn (ev webview.NotificationClosedEvent)
 }
 
 // WebviewBackend implements `runtime.Backend` on top of real native
@@ -205,11 +254,16 @@ mut:
 	channel_seqs                 map[string]u64
 	channel_windows              map[string]int
 	channel_generations          map[string]u64
+	channel_runs                 map[string]ChannelRun
+	next_channel_run_token       u64
 	stale_channels               map[string]bool
 	stale_channel_order          []string
 	page_generations             map[int]u64
 	views                        map[int]webview.WebView
+	view_ids                     map[int]u64
 	windows                      map[int]window.Window
+	min_widths                   map[int]int
+	min_heights                  map[int]int
 	dropped_paths                map[string][]string
 	lifecycle_app                &App = unsafe { nil }
 	mobile_paused                bool
@@ -236,13 +290,41 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 		has_manifest = true
 	}
 	mut perms := cfg.perms
+	mut configured_dev_url := cfg.dev_url.trim_space()
+	if configured_dev_url == '' {
+		configured_dev_url = os.getenv('VULPI_DEV_URL').trim_space()
+	}
+	if configured_dev_url == '' && has_manifest {
+		configured_dev_url = manifest.dev_url.trim_space()
+	}
+	mut include_dev_origins := false
+	mut active_dev_origin := ''
+	if !webview.release_build() && configured_dev_url != '' {
+		dev_orig := webview.extract_origin(configured_dev_url)
+		url_orig := if cfg.url.trim_space() != '' {
+			webview.extract_origin(cfg.url.trim_space())
+		} else {
+			''
+		}
+		if dev_orig != '' && (url_orig == '' || url_orig == dev_orig) {
+			include_dev_origins = true
+			active_dev_origin = dev_orig
+		}
+	}
+	mut active_dev_origins := []string{}
 	if has_manifest {
-		manifest_perms := manifest.to_permission_set()
+		manifest_perms := manifest.to_permission_set_with_options(capabilities.PermissionSetOptions{
+			include_dev_origins: include_dev_origins
+			active_dev_origin:   active_dev_origin
+		})
 		for cap in manifest_perms.allow {
 			perms.grant(cap)
 		}
 		for cap in manifest_perms.deny {
 			perms.revoke(cap)
+		}
+		if include_dev_origins {
+			active_dev_origins = manifest.active_dev_origins_for(active_dev_origin)
 		}
 	}
 	router := ipc.new_router()
@@ -272,6 +354,10 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 		asset_registry: ar
 	}
 	b.router.attach_binary_store(mut b.binary_store)
+	mut b_ref := b
+	b.router.on_cancel(fn [mut b_ref] (target_id string) bool {
+		return b_ref.cancel_channel(target_id)
+	})
 	mut reg := webview.default_protocol_registry()
 	ar.install(mut reg, webview.default_asset_scheme) or {}
 	reg.set_csp_disabled(cfg.csp_disabled)
@@ -282,15 +368,38 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 			reg.set_csp(manifest.remote.csp)
 		}
 	}
+	expected_origin := b.effective_origin(cfg.url)
+	mut allowed_ipc_bin_origins := []string{}
+	if expected_origin != '' {
+		reg.set_cors_origin(expected_origin)
+		allowed_ipc_bin_origins << expected_origin
+	} else {
+		reg.set_cors_origin('vulpi://app')
+		allowed_ipc_bin_origins << 'vulpi://app'
+	}
+	for sub in cfg.allow_subframe_origins {
+		s := sub.trim_space()
+		if s != '' && s !in allowed_ipc_bin_origins {
+			allowed_ipc_bin_origins << s
+		}
+	}
+	if !webview.release_build() && active_dev_origins.len > 0 {
+		reg.set_dev_origins(active_dev_origins)
+		for dev_o in active_dev_origins {
+			if dev_o !in allowed_ipc_bin_origins {
+				allowed_ipc_bin_origins << dev_o
+			}
+		}
+	} else {
+		reg.set_dev_origins([]string{})
+	}
+	reg.set_require_ipc_bin_origin(true)
+	reg.set_ipc_bin_allowed_origins(allowed_ipc_bin_origins)
 	if cfg.assets.len > 0 {
 		reg.register_assets_map(cfg.assets)!
 	}
 	reg.attach_binary_store(&b.binary_store)
 	reg.set_ipc_bin_consume_on_fetch(true)
-	mut b_ref := b
-	reg.register_ipc_bin_invoke_handler(fn [mut b_ref] (req webview.ProtocolRequest) webview.ProtocolResponse {
-		return b_ref.handle_ipc_bin_invoke(req)
-	})
 	workers := if cfg.async_workers > 0 {
 		cfg.async_workers
 	} else {
@@ -299,6 +408,16 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	if workers > 0 {
 		q_cap := if cfg.ipc_queue_cap > 0 { cfg.ipc_queue_cap } else { 512 }
 		b.queue = ipc.new_dispatch_queue(b.router, workers, q_cap)!
+		reg.register_ipc_bin_invoke_handler(unsafe { nil })
+		reg.register_ipc_bin_invoke_async_handler(fn [mut b_ref] (req webview.ProtocolRequest, mut responder webview.SchemeResponder) {
+			mut resp_ptr := unsafe { &responder }
+			b_ref.dispatch_ipc_bin_async(req, mut resp_ptr)
+		})
+	} else {
+		reg.register_ipc_bin_invoke_async_handler(unsafe { nil })
+		reg.register_ipc_bin_invoke_handler(fn [mut b_ref] (req webview.ProtocolRequest) webview.ProtocolResponse {
+			return b_ref.handle_ipc_bin_invoke(req)
+		})
 	}
 	return b
 }
@@ -331,9 +450,12 @@ pub fn (mut b WebviewBackend) grant_capability(cap capabilities.Capability) {
 // set_ipc_bin_frame_token configures an expected `X-Vulpi-Frame-Token` secret
 // required on `vulpi://ipc-bin/__invoke/` requests when non-empty.
 pub fn (mut b WebviewBackend) set_ipc_bin_frame_token(token string) {
+	trimmed := token.trim_space()
 	b.mu.lock()
-	b.ipc_bin_frame_token = token.trim_space()
+	b.ipc_bin_frame_token = trimmed
 	b.mu.unlock()
+	mut reg := webview.default_protocol_registry()
+	reg.set_ipc_bin_frame_token(trimmed)
 }
 
 fn constant_time_token_match(a string, b string) bool {
@@ -347,24 +469,29 @@ fn constant_time_token_match(a string, b string) bool {
 	return diff == 0
 }
 
-fn ipc_bin_error_response(status int, reason string, msg string) webview.ProtocolResponse {
+fn ipc_bin_error_response(status int, reason string, msg string, err_code string) webview.ProtocolResponse {
+	mut hdrs := map[string]string{}
+	if err_code != '' {
+		hdrs['X-Vulpi-Error-Code'] = err_code
+	}
 	return webview.ProtocolResponse{
 		status:    status
 		reason:    reason
 		mime_type: 'text/plain; charset=utf-8'
 		body:      msg.bytes()
+		headers:   hdrs
 	}
 }
 
-// handle_ipc_bin_invoke enforces Origin, optional `X-Vulpi-Frame-Token`,
-// `max_payload_bytes`, and `PermissionSet` checks before dispatching raw
-// `POST`/`PUT` `vulpi://ipc-bin/__invoke/<cmd>` requests to binary handlers.
-pub fn (mut b WebviewBackend) handle_ipc_bin_invoke(req webview.ProtocolRequest) webview.ProtocolResponse {
-	cmd := req.path.trim_space()
-	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
-		|| cmd.contains('/') {
-		return ipc_bin_error_response(400, 'Bad Request', 'webview: invalid ipc-bin invoke command "${req.path}"')
+fn is_ipc_bin_child_frame_request(req webview.ProtocolRequest) bool {
+	if req.frame_kind == .child {
+		return true
 	}
+	dest := req.header('Sec-Fetch-Dest').trim_space().to_lower()
+	return dest in ['iframe', 'frame', 'embed', 'object']
+}
+
+fn (mut b WebviewBackend) validate_ipc_bin_invoke(req webview.ProtocolRequest) ?webview.ProtocolResponse {
 	b.mu.lock()
 	expected_origin := b.effective_origin(b.cfg.url)
 	subframes := b.cfg.allow_subframe_origins.clone()
@@ -376,41 +503,56 @@ pub fn (mut b WebviewBackend) handle_ipc_bin_invoke(req webview.ProtocolRequest)
 		ipc.default_max_message_bytes
 	}
 	expected_token := b.ipc_bin_frame_token
+	main_frame_only := b.cfg.bridge_main_frame_only
 	b.mu.unlock()
 
+	if main_frame_only && is_ipc_bin_child_frame_request(req) {
+		return ipc_bin_error_response(403, 'Forbidden', 'Forbidden: child frames cannot access ipc-bin',
+			'ipc_bin_forbidden_child_frame')
+	}
+	cmd := req.path.trim_space()
+	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
+		|| cmd.contains('/') {
+		return ipc_bin_error_response(400, 'Bad Request', 'webview: invalid ipc-bin invoke command "${req.path}"',
+			'bad_request')
+	}
 	req_origin := req.header('Origin').trim_space()
 	if req_origin == '' || req_origin.to_lower() == 'null'
 		|| !webview.is_bridge_origin_allowed(req_origin, expected_origin, subframes) {
-		return ipc_bin_error_response(403, 'Forbidden', 'webview: origin "${req_origin}" denied for ipc-bin invoke')
+		return ipc_bin_error_response(403, 'Forbidden', 'webview: origin "${req_origin}" denied for ipc-bin invoke',
+			'capability_denied')
 	}
 	req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
 	if expected_token != '' {
 		if req_tok == '' || !constant_time_token_match(req_tok, expected_token) {
-			return ipc_bin_error_response(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke')
+			return ipc_bin_error_response(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke',
+				'capability_denied')
 		}
 	} else if req_tok != '' {
-		return ipc_bin_error_response(403, 'Forbidden', 'webview: unexpected frame token for ipc-bin invoke')
+		return ipc_bin_error_response(403, 'Forbidden', 'webview: unexpected frame token for ipc-bin invoke',
+			'capability_denied')
 	}
 	if req.body.len > max_bytes {
-		return ipc_bin_error_response(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${max_bytes}')
+		return ipc_bin_error_response(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${max_bytes}',
+			'payload_too_large')
 	}
 	if !perms.check(cmd, window_name, req_origin) {
-		return ipc_bin_error_response(403, 'Forbidden', 'webview: capability denied for command "${cmd}"')
+		return ipc_bin_error_response(403, 'Forbidden', 'webview: capability denied for command "${cmd}"',
+			'capability_denied')
 	}
 	if !b.router.has_binary_handler(cmd) {
 		if b.router.has_handler(cmd) {
-			return ipc_bin_error_response(501, 'Not Implemented', 'webview: command "${cmd}" is not a binary handler')
+			return ipc_bin_error_response(501, 'Not Implemented', 'webview: command "${cmd}" is not a binary handler',
+				'not_binary_handler')
 		}
-		return ipc_bin_error_response(404, 'Not Found', 'ipc: unknown command "${cmd}"')
+		err_code := if webview.devtools_allowed() { 'unknown_command' } else { '' }
+		return ipc_bin_error_response(404, 'Not Found', 'ipc: unknown command "${cmd}"',
+			err_code)
 	}
-	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
-	if msg_id == '' {
-		msg_id = 'ipc-bin-invoke'
-	}
-	args_json := req.header('X-Vulpi-Args')
-	raw_bytes := b.router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
-		return ipc_bin_error_response(500, 'Internal Server Error', err.msg())
-	}
+	return none
+}
+
+fn ipc_bin_ok_response(raw_bytes []u8) webview.ProtocolResponse {
 	return webview.ProtocolResponse{
 		status:     200
 		reason:     'OK'
@@ -421,6 +563,61 @@ pub fn (mut b WebviewBackend) handle_ipc_bin_invoke(req webview.ProtocolRequest)
 		}
 		total_size: u64(raw_bytes.len)
 	}
+}
+
+// dispatch_ipc_bin_async handles `vulpi://ipc-bin/__invoke/<cmd>` asynchronously
+// using `b.queue` when `async_workers > 0` so native scheme callbacks never
+// block the UI thread (`IPC-3`).
+pub fn (mut b WebviewBackend) dispatch_ipc_bin_async(req webview.ProtocolRequest, mut responder &webview.SchemeResponder) {
+	if err_resp := b.validate_ipc_bin_invoke(req) {
+		responder.reply(err_resp)
+		return
+	}
+	cmd := req.path.trim_space()
+	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
+	if msg_id == '' {
+		msg_id = 'ipc-bin-invoke'
+	}
+	args_json := req.header('X-Vulpi-Args')
+	if b.queue != unsafe { nil } {
+		b.queue.submit_binary(cmd, msg_id, req.body, req.headers, args_json, fn [mut responder] (raw_bytes []u8, err_msg string) {
+			if err_msg != '' {
+				responder.reply(ipc_bin_error_response(500, 'Internal Server Error',
+					err_msg, 'handler_error'))
+				return
+			}
+			responder.reply(ipc_bin_ok_response(raw_bytes))
+		}) or {
+			responder.reply(ipc_bin_error_response(503, 'Service Unavailable', err.msg(),
+				'queue_full'))
+		}
+		return
+	}
+	raw_bytes := b.router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
+		responder.reply(ipc_bin_error_response(500, 'Internal Server Error', err.msg(),
+			'handler_error'))
+		return
+	}
+	responder.reply(ipc_bin_ok_response(raw_bytes))
+}
+
+// handle_ipc_bin_invoke enforces Origin, child-frame, optional `X-Vulpi-Frame-Token`,
+// `max_payload_bytes`, and `PermissionSet` checks before synchronously dispatching
+// `POST`/`PUT` `vulpi://ipc-bin/__invoke/<cmd>` requests when `async_workers == 0`.
+pub fn (mut b WebviewBackend) handle_ipc_bin_invoke(req webview.ProtocolRequest) webview.ProtocolResponse {
+	if err_resp := b.validate_ipc_bin_invoke(req) {
+		return err_resp
+	}
+	cmd := req.path.trim_space()
+	mut msg_id := req.header('X-Vulpi-Request-Id').trim_space()
+	if msg_id == '' {
+		msg_id = 'ipc-bin-invoke'
+	}
+	args_json := req.header('X-Vulpi-Args')
+	raw_bytes := b.router.dispatch_binary_raw(cmd, msg_id, req.body, req.headers, args_json) or {
+		return ipc_bin_error_response(500, 'Internal Server Error', err.msg(), 'handler_error')
+	}
+	return ipc_bin_ok_response(raw_bytes)
 }
 
 // effective_app_id returns the authoritative host application identifier.
@@ -551,12 +748,16 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 			}
 		}
 	}
+	effective_debug := webview.effective_debug_for_config(webview.Config{
+		debug:                  b.cfg.debug
+		allow_devtools_release: b.cfg.allow_devtools_release
+	})
 	return webview.Config{
 		title:                      title
 		width:                      width
 		height:                     height
 		url:                        target_url
-		debug:                      b.cfg.debug
+		debug:                      effective_debug
 		visible:                    b.cfg.visible
 		exit_on_last_window_closed: b.cfg.exit_on_last_window_closed
 		max_payload_bytes:          b.cfg.max_payload_bytes
@@ -575,6 +776,10 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		custom_schemes:             b.cfg.custom_schemes.clone()
 		trusted_origins:            b.cfg.trusted_origins.clone()
 		content_rules_json:         b.cfg.content_rules_json
+		content_rules_schemes:      b.cfg.content_rules_schemes.clone()
+		content_rules_identifier:   b.cfg.content_rules_identifier
+		content_rules_store_dir:    b.cfg.content_rules_store_dir
+		on_content_rules_compiled:  b.cfg.on_content_rules_compiled
 		disable_link_preconnect:    b.cfg.disable_link_preconnect
 		disable_webrtc:             b.cfg.disable_webrtc
 		navigation_filter:          b.cfg.navigation_filter
@@ -601,6 +806,12 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		icon_width:                 b.cfg.icon_width
 		icon_height:                b.cfg.icon_height
 		on_page_load:               b.cfg.on_page_load
+		on_page_load_error:         b.cfg.on_page_load_error
+		on_web_process_terminated:  b.cfg.on_web_process_terminated
+		show_fallback_timeout_ms:   b.cfg.show_fallback_timeout_ms
+		exit_on_dbus_close:         b.cfg.exit_on_dbus_close
+		on_webview_ready:           b.cfg.on_webview_ready
+		devtools_shortcut_enabled:  b.cfg.devtools_shortcut_enabled
 		on_close_requested:         b.cfg.on_close_requested
 		graceful_signal_quit:       b.cfg.graceful_signal_quit
 		graceful_webdriver_quit:    b.cfg.graceful_webdriver_quit
@@ -627,10 +838,24 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	b.mu.unlock()
 	mut b_ref := b
 	user_page_load := b.cfg.on_page_load
+	user_ready := b.cfg.on_webview_ready
+	window_name := b.cfg.window_name
 	base_cfg := b.build_webview_config(title, width, height)
 	wv_cfg := webview.Config{
 		...base_cfg
-		on_page_load: fn [mut b_ref, id, user_page_load] (_win_id int, ev webview.PageLoadEvent) {
+		on_webview_ready: fn [mut b_ref, id, user_ready, window_name] (native_id int, native_ptr voidptr) {
+			if native_id > 0 {
+				b_ref.mu.lock()
+				b_ref.view_ids[id] = u64(native_id)
+				b_ref.mu.unlock()
+				mut preg := webview.default_protocol_registry()
+				preg.register_webview_name(u64(native_id), window_name)
+			}
+			if cb := user_ready {
+				cb(id, native_ptr)
+			}
+		}
+		on_page_load:     fn [mut b_ref, id, user_page_load] (_win_id int, ev webview.PageLoadEvent) {
 			b_ref.handle_page_load_event(id, ev, user_page_load)
 		}
 	}
@@ -685,6 +910,8 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	b.views[id] = view
 	b.windows[id] = win
 	b.page_generations[id] = 1
+	b.min_widths[id] = b.cfg.min_width
+	b.min_heights[id] = b.cfg.min_height
 	is_primary := b.views.len == 1
 	if is_primary {
 		b.notification_focus_window_id = id
@@ -702,11 +929,38 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	}
 	if !already_wired {
 		webview.on_notification_activated(fn [mut b_ref] (ev webview.NotificationActivatedEvent) {
-			b_ref.focus_window(0) or {}
-			b_ref.emit_event(0, webview.notification_activated_event, json2.encode(ev)) or {}
+			b_ref.dispatch_notification_activated(ev)
+		})
+		webview.on_notification_closed(fn [mut b_ref] (ev webview.NotificationClosedEvent) {
+			b_ref.dispatch_notification_closed(ev)
 		})
 	}
 	return id
+}
+
+// dispatch_notification_activated focuses the window before invoking the
+// registered activation callback and emitting the activation event (`DESK-2`).
+pub fn (mut b WebviewBackend) dispatch_notification_activated(ev webview.NotificationActivatedEvent) {
+	b.focus_window(0) or {}
+	b.mu.lock()
+	act_cb := b.cfg.on_notification_activated
+	b.mu.unlock()
+	if cb := act_cb {
+		cb(ev)
+	}
+	b.emit_event(0, webview.notification_activated_event, json2.encode(ev)) or {}
+}
+
+// dispatch_notification_closed invokes the registered notification close
+// callback and emits the closed event (`DESK-2`).
+pub fn (mut b WebviewBackend) dispatch_notification_closed(ev webview.NotificationClosedEvent) {
+	b.mu.lock()
+	close_cb := b.cfg.on_notification_closed
+	b.mu.unlock()
+	if cb := close_cb {
+		cb(ev)
+	}
+	b.emit_event(0, webview.notification_closed_event, json2.encode(ev)) or {}
 }
 
 // destroy_window closes both the `window.Window` state and native `WebView`.
@@ -717,8 +971,12 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 		return error('vulpi.runtime: unknown window id ${id}')
 	}
 	mut win := b.windows[id] or { window.Window{} }
+	native_id := b.view_ids[id] or { u64(0) }
 	b.views.delete(id)
+	b.view_ids.delete(id)
 	b.windows.delete(id)
+	b.min_widths.delete(id)
+	b.min_heights.delete(id)
 	b.page_generations.delete(id)
 	b.purge_window_channels_locked(id)
 	no_more := b.views.len == 0
@@ -727,6 +985,12 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 		b.notification_focus_window_id = 0
 	}
 	b.mu.unlock()
+	if native_id != 0 {
+		mut preg := webview.default_protocol_registry()
+		preg.register_webview_ipc_bin_invoke_async_handler(native_id, unsafe { nil })
+		preg.register_webview_ipc_bin_invoke_handler(native_id, unsafe { nil })
+		preg.unregister_webview_name(native_id)
+	}
 	if clear_notif_focus {
 		webview.set_notification_focus_window(unsafe { nil })
 	}
@@ -869,27 +1133,52 @@ fn (mut b WebviewBackend) purge_window_channels_locked(window_id int) {
 		b.channel_windows.delete(cid)
 		b.channel_seqs.delete(cid)
 		b.channel_generations.delete(cid)
+		b.channel_runs.delete(cid)
 		b.record_stale_channel_locked(cid)
 	}
 }
 
 fn (mut b WebviewBackend) handle_page_load_event(window_id int, ev webview.PageLoadEvent, user_cb ?fn (window_id int, ev webview.PageLoadEvent)) {
 	mut gen := u64(0)
+	mut min_open_gen := u64(0)
+	mut should_purge_binaries := false
 	b.mu.lock()
+	ttl_ms := if b.cfg.ipc_bin_ttl_ms > 0 {
+		b.cfg.ipc_bin_ttl_ms
+	} else {
+		default_ipc_bin_ttl_ms
+	}
 	if window_id in b.views {
 		cur := b.page_generations[window_id] or { u64(1) }
 		if ev.phase == .committed {
 			gen = if ev.generation > cur { ev.generation } else { cur + 1 }
 			b.page_generations[window_id] = gen
 			b.purge_window_channels_locked(window_id)
+			should_purge_binaries = true
+		} else if ev.phase == .started {
+			gen = if ev.generation > cur { ev.generation } else { cur }
+			b.page_generations[window_id] = gen
+			b.purge_window_channels_locked(window_id)
+			should_purge_binaries = true
 		} else {
 			gen = if ev.generation > cur { ev.generation } else { cur }
 			b.page_generations[window_id] = gen
+		}
+		for _, g in b.page_generations {
+			if g > 0 && (min_open_gen == 0 || g < min_open_gen) {
+				min_open_gen = g
+			}
 		}
 	} else {
 		gen = ev.generation
 	}
 	b.mu.unlock()
+	if should_purge_binaries {
+		if min_open_gen > 1 {
+			b.binary_store.purge_before_generation(min_open_gen)
+		}
+		b.binary_store.purge_expired(ttl_ms)
+	}
 	if cb := user_cb {
 		cb(window_id, webview.PageLoadEvent{
 			url:        ev.url
@@ -914,12 +1203,127 @@ pub fn (b &WebviewBackend) page_generation(window_id int) !u64 {
 	return gen
 }
 
+// begin_channel_run starts a tracked streaming run for `channel_id`, returning a
+// unique internal run instance token (`IPC-8`).
+pub fn (mut b WebviewBackend) begin_channel_run(window_id int, channel_id string) !u64 {
+	if channel_id.trim_space() == '' {
+		return error('vulpi.runtime: begin_channel_run requires a non-empty channel_id')
+	}
+	target_id := b.resolve_window_id(window_id)!
+	tok := b.router.begin_stream(channel_id)!
+	b.mu.lock()
+	cur_gen := b.page_generations[target_id] or { u64(1) }
+	b.channel_windows[channel_id] = target_id
+	b.channel_generations[channel_id] = cur_gen
+	b.channel_seqs.delete(channel_id)
+	b.channel_runs[channel_id] = ChannelRun{
+		run_token:  tok
+		window_id:  target_id
+		generation: cur_gen
+		terminated: false
+	}
+	b.mu.unlock()
+	return tok
+}
+
+// emit_channel_run_data emits one data chunk iff `run_token` matches the active run (`IPC-8`).
+pub fn (mut b WebviewBackend) emit_channel_run_data(window_id int, channel_id string, run_token u64, payload_json string) ! {
+	if channel_id.trim_space() == '' || run_token == 0 {
+		return error('vulpi.runtime: emit_channel_run_data requires non-empty channel_id and run_token')
+	}
+	b.mu.lock()
+	run := b.channel_runs[channel_id] or {
+		b.mu.unlock()
+		return error('vulpi.runtime: channel "${channel_id}" has no active run')
+	}
+	if run.terminated || run.run_token != run_token {
+		b.mu.unlock()
+		return error('vulpi.runtime: stale or terminated channel run for "${channel_id}"')
+	}
+	expected_gen := run.generation
+	b.mu.unlock()
+	b.emit_channel_with_generation(window_id, expected_gen, channel_id, .data, payload_json)!
+}
+
+// emit_channel_run_end atomically claims and emits the single terminal `.end` frame (`IPC-8`).
+pub fn (mut b WebviewBackend) emit_channel_run_end(window_id int, channel_id string, run_token u64, payload_json string) ! {
+	b.finish_channel_run(window_id, channel_id, run_token, .end, .end, payload_json)!
+}
+
+// emit_channel_run_error atomically claims and emits the single terminal `.error` frame (`IPC-8`).
+pub fn (mut b WebviewBackend) emit_channel_run_error(window_id int, channel_id string, run_token u64, payload_json string) ! {
+	b.finish_channel_run(window_id, channel_id, run_token, .error, .error, payload_json)!
+}
+
+fn (mut b WebviewBackend) finish_channel_run(window_id int, channel_id string, run_token u64, event_kind ipc.ChannelEventKind, term_kind ipc.StreamTerminalKind, payload_json string) ! {
+	if channel_id.trim_space() == '' || run_token == 0 {
+		return error('vulpi.runtime: finish_channel_run requires non-empty channel_id and run_token')
+	}
+	b.mu.lock()
+	mut run := b.channel_runs[channel_id] or {
+		b.mu.unlock()
+		return error('vulpi.runtime: channel "${channel_id}" has no active run')
+	}
+	if run.terminated || run.run_token != run_token {
+		b.mu.unlock()
+		return error('vulpi.runtime: terminal frame already emitted or superseded for "${channel_id}"')
+	}
+	if !b.router.finish_stream(channel_id, run_token, term_kind) {
+		b.mu.unlock()
+		return error('vulpi.runtime: terminal frame already claimed for "${channel_id}"')
+	}
+	run.terminated = true
+	b.channel_runs[channel_id] = run
+	expected_gen := run.generation
+	b.mu.unlock()
+	b.emit_channel_with_generation(window_id, expected_gen, channel_id, event_kind,
+		payload_json)!
+}
+
+// cancel_channel cancels an active channel stream, guaranteeing at most one
+// terminal frame and returning true whenever an active stream was cancelled (`IPC-8`).
+pub fn (mut b WebviewBackend) cancel_channel(channel_id string) bool {
+	if channel_id.trim_space() == '' {
+		return false
+	}
+	b.mu.lock()
+	mut win_id := 0
+	mut tok := u64(0)
+	mut had_active := false
+	if mut run := b.channel_runs[channel_id] {
+		if !run.terminated {
+			run.terminated = true
+			b.channel_runs[channel_id] = run
+			win_id = run.window_id
+			tok = run.run_token
+			had_active = true
+		}
+	} else if wid := b.channel_windows[channel_id] {
+		win_id = wid
+		had_active = true
+	}
+	b.mu.unlock()
+	if !had_active {
+		return false
+	}
+	if tok != 0 {
+		_ = b.router.finish_stream(channel_id, tok, .cancelled)
+	}
+	if win_id > 0 {
+		b.emit_channel(win_id, channel_id, .end, '{"cancelled":true}') or {}
+	} else {
+		b.close_channel(channel_id)
+	}
+	return true
+}
+
 // close_channel forgets tracked sequence and generation metadata for `channel_id`.
 pub fn (mut b WebviewBackend) close_channel(channel_id string) {
 	b.mu.lock()
 	b.channel_seqs.delete(channel_id)
 	b.channel_windows.delete(channel_id)
 	b.channel_generations.delete(channel_id)
+	b.channel_runs.delete(channel_id)
 	b.mu.unlock()
 }
 
@@ -1263,6 +1667,101 @@ pub fn (mut b WebviewBackend) minimize_window(window_id int) ! {
 	b.mu.unlock()
 }
 
+// unminimize_window restores `window_id` from minimized state (`DESK-6`).
+pub fn (mut b WebviewBackend) unminimize_window(window_id int) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view] () ! {
+		webview.unminimize_view(view)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.restore() or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// min_size returns the configured minimum dimensions `(width, height)` (`DESK-10`).
+pub fn (b &WebviewBackend) min_size() !(int, int) {
+	if b.cfg.min_width < 0 || b.cfg.min_height < 0 {
+		return error('vulpi.runtime: invalid negative min_size')
+	}
+	return b.cfg.min_width, b.cfg.min_height
+}
+
+// set_min_size updates the minimum allowed window dimensions for `window_id` (`DESK-10`).
+pub fn (mut b WebviewBackend) set_min_size(window_id int, width int, height int) ! {
+	if width < 0 || height < 0 {
+		return error('vulpi.runtime: min_size dimensions must be non-negative')
+	}
+	target_id := b.resolve_window_id(window_id)!
+	b.mu.lock()
+	b.min_widths[target_id] = width
+	b.min_heights[target_id] = height
+	b.mu.unlock()
+}
+
+// window_min_size returns `window_id`'s minimum allowed dimensions in physical pixels (`DESK-10`).
+pub fn (mut b WebviewBackend) window_min_size(window_id int) !webview.WindowSize {
+	target_id := b.resolve_window_id(window_id)!
+	b.mu.lock()
+	mw := b.min_widths[target_id] or { b.cfg.min_width }
+	mh := b.min_heights[target_id] or { b.cfg.min_height }
+	b.mu.unlock()
+	return webview.WindowSize{
+		width:  mw
+		height: mh
+	}
+}
+
+// outer_size_with_status returns outer window dimensions plus whether final WM
+// decoration frame extents are known (`DESK-10`).
+pub fn (mut b WebviewBackend) outer_size_with_status(window_id int) !OuterSizeStatus {
+	outer := b.window_outer_size(window_id)!
+	if outer.width <= 0 || outer.height <= 0 {
+		return OuterSizeStatus{
+			width:       outer.width
+			height:      outer.height
+			frame_known: false
+		}
+	}
+	backend := b.gdk_backend(window_id)
+	if backend == 'wayland' {
+		if inner := b.window_inner_size(window_id) {
+			if inner.width > 0 && inner.height > 0 && outer.width == inner.width
+				&& outer.height == inner.height {
+				return OuterSizeStatus{
+					width:       outer.width
+					height:      outer.height
+					frame_known: false
+				}
+			}
+		}
+	}
+	return OuterSizeStatus{
+		width:       outer.width
+		height:      outer.height
+		frame_known: true
+	}
+}
+
+// set_menu_accelerators batch-updates native menu item shortcuts on `window_id` (`DESK-11`).
+pub fn (mut b WebviewBackend) set_menu_accelerators(window_id int, updates map[string]string) ! {
+	_, view := b.get_view(window_id)!
+	cloned := updates.clone()
+	run_on_main_thread(fn [view, cloned] () ! {
+		webview.set_menu_accelerators(view, cloned)!
+	})!
+}
+
+// guard_status returns the live WebView security guard status for `window_id` (`WEB-4`).
+pub fn (mut b WebviewBackend) guard_status(window_id int) !webview.GuardStatus {
+	_, view := b.get_view(window_id)!
+	return call_on_main_thread[webview.GuardStatus](fn [view] () !webview.GuardStatus {
+		return webview.view_guard_status(view)
+	})
+}
+
 // is_window_maximized reports whether `window_id` is maximized.
 pub fn (mut b WebviewBackend) is_window_maximized(window_id int) !bool {
 	_, view := b.get_view(window_id)!
@@ -1454,11 +1953,34 @@ fn (mut h WebviewWindowHost) window_inner_size(id int) !hosts.WindowSizePayload 
 }
 
 fn (mut h WebviewWindowHost) window_outer_size(id int) !hosts.WindowSizePayload {
-	sz := h.backend.window_outer_size(id)!
+	st := h.backend.outer_size_with_status(id)!
 	return hosts.WindowSizePayload{
-		width:  sz.width
-		height: sz.height
+		width:       st.width
+		height:      st.height
+		frame_known: st.frame_known
 	}
+}
+
+fn (mut h WebviewWindowHost) window_outer_size_with_status(id int) !hosts.WindowSizePayload {
+	st := h.backend.outer_size_with_status(id)!
+	return hosts.WindowSizePayload{
+		width:       st.width
+		height:      st.height
+		frame_known: st.frame_known
+	}
+}
+
+fn (mut h WebviewWindowHost) window_min_size(id int) !hosts.WindowSizePayload {
+	sz := h.backend.window_min_size(id)!
+	return hosts.WindowSizePayload{
+		width:       sz.width
+		height:      sz.height
+		frame_known: true
+	}
+}
+
+fn (mut h WebviewWindowHost) unminimize_window(id int) ! {
+	h.backend.unminimize_window(id)!
 }
 
 fn (mut h WebviewWindowHost) window_outer_position(id int) !hosts.WindowPositionPayload {
@@ -1680,23 +2202,25 @@ fn desktop_menu_items_to_webview(items []hosts.DesktopMenuItem) ![]webview.MenuI
 				icon_rgba:     opts.icon_rgba.clone()
 				icon_width:    opts.icon_width
 				icon_height:   opts.icon_height
+				icon_png:      opts.icon_png.clone()
 			})
 		} else {
 			none
 		}
 		out << webview.MenuItem{
-			kind:          kind
-			id:            item.id
-			label:         item.label
-			enabled:       item.enabled
-			children:      children
-			accelerator:   item.accelerator
-			role:          role
-			checked:       item.checked
-			is_check:      item.is_check
-			visible:       item.visible
-			icon_path:     item.icon_path
-			about_options: about_opts
+			kind:            kind
+			id:              item.id
+			label:           item.label
+			enabled:         item.enabled
+			children:        children
+			accelerator:     item.accelerator
+			role:            role
+			checked:         item.checked
+			is_check:        item.is_check
+			visible:         item.visible
+			icon_path:       item.icon_path
+			about_options:   about_opts
+			emit_event_only: item.emit_event_only
 		}
 	}
 	return out
@@ -1746,6 +2270,10 @@ fn (mut h WebviewDesktopHost) menu_set_accelerator(id string, accelerator string
 	run_on_main_thread(fn [view, id, accelerator] () ! {
 		webview.set_menu_accelerator(view, id, accelerator)!
 	})!
+}
+
+fn (mut h WebviewDesktopHost) menu_set_accelerators(updates map[string]string) ! {
+	h.backend.set_menu_accelerators(0, updates)!
 }
 
 fn (mut h WebviewDesktopHost) menu_set_checked(id string, checked bool) ! {
@@ -1858,8 +2386,9 @@ fn (mut h WebviewDesktopHost) notification_show(inp hosts.DesktopNotificationInp
 	h.backend.notification_tickets << ticket
 	h.backend.mu.unlock()
 	return hosts.DesktopNotificationPayload{
-		id:    ticket.notification_id()
-		state: state_str
+		id:            ticket.notification_id()
+		state:         state_str
+		error_message: ticket.error_message()
 	}
 }
 
@@ -2064,6 +2593,25 @@ pub fn (mut b WebviewBackend) register_adapters(ads hosts.Bindings) ! {
 	ads.register_with_specs(mut b.router)!
 }
 
+// register_adapters_only binds `b`'s hosts into `ads` and registers only the
+// commands listed in `only` (`IPC-12`).
+pub fn (mut b WebviewBackend) register_adapters_only(ads hosts.Bindings, only []string) ! {
+	b.bind_window_adapters(ads)
+	if ads is hosts.SelectiveBindings {
+		ads.register_only_with_specs(mut b.router, only)!
+		return
+	}
+	ads.register_with_specs(mut b.router)!
+}
+
+// permission_set returns a snapshot of the backend's active `capabilities.PermissionSet` (`IPC-12`).
+pub fn (b &WebviewBackend) permission_set() capabilities.PermissionSet {
+	mut mb := unsafe { b }
+	mb.mu.lock()
+	defer { mb.mu.unlock() }
+	return mb.perms
+}
+
 // router returns a mutable reference to `b`'s underlying `ipc.Router`.
 pub fn (mut b WebviewBackend) router() &ipc.Router {
 	return &b.router
@@ -2213,9 +2761,55 @@ pub fn (mut b WebviewBackend) register_asset(path string, data []u8, mime_type s
 	webview.register_protocol_asset(path, data, mime_type)!
 }
 
-// put_binary stores a binary payload in the `vulpi://ipc-bin/` store.
+// put_binary stores a binary payload in the `vulpi://ipc-bin/` store tagged with
+// the current active page generation (`IPC-9`). If `payload.id` is empty, a
+// 128-bit CSPRNG hex identifier is generated (`SEC-9`).
 pub fn (mut b WebviewBackend) put_binary(payload ipc.BinaryPayload) !string {
-	return b.binary_store.put(payload)
+	mut id := payload.id.trim_space()
+	if id == '' {
+		id = ipc.generate_binary_id()!
+	}
+	b.mu.lock()
+	mut min_gen := u64(0)
+	for _, g in b.page_generations {
+		if g > 0 && (min_gen == 0 || g < min_gen) {
+			min_gen = g
+		}
+	}
+	b.mu.unlock()
+	if min_gen > 0 {
+		return b.binary_store.put_for_generation(ipc.BinaryPayload{
+			id:        id
+			mime_type: payload.mime_type
+			data:      payload.data
+			headers:   payload.headers
+		}, min_gen, false)
+	}
+	return b.binary_store.put(ipc.BinaryPayload{
+		id:        id
+		mime_type: payload.mime_type
+		data:      payload.data
+		headers:   payload.headers
+	})
+}
+
+// put_binary_for_window stores a binary payload scoped to `window_id`'s current
+// page generation for automatic cleanup on navigation (`IPC-9`).
+pub fn (mut b WebviewBackend) put_binary_for_window(window_id int, payload ipc.BinaryPayload, one_shot bool) !string {
+	target_id := b.resolve_window_id(window_id)!
+	mut id := payload.id.trim_space()
+	if id == '' {
+		id = ipc.generate_binary_id()!
+	}
+	b.mu.lock()
+	gen := b.page_generations[target_id] or { u64(1) }
+	b.mu.unlock()
+	return b.binary_store.put_for_generation(ipc.BinaryPayload{
+		id:        id
+		mime_type: payload.mime_type
+		data:      payload.data
+		headers:   payload.headers
+	}, gen, one_shot)
 }
 
 // attach_lifecycle_app binds `app` so mobile lifecycle transitions (`on_pause`,

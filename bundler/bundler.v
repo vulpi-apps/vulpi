@@ -12,6 +12,19 @@ import encoding.xml
 import os
 import semver
 
+// DmgFileEntry declares an additional file or folder staged into a macOS DMG image.
+pub struct DmgFileEntry {
+pub:
+	// src is the relative source file or directory path inside the project.
+	src string
+	// dst is the optional relative destination path inside the DMG root.
+	dst string
+	// x is the optional Finder/DS_Store X coordinate inside the DMG window.
+	x int
+	// y is the optional Finder/DS_Store Y coordinate inside the DMG window.
+	y int
+}
+
 // PackageConfig describes an application package to bundle.
 pub struct PackageConfig {
 pub:
@@ -125,9 +138,30 @@ pub:
 	minimum_system_version string
 	// copyright sets `NSHumanReadableCopyright` in macOS `Info.plist`.
 	copyright string
-	// adhoc_sign enables ad-hoc macOS code signing (`codesign --force --deep --sign -`)
+	// adhoc_sign enables ad-hoc macOS code signing (`codesign --force --sign - --options runtime`)
 	// when `codesign_identity` is empty.
 	adhoc_sign bool
+	// external_bin_entitlements maps external_bins entries (or canonical binary names)
+	// to dedicated macOS entitlements plist paths.
+	external_bin_entitlements map[string]string
+	// build_version sets macOS `CFBundleVersion` (defaults to `version`).
+	build_version string
+	// display_name sets macOS `CFBundleDisplayName` (defaults to capitalized `name`).
+	display_name string
+	// dmg_files lists extra files/folders staged into the macOS `.dmg` root.
+	dmg_files []DmgFileEntry
+	// icon_composer_path sets a relative `.icon` document compiled via `xcrun actool`.
+	icon_composer_path string
+	// appimage_full_bundle enables full self-contained AppImage mode (linuxdeploy GTK/GStreamer + WebKit helpers).
+	appimage_full_bundle bool
+	// appimagetool_path sets an explicit path to a pinned `appimagetool` binary.
+	appimagetool_path string
+	// appimage_runtime_file sets an explicit path to a pinned AppImage runtime file (`--runtime-file`).
+	appimage_runtime_file string
+	// appimagetool_sha256 verifies SHA-256 of `appimagetool_path` when set.
+	appimagetool_sha256 string
+	// appimage_runtime_sha256 verifies SHA-256 of `appimage_runtime_file` when set.
+	appimage_runtime_sha256 string
 	// mobile_min_sdk sets Android minSdkVersion (default 24).
 	mobile_min_sdk int = 24
 	// mobile_target_sdk sets Android targetSdkVersion (default 34).
@@ -275,6 +309,49 @@ pub fn (c PackageConfig) validate() ! {
 	validate_resource_entries(c.resource_dirs)!
 	if c.info_plist_merge != '' {
 		validate_relative_path('info_plist_merge', c.info_plist_merge)!
+	}
+	for eb_key, eb_ent in c.external_bin_entitlements {
+		if eb_key.trim_space() == '' || eb_key.contains('\n') || eb_key.contains('\r') {
+			return error('package external_bin_entitlements key "${eb_key}" is invalid')
+		}
+		validate_relative_path('external_bin_entitlements', eb_ent)!
+	}
+	if c.build_version.contains('\n') || c.build_version.contains('\r') {
+		return error('package build_version must be a single line')
+	}
+	if c.display_name.contains('\n') || c.display_name.contains('\r') {
+		return error('package display_name must be a single line')
+	}
+	for df in c.dmg_files {
+		validate_relative_path('dmg_files.src', df.src)!
+		if df.dst != '' {
+			validate_relative_path('dmg_files.dst', df.dst)!
+		}
+	}
+	if c.icon_composer_path != '' {
+		validate_relative_path('icon_composer_path', c.icon_composer_path)!
+		if !c.icon_composer_path.to_lower().ends_with('.icon') {
+			return error('package icon_composer_path "${c.icon_composer_path}" must end in .icon')
+		}
+	}
+	for label, tool_path in {
+		'appimagetool_path':     c.appimagetool_path
+		'appimage_runtime_file': c.appimage_runtime_file
+	} {
+		if tool_path != '' {
+			if tool_path.contains('\n') || tool_path.contains('\r') || tool_path.contains('\0')
+				|| tool_path.split('/').any(it == '..') || tool_path.split('\\').any(it == '..') {
+				return error('package ${label} "${tool_path}" contains unsafe characters or traversal')
+			}
+		}
+	}
+	for label, digest in {
+		'appimagetool_sha256':     c.appimagetool_sha256
+		'appimage_runtime_sha256': c.appimage_runtime_sha256
+	} {
+		if digest != '' && !is_valid_sha256_hex(digest) {
+			return error('package ${label} "${digest}" must be a 64-character hex SHA-256 digest')
+		}
 	}
 	if c.ios_provisioning_profile != '' {
 		validate_relative_path('ios_provisioning_profile', c.ios_provisioning_profile)!
@@ -939,6 +1016,16 @@ pub fn (c PackageConfig) info_plist() !string {
 	} else {
 		''
 	}
+	disp_name := if c.display_name.trim_space() != '' {
+		c.display_name.trim_space()
+	} else {
+		macos_display_name(c.name)
+	}
+	build_ver := if c.build_version.trim_space() != '' {
+		c.build_version.trim_space()
+	} else {
+		c.version
+	}
 	mut lines := []string{}
 	lines << '<?xml version="1.0" encoding="UTF-8"?>'
 	lines << '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
@@ -946,10 +1033,14 @@ pub fn (c PackageConfig) info_plist() !string {
 	lines << '<dict>'
 	lines << '\t<key>CFBundleName</key>'
 	lines << '\t<string>${xml_escape(macos_display_name(c.name))}</string>'
+	lines << '\t<key>CFBundleDisplayName</key>'
+	lines << '\t<string>${xml_escape(disp_name)}</string>'
 	lines << '\t<key>CFBundleExecutable</key>'
 	lines << '\t<string>${xml_escape(c.name)}</string>'
 	lines << '\t<key>CFBundleIdentifier</key>'
 	lines << '\t<string>${xml_escape(c.effective_bundle_id())}</string>'
+	lines << '\t<key>CFBundleVersion</key>'
+	lines << '\t<string>${xml_escape(build_ver)}</string>'
 	lines << '\t<key>CFBundleShortVersionString</key>'
 	lines << '\t<string>${xml_escape(c.version)}</string>'
 	lines << '\t<key>CFBundlePackageType</key>'
@@ -1048,7 +1139,23 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, app, 'Contents',
 			'Resources'), '${app}/Contents/Resources', 'macos', c.architecture)!
 	}
+	if c.icon_composer_path != '' {
+		written << c.compile_macos_icon_composer(source_dir, os.join_path(out_dir, app,
+			'Contents', 'Resources'), '${app}/Contents/Resources')!
+	}
 	return written
+}
+
+fn is_valid_sha256_hex(s string) bool {
+	if s.len != 64 {
+		return false
+	}
+	for ch in s {
+		if !((ch >= `0` && ch <= `9`) || (ch >= `a` && ch <= `f`) || (ch >= `A` && ch <= `F`)) {
+			return false
+		}
+	}
+	return true
 }
 
 // effective_resources merges `c.resources` and `c.resource_dirs` into a unified

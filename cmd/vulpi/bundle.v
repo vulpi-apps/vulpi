@@ -93,6 +93,40 @@ pub:
 	copyright string
 	// adhoc_sign enables ad-hoc macOS codesign when codesign_identity is empty.
 	adhoc_sign bool
+	// external_bin_entitlements maps external binary names/paths to dedicated entitlements plists.
+	external_bin_entitlements map[string]string
+	// build_version sets macOS CFBundleVersion.
+	build_version string
+	// display_name sets macOS CFBundleDisplayName.
+	display_name string
+	// dmg_files lists extra files/folders staged into macOS DMG images.
+	dmg_files []bundler.DmgFileEntry
+	// dmg_window_width sets custom DMG window width.
+	dmg_window_width int = 640
+	// dmg_window_height sets custom DMG window height.
+	dmg_window_height int = 400
+	// dmg_icon_size sets custom DMG icon size.
+	dmg_icon_size int = 96
+	// dmg_app_x sets custom DMG app icon X coordinate.
+	dmg_app_x int = 180
+	// dmg_app_y sets custom DMG app icon Y coordinate.
+	dmg_app_y int = 200
+	// dmg_applications_x sets custom DMG Applications link X coordinate.
+	dmg_applications_x int = 460
+	// dmg_applications_y sets custom DMG Applications link Y coordinate.
+	dmg_applications_y int = 200
+	// icon_composer_path specifies a `.icon` document compiled via `xcrun actool`.
+	icon_composer_path string
+	// appimage_full_bundle enables full self-contained AppImage mode.
+	appimage_full_bundle bool
+	// appimagetool_path sets a pinned appimagetool path.
+	appimagetool_path string
+	// appimage_runtime_file sets a pinned AppImage runtime file.
+	appimage_runtime_file string
+	// appimagetool_sha256 verifies SHA-256 of appimagetool_path.
+	appimagetool_sha256 string
+	// appimage_runtime_sha256 verifies SHA-256 of appimage_runtime_file.
+	appimage_runtime_sha256 string
 	// entry is the optional V entry target for mobile source-to-package builds.
 	entry string
 	// mobile_min_sdk sets Android minSdkVersion (default 24).
@@ -263,6 +297,23 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		minimum_system_version:       proj_cfg.bundle.minimum_system_version
 		copyright:                    proj_cfg.bundle.copyright
 		adhoc_sign:                   proj_cfg.bundle.adhoc_sign
+		external_bin_entitlements:    proj_cfg.bundle.external_bin_entitlements
+		build_version:                proj_cfg.bundle.build_version
+		display_name:                 proj_cfg.bundle.display_name
+		dmg_files:                    proj_cfg.bundle.dmg_files
+		dmg_window_width:             proj_cfg.bundle.dmg_window_width
+		dmg_window_height:            proj_cfg.bundle.dmg_window_height
+		dmg_icon_size:                proj_cfg.bundle.dmg_icon_size
+		dmg_app_x:                    proj_cfg.bundle.dmg_app_x
+		dmg_app_y:                    proj_cfg.bundle.dmg_app_y
+		dmg_applications_x:           proj_cfg.bundle.dmg_applications_x
+		dmg_applications_y:           proj_cfg.bundle.dmg_applications_y
+		icon_composer_path:           proj_cfg.bundle.icon_composer_path
+		appimage_full_bundle:         proj_cfg.bundle.appimage_full_bundle
+		appimagetool_path:            proj_cfg.bundle.appimagetool_path
+		appimage_runtime_file:        proj_cfg.bundle.appimage_runtime_file
+		appimagetool_sha256:          proj_cfg.bundle.appimagetool_sha256
+		appimage_runtime_sha256:      proj_cfg.bundle.appimage_runtime_sha256
 		mobile_min_sdk:               proj_cfg.mobile.android.min_sdk
 		mobile_target_sdk:            proj_cfg.mobile.android.target_sdk
 		mobile_orientation:           proj_cfg.mobile.orientation
@@ -405,6 +456,23 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		minimum_system_version:       proj_cfg.bundle.minimum_system_version
 		copyright:                    proj_cfg.bundle.copyright
 		adhoc_sign:                   proj_cfg.bundle.adhoc_sign
+		external_bin_entitlements:    proj_cfg.bundle.external_bin_entitlements
+		build_version:                proj_cfg.bundle.build_version
+		display_name:                 proj_cfg.bundle.display_name
+		dmg_files:                    proj_cfg.bundle.dmg_files
+		dmg_window_width:             proj_cfg.bundle.dmg_window_width
+		dmg_window_height:            proj_cfg.bundle.dmg_window_height
+		dmg_icon_size:                proj_cfg.bundle.dmg_icon_size
+		dmg_app_x:                    proj_cfg.bundle.dmg_app_x
+		dmg_app_y:                    proj_cfg.bundle.dmg_app_y
+		dmg_applications_x:           proj_cfg.bundle.dmg_applications_x
+		dmg_applications_y:           proj_cfg.bundle.dmg_applications_y
+		icon_composer_path:           proj_cfg.bundle.icon_composer_path
+		appimage_full_bundle:         proj_cfg.bundle.appimage_full_bundle
+		appimagetool_path:            proj_cfg.bundle.appimagetool_path
+		appimage_runtime_file:        proj_cfg.bundle.appimage_runtime_file
+		appimagetool_sha256:          proj_cfg.bundle.appimagetool_sha256
+		appimage_runtime_sha256:      proj_cfg.bundle.appimage_runtime_sha256
 		entry:                        proj_cfg.entry
 		mobile_min_sdk:               proj_cfg.mobile.android.min_sdk
 		mobile_target_sdk:            proj_cfg.mobile.android.target_sdk
@@ -488,6 +556,23 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		minimum_system_version:       plan.minimum_system_version
 		copyright:                    plan.copyright
 		adhoc_sign:                   plan.adhoc_sign
+		external_bin_entitlements:    plan.external_bin_entitlements
+		build_version:                plan.build_version
+		display_name:                 plan.display_name
+		dmg_files:                    plan.dmg_files
+		dmg_window_width:             plan.dmg_window_width
+		dmg_window_height:            plan.dmg_window_height
+		dmg_icon_size:                plan.dmg_icon_size
+		dmg_app_x:                    plan.dmg_app_x
+		dmg_app_y:                    plan.dmg_app_y
+		dmg_applications_x:           plan.dmg_applications_x
+		dmg_applications_y:           plan.dmg_applications_y
+		icon_composer_path:           plan.icon_composer_path
+		appimage_full_bundle:         plan.appimage_full_bundle
+		appimagetool_path:            plan.appimagetool_path
+		appimage_runtime_file:        plan.appimage_runtime_file
+		appimagetool_sha256:          plan.appimagetool_sha256
+		appimage_runtime_sha256:      plan.appimage_runtime_sha256
 		mobile_min_sdk:               plan.mobile_min_sdk
 		mobile_target_sdk:            plan.mobile_target_sdk
 		mobile_orientation:           plan.mobile_orientation
@@ -608,6 +693,12 @@ fn verify_manifest_entry(project_dir string, rel string, want_sha string, want_s
 
 // run_bundle_plan materializes a BundlePlan into <project>/target/bundle.
 pub fn run_bundle_plan(plan BundlePlan) ![]string {
+	return run_bundle_plan_with_options(plan, false)
+}
+
+// run_bundle_plan_with_options materializes a BundlePlan and signs `--format app`
+// bundles on macOS unless `no_sign` is true.
+pub fn run_bundle_plan_with_options(plan BundlePlan, no_sign bool) ![]string {
 	verify_bundle_manifest(plan.project_dir, 'manifest.json')!
 	bin_abs := os.join_path(plan.project_dir, plan.binary)
 	if !os.is_file(bin_abs) {
@@ -617,7 +708,9 @@ pub fn run_bundle_plan(plan BundlePlan) ![]string {
 	cfg := bundle_config(plan)
 	match plan.format {
 		'app' {
-			return cfg.materialize_macos_bundle(plan.project_dir, out_dir)!
+			written := cfg.materialize_macos_bundle(plan.project_dir, out_dir)!
+			cfg.sign_macos_app_bundle(plan.project_dir, out_dir, no_sign)!
+			return written
 		}
 		'windows' {
 			return cfg.materialize_windows_bundle(plan.project_dir, out_dir)!
@@ -654,6 +747,11 @@ pub fn run_deb_package_plan(plan BundlePlan) !string {
 
 // run_bundle_plan_format dispatches on plan.format and returns created artifact paths.
 pub fn run_bundle_plan_format(plan BundlePlan) ![]string {
+	return run_bundle_plan_format_with_options(plan, false)
+}
+
+// run_bundle_plan_format_with_options dispatches on plan.format with optional `no_sign`.
+pub fn run_bundle_plan_format_with_options(plan BundlePlan, no_sign bool) ![]string {
 	verify_bundle_manifest(plan.project_dir, 'manifest.json')!
 	cfg := bundle_config(plan)
 	out_abs := os.join_path(plan.project_dir, plan.output)
@@ -715,7 +813,7 @@ pub fn run_bundle_plan_format(plan BundlePlan) ![]string {
 			return [cfg.build_windows_msi(plan.project_dir, out_abs, upgrade_code)!]
 		}
 		else {
-			return run_bundle_plan(plan)!
+			return run_bundle_plan_with_options(plan, no_sign)!
 		}
 	}
 }

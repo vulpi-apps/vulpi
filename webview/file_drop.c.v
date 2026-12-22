@@ -14,10 +14,11 @@ $if linux {
 $if linux || darwin || windows {
 	fn C.vulpi_drop_open(title &char) voidptr
 	fn C.vulpi_drop_take(handle voidptr) &char
+	fn C.vulpi_drop_overflow_count(handle voidptr) i32
 	fn C.vulpi_drop_free(path &char)
 	fn C.vulpi_drop_close(handle voidptr)
-	fn C.vulpi_dragged_file_paths(out_count &int) &&char
-	fn C.vulpi_dragged_file_paths_free(paths &&char, count int)
+	fn C.vulpi_dragged_file_paths(out_count &i32) &&char
+	fn C.vulpi_dragged_file_paths_free(paths &&char, count i32)
 
 	fn native_file_drop_open(title string) !FileDropZone {
 		handle := C.vulpi_drop_open(title.str)
@@ -43,13 +44,17 @@ $if linux || darwin || windows {
 		}
 	}
 
+	fn native_file_drop_overflow_count(handle voidptr) int {
+		return int(C.vulpi_drop_overflow_count(handle))
+	}
+
 	fn native_file_drop_close(handle voidptr) {
 		C.vulpi_drop_close(handle)
 	}
 
 	fn native_dragged_file_paths() []string {
 		unsafe {
-			mut count := 0
+			mut count := i32(0)
 			list := C.vulpi_dragged_file_paths(&count)
 			if list == nil || count <= 0 {
 				return []string{}
@@ -57,8 +62,8 @@ $if linux || darwin || windows {
 			defer {
 				C.vulpi_dragged_file_paths_free(list, count)
 			}
-			mut out := []string{cap: count}
-			for i in 0 .. count {
+			mut out := []string{cap: int(count)}
+			for i in 0 .. int(count) {
 				item := list[i]
 				if item != nil {
 					s := item.vstring().clone()

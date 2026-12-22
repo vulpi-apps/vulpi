@@ -139,11 +139,101 @@ pub fn run_doctor() []Check {
 	return run_doctor_for_target('')
 }
 
+// run_doctor_for_project runs doctor checks tailored to `project_dir` and
+// `target`. For desktop-only projects (where `vulpi.config.json` exists with
+// no `mobile` block and `target` is empty), mobile/Android/javac checks are
+// skipped (`CLI-10`).
+pub fn run_doctor_for_project(project_dir string, target string) []Check {
+	mut eff_target := target
+	if eff_target == '' && project_dir != '' {
+		abs_dir := os.abs_path(project_dir)
+		if cfg := load_project_config(abs_dir) {
+			if cfg.has_config_file && !cfg.has_mobile_config {
+				eff_target = 'desktop-only'
+			}
+		}
+	}
+	mut checks := run_doctor_for_target(eff_target)
+	checks << vulpi_module_version_check(project_dir)
+	return checks
+}
+
+// vulpi_module_version_check compares the active `vulpi` V module version
+// against `cli_version` (`CLI-3`).
+pub fn vulpi_module_version_check(project_dir string) Check {
+	vulpi_root := find_vulpi_module_root(project_dir)
+	if vulpi_root == '' {
+		return Check{
+			name:     'vulpi_module_version'
+			ok:       true
+			detail:   'no active vulpi module found in VMODULES or ~/.vmodules/vulpi (CLI ${cli_version})'
+			optional: true
+		}
+	}
+	vmod := os.read_file(os.join_path(vulpi_root, 'v.mod')) or { '' }
+	mod_ver := parse_vmod_field(vmod, 'version')
+	if mod_ver == '' {
+		return Check{
+			name:     'vulpi_module_version'
+			ok:       true
+			detail:   'active module at ${vulpi_root} has no version field (CLI ${cli_version})'
+			optional: true
+		}
+	}
+	if mod_ver != cli_version {
+		return Check{
+			name:     'vulpi_module_version'
+			ok:       false
+			detail:   'mismatch: CLI is ${cli_version}, active module at ${vulpi_root} is ${mod_ver} (run `v install --git https://github.com/vulpi-apps/vulpi`)'
+			optional: true
+		}
+	}
+	return Check{
+		name:     'vulpi_module_version'
+		ok:       true
+		detail:   '${mod_ver} matches CLI (${vulpi_root})'
+		optional: true
+	}
+}
+
+// check_tcc_and_libgc_from_v_exe checks whether V's bundled `tcc` compiler is
+// present (V-5); when absent, non-`-prod` builds require `-d use_bundled_libgc`.
+pub fn check_tcc_and_libgc_from_v_exe(v_exe string) Check {
+	if v_exe != '' {
+		v_real := os.real_path(v_exe)
+		v_root := os.dir(v_real)
+		tcc_name := $if windows { 'tcc.exe' } $else { 'tcc' }
+		tcc_bin := os.join_path(v_root, 'thirdparty', 'tcc', tcc_name)
+		if os.is_file(tcc_bin) {
+			return Check{
+				name:     'v_tcc_libgc'
+				ok:       true
+				detail:   'bundled tcc present (${tcc_bin})'
+				optional: true
+			}
+		}
+	}
+	if tcc_path := os.find_abs_path_of_executable('tcc') {
+		return Check{
+			name:     'v_tcc_libgc'
+			ok:       true
+			detail:   'tcc found on PATH (${tcc_path})'
+			optional: true
+		}
+	}
+	return Check{
+		name:     'v_tcc_libgc'
+		ok:       false
+		detail:   'bundled tcc not found; non-`-prod` builds may require `-d use_bundled_libgc` (V-5)'
+		optional: true
+	}
+}
+
 // run_doctor_for_target runs doctor checks tailored to `target` (`''`,
-// `'desktop'`, `'linux'`, `'macos'`, `'windows'`, `'android'`, `'ios'`, or
-// `'ios-sim'`). When targeting mobile (`android`, `ios`, `ios-sim`), desktop
-// GUI checks (`gtk+-3.0`, `webkit2gtk-4.1`, `display`) are marked `optional: true`
-// so headless mobile CI runners pass cleanly.
+// `'desktop'`, `'desktop-only'`, `'linux'`, `'macos'`, `'windows'`,
+// `'android'`, `'ios'`, or `'ios-sim'`). When targeting mobile (`android`,
+// `ios`, `ios-sim`), desktop GUI checks (`gtk+-3.0`, `webkit2gtk-4.1`, `display`)
+// are marked `optional: true` so headless mobile CI runners pass cleanly.
 pub fn run_doctor_for_target(target string) []Check {
 	is_mobile := target in ['android', 'ios', 'ios-sim']
 	mut checks := []Check{}
@@ -153,6 +243,8 @@ pub fn run_doctor_for_target(target string) []Check {
 		ok:     v_ok
 		detail: v_detail
 	}
+	v_exe := os.find_abs_path_of_executable('v') or { '' }
+	checks << check_tcc_and_libgc_from_v_exe(v_exe)
 	$if linux {
 		gtk_ok, gtk_detail := run_command(['pkg-config', '--modversion', 'gtk+-3.0'])
 		checks << Check{
@@ -230,6 +322,9 @@ pub fn run_doctor_for_target(target string) []Check {
 // tailored to `target` (`'android'`, `'ios'`, `'ios-sim'`, or all when desktop/empty).
 pub fn mobile_doctor_checks_for_target(target string) []Check {
 	mut out := []Check{}
+	if target == 'desktop-only' {
+		return out
+	}
 	want_android := target in ['', 'desktop', 'android']
 	want_ios := target in ['', 'desktop', 'ios', 'ios-sim']
 	if want_android {

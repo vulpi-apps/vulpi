@@ -87,23 +87,22 @@ npm install @vulpi-apps/api
   "name": "my-app",
   "version": "0.1.0",
   "identifier": "com.example.myapp",
-  "frontend": {
-    "devUrl": "http://localhost:5173",
-    "distDir": "dist"
-  }
+  "devUrl": "http://localhost:5173",
+  "distDir": "dist"
 }
 ```
 
 ```json
 {
   "$schema": "https://vulpi-apps.github.io/schemas/v1/capabilities.schema.json",
-  "version": "1",
-  "capabilities": [
+  "app_id": "com.example.myapp",
+  "version": "0.1.0",
+  "windows": [
     {
-      "id": "main-window-core",
-      "windows": ["main"],
-      "origins": ["vulpi://localhost", "http://localhost:5173"],
-      "permissions": [
+      "id": "main",
+      "origins": ["vulpi://app"],
+      "dev_origins": ["http://localhost:5173"],
+      "allow": [
         { "command": "app:ping" }
       ]
     }
@@ -147,10 +146,10 @@ mut perms := capabilities.new_permission_set()
 perms.grant(capabilities.Capability{
 	command: 'app:ping'
 	window:  'main'
-	origin:  'vulpi://localhost'
+	origin:  'vulpi://app'
 })
 
-webview.attach_view_bridge(mut view, mut router, perms, 'main', 'vulpi://localhost')!
+webview.attach_view_bridge(mut view, mut router, perms, 'main', 'vulpi://app')!
 ```
 
 On the frontend, call commands via `@vulpi-apps/api`:

@@ -19,20 +19,32 @@ $if windows {
 	// vulpi_wv2_scheme_request_headers iterates incoming HTTP headers on a request.
 	fn C.vulpi_wv2_scheme_request_headers(req_ctx voidptr, cb voidptr, ctx voidptr)
 
+	// vulpi_wv2_scheme_request_frame_info extracts frame kind and Origin header.
+	fn C.vulpi_wv2_scheme_request_frame_info(req_ctx voidptr, out_frame_kind &i32, origin_buf &char, origin_cap i32)
+
 	// vulpi_wv2_scheme_request_body copies incoming request body bytes (`vulpi_wv2_free_bytes`).
-	fn C.vulpi_wv2_scheme_request_body(req_ctx voidptr, out_len &int) voidptr
+	fn C.vulpi_wv2_scheme_request_body(req_ctx voidptr, out_len &i32) voidptr
 
 	// vulpi_wv2_scheme_reply completes a WebResourceRequested event (sync or async deferral).
-	fn C.vulpi_wv2_scheme_reply(req_ctx voidptr, status int, reason &char, mime_type &char, headers_block &char, file_path &char, range_start u64, range_end u64, is_partial int, body voidptr, body_len int)
+	fn C.vulpi_wv2_scheme_reply(req_ctx voidptr, status i32, reason &char, mime_type &char, headers_block &char, file_path &char, range_start u64, range_end u64, is_partial i32, body voidptr, body_len i32)
 
 	// vulpi_wv2_create builds the Win32 window and WebView2 controller.
-	fn C.vulpi_wv2_create(title &char, width int, height int, adapter_and_bridge_script &char, user_data_folder &char, app_id &char, custom_schemes_csv &char, min_width int, min_height int, resizable int, drag_drop_enabled int, debug int, visible int, exit_on_last int, automation int, disable_preconnect int, disable_webrtc int, has_content_rules int, max_payload_bytes int, callback voidptr, scheme_cb voidptr, nav_cb voidptr, rule_cb voidptr, geo_cb voidptr, dnd_cb voidptr, ctx voidptr, timeout_ms int, out_hresult &i32) voidptr
+	fn C.vulpi_wv2_create(title &char, width i32, height i32, adapter_and_bridge_script &char, user_data_folder &char, app_id &char, custom_schemes_csv &char, min_width i32, min_height i32, resizable i32, drag_drop_enabled i32, debug i32, visible i32, exit_on_last i32, automation i32, disable_preconnect i32, disable_webrtc i32, has_content_rules i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, nav_cb voidptr, rule_cb voidptr, geo_cb voidptr, dnd_cb voidptr, ctx voidptr, timeout_ms i32, out_hresult &i32) voidptr
 
 	// vulpi_wv2_create_ex builds the Win32 window and WebView2 controller with extended hooks.
-	fn C.vulpi_wv2_create_ex(title &char, width int, height int, adapter_and_bridge_script &char, user_data_folder &char, app_id &char, custom_schemes_csv &char, min_width int, min_height int, resizable int, drag_drop_enabled int, debug int, allow_devtools_release int, visible int, exit_on_last int, automation int, disable_preconnect int, disable_webrtc int, has_content_rules int, graceful_signal_quit int, max_payload_bytes int, callback voidptr, oversize_cb voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, rule_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &int, ctx voidptr, timeout_ms int, out_hresult &i32) voidptr
+	fn C.vulpi_wv2_create_ex(title &char, width i32, height i32, adapter_and_bridge_script &char, user_data_folder &char, app_id &char, custom_schemes_csv &char, min_width i32, min_height i32, resizable i32, drag_drop_enabled i32, debug i32, allow_devtools_release i32, visible i32, exit_on_last i32, automation i32, disable_preconnect i32, disable_webrtc i32, has_content_rules i32, graceful_signal_quit i32, max_payload_bytes i32, callback voidptr, oversize_cb voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, rule_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &i32, ctx voidptr, timeout_ms i32, out_hresult &i32) voidptr
 
 	// vulpi_wv2_set_content_rules_active toggles WebView2 subresource content rule checks.
-	fn C.vulpi_wv2_set_content_rules_active(handle voidptr, active int)
+	fn C.vulpi_wv2_set_content_rules_active(handle voidptr, active i32)
+
+	// vulpi_wv2_set_lifecycle_callbacks registers navigation failure and process failed callbacks.
+	fn C.vulpi_wv2_set_lifecycle_callbacks(handle voidptr, load_failed_cb voidptr, process_term_cb voidptr)
+
+	// vulpi_wv2_set_devtools_shortcut toggles Ctrl+Shift+I devtools shortcut in non-release builds.
+	fn C.vulpi_wv2_set_devtools_shortcut(handle voidptr, enabled i32)
+
+	// vulpi_wv2_schedule_show_fallback schedules auto-show of a hidden window after `timeout_ms`.
+	fn C.vulpi_wv2_schedule_show_fallback(handle voidptr, timeout_ms i32)
 
 	// vulpi_wv2_destroy closes the controller/window and releases the handle.
 	fn C.vulpi_wv2_destroy(handle voidptr)
@@ -62,16 +74,16 @@ $if windows {
 	fn C.vulpi_wv2_focus(handle voidptr)
 
 	// vulpi_wv2_is_focused reports whether the window holds focus (1/0).
-	fn C.vulpi_wv2_is_focused(handle voidptr) int
+	fn C.vulpi_wv2_is_focused(handle voidptr) i32
 
 	// vulpi_wv2_scale_factor returns the window DPI scale factor.
 	fn C.vulpi_wv2_scale_factor(handle voidptr) f64
 
 	// vulpi_wv2_set_size resizes the window in logical or physical pixels.
-	fn C.vulpi_wv2_set_size(handle voidptr, w int, h int, logical int)
+	fn C.vulpi_wv2_set_size(handle voidptr, w i32, h i32, logical i32)
 
 	// vulpi_wv2_set_position moves the window in logical or physical coordinates.
-	fn C.vulpi_wv2_set_position(handle voidptr, x int, y int, logical int)
+	fn C.vulpi_wv2_set_position(handle voidptr, x i32, y i32, logical i32)
 
 	// vulpi_wv2_maximize maximizes the window.
 	fn C.vulpi_wv2_maximize(handle voidptr)
@@ -82,35 +94,38 @@ $if windows {
 	// vulpi_wv2_minimize minimizes the window.
 	fn C.vulpi_wv2_minimize(handle voidptr)
 
+	// vulpi_wv2_unminimize restores a minimized window.
+	fn C.vulpi_wv2_unminimize(handle voidptr)
+
 	// vulpi_wv2_is_maximized reports whether the window is maximized (1/0).
-	fn C.vulpi_wv2_is_maximized(handle voidptr) int
+	fn C.vulpi_wv2_is_maximized(handle voidptr) i32
 
 	// vulpi_wv2_is_minimized reports whether the window is minimized (1/0).
-	fn C.vulpi_wv2_is_minimized(handle voidptr) int
+	fn C.vulpi_wv2_is_minimized(handle voidptr) i32
 
 	// vulpi_wv2_is_fullscreen reports whether the window is fullscreen (1/0).
-	fn C.vulpi_wv2_is_fullscreen(handle voidptr) int
+	fn C.vulpi_wv2_is_fullscreen(handle voidptr) i32
 
 	// vulpi_wv2_set_fullscreen toggles borderless monitor fullscreen.
-	fn C.vulpi_wv2_set_fullscreen(handle voidptr, enabled int)
+	fn C.vulpi_wv2_set_fullscreen(handle voidptr, enabled i32)
 
 	// vulpi_wv2_get_geometry reads client size, frame size, position, and scale factor.
-	fn C.vulpi_wv2_get_geometry(handle voidptr, inner_w &int, inner_h &int, outer_w &int, outer_h &int, outer_x &int, outer_y &int, out_scale &f64)
+	fn C.vulpi_wv2_get_geometry(handle voidptr, inner_w &i32, inner_h &i32, outer_w &i32, outer_h &i32, outer_x &i32, outer_y &i32, out_scale &f64)
 
 	// vulpi_wv2_monitor_count returns the number of Win32 monitors.
-	fn C.vulpi_wv2_monitor_count() int
+	fn C.vulpi_wv2_monitor_count() i32
 
 	// vulpi_wv2_monitor_at reads monitor metadata at index `idx`.
-	fn C.vulpi_wv2_monitor_at(idx int, x &int, y &int, w &int, h &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+	fn C.vulpi_wv2_monitor_at(idx i32, x &i32, y &i32, w &i32, h &i32, scale &f64, is_primary &i32, name_buf &char, name_cap i32) i32
 
 	// vulpi_wv2_monitor_at_ex reads monitor geometry and work area metadata at index `idx`.
-	fn C.vulpi_wv2_monitor_at_ex(idx int, x &int, y &int, w &int, h &int, wx &int, wy &int, ww &int, wh &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+	fn C.vulpi_wv2_monitor_at_ex(idx i32, x &i32, y &i32, w &i32, h &i32, wx &i32, wy &i32, ww &i32, wh &i32, scale &f64, is_primary &i32, name_buf &char, name_cap i32) i32
 
 	// vulpi_wv2_open_devtools opens WebView2 DevTools.
 	fn C.vulpi_wv2_open_devtools(handle voidptr)
 
 	// vulpi_wv2_open_devtools_ex opens WebView2 DevTools honoring `allow_in_release`.
-	fn C.vulpi_wv2_open_devtools_ex(handle voidptr, allow_in_release int)
+	fn C.vulpi_wv2_open_devtools_ex(handle voidptr, allow_in_release i32)
 
 	// vulpi_wv2_native_window returns the underlying Win32 HWND.
 	fn C.vulpi_wv2_native_window(handle voidptr) voidptr
@@ -119,45 +134,45 @@ $if windows {
 	fn C.vulpi_wv2_native_webview(handle voidptr) voidptr
 
 	// vulpi_wv2_is_visible reports whether the Win32 window is visible (1/0).
-	fn C.vulpi_wv2_is_visible(handle voidptr) int
+	fn C.vulpi_wv2_is_visible(handle voidptr) i32
 
 	// vulpi_wv2_set_window_icon_file sets window icons from an ICO path.
-	fn C.vulpi_wv2_set_window_icon_file(handle voidptr, path &char) int
+	fn C.vulpi_wv2_set_window_icon_file(handle voidptr, path &char) i32
 
 	// vulpi_wv2_set_window_icon_rgba sets window icons from RGBA pixels.
-	fn C.vulpi_wv2_set_window_icon_rgba(handle voidptr, rgba &u8, w int, h int) int
+	fn C.vulpi_wv2_set_window_icon_rgba(handle voidptr, rgba &u8, w i32, h i32) i32
 
 	// vulpi_wv2_set_menu_hooks registers check-toggle sync callback and popup closed script.
 	fn C.vulpi_wv2_set_menu_hooks(handle voidptr, check_fn voidptr, check_ctx voidptr, closed_script &char)
 
 	// vulpi_wv2_is_closed reports the handle closed flag (1/0).
-	fn C.vulpi_wv2_is_closed(handle voidptr) int
+	fn C.vulpi_wv2_is_closed(handle voidptr) i32
 
 	// vulpi_wv2_run runs the Win32 message loop until close.
 	fn C.vulpi_wv2_run(handle voidptr)
 
 	// vulpi_wv2_menu_set installs or clears the Win32 menu bar.
-	fn C.vulpi_wv2_menu_set(handle voidptr, entries voidptr, count int) int
+	fn C.vulpi_wv2_menu_set(handle voidptr, entries voidptr, count i32) i32
 
 	// vulpi_wv2_menu_popup queues a Win32 context menu at the pointer.
-	fn C.vulpi_wv2_menu_popup(handle voidptr, entries voidptr, count int) int
+	fn C.vulpi_wv2_menu_popup(handle voidptr, entries voidptr, count i32) i32
 
 	// vulpi_wv2_menu_popup_at queues a Win32 context menu at optional coordinates `(x, y)`.
-	fn C.vulpi_wv2_menu_popup_at(handle voidptr, entries voidptr, count int, has_pos int, x f64, y f64, closed_script &char) int
+	fn C.vulpi_wv2_menu_popup_at(handle voidptr, entries voidptr, count i32, has_pos i32, x f64, y f64, closed_script &char) i32
 
 	// vulpi_wv2_run_tray runs the native tray loop; 0 means setup failed.
-	fn C.vulpi_wv2_run_tray(handle voidptr, icon_name &char, tooltip &char) int
+	fn C.vulpi_wv2_run_tray(handle voidptr, icon_name &char, tooltip &char) i32
 
-	// vulpi_wv2_dispatch_main posts `cb(data)` to the main-thread message loop.
+	// vulpi_wv2_dispatch_main posts `fn(data)` to the main-thread message loop.
 	fn C.vulpi_wv2_dispatch_main(cb voidptr, data voidptr)
 
 	// vulpi_wv2_runtime_version writes the installed WebView2 runtime version
 	// (UTF-8, NUL-terminated) into `buf`. Returns 0 on success, non-zero when
 	// no runtime or loader is available.
-	fn C.vulpi_wv2_runtime_version(buf &char, buf_len int) int
+	fn C.vulpi_wv2_runtime_version(buf &char, buf_len i32) i32
 
 	// vulpi_wv2_capture_snapshot captures the WebView2 viewport into a PNG or JPEG byte buffer.
-	fn C.vulpi_wv2_capture_snapshot(handle voidptr, format_code int, quality int, out_ptr &voidptr, out_len &int) int
+	fn C.vulpi_wv2_capture_snapshot(handle voidptr, format_code i32, quality i32, out_ptr &voidptr, out_len &i32) i32
 
 	// vulpi_wv2_free_bytes frees buffers allocated by `vulpi_wv2_capture_snapshot`.
 	fn C.vulpi_wv2_free_bytes(ptr voidptr)

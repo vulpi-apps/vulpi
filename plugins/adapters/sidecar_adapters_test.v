@@ -184,6 +184,7 @@ fn test_sidecar_adapters_streaming_interactive_and_cancel() {
 	})!
 	sync_json := router.dispatch(ipc.new_message('sync1', command_sidecar_run, '{"name":"sync-args","wait":true}'))!
 	assert sync_json.contains('"exit_code":0')
+	assert sync_json.contains('"end_reason":"exited"')
 	assert sync_json.contains('"stdout_b64":"${base64.encode('hello-sync\n'.bytes())}"')
 	assert !sync_json.contains('"timed_out":true')
 
@@ -205,6 +206,8 @@ fn test_sidecar_adapters_streaming_interactive_and_cancel() {
 	cap.mu.unlock()
 	assert evs.any(it.contains('ch-echo-1:data:') && it.contains('"kind":"stdout"')
 		&& it.contains('ECHO:ping-sidecar'))
+	assert evs.any(it.contains('ch-echo-1:data:') && it.contains('"kind":"exit"')
+		&& it.contains('"end_reason":"exited"'))
 	assert evs.any(it.contains('ch-echo-1:end:'))
 
 	// Active sleeper cancel via sidecar.cancel

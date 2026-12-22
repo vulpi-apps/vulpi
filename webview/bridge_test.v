@@ -758,3 +758,220 @@ fn test_config_track_a_fields_csp_mode_and_provider_helpers() ! {
 	assert !is_view_visible(plain)
 	assert view_page_generation(plain) == 0
 }
+
+fn test_bridge_sanitizes_invalid_utf8_in_resolve_reject_and_emit() {
+	bad_bytes := [u8(`o`), `k`, 0xff, 0xfe, `e`, `n`, `d`].bytestr()
+	trunc_mb := [u8(`a`), 0xf0, 0x9f, `b`].bytestr()
+	res := bridge_resolve_script('id-1', bad_bytes)
+	rej := bridge_reject_script('id-2', trunc_mb)
+	em := bridge_emit_script('ev', bad_bytes)
+	raw_em := bridge_emit_raw_script('ev', '{"msg":"' + bad_bytes + '"}')
+	for s in [res, rej, em, raw_em] {
+		assert s.contains('\ufffd')
+	}
+}
+
+fn test_bridge_ipc_bin_invoke_requires_frame_token_and_emits_error_codes() {
+	mut router := ipc.new_router()
+	router.register('plain_cmd', fn (_msg ipc.Message) !string {
+		return 'ok'
+	})
+	router.register_binary_raw('bin_cmd', fn (req ipc.BinaryRequest) ![]u8 {
+		return req.data
+	})
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: '*'
+		scopes:  ['vulpi://app']
+	})
+	ctx := &BridgeContext{
+		view:                unsafe { voidptr(1) }
+		router:              &router
+		perms:               perms
+		window:              'main'
+		origin:              'vulpi://app'
+		enabled:             true
+		frame_token:         'tok-abc-123'
+		require_frame_token: true
+	}
+
+	// SEC-8: Missing token -> 403.
+	missing := handle_bridge_ipc_bin_invoke(ctx, ProtocolRequest{
+		path:    'bin_cmd'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+		body:    [u8(1), 2]
+	})
+	assert missing.status == 403
+	assert missing.headers['X-Vulpi-Error-Code'] == 'capability_denied'
+
+	// Wrong token -> 403.
+	wrong := handle_bridge_ipc_bin_invoke(ctx, ProtocolRequest{
+		path:    'bin_cmd'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'wrong-tok'
+		}
+		body:    [u8(1), 2]
+	})
+	assert wrong.status == 403
+
+	// Valid token -> 200.
+	ok := handle_bridge_ipc_bin_invoke(ctx, ProtocolRequest{
+		path:    'bin_cmd'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'tok-abc-123'
+		}
+		body:    [u8(9), 8]
+	})
+	assert ok.status == 200
+	assert ok.body == [u8(9), 8]
+
+	// IPC-4: Unknown command returns 404 with X-Vulpi-Error-Code: unknown_command.
+	unk := handle_bridge_ipc_bin_invoke(ctx, ProtocolRequest{
+		path:    'no_such_cmd'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'tok-abc-123'
+		}
+	})
+	assert unk.status == 404
+	assert unk.headers['X-Vulpi-Error-Code'] == 'unknown_command'
+}
+
+fn test_bridge_dev_vs_release_capability_error_distinction() {
+	// Dev mode distinguishes unregistered command from registered-but-ungranted command.
+	assert capability_denied_error_msg_with_release('typo_cmd', false, false).contains('ipc: unknown command')
+	assert !capability_denied_error_msg_with_release('echo', true, false).contains('ipc: unknown command')
+	// Release mode always fails closed uniformly without revealing registered commands.
+	assert !capability_denied_error_msg_with_release('typo_cmd', false, true).contains('unknown command')
+	assert capability_denied_error_msg_with_release('typo_cmd', false, true).contains('capability denied')
+}
+
+fn test_bridge_ipc_bin_invoke_async_dispatch_and_child_frame_isolation() ! {
+	mut router := ipc.new_router()
+	router.register_binary_raw('bin_async', fn (req ipc.BinaryRequest) ![]u8 {
+		mut out := req.data.clone()
+		out << `:`
+		out << req.args_json.bytes()
+		return out
+	})
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: '*'
+		scopes:  ['vulpi://app', 'https://sub.example']
+	})
+	mut queue := ipc.new_dispatch_queue(router, 2, 16)!
+	defer {
+		queue.close()
+	}
+
+	// 1. With dispatch_queue != nil: executes asynchronously via submit_binary and replies via responder.
+	ctx_async := &BridgeContext{
+		view:                   unsafe { voidptr(1) }
+		router:                 &router
+		perms:                  perms
+		window:                 'main'
+		origin:                 'vulpi://app'
+		enabled:                true
+		dispatch_queue:         queue
+		frame_token:            'tok-async-1'
+		require_frame_token:    true
+		bridge_main_frame_only: true
+	}
+	res_ch := chan ProtocolResponse{cap: 1}
+	mut responder := new_scheme_responder(fn [res_ch] (r ProtocolResponse) {
+		res_ch <- r
+	}, fn [res_ch] (err_msg string) {
+		res_ch <- ProtocolResponse{ status: 500, body: err_msg.bytes() }
+	})
+	handle_bridge_ipc_bin_invoke_async(ctx_async, ProtocolRequest{
+		path:    'bin_async'
+		method:  'POST'
+		headers: {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'tok-async-1'
+			'X-Vulpi-Args':        '{"n":42}'
+		}
+		body:    [u8(0x41), 0x42]
+	}, mut responder)
+	async_resp := <-res_ch
+	assert async_resp.status == 200
+	assert async_resp.body.bytestr() == 'AB:{"n":42}'
+
+	// 2. Child frame via Sec-Fetch-Dest (iframe/frame/embed/object) is denied even with valid token.
+	for dest in ['iframe', 'frame', 'embed', 'object'] {
+		deny_ch := chan ProtocolResponse{cap: 1}
+		mut deny_resp := new_scheme_responder(fn [deny_ch] (r ProtocolResponse) {
+			deny_ch <- r
+		}, fn [deny_ch] (err_msg string) {
+			deny_ch <- ProtocolResponse{ status: 500, body: err_msg.bytes() }
+		})
+		handle_bridge_ipc_bin_invoke_async(ctx_async, ProtocolRequest{
+			path:    'bin_async'
+			method:  'POST'
+			headers: {
+				'Origin':              'vulpi://app'
+				'X-Vulpi-Frame-Token': 'tok-async-1'
+				'Sec-Fetch-Dest':      dest
+			}
+			body:    [u8(1)]
+		}, mut deny_resp)
+		deny_val := <-deny_ch
+		assert deny_val.status == 403
+	}
+
+	// 3. Even when bridge_main_frame_only == false, child frame origin NOT in allow_subframe_origins is denied,
+	// whereas an explicitly listed subframe origin succeeds synchronously when dispatch_queue == nil.
+	ctx_sub := &BridgeContext{
+		view:                   unsafe { voidptr(1) }
+		router:                 &router
+		perms:                  perms
+		window:                 'main'
+		origin:                 'vulpi://app'
+		allow_subframe_origins: ['https://sub.example']
+		enabled:                true
+		frame_token:            'tok-sub-1'
+		require_frame_token:    true
+		bridge_main_frame_only: false
+	}
+	same_origin_child := handle_bridge_ipc_bin_invoke(ctx_sub, ProtocolRequest{
+		path:       'bin_async'
+		method:     'POST'
+		frame_kind: .child
+		headers:    {
+			'Origin':              'vulpi://app'
+			'X-Vulpi-Frame-Token': 'tok-sub-1'
+		}
+		body:       [u8(1)]
+	})
+	assert same_origin_child.status == 403
+
+	sub_ch := chan ProtocolResponse{cap: 1}
+	mut sub_resp := new_scheme_responder(fn [sub_ch] (r ProtocolResponse) {
+		sub_ch <- r
+	}, fn [sub_ch] (err_msg string) {
+		sub_ch <- ProtocolResponse{ status: 500, body: err_msg.bytes() }
+	})
+	handle_bridge_ipc_bin_invoke_async(ctx_sub, ProtocolRequest{
+		path:       'bin_async'
+		method:     'POST'
+		frame_kind: .child
+		headers:    {
+			'Origin':              'https://sub.example'
+			'X-Vulpi-Frame-Token': 'tok-sub-1'
+			'X-Vulpi-Args':        'ok'
+		}
+		body:       [u8(0x58)]
+	}, mut sub_resp)
+	sub_val := <-sub_ch
+	assert sub_val.body.bytestr() == 'X:ok'
+}

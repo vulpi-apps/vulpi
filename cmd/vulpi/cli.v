@@ -30,6 +30,12 @@ pub:
 	no_qr bool
 	// devtools enables webview developer tools in `dev`.
 	devtools bool
+	// once exits `vulpi dev` on initial build failure instead of waiting for file changes.
+	once bool
+	// allow_version_mismatch skips the CLI vs active `vulpi` V module version check.
+	allow_version_mismatch bool
+	// no_sign disables automatic codesigning for `bundle --format app`.
+	no_sign bool
 	// codegen_dts emits `.d.ts` declarations in `codegen`.
 	codegen_dts bool
 	// codegen_schema emits JSON Schema in `codegen`.
@@ -91,6 +97,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 	mut port := 0
 	mut no_qr := false
 	mut devtools := false
+	mut once := false
+	mut allow_version_mismatch := false
+	mut no_sign := false
 	mut codegen_dts := false
 	mut codegen_schema := false
 	mut out_path := ''
@@ -134,8 +143,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 		}
 		if arg.starts_with('--target=') {
 			target_os = arg['--target='.len..]
-			if target_os !in ['desktop', 'linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
-				return error('unknown target: ${target_os} (want linux, macos, windows, android, ios, or ios-sim)')
+			if target_os !in ['desktop', 'linux', 'macos', 'windows', 'linux-x86_64', 'linux-arm64',
+				'darwin-x86_64', 'darwin-arm64', 'windows-x86_64', 'android', 'ios', 'ios-sim'] {
+				return error('unknown target: ${target_os} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
 			}
 			continue
 		}
@@ -214,6 +224,15 @@ pub fn parse_args(args []string) !ParsedArgs {
 			'--devtools' {
 				devtools = true
 			}
+			'--once' {
+				once = true
+			}
+			'--allow-version-mismatch' {
+				allow_version_mismatch = true
+			}
+			'--no-sign' {
+				no_sign = true
+			}
 			'--no-qr' {
 				no_qr = true
 			}
@@ -254,12 +273,13 @@ pub fn parse_args(args []string) !ParsedArgs {
 			}
 			'--target' {
 				if i >= args.len {
-					return error('--target requires a value (linux, macos, windows, android, ios, or ios-sim)')
+					return error('--target requires a value (linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
 				}
 				target_os = args[i]
 				i++
-				if target_os !in ['desktop', 'linux', 'macos', 'windows', 'android', 'ios', 'ios-sim'] {
-					return error('unknown target: ${target_os} (want linux, macos, windows, android, ios, or ios-sim)')
+				if target_os !in ['desktop', 'linux', 'macos', 'windows', 'linux-x86_64', 'linux-arm64',
+					'darwin-x86_64', 'darwin-arm64', 'windows-x86_64', 'android', 'ios', 'ios-sim'] {
+					return error('unknown target: ${target_os} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
 				}
 			}
 			'--host' {
@@ -425,8 +445,8 @@ pub fn parse_args(args []string) !ParsedArgs {
 					continue
 				}
 				if command in ['build', 'dev', 'run', 'test', 'check', 'bundle', 'package', 'lint',
-					'inspect', 'plugin', 'permissions', 'migrate', 'benchmark', 'clean', 'codegen']
-					&& !has_path {
+					'inspect', 'plugin', 'permissions', 'migrate', 'benchmark', 'clean', 'codegen',
+					'capabilities', 'doctor'] && !has_path {
 					path = arg
 					has_path = true
 					continue
@@ -455,38 +475,41 @@ pub fn parse_args(args []string) !ParsedArgs {
 		return error('completion requires a shell (bash, zsh, fish, or pwsh: vulpi completion bash or vulpi completion zsh)')
 	}
 	return ParsedArgs{
-		command:          command
-		subcommand:       subcommand
-		json:             json
-		path:             path
-		format:           format
-		shell:            shell
-		profile:          profile
-		target:           target
-		target_os:        target_os
-		host:             host
-		port:             port
-		no_qr:            no_qr
-		devtools:         devtools
-		codegen_dts:      codegen_dts
-		codegen_schema:   codegen_schema
-		out_path:         out_path
-		from_framework:   from_framework
-		write_files:      write_files
-		runner:           runner
-		template:         template
-		dry_run:          dry_run
-		manifest_path:    manifest_path
-		key_input:        key_input
-		pub_input:        pub_input
-		current_ver:      current_ver
-		channel:          channel
-		platform:         platform
-		arch:             arch
-		manifest_format:  manifest_format
-		ttl_sec:          ttl_sec
-		max_validity_sec: max_validity_sec
-		require_v2:       require_v2
+		command:                command
+		subcommand:             subcommand
+		json:                   json
+		path:                   path
+		format:                 format
+		shell:                  shell
+		profile:                profile
+		target:                 target
+		target_os:              target_os
+		host:                   host
+		port:                   port
+		no_qr:                  no_qr
+		devtools:               devtools
+		once:                   once
+		allow_version_mismatch: allow_version_mismatch
+		no_sign:                no_sign
+		codegen_dts:            codegen_dts
+		codegen_schema:         codegen_schema
+		out_path:               out_path
+		from_framework:         from_framework
+		write_files:            write_files
+		runner:                 runner
+		template:               template
+		dry_run:                dry_run
+		manifest_path:          manifest_path
+		key_input:              key_input
+		pub_input:              pub_input
+		current_ver:            current_ver
+		channel:                channel
+		platform:               platform
+		arch:                   arch
+		manifest_format:        manifest_format
+		ttl_sec:                ttl_sec
+		max_validity_sec:       max_validity_sec
+		require_v2:             require_v2
 	}
 }
 
@@ -530,12 +553,15 @@ pub fn help_text() string {
 		'  help                      Print this help text\n' +
 		'\nFlags:\n' +
 		'  --profile <dev|release>   Build profile for build/test\n' +
-		'  --target <linux|macos|windows|android|ios|ios-sim>  Target OS for build/dev\n' +
+		'  --target <triple>         Target OS/arch (linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, ios-sim)\n' +
 		'  --format <fmt>            Format for bundle/package (${supported_bundle_formats.join('|')})\n' +
 		'  --host <ip>               Advertised LAN/loopback host for mobile dev\n' +
 		'  --port <n>                HTTP server port for mobile dev\n' +
 		'  --no-qr                   Suppress terminal QR code in mobile dev\n' +
 		'  --devtools                Enable webview developer tools in dev\n' +
+		'  --once                    Exit vulpi dev on initial build failure instead of waiting for changes\n' +
+		'  --allow-version-mismatch  Bypass active vulpi V module vs CLI version check\n' +
+		'  --no-sign                 Skip automatic macOS codesigning for bundle --format app\n' +
 		'  --json                    Print machine-readable JSON\n' +
 		'  -V, --version             Print CLI version\n' +
 		'  -h, --help                Print this help text\n'
@@ -624,6 +650,10 @@ pub fn run_cli(argv []string) int {
 			return 0
 		}
 		'capabilities' {
+			if summary := project_capabilities_summary(parsed.path, parsed.json) {
+				print(summary)
+				return 0
+			}
 			if parsed.json {
 				println(capabilities_json())
 			} else {
@@ -632,6 +662,10 @@ pub fn run_cli(argv []string) int {
 			return 0
 		}
 		'build' {
+			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
 			plan := build_plan_with_options(parsed.path, parsed.profile, parsed.target_os) or {
 				eprintln('error: ${err.msg()}')
 				return 1
@@ -646,6 +680,10 @@ pub fn run_cli(argv []string) int {
 			return code
 		}
 		'dev' {
+			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
 			if parsed.target_os in ['android', 'ios', 'ios-sim'] {
 				mplan := make_mobile_dev_plan(parsed.path, parsed.target_os, parsed.host,
 					parsed.port, parsed.devtools, parsed.no_qr) or {
@@ -658,9 +696,13 @@ pub fn run_cli(argv []string) int {
 				}
 				return run_mobile_dev_loop(mplan, parsed.host, parsed.port)
 			}
-			plan := dev_plan_with_options(parsed.path, parsed.devtools) or {
+			base_plan := dev_plan_with_options(parsed.path, parsed.devtools) or {
 				eprintln('error: ${err.msg()}')
 				return 1
+			}
+			plan := DevPlan{
+				...base_plan
+				once: parsed.once
 			}
 			if parsed.json {
 				println(dev_plan_json(plan))
@@ -675,6 +717,10 @@ pub fn run_cli(argv []string) int {
 			return handle_test(parsed)
 		}
 		'bundle' {
+			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
 			format := if parsed.format == '' { 'bundle' } else { parsed.format }
 			plan := bundle_plan_format(parsed.path, format) or {
 				eprintln('error: ${err.msg()}')
@@ -684,7 +730,7 @@ pub fn run_cli(argv []string) int {
 				println(bundle_plan_json(plan))
 				return 0
 			}
-			written := run_bundle_plan_format(plan) or {
+			written := run_bundle_plan_format_with_options(plan, parsed.no_sign) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
@@ -701,15 +747,33 @@ pub fn run_cli(argv []string) int {
 			return 0
 		}
 		'package' {
+			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
 			return handle_package(parsed)
 		}
 		'check' {
+			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
+			_, _, cfg, entry_file := resolve_project_details(parsed.path) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
 			plan := check_plan(parsed.path) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
 			if !parsed.json {
 				println('checking ${plan.project_name} in ${plan.project_dir}')
+				if cfg.deprecated_top_level_resources {
+					eprintln('warning: top-level "resources" in vulpi.config.json is deprecated; move it under "bundle.resources"')
+				}
+				for w in warn_deprecated_localhost_origin(plan.project_dir) {
+					eprintln('warning: ${w}')
+				}
 			}
 			schema_issues := validate_project_json_files(plan.project_dir)
 			if schema_issues.len > 0 {
@@ -723,12 +787,22 @@ pub fn run_cli(argv []string) int {
 				}
 				return 1
 			}
+			ensure_empty_assets_stub(plan.project_dir, entry_file, false) or {
+				eprintln('error: could not prepare vulpi_assets_gen.v stub: ${err.msg()}')
+				return 1
+			}
 			fmt_code := run_exec_in(plan.project_dir, plan.fmt_cmd)
 			if fmt_code != 0 {
 				if parsed.json {
 					println('{"command":"check","ok":false,"stage":"fmt","exit_code":${fmt_code},"project_dir":"${json_escape(plan.project_dir)}","project_name":"${json_escape(plan.project_name)}"}')
 				}
 				return fmt_code
+			}
+			if plan.test_cmd.len == 0 {
+				if parsed.json {
+					println('{"command":"check","ok":true,"stage":"test","exit_code":0,"project_dir":"${json_escape(plan.project_dir)}","project_name":"${json_escape(plan.project_name)}"}')
+				}
+				return 0
 			}
 			test_code := run_exec_in(plan.project_dir, plan.test_cmd)
 			if parsed.json {
@@ -779,7 +853,7 @@ pub fn run_cli(argv []string) int {
 			return handle_schema(parsed)
 		}
 		'doctor' {
-			checks := run_doctor_for_target(parsed.target_os)
+			checks := run_doctor_for_project(parsed.path, parsed.target_os)
 			if parsed.json {
 				println(doctor_json_for_target(parsed.target_os, checks))
 			} else {

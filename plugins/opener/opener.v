@@ -18,6 +18,20 @@ pub enum OpenerAction {
 // OpenerDispatchFn intercepts OS launch calls for deterministic unit testing.
 pub type OpenerDispatchFn = fn (action OpenerAction, target string, open_with string) !
 
+// LaunchOptions configures environment, working directory, and host environment
+// restoration when launching external processes via `spawn_detached_with_options`.
+pub struct LaunchOptions {
+pub:
+	// env holds extra environment variables applied on top of the child environment.
+	env map[string]string
+	// cwd optionally sets the child process working directory.
+	cwd string
+	// restore_host_env restores original host environment variables saved in
+	// `VULPI_HOST_*` / `VULPI_HOST_ENV` (or strips `APPDIR` prefixes) when
+	// running inside an AppImage bundle.
+	restore_host_env bool
+}
+
 // OpenerConfig configures URL scheme validation, file scoping, and dispatch.
 pub struct OpenerConfig {
 pub mut:
@@ -27,6 +41,10 @@ pub mut:
 	grants &capabilities.GrantRegistry = unsafe { nil }
 	// policy restricts allowed roots, paths, URL schemes, and URL hosts.
 	policy capabilities.OpenerPolicy
+	// exact_paths lists canonical paths allowed only by exact match (no descendant prefix).
+	exact_paths []string
+	// allow_exact_paths switches `policy.allowed_paths` matching to exact match only.
+	allow_exact_paths bool
 	// allowed_open_with is the explicit host-configured allowlist of approved
 	// viewer IDs or absolute binary paths permitted in `open_with`. An empty
 	// allowlist fails closed for any non-empty `open_with`.
@@ -65,8 +83,38 @@ fn has_credentials_in_authority(url string) bool {
 	return rest[..end].contains('@')
 }
 
+fn validate_tel_uri(trimmed string) ! {
+	if trimmed.contains('://') {
+		return error('vulpi.plugins.opener: tel url must not contain authority')
+	}
+	colon := trimmed.index(':') or {
+		return error('vulpi.plugins.opener: invalid tel url')
+	}
+	rest := trimmed[colon + 1..]
+	if rest == '' {
+		return error('vulpi.plugins.opener: tel url must include a phone number')
+	}
+	mut has_digit := false
+	for i, ch in rest {
+		if ch >= `0` && ch <= `9` {
+			has_digit = true
+			continue
+		}
+		if ch == `+` && i == 0 {
+			continue
+		}
+		if ch in [`-`, `.`, `*`, `#`, `,`] {
+			continue
+		}
+		return error('vulpi.plugins.opener: invalid character in tel url')
+	}
+	if !has_digit {
+		return error('vulpi.plugins.opener: tel url must contain at least one digit')
+	}
+}
+
 // validate_external_url validates `raw_url` strictly for `https://`, `http://`,
-// or `mailto:` schemes and rejects control characters and embedded credentials.
+// `mailto:`, or `tel:` schemes and rejects control characters and embedded credentials.
 pub fn validate_external_url(raw_url string) !string {
 	for ch in raw_url {
 		if ch < 0x20 || ch == 0x7f {
@@ -81,10 +129,12 @@ pub fn validate_external_url(raw_url string) !string {
 		return error('vulpi.plugins.opener: invalid url "${trimmed}": ${err.msg()}')
 	}
 	scheme := parsed.scheme.to_lower()
-	if scheme !in ['https', 'http', 'mailto'] {
-		return error('vulpi.plugins.opener: url scheme "${scheme}" is not permitted (only https, http, mailto)')
+	if scheme !in ['https', 'http', 'mailto', 'tel'] {
+		return error('vulpi.plugins.opener: url scheme "${scheme}" is not permitted (only https, http, mailto, tel)')
 	}
-	if scheme != 'mailto' {
+	if scheme == 'tel' {
+		validate_tel_uri(trimmed)!
+	} else if scheme != 'mailto' {
 		if parsed.host.trim_space() == '' {
 			return error('vulpi.plugins.opener: url must include a valid host')
 		}
@@ -194,7 +244,7 @@ fn validate_opener_url_policy(raw_url string, policy capabilities.OpenerPolicy) 
 			return error('vulpi.plugins.opener: url scheme "${scheme}" is not allowed by opener policy')
 		}
 	}
-	if policy.allowed_url_hosts.len > 0 && scheme != 'mailto' {
+	if policy.allowed_url_hosts.len > 0 && scheme !in ['mailto', 'tel'] {
 		mut host_only := parsed.hostname()
 		if host_only == '' {
 			host_only = parsed.host
@@ -255,7 +305,25 @@ fn canonicalize_policy_path(raw string) string {
 	return capabilities.clean_grant_path(resolved) or { resolved.replace('\\', '/') }
 }
 
-fn opener_path_allowed(target string, allowed_paths []string) bool {
+fn opener_exact_path_allowed(target string, exact_paths []string) bool {
+	norm_target := canonicalize_policy_path(target)
+	if norm_target == '' {
+		return false
+	}
+	for raw in exact_paths {
+		trimmed := raw.trim_space()
+		if trimmed == '' {
+			continue
+		}
+		norm_allow := canonicalize_policy_path(trimmed)
+		if norm_allow != '' && norm_target == norm_allow {
+			return true
+		}
+	}
+	return false
+}
+
+fn opener_path_allowed_mode(target string, allowed_paths []string, exact_only bool) bool {
 	norm_target := canonicalize_policy_path(target)
 	if norm_target == '' {
 		return false
@@ -265,7 +333,7 @@ fn opener_path_allowed(target string, allowed_paths []string) bool {
 		if trimmed == '' {
 			continue
 		}
-		if trimmed == '*' {
+		if trimmed == '*' && !exact_only {
 			return true
 		}
 		norm_allow := canonicalize_policy_path(trimmed)
@@ -275,12 +343,33 @@ fn opener_path_allowed(target string, allowed_paths []string) bool {
 		if norm_target == norm_allow {
 			return true
 		}
-		prefix := if norm_allow.ends_with('/') { norm_allow } else { '${norm_allow}/' }
-		if norm_target.starts_with(prefix) {
-			return true
+		if !exact_only {
+			prefix := if norm_allow.ends_with('/') { norm_allow } else { '${norm_allow}/' }
+			if norm_target.starts_with(prefix) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+fn opener_path_allowed(target string, allowed_paths []string) bool {
+	return opener_path_allowed_mode(target, allowed_paths, false)
+}
+
+// open_url_with_policy validates and opens `raw_url` under an explicit `OpenerConfig` policy.
+pub fn open_url_with_policy(raw_url string, open_with string, cfg OpenerConfig) ! {
+	new_opener(cfg).open_url(raw_url, open_with)!
+}
+
+// open_path_with_policy validates and opens `path` under an explicit `OpenerConfig` policy.
+pub fn open_path_with_policy(root_name string, path string, open_with string, webview_id string, cfg OpenerConfig) !string {
+	return new_opener(cfg).open_path(root_name, path, open_with, webview_id)
+}
+
+// reveal_in_dir_with_policy validates and reveals `path` under an explicit `OpenerConfig` policy.
+pub fn reveal_in_dir_with_policy(root_name string, path string, webview_id string, cfg OpenerConfig) !string {
+	return new_opener(cfg).reveal_in_dir(root_name, path, webview_id)
 }
 
 // open_url opens `raw_url` in the system browser/mail client using an
@@ -292,8 +381,21 @@ pub fn (o Opener) open_url(raw_url string, open_with string) ! {
 	o.config.dispatch(.open_url, url, app)!
 }
 
+fn resolve_existing_canonical_path(path string) !string {
+	abs := os.abs_path(path)
+	if abs == '' {
+		return error('vulpi.plugins.opener: invalid empty path')
+	}
+	if !os.exists(abs) {
+		return error('vulpi.plugins.opener: path "${path}" does not exist')
+	}
+	real := os.real_path(abs)
+	return if real != '' { real } else { abs }
+}
+
 // resolve_scoped_target resolves `(root_name, path)` inside `MultiRootFs` +
-// `GrantRegistry` and returns its canonical path.
+// `GrantRegistry` + `OpenerConfig` policy (`exact_paths` / `allowed_paths`)
+// and returns its canonical path.
 fn (o Opener) resolve_scoped_target(root_name string, path string, webview_id string) !string {
 	if path.trim_space() == '' || path.contains('\0') {
 		return error('vulpi.plugins.opener: path must not be empty or contain NUL')
@@ -304,19 +406,43 @@ fn (o Opener) resolve_scoped_target(root_name string, path string, webview_id st
 			return error('vulpi.plugins.opener: root "${trimmed_root}" is not allowed by opener policy')
 		}
 	}
+	// Support undeclared absolute paths (for example app-owned data/cache folders)
+	// when explicitly permitted by `exact_paths` or `policy.allowed_paths`.
+	if trimmed_root == '' && os.is_abs_path(path)
+		&& (o.config.exact_paths.len > 0 || o.config.policy.allowed_paths.len > 0) {
+		canon := resolve_existing_canonical_path(path)!
+		mut granted := false
+		if !isnil(o.config.grants) {
+			granted = o.config.grants.check(path, .read, webview_id)
+				|| o.config.grants.check(canon, .read, webview_id)
+		}
+		exact_ok := o.config.exact_paths.len > 0
+			&& opener_exact_path_allowed(canon, o.config.exact_paths)
+		policy_ok := o.config.policy.allowed_paths.len > 0
+			&& opener_path_allowed_mode(canon, o.config.policy.allowed_paths, o.config.allow_exact_paths)
+		if granted || exact_ok || policy_ok {
+			return canon
+		}
+		return error('vulpi.plugins.opener: path "${canon}" is not allowed by opener policy')
+	}
+
 	mut mr := fs.new_multi_root_fs(o.config.root_config)
 	if !isnil(o.config.grants) {
 		mr.attach_grants(o.config.grants)
 	}
 	scoped, rel := mr.resolve_access(root_name, path, .read, webview_id)!
 	target := scoped.canonical_path(rel)!
-	if o.config.policy.allowed_paths.len > 0 {
+	if o.config.exact_paths.len > 0 || o.config.policy.allowed_paths.len > 0 {
 		mut granted := false
 		if trimmed_root == '' && os.is_abs_path(path) && !isnil(o.config.grants) {
 			granted = o.config.grants.check(path, .read, webview_id)
 				|| o.config.grants.check(target, .read, webview_id)
 		}
-		if !granted && !opener_path_allowed(target, o.config.policy.allowed_paths) {
+		exact_ok := o.config.exact_paths.len > 0
+			&& opener_exact_path_allowed(target, o.config.exact_paths)
+		policy_ok := o.config.policy.allowed_paths.len > 0
+			&& opener_path_allowed_mode(target, o.config.policy.allowed_paths, o.config.allow_exact_paths)
+		if !granted && !exact_ok && !policy_ok {
 			return error('vulpi.plugins.opener: path "${target}" is not allowed by opener policy')
 		}
 	}
@@ -408,6 +534,99 @@ fn resolve_opener_executable(exe string) !string {
 	return resolved
 }
 
+const appimage_host_env_keys = [
+	'LD_LIBRARY_PATH',
+	'PATH',
+	'XDG_DATA_DIRS',
+	'GI_TYPELIB_PATH',
+	'GST_PLUGIN_PATH',
+	'LD_PRELOAD',
+	'GTK_PATH',
+	'GDK_PIXBUF_MODULE_FILE',
+	'GIO_MODULE_DIR',
+	'QT_PLUGIN_PATH',
+	'QML2_IMPORT_PATH',
+]
+
+fn strip_appdir_entries(val string, appdir string) string {
+	norm_appdir := appdir.trim_right('/')
+	if norm_appdir == '' {
+		return val
+	}
+	mut kept := []string{}
+	for item in val.split(':') {
+		if item == '' {
+			continue
+		}
+		if item == norm_appdir || item.starts_with(norm_appdir + '/') {
+			continue
+		}
+		kept << item
+	}
+	return kept.join(':')
+}
+
+// build_child_env_map constructs the environment map for an opener-launched
+// child process, restoring host values saved in `VULPI_HOST_*` / `VULPI_HOST_ENV`
+// (or removing `APPDIR` entries) when `opts.restore_host_env` is enabled, then
+// applying `opts.env` overrides.
+pub fn build_child_env_map(base_env map[string]string, opts LaunchOptions) map[string]string {
+	mut out := base_env.clone()
+	if opts.restore_host_env {
+		appdir := (out['APPDIR'] or { '' }).trim_space()
+		raw_host_env := out['VULPI_HOST_ENV'] or { '' }
+		mut has_host_vars := appdir != '' || raw_host_env != ''
+		if !has_host_vars {
+			for k, _ in out {
+				if k.starts_with('VULPI_HOST_') {
+					has_host_vars = true
+					break
+				}
+			}
+		}
+		if has_host_vars {
+			if raw_host_env.contains('=') {
+				for line in raw_host_env.split_into_lines() {
+					trimmed := line.trim_space()
+					if trimmed == '' {
+						continue
+					}
+					if eq := trimmed.index('=') {
+						k := trimmed[..eq].trim_space()
+						v := trimmed[eq + 1..]
+						if k != '' {
+							out[k] = v
+						}
+					}
+				}
+			}
+			for key in appimage_host_env_keys {
+				host_key := 'VULPI_HOST_${key}'
+				set_flag := out['VULPI_HOST_${key}_SET'] or { '' }
+				if host_key in out {
+					host_val := out[host_key]
+					if host_val != '' || set_flag == '1' {
+						out[key] = host_val
+					} else {
+						out.delete(key)
+					}
+				} else if appdir != '' && key in out {
+					cleaned := strip_appdir_entries(out[key], appdir)
+					if cleaned != '' {
+						out[key] = cleaned
+					} else {
+						out.delete(key)
+					}
+				}
+			}
+		}
+	}
+	for k, v in opts.env {
+		out[k] = v
+	}
+	return out
+}
+
 fn wait_detached_process(mut proc os.Process) {
 	proc.wait()
 }
@@ -415,49 +634,106 @@ fn wait_detached_process(mut proc os.Process) {
 // spawn_detached_no_shell spawns `exe` with `args` detached in its own process
 // group without invoking a shell or blocking the caller thread.
 pub fn spawn_detached_no_shell(exe string, args []string) ! {
+	spawn_detached_with_options(exe, args, LaunchOptions{})!
+}
+
+// spawn_detached_with_options spawns `exe` with `args` and `LaunchOptions`
+// detached in its own process group, closing inherited non-CLOEXEC FDs and
+// resetting SIGINT/SIGTERM to SIG_DFL on POSIX.
+pub fn spawn_detached_with_options(exe string, args []string, opts LaunchOptions) ! {
 	resolved := resolve_opener_executable(exe)!
-	mut proc := os.new_process(resolved)
-	proc.set_args(args)
-	proc.use_pgroup = true
-	proc.run()
-	if proc.err != '' {
-		return error('vulpi.plugins.opener: failed to launch "${exe}": ${proc.err}')
+	$if windows {
+		mut proc := os.new_process(resolved)
+		proc.set_args(args)
+		if opts.cwd.trim_space() != '' {
+			proc.set_work_folder(opts.cwd)
+		}
+		if opts.env.len > 0 || opts.restore_host_env {
+			proc.set_environment(build_child_env_map(os.environ(), opts))
+		}
+		proc.use_pgroup = true
+		proc.run()
+		if proc.err != '' {
+			return error('vulpi.plugins.opener: failed to launch "${exe}": ${proc.err}')
+		}
+		spawn wait_detached_process(mut proc)
+	} $else {
+		pid := posix_spawn_process(resolved, args, opts, true)!
+		spawn reap_detached_pid(pid)
 	}
-	spawn wait_detached_process(mut proc)
+}
+
+// run_command_with_options spawns `exe` with `args` and `LaunchOptions`, waits
+// for exit, and returns its exit code without invoking a shell.
+pub fn run_command_with_options(exe string, args []string, opts LaunchOptions) !int {
+	resolved := resolve_opener_executable(exe)!
+	$if windows {
+		mut proc := os.new_process(resolved)
+		proc.set_args(args)
+		if opts.cwd.trim_space() != '' {
+			proc.set_work_folder(opts.cwd)
+		}
+		if opts.env.len > 0 || opts.restore_host_env {
+			proc.set_environment(build_child_env_map(os.environ(), opts))
+		}
+		proc.run()
+		proc.wait()
+		return proc.code
+	} $else {
+		pid := posix_spawn_process(resolved, args, opts, false)!
+		return posix_wait_pid(pid)
+	}
 }
 
 // run_command_no_shell spawns `exe` with `args` cleanly without invoking a shell.
 fn run_command_no_shell(exe string, args []string) ! {
-	resolved := resolve_opener_executable(exe)!
-	mut proc := os.new_process(resolved)
-	proc.set_args(args)
-	proc.run()
-	proc.wait()
-	if proc.code != 0 {
-		return error('vulpi.plugins.opener: "${exe}" exited with code ${proc.code}')
+	code := run_command_with_options(exe, args, LaunchOptions{})!
+	if code != 0 {
+		return error('vulpi.plugins.opener: "${exe}" exited with code ${code}')
 	}
 }
 
-// linux_reveal_in_dir reveals `target` via freedesktop FileManager1 `gdbus`
-// ShowItems with RFC 3986 URI encoding, falling back to `xdg-open` on the
-// parent directory only when `fallback_to_dir` is true.
+// linux_reveal_in_dir reveals `target` via freedesktop FileManager1 directly
+// over libgio D-Bus (falling back to `gdbus` CLI only if libgio is unavailable),
+// and falls back to `xdg-open` on the parent directory only when
+// `fallback_to_dir` is true.
 pub fn linux_reveal_in_dir(target string, fallback_to_dir bool) ! {
+	$if !windows {
+		uri := file_uri_for_path(target)
+		if gio_ok := linux_reveal_via_libgio(uri) {
+			if gio_ok {
+				return
+			}
+			if !fallback_to_dir {
+				return error('vulpi.plugins.opener: org.freedesktop.FileManager1.ShowItems failed via libgio')
+			}
+			parent := if os.is_dir(target) { target } else { os.dir(target) }
+			spawn_detached_with_options('xdg-open', [parent], LaunchOptions{
+				restore_host_env: true
+			})!
+			return
+		}
+	}
 	if gdbus := os.find_abs_path_of_executable('gdbus') {
 		run_command_no_shell(gdbus, build_reveal_gdbus_args(target)) or {
 			if !fallback_to_dir {
 				return err
 			}
 			parent := if os.is_dir(target) { target } else { os.dir(target) }
-			spawn_detached_no_shell('xdg-open', [parent])!
+			spawn_detached_with_options('xdg-open', [parent], LaunchOptions{
+				restore_host_env: true
+			})!
 			return
 		}
 		return
 	}
 	if !fallback_to_dir {
-		return error('vulpi.plugins.opener: org.freedesktop.FileManager1 unavailable (gdbus not found)')
+		return error('vulpi.plugins.opener: org.freedesktop.FileManager1 unavailable (libgio/gdbus unavailable)')
 	}
 	parent := if os.is_dir(target) { target } else { os.dir(target) }
-	spawn_detached_no_shell('xdg-open', [parent])!
+	spawn_detached_with_options('xdg-open', [parent], LaunchOptions{
+		restore_host_env: true
+	})!
 }
 
 // default_dispatch executes the real OS opener action for Linux, macOS, and Windows.
@@ -474,10 +750,14 @@ fn default_dispatch(action OpenerAction, target string, open_with string) ! {
 					args << open_with
 				}
 				args << target
-				spawn_detached_no_shell('/usr/bin/open', args)!
+				spawn_detached_with_options('/usr/bin/open', args, LaunchOptions{
+					restore_host_env: true
+				})!
 			}
 			.reveal_in_dir {
-				spawn_detached_no_shell('/usr/bin/open', ['-R', target])!
+				spawn_detached_with_options('/usr/bin/open', ['-R', target], LaunchOptions{
+					restore_host_env: true
+				})!
 			}
 		}
 		return
@@ -485,7 +765,9 @@ fn default_dispatch(action OpenerAction, target string, open_with string) ! {
 		match action {
 			.open_url, .open_path {
 				cmd := if open_with != '' { open_with } else { 'xdg-open' }
-				spawn_detached_no_shell(cmd, [target])!
+				spawn_detached_with_options(cmd, [target], LaunchOptions{
+					restore_host_env: true
+				})!
 			}
 			.reveal_in_dir {
 				linux_reveal_in_dir(target, true)!

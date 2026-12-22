@@ -8,7 +8,7 @@ import x.json2
 pub const file_drop_event = 'file_drop:event'
 
 $if linux {
-	fn C.vulpi_linux_set_dragged_paths(paths &&char, count int)
+	fn C.vulpi_linux_set_dragged_paths(paths &&char, count i32)
 	fn C.vulpi_linux_clear_dragged_paths()
 }
 
@@ -41,14 +41,17 @@ pub:
 	x f64
 	// y is the vertical logical coordinate relative to the webview content area.
 	y f64
+	// overflow_count records how many extra paths were omitted if the safety cap was hit (`DESK-5`).
+	overflow_count int
 }
 
 // FileDropEventPayload is the JSON-serializable wire representation of `FileDropEvent`.
 struct FileDropEventPayload {
-	kind  string
-	paths []string
-	x     f64
-	y     f64
+	kind           string
+	paths          []string
+	x              f64
+	y              f64
+	overflow_count int
 }
 
 // FileDropCallback receives native main-webview drag-and-drop transitions.
@@ -65,10 +68,11 @@ mut:
 // file_drop_event_json encodes `event` as canonical JSON.
 pub fn file_drop_event_json(event FileDropEvent) string {
 	return json2.encode(FileDropEventPayload{
-		kind:  file_drop_kind_name(event.kind)
-		paths: event.paths
-		x:     event.x
-		y:     event.y
+		kind:           file_drop_kind_name(event.kind)
+		paths:          event.paths
+		x:              event.x
+		y:              event.y
+		overflow_count: event.overflow_count
 	})
 }
 
@@ -117,7 +121,7 @@ fn emit_file_drop_event(ctx &BridgeContext, event FileDropEvent) {
 						c_ptrs << &char(p.str)
 					}
 					unsafe {
-						C.vulpi_linux_set_dragged_paths(&&char(c_ptrs.data), c_ptrs.len)
+						C.vulpi_linux_set_dragged_paths(&&char(c_ptrs.data), i32(c_ptrs.len))
 					}
 				}
 			}
@@ -181,6 +185,18 @@ pub fn (zone FileDropZone) take() !FileDrop {
 		return native_file_drop_take(zone.handle)
 	} $else {
 		return unsupported_error('file drop')
+	}
+}
+
+// overflow_count returns how many dropped paths exceeded the safety limit (`DESK-5`).
+pub fn (zone FileDropZone) overflow_count() int {
+	if zone.handle == unsafe { nil } {
+		return 0
+	}
+	$if linux || darwin || windows {
+		return native_file_drop_overflow_count(zone.handle)
+	} $else {
+		return 0
 	}
 }
 

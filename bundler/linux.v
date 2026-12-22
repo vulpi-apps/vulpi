@@ -98,19 +98,135 @@ fn (c PackageConfig) write_deb_extras(source_dir string, staging_root string) ! 
 	}
 }
 
-// appimage_apprun returns the deterministic `AppRun` wrapper script for AppDir.
+// appimage_apprun returns the deterministic `AppRun` wrapper script for AppDir,
+// saving original host environment variables (`VULPI_HOST_*`) before mutating
+// AppDir paths so external host child programs can restore a clean environment.
 pub fn (c PackageConfig) appimage_apprun() !string {
 	c.validate()!
 	mut media_exports := ''
-	if c.bundle_media_framework {
+	if c.bundle_media_framework || c.appimage_full_bundle {
 		media_exports = 'export LD_LIBRARY_PATH="\$HERE/usr/lib:\${LD_LIBRARY_PATH:-}"\nexport GST_PLUGIN_PATH="\$HERE/usr/lib/gstreamer-1.0"\nexport GST_PLUGIN_SYSTEM_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"\n'
+	}
+	mut full_exports := ''
+	if c.appimage_full_bundle {
+		full_exports = 'export XDG_DATA_DIRS="\$HERE/usr/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"\nexport GI_TYPELIB_PATH="\$HERE/usr/lib/girepository-1.0:\${GI_TYPELIB_PATH:-}"\nexport WEBKIT_EXEC_PATH="\$HERE/usr/libexec/webkit2gtk-4.1"\n'
 	}
 	res_dir := if c.effective_resources().len > 0 && c.resources_dir == '' {
 		'\$HERE/usr/lib/${c.name}/resources'
 	} else {
 		'\$HERE/usr/share/${c.name}/dist'
 	}
-	return '#!/bin/sh\nset -e\nHERE="\$(dirname "\$(readlink -f "\$0")")"\nexport PATH="\$HERE/usr/bin:\$PATH"\nexport VULPI_RESOURCES_DIR="${res_dir}"\n${media_exports}exec "\$HERE/usr/bin/${c.name}" "\$@"\n'
+	host_save := 'if [ -z "\${VULPI_HOST_ENV_SAVED:-}" ]; then\n  export VULPI_HOST_ENV_SAVED=1\n  export VULPI_HOST_PATH="\${PATH:-}"\n  export VULPI_HOST_LD_LIBRARY_PATH="\${LD_LIBRARY_PATH:-}"\n  export VULPI_HOST_XDG_DATA_DIRS="\${XDG_DATA_DIRS:-}"\n  export VULPI_HOST_GI_TYPELIB_PATH="\${GI_TYPELIB_PATH:-}"\n  export VULPI_HOST_GST_PLUGIN_PATH="\${GST_PLUGIN_PATH:-}"\nfi\n'
+	return '#!/bin/sh\nset -e\nHERE="\$(dirname "\$(readlink -f "\$0")")"\n${host_save}export PATH="\$HERE/usr/bin:\$PATH"\nexport VULPI_RESOURCES_DIR="${res_dir}"\n${media_exports}${full_exports}exec "\$HERE/usr/bin/${c.name}" "\$@"\n'
+}
+
+// build_linuxdeploy_args constructs the `linuxdeploy` argv for full self-contained
+// AppImage dependency bundling (GTK/GStreamer plugins).
+pub fn build_linuxdeploy_args(linuxdeploy_bin string, appdir_root string, desktop_file string, icon_file string, plugins []string) []string {
+	mut args := [linuxdeploy_bin, '--appdir', appdir_root]
+	if desktop_file != '' {
+		args << '--desktop-file'
+		args << desktop_file
+	}
+	if icon_file != '' {
+		args << '--icon-file'
+		args << icon_file
+	}
+	for p in plugins {
+		if p.trim_space() != '' {
+			args << '--plugin'
+			args << p.trim_space()
+		}
+	}
+	return args
+}
+
+// build_appimagetool_args constructs the `appimagetool` argv, passing
+// `--runtime-file <path>` whenever a pinned runtime file is configured.
+pub fn build_appimagetool_args(tool string, appdir_root string, out_path string, runtime_file string) []string {
+	mut args := [tool, '--no-appstream']
+	if runtime_file.trim_space() != '' {
+		args << '--runtime-file'
+		args << runtime_file.trim_space()
+	}
+	args << appdir_root
+	args << out_path
+	return args
+}
+
+// resolve_and_verify_appimage_binary resolves `explicit_path` (relative to `source_dir`
+// or absolute) or falls back to `fallback_cmd` on `PATH`, and verifies SHA-256
+// when `expected_sha256` is non-empty.
+pub fn resolve_and_verify_appimage_binary(source_dir string, label string, explicit_path string, fallback_cmd string, expected_sha256 string) !string {
+	mut resolved := ''
+	if explicit_path.trim_space() != '' {
+		raw := explicit_path.trim_space()
+		resolved = if os.is_abs_path(raw) { raw } else { os.join_path(source_dir, raw) }
+		if !os.is_file(resolved) {
+			return AppImageBuildError{
+				message: '${label} not found at "${resolved}"'
+			}
+		}
+	} else if fallback_cmd != '' {
+		resolved = os.find_abs_path_of_executable(fallback_cmd) or {
+			return AppImageBuildError{
+				message: '${fallback_cmd} not found on PATH; cannot build .AppImage (use materialize_appdir for AppDir staging)'
+			}
+		}
+	}
+	if resolved != '' && expected_sha256.trim_space() != '' {
+		actual := compute_sha256_file(resolved) or {
+			return AppImageBuildError{
+				message: 'failed computing SHA-256 of ${label} "${resolved}": ${err.msg()}'
+			}
+		}
+		want := expected_sha256.trim_space().to_lower()
+		if actual.to_lower() != want {
+			return AppImageBuildError{
+				message: '${label} SHA-256 mismatch for "${resolved}": got ${actual}, want ${want}'
+			}
+		}
+	}
+	return resolved
+}
+
+// stage_linux_webkit_helpers copies WebKitGTK helper binaries
+// (`WebKitWebProcess`, `WebKitNetworkProcess`, `WebKitGPUProcess`) into
+// `out_dir/usr/libexec/webkit2gtk-4.1/` when present on the host.
+pub fn stage_linux_webkit_helpers(out_dir string) []string {
+	mut staged := []string{}
+	helper_names := ['WebKitWebProcess', 'WebKitNetworkProcess', 'WebKitGPUProcess']
+	search_dirs := [
+		'/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1',
+		'/usr/lib/aarch64-linux-gnu/webkit2gtk-4.1',
+		'/usr/libexec/webkit2gtk-4.1',
+		'/usr/lib/webkit2gtk-4.1',
+		'/usr/lib64/webkit2gtk-4.1',
+	]
+	dest_dir := os.join_path(out_dir, 'usr', 'libexec', 'webkit2gtk-4.1')
+	for dir in search_dirs {
+		if !os.is_dir(dir) {
+			continue
+		}
+		mut found_any := false
+		for h in helper_names {
+			src := os.join_path(dir, h)
+			if os.is_file(src) {
+				os.mkdir_all(dest_dir) or { continue }
+				dst := os.join_path(dest_dir, h)
+				os.cp(src, dst) or { continue }
+				$if !windows {
+					os.chmod(dst, 0o755) or {}
+				}
+				staged << 'usr/libexec/webkit2gtk-4.1/${h}'
+				found_any = true
+			}
+		}
+		if found_any {
+			break
+		}
+	}
+	return staged
 }
 
 // appimage_plan returns the relative paths inside an AppImage AppDir tree.
@@ -232,9 +348,12 @@ pub fn (c PackageConfig) materialize_appdir(source_dir string, out_dir string) !
 		written << stage_resources(source_dir, res_entries, os.join_path(out_dir, 'usr', 'lib',
 			c.name, 'resources'), 'usr/lib/${c.name}/resources', 'linux', c.architecture)!
 	}
-	if c.bundle_media_framework {
+	if c.bundle_media_framework || c.appimage_full_bundle {
 		written << stage_linux_media_framework(os.join_path(out_dir, 'usr', 'bin', c.name),
 			out_dir)
+	}
+	if c.appimage_full_bundle {
+		written << stage_linux_webkit_helpers(out_dir)
 	}
 	return written
 }
@@ -247,8 +366,9 @@ pub fn (c PackageConfig) appimage_file_name() !string {
 }
 
 // build_appimage materializes an `AppDir` under `appdir_root` and builds a real
-// `.AppImage` beside it using `appimagetool`. Errors with `AppImageBuildError`
-// on non-Linux or when `appimagetool` is absent.
+// `.AppImage` beside it using `appimagetool`. Supports pinned `appimagetool_path`,
+// `--runtime-file` via `appimage_runtime_file`, SHA-256 verification, and
+// optional `appimage_full_bundle` (`linuxdeploy` + GTK/GStreamer/WebKit helpers).
 pub fn (c PackageConfig) build_appimage(source_dir string, appdir_root string) !string {
 	c.validate()!
 	$if !linux {
@@ -256,12 +376,39 @@ pub fn (c PackageConfig) build_appimage(source_dir string, appdir_root string) !
 			message: 'building an AppImage requires Linux with appimagetool; this platform is not Linux'
 		}
 	}
-	tool := os.find_abs_path_of_executable('appimagetool') or {
-		return AppImageBuildError{
-			message: 'appimagetool not found on PATH; cannot build .AppImage (use materialize_appdir for AppDir staging)'
-		}
+	tool := resolve_and_verify_appimage_binary(source_dir, 'appimagetool', c.appimagetool_path,
+		'appimagetool', c.appimagetool_sha256)!
+	runtime_file := if c.appimage_runtime_file.trim_space() != '' {
+		resolve_and_verify_appimage_binary(source_dir, 'appimage_runtime_file', c.appimage_runtime_file,
+			'', c.appimage_runtime_sha256)!
+	} else {
+		''
 	}
 	c.materialize_appdir(source_dir, appdir_root)!
+	if c.appimage_full_bundle {
+		if ldeploy := os.find_abs_path_of_executable('linuxdeploy') {
+			desktop_p := os.join_path(appdir_root, '${c.name}.desktop')
+			icon_p := if c.icon != '' {
+				os.join_path(appdir_root, base_name(c.icon))
+			} else {
+				''
+			}
+			mut plugins := []string{}
+			if _ := os.find_abs_path_of_executable('linuxdeploy-plugin-gtk.sh') {
+				plugins << 'gtk'
+			}
+			if _ := os.find_abs_path_of_executable('linuxdeploy-plugin-gstreamer.sh') {
+				plugins << 'gstreamer'
+			}
+			ld_res := os.exec(build_linuxdeploy_args(ldeploy, appdir_root, desktop_p,
+				icon_p, plugins))
+			if ld_res.exit_code != 0 {
+				return AppImageBuildError{
+					message: 'linuxdeploy failed (exit ${ld_res.exit_code}): ${ld_res.output.trim_space()}'
+				}
+			}
+		}
+	}
 	file_name := c.appimage_file_name()!
 	parent := os.dir(appdir_root.trim_right('/'))
 	os.mkdir_all(parent)!
@@ -269,7 +416,8 @@ pub fn (c PackageConfig) build_appimage(source_dir string, appdir_root string) !
 	if os.exists(out_path) {
 		os.rm(out_path)!
 	}
-	result := os.exec([tool, '--no-appstream', appdir_root, out_path])
+	args := build_appimagetool_args(tool, appdir_root, out_path, runtime_file)
+	result := os.exec(args)
 	if result.exit_code != 0 {
 		if os.exists(out_path) {
 			os.rm(out_path) or {}

@@ -30,6 +30,14 @@ pub:
 	file_path string
 }
 
+// FrameKind identifies whether a custom scheme request originated in the
+// top-level main frame, a child iframe, or an unknown context.
+pub enum FrameKind {
+	unknown
+	main
+	child
+}
+
 // ProtocolRequest represents an incoming custom URI scheme request forwarded
 // by a platform backend (Linux WebKitGTK, macOS WKURLSchemeHandler, Windows WebView2).
 pub struct ProtocolRequest {
@@ -54,6 +62,18 @@ pub:
 	range string
 	// webview_id identifies the originating native webview instance (0 when unspecified).
 	webview_id u64
+	// raw_range preserves the exact untrimmed HTTP `Range` header value (`WEB-11`).
+	raw_range string
+	// raw_host preserves the exact authority host before lowercasing (`WEB-11`).
+	raw_host string
+	// raw_path preserves the exact URI path before percent-decoding/cleaning (`WEB-11`).
+	raw_path string
+	// frame_kind reports whether the request came from the main frame, a child frame, or unknown (`SEC-10`).
+	frame_kind FrameKind = .unknown
+	// request_origin carries the native frame origin when reported by the webview (`SEC-10`).
+	request_origin string
+	// window_name carries the registered runtime window name for `webview_id` (`WEB-9`).
+	window_name string
 }
 
 // header looks up `name` case-insensitively in `r.headers` and `r.raw_headers`.
@@ -260,6 +280,124 @@ pub:
 	range_end u64
 	// is_partial marks a `206 Partial Content` ranged slice response.
 	is_partial bool
+	// range_handled tells `finalize_protocol_response` that the handler already
+	// applied any HTTP `Range` semantics and the 200 response must not be sliced (`WEB-6`).
+	range_handled bool
+}
+
+// SchemeWorkerPoolConfig configures a bounded worker pool for custom URI scheme
+// handlers (`WEB-10`).
+pub struct SchemeWorkerPoolConfig {
+pub:
+	// workers is the fixed number of background worker threads (default 8).
+	workers int = 8
+	// queue_cap is the bounded pending request queue capacity (default 1024).
+	queue_cap int = 1024
+}
+
+struct SchemePoolJob {
+	req       ProtocolRequest
+	responder &SchemeResponder = unsafe { nil }
+}
+
+// SchemeWorkerPool dispatches custom scheme requests onto a fixed number of
+// background worker threads with bounded queue backpressure (`503` when full).
+@[heap]
+pub struct SchemeWorkerPool {
+pub:
+	workers   int
+	queue_cap int
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	jobs    chan SchemePoolJob
+	handler CustomProtocolHandler = unsafe { nil }
+	closed  bool
+}
+
+// new_scheme_worker_pool starts `workers` background threads draining a queue
+// of `queue_cap` slots for `handler`.
+pub fn new_scheme_worker_pool(handler CustomProtocolHandler, cfg SchemeWorkerPoolConfig) !&SchemeWorkerPool {
+	if handler == unsafe { nil } {
+		return error('webview.protocol: pooled scheme handler must not be nil')
+	}
+	w := if cfg.workers > 0 { cfg.workers } else { 8 }
+	qcap := if cfg.queue_cap > 0 { cfg.queue_cap } else { 1024 }
+	if w > 128 {
+		return error('webview.protocol: worker count ${w} exceeds max 128')
+	}
+	mut pool := &SchemeWorkerPool{
+		workers:   w
+		queue_cap: qcap
+		mu:        sync.new_mutex()
+		jobs:      chan SchemePoolJob{cap: qcap}
+		handler:   handler
+	}
+	for _ in 0 .. w {
+		spawn pool.worker_loop()
+	}
+	return pool
+}
+
+fn (mut p SchemeWorkerPool) worker_loop() {
+	for {
+		job := <-p.jobs or { return }
+		mut responder := unsafe { job.responder }
+		resp := p.handler(job.req) or {
+			responder.fail(err.msg())
+			continue
+		}
+		responder.reply(resp)
+	}
+}
+
+// submit enqueues `req` onto the bounded worker pool, immediately replying
+// with `503 Service Unavailable` if the queue is full or the pool is closed.
+pub fn (mut p SchemeWorkerPool) submit(req ProtocolRequest, mut responder SchemeResponder) {
+	p.mu.lock()
+	is_closed := p.closed
+	p.mu.unlock()
+	if is_closed {
+		responder.reply(scheme_backpressure_503_response())
+		return
+	}
+	job := SchemePoolJob{
+		req:       req
+		responder: unsafe { responder }
+	}
+	select {
+		p.jobs <- job {
+			return
+		}
+		else {
+			responder.reply(scheme_backpressure_503_response())
+		}
+	}
+}
+
+// close shuts down the worker pool and drains its channel.
+pub fn (mut p SchemeWorkerPool) close() {
+	p.mu.lock()
+	if p.closed {
+		p.mu.unlock()
+		return
+	}
+	p.closed = true
+	p.jobs.close()
+	p.mu.unlock()
+}
+
+fn scheme_backpressure_503_response() ProtocolResponse {
+	return ProtocolResponse{
+		status:    503
+		reason:    'Service Unavailable'
+		mime_type: 'text/plain; charset=utf-8'
+		body:      'Scheme worker pool queue full'.bytes()
+		headers:   {
+			'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'"
+			'X-Content-Type-Options':  'nosniff'
+			'Cache-Control':           'no-store'
+		}
+	}
 }
 
 // default_scheme_gate_timeout_ms is the bounded wait duration while content
@@ -452,26 +590,35 @@ pub fn (g &SchemeGate) wait_ready(timeout_ms int) bool {
 @[heap]
 pub struct ProtocolRegistry {
 mut:
-	mu                       &sync.RwMutex = sync.new_rwmutex()
-	assets                   map[string]AssetEntry
-	spa_fallback             bool = true
-	csp                      string
-	csp_disabled             bool
-	binary_store             &ipc.BinaryStore = unsafe { nil }
-	schemes                  map[string]CustomProtocolHandler
-	async_schemes            map[string]AsyncSchemeHandler
-	scheme_opts              map[string]CustomSchemeOptions
-	view_schemes             map[string]CustomProtocolHandler
-	view_async_schemes       map[string]AsyncSchemeHandler
-	view_scheme_opts         map[string]CustomSchemeOptions
-	gates                    map[string]&SchemeGate
-	view_gates               map[string]&SchemeGate
-	cors_origin              string = '*'
-	ipc_bin_consume_on_fetch bool
-	ipc_bin_oneshot          map[string]bool
-	ipc_bin_refcounts        map[string]int
-	ipc_invoke_handler       IpcBinInvokeHandler = unsafe { nil }
-	view_ipc_invoke_handlers map[u64]IpcBinInvokeHandler
+	mu                             &sync.RwMutex = sync.new_rwmutex()
+	assets                         map[string]AssetEntry
+	spa_fallback                   bool = true
+	csp                            string
+	csp_disabled                   bool
+	binary_store                   &ipc.BinaryStore = unsafe { nil }
+	schemes                        map[string]CustomProtocolHandler
+	async_schemes                  map[string]AsyncSchemeHandler
+	scheme_opts                    map[string]CustomSchemeOptions
+	worker_pools                   map[string]&SchemeWorkerPool
+	view_schemes                   map[string]CustomProtocolHandler
+	view_async_schemes             map[string]AsyncSchemeHandler
+	view_scheme_opts               map[string]CustomSchemeOptions
+	gates                          map[string]&SchemeGate
+	view_gates                     map[string]&SchemeGate
+	cors_origin                    string = '*'
+	dev_origins                    []string
+	allow_child_frame_app          bool
+	require_ipc_bin_origin         bool = true
+	ipc_bin_allowed_origins        []string
+	ipc_bin_frame_token            string
+	window_names                   map[u64]string
+	ipc_bin_consume_on_fetch       bool
+	ipc_bin_oneshot                map[string]bool
+	ipc_bin_refcounts              map[string]int
+	ipc_invoke_handler             IpcBinInvokeHandler = unsafe { nil }
+	view_ipc_invoke_handlers       map[u64]IpcBinInvokeHandler
+	ipc_invoke_async_handler       IpcBinInvokeAsyncHandler = unsafe { nil }
+	view_ipc_invoke_async_handlers map[u64]IpcBinInvokeAsyncHandler
 }
 
 // IpcBinInvokeHandler handles direct binary command invocations sent via
@@ -480,6 +627,11 @@ mut:
 // limits, returning `501` when a command lacks a binary handler so callers
 // can fall back safely.
 pub type IpcBinInvokeHandler = fn (req ProtocolRequest) ProtocolResponse
+
+// IpcBinInvokeAsyncHandler handles direct binary command invocations sent via
+// `POST`/`PUT` to `vulpi://ipc-bin/__invoke/<cmd>` asynchronously using
+// `SchemeResponder` (`IPC-3`).
+pub type IpcBinInvokeAsyncHandler = fn (req ProtocolRequest, mut responder SchemeResponder)
 
 // Clone the common header maps per request so range and policy changes
 // never affect another response. Only app assets receive the registry CSP.
@@ -529,10 +681,11 @@ pub fn default_protocol_registry() &ProtocolRegistry {
 // new_protocol_registry allocates a fresh, thread-safe `ProtocolRegistry`.
 pub fn new_protocol_registry() &ProtocolRegistry {
 	return &ProtocolRegistry{
-		mu:           sync.new_rwmutex()
-		spa_fallback: true
-		csp:          default_csp_header
-		cors_origin:  '*'
+		mu:                     sync.new_rwmutex()
+		spa_fallback:           true
+		csp:                    default_csp_header
+		cors_origin:            '*'
+		require_ipc_bin_origin: true
 	}
 }
 
@@ -607,6 +760,87 @@ pub fn (mut r ProtocolRegistry) set_cors_origin(origin string) {
 	r.cors_origin = origin.trim_space()
 }
 
+// set_dev_origins configures additional allowed development origins (e.g.
+// `http://localhost:1420`) for `vulpi://ipc-bin/` CORS in non-release builds (`IPC-4`).
+// Ignored in release builds (`release_build() == true`).
+pub fn (mut r ProtocolRegistry) set_dev_origins(origins []string) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.dev_origins.clear()
+	if release_build() {
+		return
+	}
+	for o in origins {
+		trimmed := o.trim_space()
+		if trimmed != '' && trimmed !in r.dev_origins {
+			r.dev_origins << trimmed
+		}
+	}
+}
+
+// set_allow_child_frame_app controls whether child frames (`FrameKind.child` or
+// `Sec-Fetch-Dest: iframe`) may fetch `vulpi://app/*` resources (default false; `SEC-10`).
+pub fn (mut r ProtocolRegistry) set_allow_child_frame_app(allow bool) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.allow_child_frame_app = allow
+}
+
+// set_require_ipc_bin_origin requires an explicit trusted `Origin`/`Referer` on
+// `vulpi://ipc-bin/<id>` `GET`, `HEAD`, and `DELETE` requests (`SEC-9`).
+pub fn (mut r ProtocolRegistry) set_require_ipc_bin_origin(require bool) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.require_ipc_bin_origin = require
+}
+
+// set_ipc_bin_allowed_origins configures allowed origins for `vulpi://ipc-bin/<id>`
+// `GET`, `HEAD`, and `DELETE` requests (`SEC-9`).
+pub fn (mut r ProtocolRegistry) set_ipc_bin_allowed_origins(origins []string) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.ipc_bin_allowed_origins.clear()
+	for o in origins {
+		trimmed := o.trim_space()
+		if trimmed != '' && trimmed !in r.ipc_bin_allowed_origins {
+			r.ipc_bin_allowed_origins << trimmed
+		}
+	}
+}
+
+// set_ipc_bin_frame_token sets an optional required `X-Vulpi-Frame-Token` for
+// `vulpi://ipc-bin/<id>` `GET`, `HEAD`, and `DELETE` requests (`SEC-9`).
+pub fn (mut r ProtocolRegistry) set_ipc_bin_frame_token(token string) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.ipc_bin_frame_token = token.trim_space()
+}
+
+// register_webview_name associates a numeric `webview_id` with a runtime window name (`WEB-9`).
+pub fn (mut r ProtocolRegistry) register_webview_name(webview_id u64, name string) {
+	if webview_id == 0 {
+		return
+	}
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	trimmed := name.trim_space()
+	if trimmed == '' {
+		r.window_names.delete(webview_id)
+	} else {
+		r.window_names[webview_id] = trimmed
+	}
+}
+
+// unregister_webview_name removes the window name mapping for `webview_id` (`WEB-9`).
+pub fn (mut r ProtocolRegistry) unregister_webview_name(webview_id u64) {
+	if webview_id == 0 {
+		return
+	}
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.window_names.delete(webview_id)
+}
+
 // set_spa_fallback enables or disables `/index.html` fallback for extensionless paths.
 pub fn (mut r ProtocolRegistry) set_spa_fallback(enabled bool) {
 	r.mu.lock()
@@ -638,6 +872,27 @@ pub fn (mut r ProtocolRegistry) register_webview_ipc_bin_invoke_handler(webview_
 		r.view_ipc_invoke_handlers.delete(webview_id)
 	} else {
 		r.view_ipc_invoke_handlers[webview_id] = handler
+	}
+}
+
+// register_ipc_bin_invoke_async_handler registers an asynchronous handler for
+// direct `POST`/`PUT` requests to `vulpi://ipc-bin/__invoke/<cmd>` (`IPC-3`).
+pub fn (mut r ProtocolRegistry) register_ipc_bin_invoke_async_handler(handler IpcBinInvokeAsyncHandler) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	r.ipc_invoke_async_handler = handler
+}
+
+// register_webview_ipc_bin_invoke_async_handler registers a per-webview
+// asynchronous handler for direct `POST`/`PUT` requests to
+// `vulpi://ipc-bin/__invoke/<cmd>` (`IPC-3`).
+pub fn (mut r ProtocolRegistry) register_webview_ipc_bin_invoke_async_handler(webview_id u64, handler IpcBinInvokeAsyncHandler) {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	if handler == unsafe { nil } {
+		r.view_ipc_invoke_async_handlers.delete(webview_id)
+	} else {
+		r.view_ipc_invoke_async_handlers[webview_id] = handler
 	}
 }
 
@@ -707,10 +962,44 @@ pub fn (mut r ProtocolRegistry) register_scheme_handler_async_with_options(schem
 		return error('webview.protocol: handler must not be nil')
 	}
 	r.mu.lock()
-	defer { r.mu.unlock() }
+	if old_pool := r.worker_pools[norm] {
+		mut p := unsafe { old_pool }
+		p.close()
+		r.worker_pools.delete(norm)
+	}
 	r.async_schemes[norm] = handler
 	r.schemes.delete(norm)
 	r.scheme_opts[norm] = opts
+	r.mu.unlock()
+}
+
+// register_scheme_handler_pooled registers `handler` on a bounded `SchemeWorkerPool`
+// (`WEB-10`) so requests execute off the UI thread without unbounded `spawn` calls.
+pub fn (mut r ProtocolRegistry) register_scheme_handler_pooled(scheme string, handler CustomProtocolHandler, pool_cfg SchemeWorkerPoolConfig) ! {
+	r.register_scheme_handler_pooled_with_options(scheme, handler, CustomSchemeOptions{},
+		pool_cfg)!
+}
+
+// register_scheme_handler_pooled_with_options registers `handler` on a bounded
+// `SchemeWorkerPool` with explicit `CustomSchemeOptions` (`WEB-10`).
+pub fn (mut r ProtocolRegistry) register_scheme_handler_pooled_with_options(scheme string, handler CustomProtocolHandler, opts CustomSchemeOptions, pool_cfg SchemeWorkerPoolConfig) ! {
+	norm := scheme.trim_space().to_lower()
+	if !is_valid_custom_scheme(norm) || norm == 'vulpi' {
+		return error('webview.protocol: invalid or reserved custom scheme "${scheme}"')
+	}
+	mut pool := new_scheme_worker_pool(handler, pool_cfg)!
+	r.mu.lock()
+	if old_pool := r.worker_pools[norm] {
+		mut old := unsafe { old_pool }
+		old.close()
+	}
+	r.worker_pools[norm] = pool
+	r.async_schemes[norm] = fn [mut pool] (req ProtocolRequest, mut responder SchemeResponder) {
+		pool.submit(req, mut responder)
+	}
+	r.schemes.delete(norm)
+	r.scheme_opts[norm] = opts
+	r.mu.unlock()
 }
 
 fn webview_scheme_key(webview_id u64, scheme string) string {
@@ -801,6 +1090,7 @@ pub fn (mut r ProtocolRegistry) unregister_webview_schemes(webview_id u64) {
 		r.view_gates.delete(k)
 	}
 	r.view_ipc_invoke_handlers.delete(webview_id)
+	r.window_names.delete(webview_id)
 	r.mu.unlock()
 	for mut g in closed_gates {
 		g.set_failed('webview closed')
@@ -811,11 +1101,19 @@ pub fn (mut r ProtocolRegistry) unregister_webview_schemes(webview_id u64) {
 pub fn (mut r ProtocolRegistry) unregister_scheme_handler(scheme string) {
 	norm := scheme.trim_space().to_lower()
 	r.mu.lock()
-	defer { r.mu.unlock() }
+	mut old_pool := unsafe { &SchemeWorkerPool(nil) }
+	if p := r.worker_pools[norm] {
+		old_pool = p
+		r.worker_pools.delete(norm)
+	}
 	r.schemes.delete(norm)
 	r.async_schemes.delete(norm)
 	r.scheme_opts.delete(norm)
 	r.gates.delete(norm)
+	r.mu.unlock()
+	if old_pool != unsafe { nil } {
+		old_pool.close()
+	}
 }
 
 // registered_schemes returns all custom schemes currently registered on `r`.
@@ -1065,7 +1363,11 @@ pub fn (mut r ProtocolRegistry) register_assets_map(assets map[string][]u8) ! {
 // clear removes all registered assets, custom schemes, gates, and resets defaults.
 pub fn (mut r ProtocolRegistry) clear() {
 	r.mu.lock()
-	defer { r.mu.unlock() }
+	mut pools := []&SchemeWorkerPool{}
+	for _, p in r.worker_pools {
+		pools << p
+	}
+	r.worker_pools.clear()
 	r.assets.clear()
 	r.schemes.clear()
 	r.async_schemes.clear()
@@ -1079,28 +1381,123 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.csp = default_csp_header
 	r.csp_disabled = false
 	r.cors_origin = '*'
+	r.dev_origins.clear()
+	r.allow_child_frame_app = false
+	r.require_ipc_bin_origin = true
+	r.ipc_bin_allowed_origins.clear()
+	r.ipc_bin_frame_token = ''
+	r.window_names.clear()
 	r.binary_store = unsafe { nil }
 	r.ipc_bin_consume_on_fetch = false
 	r.ipc_bin_oneshot.clear()
 	r.ipc_bin_refcounts.clear()
 	r.ipc_invoke_handler = unsafe { nil }
 	r.view_ipc_invoke_handlers.clear()
+	r.ipc_invoke_async_handler = unsafe { nil }
+	r.view_ipc_invoke_async_handlers.clear()
+	r.mu.unlock()
+	for mut p in pools {
+		p.close()
+	}
 }
 
 struct ProtocolTarget {
-	scheme string
-	host   string
-	path   string
-	query  string
+	scheme        string
+	host          string
+	raw_host      string
+	path          string
+	raw_path      string
+	query         string
+	malformed_pct bool
+}
+
+fn is_hex_byte(b u8) bool {
+	return (b >= `0` && b <= `9`) || (b >= `a` && b <= `f`) || (b >= `A` && b <= `F`)
+}
+
+fn has_malformed_percent_escape(s string) bool {
+	for i := 0; i < s.len; i++ {
+		if s[i] == `%` {
+			if i + 2 >= s.len || !is_hex_byte(s[i + 1]) || !is_hex_byte(s[i + 2]) {
+				return true
+			}
+			i += 2
+		}
+	}
+	return false
+}
+
+fn split_uri_raw(uri string) !(string, string, string, string) {
+	idx := uri.index('://') or { return error('missing scheme separator') }
+	scheme := uri[..idx]
+	if scheme == '' {
+		return error('empty scheme')
+	}
+	rest := uri[idx + 3..]
+	mut auth_end := rest.len
+	for i in 0 .. rest.len {
+		if rest[i] in [`/`, `?`, `#`] {
+			auth_end = i
+			break
+		}
+	}
+	raw_host := rest[..auth_end]
+	mut path_and_more := rest[auth_end..]
+	h := path_and_more.index_u8(`#`)
+	if h >= 0 {
+		path_and_more = path_and_more[..h]
+	}
+	mut raw_path := path_and_more
+	mut raw_query := ''
+	q := path_and_more.index_u8(`?`)
+	if q >= 0 {
+		raw_path = path_and_more[..q]
+		raw_query = path_and_more[q + 1..]
+	}
+	return scheme, raw_host, raw_path, raw_query
 }
 
 fn parse_general_protocol_uri(uri string) !ProtocolTarget {
-	parsed := urllib.parse(uri)!
+	raw_scheme, raw_host, raw_path, raw_query := split_uri_raw(uri) or {
+		parsed := urllib.parse(uri)!
+		return ProtocolTarget{
+			scheme:   parsed.scheme
+			host:     parsed.host
+			raw_host: parsed.host
+			path:     parsed.path
+			raw_path: parsed.path
+			query:    parsed.raw_query
+		}
+	}
+	if has_malformed_percent_escape(raw_path) || has_malformed_percent_escape(raw_host) {
+		return ProtocolTarget{
+			scheme:        raw_scheme
+			host:          raw_host
+			raw_host:      raw_host
+			path:          raw_path
+			raw_path:      raw_path
+			query:         raw_query
+			malformed_pct: true
+		}
+	}
+	parsed := urllib.parse(uri) or {
+		return ProtocolTarget{
+			scheme:        raw_scheme
+			host:          raw_host
+			raw_host:      raw_host
+			path:          raw_path
+			raw_path:      raw_path
+			query:         raw_query
+			malformed_pct: true
+		}
+	}
 	return ProtocolTarget{
-		scheme: parsed.scheme
-		host:   parsed.host
-		path:   parsed.path
-		query:  parsed.raw_query
+		scheme:   parsed.scheme
+		host:     parsed.host
+		raw_host: raw_host
+		path:     parsed.path
+		raw_path: raw_path
+		query:    parsed.raw_query
 	}
 }
 
@@ -1125,9 +1522,11 @@ fn parse_protocol_uri(uri string) !ProtocolTarget {
 		}
 	}
 	return ProtocolTarget{
-		scheme: 'vulpi'
-		host:   host
-		path:   uri[start..]
+		scheme:   'vulpi'
+		host:     host
+		raw_host: host
+		path:     uri[start..]
+		raw_path: uri[start..]
 	}
 }
 
@@ -1189,10 +1588,18 @@ fn protocol_component(override_value string, parsed string) string {
 	return value
 }
 
+@[heap]
+struct GateWaitState {
+mut:
+	mu   &sync.Mutex = sync.new_mutex()
+	done bool
+}
+
 fn scheme_unavailable_response(cors_origin string) ProtocolResponse {
 	mut headers := {
-		'X-Content-Type-Options': 'nosniff'
-		'Cache-Control':          'no-store'
+		'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'"
+		'X-Content-Type-Options':  'nosniff'
+		'Cache-Control':           'no-store'
 	}
 	if cors_origin != '' {
 		headers['Access-Control-Allow-Origin'] = cors_origin
@@ -1205,6 +1612,36 @@ fn scheme_unavailable_response(cors_origin string) ProtocolResponse {
 		body:      'Scheme security rules initializing'.bytes()
 		headers:   headers
 	}
+}
+
+fn bad_request_response(msg string, cors_origin string) ProtocolResponse {
+	mut headers := {
+		'X-Content-Type-Options': 'nosniff'
+		'Cache-Control':          'no-store'
+	}
+	if cors_origin != '' {
+		headers['Access-Control-Allow-Origin'] = cors_origin
+		headers['Access-Control-Expose-Headers'] = default_exposed_cors_headers
+	}
+	return ProtocolResponse{
+		status:    400
+		reason:    'Bad Request'
+		mime_type: 'text/plain; charset=utf-8'
+		body:      msg.bytes()
+		headers:   headers
+	}
+}
+
+fn effective_request_cors_origin(req ProtocolRequest, cors_origin string, dev_origins []string) string {
+	caller := req.header('Origin').trim_space()
+	if caller != '' && !release_build() {
+		for dev in dev_origins {
+			if caller == dev {
+				return dev
+			}
+		}
+	}
+	return cors_origin
 }
 
 fn (mut r ProtocolRegistry) resolve_with_responder_mode(req ProtocolRequest, mode ResponseBodyMode, on_reply fn (ProtocolResponse), on_fail fn (string)) {
@@ -1225,48 +1662,40 @@ fn (mut r ProtocolRegistry) resolve_with_responder_mode(req ProtocolRequest, mod
 	} else {
 		unsafe { nil }
 	}
-	cors_origin := r.cors_origin
+	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
 	r.mu.runlock()
 
 	active_gate := if view_gate != unsafe { nil } { view_gate } else { gate }
 	if active_gate != unsafe { nil } && !active_gate.is_ready() {
 		if active_gate.is_compiling() {
 			timeout := active_gate.timeout_ms()
-			mut completed := sync.new_mutex()
-			mut done_flag := false
-			done_ptr := &done_flag
-			active_gate.on_complete(fn [mut r, req, mode, on_reply, on_fail, mut completed, done_ptr, cors_origin] (ok bool, _reason string) {
-				completed.lock()
-				already := unsafe { *done_ptr }
-				if already {
-					completed.unlock()
+			mut state := &GateWaitState{}
+			active_gate.on_complete(fn [mut r, req, mode, on_reply, on_fail, mut state, cors_origin] (ok bool, _reason string) {
+				state.mu.lock()
+				if state.done {
+					state.mu.unlock()
 					return
 				}
-				unsafe {
-					*done_ptr = true
-				}
-				completed.unlock()
+				state.done = true
+				state.mu.unlock()
 				if !ok {
 					on_reply(scheme_unavailable_response(cors_origin))
 					return
 				}
 				r.dispatch_resolved_async(req, mode, on_reply, on_fail)
 			})
-			spawn fn [timeout, active_gate, mut completed, done_ptr, on_reply, cors_origin] () {
+			spawn fn [timeout, active_gate, mut state, on_reply, cors_origin] () {
 				time.sleep(i64(timeout) * time.millisecond)
 				if active_gate.is_ready() {
 					return
 				}
-				completed.lock()
-				already := unsafe { *done_ptr }
-				if already {
-					completed.unlock()
+				state.mu.lock()
+				if state.done {
+					state.mu.unlock()
 					return
 				}
-				unsafe {
-					*done_ptr = true
-				}
-				completed.unlock()
+				state.done = true
+				state.mu.unlock()
 				on_reply(scheme_unavailable_response(cors_origin))
 			}()
 			return
@@ -1285,11 +1714,26 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async(req ProtocolRequest, mode Re
 	}
 	scheme := protocol_component(req.scheme, parsed.scheme)
 	host := protocol_component(req.host, parsed.host)
-	raw_path := if req.path != '' { req.path } else { parsed.path }
+	raw_host := if req.raw_host != '' { req.raw_host } else { parsed.raw_host }
+	raw_path := if req.raw_path != '' {
+		req.raw_path
+	} else if req.path != '' {
+		req.path
+	} else {
+		parsed.raw_path
+	}
+	src_path := if req.path != '' { req.path } else { parsed.path }
 	method := if req.method == 'GET' || req.method.trim_space() == '' {
 		'GET'
 	} else {
 		req.method.trim_space().to_upper()
+	}
+	raw_range := if req.raw_range != '' {
+		req.raw_range
+	} else if req.range != '' {
+		req.range
+	} else {
+		req.header('Range')
 	}
 	range_hdr := req.effective_range()
 	vkey := if req.webview_id != 0 { webview_scheme_key(req.webview_id, scheme) } else { '' }
@@ -1305,41 +1749,152 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async(req ProtocolRequest, mode Re
 	} else {
 		r.scheme_opts[scheme] or { CustomSchemeOptions{} }
 	}
-	cors_origin := r.cors_origin
+	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
+	allow_child_app := r.allow_child_frame_app
+	base_cors := r.cors_origin
+	allowed_origins := r.ipc_bin_allowed_origins.clone()
+	dev_origins := r.dev_origins.clone()
+	invoke_async_handler := if req.webview_id != 0
+		&& req.webview_id in r.view_ipc_invoke_async_handlers {
+		r.view_ipc_invoke_async_handlers[req.webview_id] or { r.ipc_invoke_async_handler }
+	} else {
+		r.ipc_invoke_async_handler
+	}
+	win_name := if req.window_name != '' {
+		req.window_name
+	} else if req.webview_id != 0 {
+		r.window_names[req.webview_id] or { '' }
+	} else {
+		''
+	}
 	r.mu.runlock()
+
+	if scheme == 'vulpi' && host == 'ipc-bin' {
+		if is_child_frame_request(req) {
+			on_reply(ipc_bin_forbidden_child_frame_response(cors_origin))
+			return
+		}
+		if method in ['POST', 'PUT'] && invoke_async_handler != unsafe { nil } {
+			if parsed.malformed_pct {
+				on_reply(bad_request_response('Malformed percent-encoding in URI', cors_origin))
+				return
+			}
+			cleaned_ipc := clean_protocol_path(raw_path) or {
+				on_fail(err.msg())
+				return
+			}
+			if cleaned_ipc.starts_with('__invoke/') {
+				cmd := cleaned_ipc['__invoke/'.len..].trim_space()
+				if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
+					|| cmd.contains('/') {
+					on_fail('webview.protocol: invalid ipc-bin invoke command "${cleaned_ipc['__invoke/'.len..]}"')
+					return
+				}
+				if req.request_origin.trim_space().to_lower() == 'null' {
+					on_reply(ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
+						cors_origin))
+					return
+				}
+				caller_origin := if req.header('Origin').trim_space() != '' {
+					req.header('Origin').trim_space()
+				} else {
+					req.request_origin.trim_space()
+				}
+				if !is_ipc_bin_origin_trusted(caller_origin, base_cors, allowed_origins,
+					dev_origins) {
+					on_reply(ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
+						cors_origin))
+					return
+				}
+				invoke_req := ProtocolRequest{
+					uri:            trimmed
+					scheme:         scheme
+					host:           host
+					path:           cmd
+					method:         method
+					headers:        req.headers
+					raw_headers:    req.raw_headers
+					body:           req.body
+					range:          range_hdr
+					webview_id:     req.webview_id
+					raw_range:      raw_range
+					raw_host:       raw_host
+					raw_path:       raw_path
+					frame_kind:     req.frame_kind
+					request_origin: req.request_origin
+					window_name:    win_name
+				}
+				wrapped_reply := fn [on_reply] (resp ProtocolResponse) {
+					if resp.status == 404 && !has_header_ci(resp.headers, 'X-Vulpi-Error-Code') {
+						mut hdrs := resp.headers.clone()
+						hdrs['X-Vulpi-Error-Code'] = 'unknown_command'
+						on_reply(ProtocolResponse{
+							...resp
+							headers: hdrs
+						})
+						return
+					}
+					on_reply(resp)
+				}
+				mut responder := new_internal_scheme_responder(method, '', cors_origin,
+					wrapped_reply, on_fail)
+				invoke_async_handler(invoke_req, mut responder)
+				return
+			}
+		}
+	}
+
+	if scheme == 'vulpi' && (host == 'app' || host == 'localhost') && !allow_child_app {
+		if is_child_frame_request(req) || req.request_origin.trim_space().to_lower() == 'null' {
+			on_reply(ProtocolResponse{
+				status:    403
+				reason:    'Forbidden'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'Child frame access to vulpi://app denied'.bytes()
+				headers:   {
+					'X-Content-Type-Options': 'nosniff'
+					'Cache-Control':          'no-store'
+				}
+			})
+			return
+		}
+	}
 
 	if async_handler != unsafe { nil } {
 		if method == 'OPTIONS' && !custom_opts.pass_options_to_handler {
 			on_reply(default_options_response(cors_origin, false))
 			return
 		}
-		mut custom_path := ''
-		if cleaned_custom := clean_protocol_path(raw_path) {
-			custom_path = cleaned_custom
-		} else if !custom_opts.allow_raw_uri {
-			resp400 := finalize_protocol_response(ProtocolResponse{
-				status:    400
-				reason:    'Bad Request'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      'Invalid path'.bytes()
-			}, method, '', cors_origin) or {
-				on_fail(err.msg())
-				return
-			}
-			on_reply(resp400)
+		if parsed.malformed_pct && !custom_opts.allow_raw_uri {
+			on_reply(bad_request_response('Malformed percent-encoding in URI', cors_origin))
 			return
 		}
+		mut custom_path := ''
+		if !parsed.malformed_pct {
+			if cleaned_custom := clean_protocol_path(src_path) {
+				custom_path = cleaned_custom
+			} else if !custom_opts.allow_raw_uri {
+				on_reply(bad_request_response('Invalid path', cors_origin))
+				return
+			}
+		}
 		norm_req := ProtocolRequest{
-			uri:         trimmed
-			scheme:      scheme
-			host:        host
-			path:        custom_path
-			method:      method
-			headers:     req.headers
-			raw_headers: req.raw_headers
-			body:        req.body
-			range:       range_hdr
-			webview_id:  req.webview_id
+			uri:            trimmed
+			scheme:         scheme
+			host:           host
+			path:           custom_path
+			method:         method
+			headers:        req.headers
+			raw_headers:    req.raw_headers
+			body:           req.body
+			range:          range_hdr
+			webview_id:     req.webview_id
+			raw_range:      raw_range
+			raw_host:       raw_host
+			raw_path:       raw_path
+			frame_kind:     req.frame_kind
+			request_origin: req.request_origin
+			window_name:    win_name
 		}
 		mut responder := new_internal_scheme_responder(method, range_hdr, cors_origin,
 			on_reply, on_fail)
@@ -1347,8 +1902,8 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async(req ProtocolRequest, mode Re
 		return
 	}
 
-	resp := r.resolve_with_body_mode_parsed(req, parsed, scheme, host, raw_path, method,
-		range_hdr, mode, false) or {
+	resp := r.resolve_with_body_mode_parsed(req, parsed, scheme, host, src_path, raw_host,
+		raw_path, raw_range, method, range_hdr, mode, false) or {
 		on_fail(err.msg())
 		return
 	}
@@ -1389,18 +1944,33 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	}
 	scheme := protocol_component(req.scheme, parsed.scheme)
 	host := protocol_component(req.host, parsed.host)
-	raw_path := if req.path != '' { req.path } else { parsed.path }
+	raw_host := if req.raw_host != '' { req.raw_host } else { parsed.raw_host }
+	raw_path := if req.raw_path != '' {
+		req.raw_path
+	} else if req.path != '' {
+		req.path
+	} else {
+		parsed.raw_path
+	}
+	src_path := if req.path != '' { req.path } else { parsed.path }
 	method := if req.method == 'GET' || req.method.trim_space() == '' {
 		'GET'
 	} else {
 		req.method.trim_space().to_upper()
 	}
+	raw_range := if req.raw_range != '' {
+		req.raw_range
+	} else if req.range != '' {
+		req.range
+	} else {
+		req.header('Range')
+	}
 	range_hdr := req.effective_range()
-	return r.resolve_with_body_mode_parsed(req, parsed, scheme, host, raw_path, method,
-		range_hdr, mode, true)
+	return r.resolve_with_body_mode_parsed(req, parsed, scheme, host, src_path, raw_host,
+		raw_path, raw_range, method, range_hdr, mode, true)
 }
 
-fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, parsed ProtocolTarget, scheme string, host string, raw_path string, method string, range_hdr string, mode ResponseBodyMode, check_gate bool) !ProtocolResponse {
+fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, parsed ProtocolTarget, scheme string, host string, raw_path string, req_raw_host string, req_raw_path string, req_raw_range string, method string, range_hdr string, mode ResponseBodyMode, check_gate bool) !ProtocolResponse {
 	trimmed := req.uri.trim_space()
 	vkey := if req.webview_id != 0 { webview_scheme_key(req.webview_id, scheme) } else { '' }
 
@@ -1423,10 +1993,18 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 		r.scheme_opts[scheme] or { CustomSchemeOptions{} }
 	}
 	mut store := r.binary_store
-	cors_origin := r.cors_origin
+	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
 	csp := r.csp
 	csp_disabled := r.csp_disabled
 	spa := r.spa_fallback
+	allow_child_app := r.allow_child_frame_app
+	win_name := if req.window_name != '' {
+		req.window_name
+	} else if req.webview_id != 0 {
+		r.window_names[req.webview_id] or { '' }
+	} else {
+		''
+	}
 	r.mu.runlock()
 
 	if check_gate {
@@ -1445,28 +2023,39 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 	}
 
 	if async_handler != unsafe { nil } {
+		if parsed.malformed_pct && !custom_opts.allow_raw_uri {
+			return bad_request_response('Malformed percent-encoding in URI', cors_origin)
+		}
 		mut custom_path := ''
-		if cleaned_custom := clean_protocol_path(raw_path) {
-			custom_path = cleaned_custom
-		} else if !custom_opts.allow_raw_uri {
-			return finalize_protocol_response(ProtocolResponse{
-				status:    400
-				reason:    'Bad Request'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      'Invalid path'.bytes()
-			}, method, '', cors_origin)
+		if !parsed.malformed_pct {
+			if cleaned_custom := clean_protocol_path(raw_path) {
+				custom_path = cleaned_custom
+			} else if !custom_opts.allow_raw_uri {
+				return finalize_protocol_response(ProtocolResponse{
+					status:    400
+					reason:    'Bad Request'
+					mime_type: 'text/plain; charset=utf-8'
+					body:      'Invalid path'.bytes()
+				}, method, '', cors_origin)
+			}
 		}
 		norm_req := ProtocolRequest{
-			uri:         trimmed
-			scheme:      scheme
-			host:        host
-			path:        custom_path
-			method:      method
-			headers:     req.headers
-			raw_headers: req.raw_headers
-			body:        req.body
-			range:       range_hdr
-			webview_id:  req.webview_id
+			uri:            trimmed
+			scheme:         scheme
+			host:           host
+			path:           custom_path
+			method:         method
+			headers:        req.headers
+			raw_headers:    req.raw_headers
+			body:           req.body
+			range:          range_hdr
+			webview_id:     req.webview_id
+			raw_range:      req_raw_range
+			raw_host:       req_raw_host
+			raw_path:       req_raw_path
+			frame_kind:     req.frame_kind
+			request_origin: req.request_origin
+			window_name:    win_name
 		}
 		mut responder := new_internal_scheme_responder(method, range_hdr, cors_origin,
 			none, none)
@@ -1475,33 +2064,48 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 	}
 
 	if custom_handler != unsafe { nil } {
+		if parsed.malformed_pct && !custom_opts.allow_raw_uri {
+			return bad_request_response('Malformed percent-encoding in URI', cors_origin)
+		}
 		mut custom_path := ''
-		if cleaned_custom := clean_protocol_path(raw_path) {
-			custom_path = cleaned_custom
-		} else if !custom_opts.allow_raw_uri {
-			// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
-			// to custom protocol handlers (H-4) unless explicitly opted in.
-			return finalize_protocol_response(ProtocolResponse{
-				status:    400
-				reason:    'Bad Request'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      'Invalid path'.bytes()
-			}, method, '', cors_origin)
+		if !parsed.malformed_pct {
+			if cleaned_custom := clean_protocol_path(raw_path) {
+				custom_path = cleaned_custom
+			} else if !custom_opts.allow_raw_uri {
+				// Fail closed on traversal (`..`, `%2e%2e`, NUL bytes) before delegating
+				// to custom protocol handlers (H-4) unless explicitly opted in.
+				return finalize_protocol_response(ProtocolResponse{
+					status:    400
+					reason:    'Bad Request'
+					mime_type: 'text/plain; charset=utf-8'
+					body:      'Invalid path'.bytes()
+				}, method, '', cors_origin)
+			}
 		}
 		norm_req := ProtocolRequest{
-			uri:         trimmed
-			scheme:      scheme
-			host:        host
-			path:        custom_path
-			method:      method
-			headers:     req.headers
-			raw_headers: req.raw_headers
-			body:        req.body
-			range:       range_hdr
-			webview_id:  req.webview_id
+			uri:            trimmed
+			scheme:         scheme
+			host:           host
+			path:           custom_path
+			method:         method
+			headers:        req.headers
+			raw_headers:    req.raw_headers
+			body:           req.body
+			range:          range_hdr
+			webview_id:     req.webview_id
+			raw_range:      req_raw_range
+			raw_host:       req_raw_host
+			raw_path:       req_raw_path
+			frame_kind:     req.frame_kind
+			request_origin: req.request_origin
+			window_name:    win_name
 		}
 		resp := custom_handler(norm_req)!
 		return finalize_protocol_response(resp, method, range_hdr, cors_origin)
+	}
+
+	if parsed.malformed_pct {
+		return error('webview.protocol: invalid URI "${req.uri}"')
 	}
 
 	cleaned := clean_protocol_path(raw_path)!
@@ -1523,6 +2127,21 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 			headers:   {
 				'X-Content-Type-Options': 'nosniff'
 				'Cache-Control':          'no-store'
+			}
+		}
+	}
+
+	if !allow_child_app {
+		if is_child_frame_request(req) || req.request_origin.trim_space().to_lower() == 'null' {
+			return ProtocolResponse{
+				status:    403
+				reason:    'Forbidden'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'Child frame access to vulpi://app denied'.bytes()
+				headers:   {
+					'X-Content-Type-Options': 'nosniff'
+					'Cache-Control':          'no-store'
+				}
 			}
 		}
 	}
@@ -1593,6 +2212,15 @@ fn query_wants_consume(query string) bool {
 	return false
 }
 
+fn is_child_frame_sec_fetch_dest(req ProtocolRequest) bool {
+	dest := req.header('Sec-Fetch-Dest').trim_space().to_lower()
+	return dest in ['iframe', 'frame', 'embed', 'object']
+}
+
+fn is_child_frame_request(req ProtocolRequest) bool {
+	return req.frame_kind == .child || is_child_frame_sec_fetch_dest(req)
+}
+
 fn ipc_bin_forbidden_response(msg string, cors_origin string) ProtocolResponse {
 	mut hdrs := {
 		'X-Content-Type-Options': 'nosniff'
@@ -1611,10 +2239,33 @@ fn ipc_bin_forbidden_response(msg string, cors_origin string) ProtocolResponse {
 	}
 }
 
+fn ipc_bin_forbidden_child_frame_response(cors_origin string) ProtocolResponse {
+	mut hdrs := {
+		'X-Content-Type-Options': 'nosniff'
+		'Cache-Control':          'no-store'
+		'X-Vulpi-Error-Code':     'ipc_bin_forbidden_child_frame'
+	}
+	if cors_origin != '' {
+		hdrs['Access-Control-Allow-Origin'] = cors_origin
+		hdrs['Access-Control-Expose-Headers'] = default_exposed_cors_headers
+	}
+	return ProtocolResponse{
+		status:    403
+		reason:    'Forbidden'
+		mime_type: 'text/plain; charset=utf-8'
+		body:      'Forbidden: child frames cannot access ipc-bin'.bytes()
+		headers:   hdrs
+	}
+}
+
 // resolve_ipc_bin_invoke handles direct `POST`/`PUT` binary command dispatch on
 // `vulpi://ipc-bin/__invoke/<cmd>`, failing closed with `403` when no secure
-// `IpcBinInvokeHandler` is configured or when caller `Origin` is missing/untrusted.
+// `IpcBinInvokeHandler` / `IpcBinInvokeAsyncHandler` is configured or when caller
+// `Origin` / frame context is untrusted.
 fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw string, method string, cors_origin string) !ProtocolResponse {
+	if is_child_frame_request(req) {
+		return ipc_bin_forbidden_child_frame_response(cors_origin)
+	}
 	cmd := cmd_raw.trim_space()
 	if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
 		|| cmd.contains('/') {
@@ -1626,43 +2277,157 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw 
 	} else {
 		r.ipc_invoke_handler
 	}
+	invoke_async_handler := if req.webview_id != 0
+		&& req.webview_id in r.view_ipc_invoke_async_handlers {
+		r.view_ipc_invoke_async_handlers[req.webview_id] or { r.ipc_invoke_async_handler }
+	} else {
+		r.ipc_invoke_async_handler
+	}
+	win_name := if req.window_name != '' {
+		req.window_name
+	} else if req.webview_id != 0 {
+		r.window_names[req.webview_id] or { '' }
+	} else {
+		''
+	}
+	base_cors := r.cors_origin
+	allowed_origins := r.ipc_bin_allowed_origins.clone()
+	dev_origins := r.dev_origins.clone()
 	r.mu.runlock()
 
-	if invoke_handler == unsafe { nil } {
+	if invoke_handler == unsafe { nil } && invoke_async_handler == unsafe { nil } {
 		return ipc_bin_forbidden_response('Forbidden: no secure ipc-bin invoke handler configured',
 			cors_origin)
 	}
-	caller_origin := req.header('Origin').trim_space()
-	lower_origin := caller_origin.to_lower()
-	if caller_origin == '' || lower_origin == 'null'
-		|| (cors_origin != '' && cors_origin != '*' && caller_origin != cors_origin) {
+	if req.request_origin.trim_space().to_lower() == 'null' {
+		return ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
+			cors_origin)
+	}
+	caller_origin := if req.header('Origin').trim_space() != '' {
+		req.header('Origin').trim_space()
+	} else {
+		req.request_origin.trim_space()
+	}
+	if !is_ipc_bin_origin_trusted(caller_origin, base_cors, allowed_origins, dev_origins) {
 		return ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
 			cors_origin)
 	}
 	invoke_req := ProtocolRequest{
-		uri:         req.uri
-		scheme:      if req.scheme != '' { req.scheme } else { 'vulpi' }
-		host:        if req.host != '' { req.host } else { 'ipc-bin' }
-		path:        cmd
-		method:      method
-		headers:     req.headers
-		raw_headers: req.raw_headers
-		body:        req.body
-		range:       req.range
-		webview_id:  req.webview_id
+		uri:            req.uri
+		scheme:         if req.scheme != '' { req.scheme } else { 'vulpi' }
+		host:           if req.host != '' { req.host } else { 'ipc-bin' }
+		path:           cmd
+		method:         method
+		headers:        req.headers
+		raw_headers:    req.raw_headers
+		body:           req.body
+		range:          req.range
+		webview_id:     req.webview_id
+		frame_kind:     req.frame_kind
+		request_origin: req.request_origin
+		window_name:    win_name
 	}
-	resp := invoke_handler(invoke_req)
+	mut resp := ProtocolResponse{}
+	if invoke_handler != unsafe { nil } {
+		resp = invoke_handler(invoke_req)
+	} else {
+		mut responder := new_internal_scheme_responder(method, '', cors_origin, none,
+			none)
+		invoke_async_handler(invoke_req, mut responder)
+		resp = responder.wait_result()!
+	}
+	if resp.status == 404 && !has_header_ci(resp.headers, 'X-Vulpi-Error-Code') {
+		mut hdrs := resp.headers.clone()
+		hdrs['X-Vulpi-Error-Code'] = 'unknown_command'
+		resp = ProtocolResponse{
+			...resp
+			headers: hdrs
+		}
+	}
 	return finalize_protocol_response(resp, method, '', cors_origin)
+}
+
+fn is_ipc_bin_origin_trusted(caller_origin string, cors_origin string, allowed []string, dev_origins []string) bool {
+	trimmed := caller_origin.trim_space()
+	if trimmed == '' {
+		return false
+	}
+	low := trimmed.to_lower()
+	if low == 'null' {
+		return false
+	}
+	if cors_origin != '' && cors_origin != '*' && trimmed == cors_origin {
+		return true
+	}
+	if (cors_origin == '' || cors_origin == '*') && trimmed in ['vulpi://app', 'vulpi://localhost'] {
+		return true
+	}
+	for a in allowed {
+		if trimmed == a {
+			return true
+		}
+	}
+	if !release_build() {
+		for dev in dev_origins {
+			if trimmed == dev {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn extract_origin_from_referer(referer string) string {
+	trimmed := referer.trim_space()
+	if trimmed == '' {
+		return ''
+	}
+	return extract_origin(trimmed)
 }
 
 // resolve_ipc_bin serves a binary payload from the attached `ipc.BinaryStore`
 // and dispatches raw `POST`/`PUT` calls to `vulpi://ipc-bin/__invoke/<cmd>`.
 fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req ProtocolRequest, query string, id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
+	if is_child_frame_request(req) {
+		return ipc_bin_forbidden_child_frame_response(cors_origin)
+	}
 	if id.starts_with('__invoke/') && method in ['POST', 'PUT'] {
 		return r.resolve_ipc_bin_invoke(req, id['__invoke/'.len..], method, cors_origin)
 	}
 	if id == '' || id.contains('/') {
 		return error('webview.protocol: invalid ipc-bin id "${id}"')
+	}
+	r.mu.rlock()
+	require_origin := r.require_ipc_bin_origin
+	base_cors := r.cors_origin
+	allowed_origins := r.ipc_bin_allowed_origins.clone()
+	dev_origins := r.dev_origins.clone()
+	expected_tok := r.ipc_bin_frame_token
+	r.mu.runlock()
+
+	if expected_tok != '' {
+		req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
+		if req_tok == '' || !bridge_token_match(req_tok, expected_tok) {
+			return ipc_bin_forbidden_response('Forbidden: missing or invalid frame token for ipc-bin',
+				cors_origin)
+		}
+	}
+	raw_origin := if req.request_origin.trim_space() != '' {
+		req.request_origin.trim_space()
+	} else {
+		req.header('Origin').trim_space()
+	}
+	if raw_origin != '' {
+		if !is_ipc_bin_origin_trusted(raw_origin, base_cors, allowed_origins, dev_origins) {
+			return ipc_bin_forbidden_response('Forbidden: untrusted Origin for ipc-bin',
+				cors_origin)
+		}
+	} else if require_origin {
+		ref_origin := extract_origin_from_referer(req.header('Referer'))
+		if !is_ipc_bin_origin_trusted(ref_origin, base_cors, allowed_origins, dev_origins) {
+			return ipc_bin_forbidden_response('Forbidden: missing Origin for ipc-bin',
+				cors_origin)
+		}
 	}
 	if store == unsafe { nil } {
 		return ProtocolResponse{
@@ -1743,24 +2508,40 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req Proto
 	return resp
 }
 
+fn has_header_ci(headers map[string]string, name string) bool {
+	if name in headers {
+		return true
+	}
+	for k, _ in headers {
+		if strings.equal_fold(k, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // finalize_protocol_response normalizes headers, applies `Range` slicing if a
 // custom handler returned a full `file_path` or `body` without handling ranges itself,
-// and strips the body for `HEAD` requests.
+// ensures `Content-Type` and `Content-Length` are populated, and strips the body for `HEAD`.
 fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr string, default_cors string) !ProtocolResponse {
 	mut headers := resp.headers.clone()
-	if 'X-Content-Type-Options' !in headers {
+	if !has_header_ci(headers, 'X-Content-Type-Options') {
 		headers['X-Content-Type-Options'] = 'nosniff'
 	}
-	if 'Cache-Control' !in headers {
+	if !has_header_ci(headers, 'Cache-Control') {
 		headers['Cache-Control'] = 'no-store'
 	}
-	if default_cors != '' && 'Access-Control-Allow-Origin' !in headers {
+	if default_cors != '' && !has_header_ci(headers, 'Access-Control-Allow-Origin') {
 		headers['Access-Control-Allow-Origin'] = default_cors
 	}
-	if 'Access-Control-Allow-Origin' in headers && 'Access-Control-Expose-Headers' !in headers {
+	if has_header_ci(headers, 'Access-Control-Allow-Origin')
+		&& !has_header_ci(headers, 'Access-Control-Expose-Headers') {
 		headers['Access-Control-Expose-Headers'] = default_exposed_cors_headers
 	}
-	if resp.file_path != '' && resp.status == 200 && !resp.is_partial {
+	if resp.mime_type.trim_space() != '' && !has_header_ci(headers, 'Content-Type') {
+		headers['Content-Type'] = resp.mime_type.trim_space()
+	}
+	if resp.file_path != '' && resp.status == 200 && !resp.is_partial && !resp.range_handled {
 		mime := if resp.mime_type != '' {
 			resp.mime_type
 		} else {
@@ -1769,7 +2550,8 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 		return file_response_with_policy(resp.file_path, mime, method == 'HEAD', range_hdr, mut
 			headers, true)
 	}
-	if !resp.is_partial && range_hdr != '' && resp.status == 200 && resp.file_path == '' {
+	if !resp.is_partial && !resp.range_handled && range_hdr != '' && resp.status == 200
+		&& resp.file_path == '' {
 		mime := if resp.mime_type != '' {
 			resp.mime_type
 		} else {
@@ -1778,10 +2560,19 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 		return ranged_bytes_with_headers_policy(resp.body, mime, method, range_hdr, mut headers,
 			true)
 	}
-	if method == 'HEAD' && resp.body.len > 0 {
-		if 'Content-Length' !in headers {
+	if !has_header_ci(headers, 'Content-Length') && resp.status !in [204, 304] {
+		if resp.file_path == '' {
 			headers['Content-Length'] = '${resp.body.len}'
+		} else if resp.total_size > 0 {
+			len_val := if resp.is_partial && resp.range_end >= resp.range_start {
+				resp.range_end - resp.range_start + 1
+			} else {
+				resp.total_size
+			}
+			headers['Content-Length'] = '${len_val}'
 		}
+	}
+	if method == 'HEAD' && resp.body.len > 0 {
 		return ProtocolResponse{
 			...resp
 			body:    []u8{}
@@ -2321,8 +3112,9 @@ fn protocol_slice_length(start u64, end u64) !int {
 	if end < start {
 		return 0
 	}
-	// Check the inclusive length before adding one to avoid u64 wraparound.
-	if end - start >= protocol_stream_chunk_bytes * 64 {
+	// Check the inclusive length before adding one to avoid u64 wraparound
+	// and V 32-bit allocation limits (>= 2 GiB aborts V process; IPC-10 / V-2).
+	if end - start >= protocol_stream_chunk_bytes * 64 || end - start >= u64(max_i32) {
 		return error('webview.protocol: slice exceeds bounded read limit')
 	}
 	if end > u64(max_i64) {
@@ -2439,6 +3231,13 @@ pub fn register_protocol_scheme_async(scheme string, handler AsyncSchemeHandler)
 	reg.register_scheme_handler_async(scheme, handler)!
 }
 
+// register_protocol_scheme_pooled registers a custom URI scheme handler backed by
+// a bounded `SchemeWorkerPool` (`WEB-10`) on the default global registry.
+pub fn register_protocol_scheme_pooled(scheme string, handler CustomProtocolHandler, pool_cfg SchemeWorkerPoolConfig) ! {
+	mut reg := default_protocol_registry()
+	reg.register_scheme_handler_pooled(scheme, handler, pool_cfg)!
+}
+
 // attach_protocol_binary_store binds `store` on the default global registry.
 pub fn attach_protocol_binary_store(store &ipc.BinaryStore) {
 	mut reg := default_protocol_registry()
@@ -2450,6 +3249,14 @@ pub fn attach_protocol_binary_store(store &ipc.BinaryStore) {
 pub fn register_protocol_ipc_bin_invoke_handler(handler IpcBinInvokeHandler) {
 	mut reg := default_protocol_registry()
 	reg.register_ipc_bin_invoke_handler(handler)
+}
+
+// register_protocol_ipc_bin_invoke_async_handler binds an asynchronous handler
+// on the default global registry for direct `POST`/`PUT` calls to
+// `vulpi://ipc-bin/__invoke/<cmd>` (`IPC-3`).
+pub fn register_protocol_ipc_bin_invoke_async_handler(handler IpcBinInvokeAsyncHandler) {
+	mut reg := default_protocol_registry()
+	reg.register_ipc_bin_invoke_async_handler(handler)
 }
 
 // resolve_protocol_uri resolves `raw_uri` against the default global registry.
@@ -2489,6 +3296,7 @@ pub fn mime_type_for_path(path string) string {
 		'json', 'map' { return 'application/json; charset=utf-8' }
 		'ico' { return 'image/x-icon' }
 		'bmp' { return 'image/bmp' }
+		'jfif' { return 'image/jpeg' }
 		'opus' { return 'audio/opus' }
 		'm4a' { return 'audio/mp4' }
 		'wav' { return 'audio/wav' }
@@ -2511,11 +3319,12 @@ pub fn mime_type_for_path(path string) string {
 	return mt
 }
 
-// sniff_mime_type_for_file returns the extension MIME type when known, or reads
-// up to the first 512 bytes of `file_path` for magic-byte MIME sniffing.
+// sniff_mime_type_for_file reads up to the first 512 bytes for magic-byte
+// MIME sniffing on unknown extensions and media/image files (`WEB-13`),
+// falling back to extension inference when magic bytes are inconclusive.
 pub fn sniff_mime_type_for_file(file_path string) string {
 	ext_mime := mime_type_for_path(file_path)
-	if ext_mime != 'application/octet-stream' {
+	if ext_mime != 'application/octet-stream' && !is_media_or_image_mime(ext_mime) {
 		return ext_mime
 	}
 	mut f := os.open(file_path) or { return ext_mime }
@@ -2528,19 +3337,11 @@ pub fn sniff_mime_type_for_file(file_path string) string {
 	return sniff_mime_type(head[..n], file_path)
 }
 
-// sniff_mime_type inspects `path`'s extension and `head` magic bytes to infer
-// a `Content-Type` header when extension detection alone returns
-// `application/octet-stream`.
-pub fn sniff_mime_type(head []u8, path string) string {
-	if path.trim_space() != '' {
-		ext_mime := mime_type_for_path(path)
-		if ext_mime != 'application/octet-stream' {
-			return ext_mime
-		}
-	}
-	if head.len == 0 {
-		return 'application/octet-stream'
-	}
+fn is_media_or_image_mime(mime string) bool {
+	return mime.starts_with('image/') || mime.starts_with('audio/') || mime.starts_with('video/')
+}
+
+fn sniff_media_magic_bytes(head []u8) string {
 	if head.len >= 8 && head[0] == 0x89 && head[1] == 0x50 && head[2] == 0x4E && head[3] == 0x47
 		&& head[4] == 0x0D && head[5] == 0x0A && head[6] == 0x1A && head[7] == 0x0A {
 		return 'image/png'
@@ -2563,26 +3364,11 @@ pub fn sniff_mime_type(head []u8, path string) string {
 			return 'video/x-msvideo'
 		}
 	}
-	if head.len >= 5 && head[0] == `%` && head[1] == `P` && head[2] == `D` && head[3] == `F`
-		&& head[4] == `-` {
-		return 'application/pdf'
-	}
-	if head.len >= 4 && head[0] == 0x00 && head[1] == `a` && head[2] == `s` && head[3] == `m` {
-		return 'application/wasm'
-	}
 	if head.len >= 4 && head[0] == `O` && head[1] == `g` && head[2] == `g` && head[3] == `S` {
 		return 'audio/ogg'
 	}
 	if head.len >= 4 && head[0] == `f` && head[1] == `L` && head[2] == `a` && head[3] == `C` {
 		return 'audio/flac'
-	}
-	if head.len >= 4 && head[0] == `P` && head[1] == `K`
-		&& ((head[2] == 0x03 && head[3] == 0x04) || (head[2] == 0x05 && head[3] == 0x06)
-			|| (head[2] == 0x07 && head[3] == 0x08)) {
-		return 'application/zip'
-	}
-	if head.len >= 2 && head[0] == 0x1F && head[1] == 0x8B {
-		return 'application/gzip'
 	}
 	if (head.len >= 3 && head[0] == `I` && head[1] == `D` && head[2] == `3`)
 		|| (head.len >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 && (head[1] & 0x06) != 0) {
@@ -2613,6 +3399,45 @@ pub fn sniff_mime_type(head []u8, path string) string {
 	}
 	if head.len >= 4 && head[0] == 0x00 && head[1] == 0x00 && head[2] == 0x01 && head[3] == 0x00 {
 		return 'image/x-icon'
+	}
+	return ''
+}
+
+// sniff_mime_type inspects `head` magic bytes first for images, audio, and video
+// (`WEB-13`) and falls back to `path`'s extension, or inspects non-media magic bytes
+// when the extension yields `application/octet-stream`.
+pub fn sniff_mime_type(head []u8, path string) string {
+	ext_mime := if path.trim_space() != '' {
+		mime_type_for_path(path)
+	} else {
+		'application/octet-stream'
+	}
+	if ext_mime == 'application/octet-stream' || is_media_or_image_mime(ext_mime) {
+		media_mime := sniff_media_magic_bytes(head)
+		if media_mime != '' {
+			return media_mime
+		}
+	}
+	if ext_mime != 'application/octet-stream' {
+		return ext_mime
+	}
+	if head.len == 0 {
+		return 'application/octet-stream'
+	}
+	if head.len >= 5 && head[0] == `%` && head[1] == `P` && head[2] == `D` && head[3] == `F`
+		&& head[4] == `-` {
+		return 'application/pdf'
+	}
+	if head.len >= 4 && head[0] == 0x00 && head[1] == `a` && head[2] == `s` && head[3] == `m` {
+		return 'application/wasm'
+	}
+	if head.len >= 4 && head[0] == `P` && head[1] == `K`
+		&& ((head[2] == 0x03 && head[3] == 0x04) || (head[2] == 0x05 && head[3] == 0x06)
+			|| (head[2] == 0x07 && head[3] == 0x08)) {
+		return 'application/zip'
+	}
+	if head.len >= 2 && head[0] == 0x1F && head[1] == 0x8B {
+		return 'application/gzip'
 	}
 	if head.len >= 4 && head[0] == `w` && head[1] == `O` && head[2] == `F` && head[3] == `F` {
 		return 'font/woff'

@@ -3,9 +3,12 @@
 // binary transfers without open localhost TCP ports.
 module ipc
 
+import crypto.rand
 import encoding.base64
+import encoding.hex
 import json2
 import sync
+import time
 
 // command_ipc_bin is the IPC command used to transfer binary chunks.
 pub const command_ipc_bin = 'ipc.bin'
@@ -516,7 +519,20 @@ mut:
 	first       BinaryPayload
 	entries     map[string]BinaryPayload
 	one_shot    map[string]bool
+	meta        map[string]BinaryEntryMeta
 	total_bytes int
+}
+
+struct BinaryEntryMeta {
+	generation    u64
+	created_at_ms i64
+}
+
+// generate_binary_id returns a cryptographically random 128-bit lowercase hex
+// identifier suitable for `vulpi://ipc-bin/<id>` URLs.
+pub fn generate_binary_id() !string {
+	bytes := rand.bytes(16) or { return error('ipc: failed to generate binary id: ${err.msg()}') }
+	return hex.encode(bytes)
 }
 
 // new_binary_store returns a BinaryStore bounded by `max_total_bytes`
@@ -539,7 +555,7 @@ pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
 		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
 		return error('ipc: unsafe binary store id "${payload.id}"')
 	}
-	s.store_payload(payload, false)!
+	s.store_payload(payload, false, 0, time.now().unix_milli())!
 	return ipc_bin_prefix + payload.id
 }
 
@@ -553,12 +569,45 @@ pub fn (mut s BinaryStore) put_one_shot(payload BinaryPayload) !string {
 		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
 		return error('ipc: unsafe binary store id "${payload.id}"')
 	}
-	s.store_payload(payload, true)!
+	s.store_payload(payload, true, 0, time.now().unix_milli())!
 	return ipc_bin_prefix + payload.id
 }
 
+// put_for_generation stores `payload` tagged with page `generation` so
+// navigation reloads can purge stale entries cleanly.
+pub fn (mut s BinaryStore) put_for_generation(payload BinaryPayload, generation u64, one_shot bool) !string {
+	if payload.id.trim_space() == '' {
+		return error('ipc: binary store id must not be empty')
+	}
+	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
+		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
+		return error('ipc: unsafe binary store id "${payload.id}"')
+	}
+	s.store_payload(payload, one_shot, generation, time.now().unix_milli())!
+	return ipc_bin_prefix + payload.id
+}
+
+// put_random stores binary data under a fresh 128-bit CSPRNG identifier,
+// returning `(id, vulpi://ipc-bin/<id>)`.
+pub fn (mut s BinaryStore) put_random(mime_type string, data []u8, headers map[string]string, generation u64, one_shot bool) !(string, string) {
+	id := generate_binary_id()!
+	mime := if mime_type.trim_space() == '' {
+		'application/octet-stream'
+	} else {
+		mime_type.trim_space()
+	}
+	payload := BinaryPayload{
+		id:        id
+		mime_type: mime
+		data:      data
+		headers:   headers
+	}
+	s.store_payload(payload, one_shot, generation, time.now().unix_milli())!
+	return id, ipc_bin_prefix + id
+}
+
 // Keep URI allocation outside the write lock.
-fn (mut s BinaryStore) store_payload(payload BinaryPayload, is_one_shot bool) ! {
+fn (mut s BinaryStore) store_payload(payload BinaryPayload, is_one_shot bool, generation u64, now_ms i64) ! {
 	s.mu.lock()
 	defer { s.mu.unlock() }
 	// Refill a vacant slot only when the map is empty so an id can
@@ -584,6 +633,10 @@ fn (mut s BinaryStore) store_payload(payload BinaryPayload, is_one_shot bool) ! 
 		s.one_shot[payload.id] = true
 	} else {
 		s.one_shot.delete(payload.id)
+	}
+	s.meta[payload.id] = BinaryEntryMeta{
+		generation:    generation
+		created_at_ms: now_ms
 	}
 	s.total_bytes = remaining + payload.data.len
 }
@@ -633,6 +686,7 @@ pub fn (mut s BinaryStore) delete(id string) {
 
 fn (mut s BinaryStore) remove_locked(id string) ?BinaryPayload {
 	s.one_shot.delete(id)
+	s.meta.delete(id)
 	if id != '' && id == s.first.id {
 		payload := s.first
 		s.first = BinaryPayload{}
@@ -643,6 +697,57 @@ fn (mut s BinaryStore) remove_locked(id string) ?BinaryPayload {
 	s.entries.delete(id)
 	s.total_bytes -= payload.data.len
 	return payload
+}
+
+// purge_before_generation removes any entry tagged with `0 < generation < min_generation`,
+// returning the number of evicted entries.
+pub fn (mut s BinaryStore) purge_before_generation(min_generation u64) int {
+	if min_generation == 0 {
+		return 0
+	}
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	mut to_remove := []string{}
+	for id, m in s.meta {
+		if m.generation > 0 && m.generation < min_generation {
+			to_remove << id
+		}
+	}
+	mut removed := 0
+	for id in to_remove {
+		if _ := s.remove_locked(id) {
+			removed++
+		}
+	}
+	return removed
+}
+
+// purge_expired removes entries older than `max_age_ms` milliseconds,
+// returning the number of evicted entries.
+pub fn (mut s BinaryStore) purge_expired(max_age_ms i64) int {
+	return s.purge_expired_at(max_age_ms, time.now().unix_milli())
+}
+
+// purge_expired_at removes entries older than `max_age_ms` relative to `now_ms`.
+pub fn (mut s BinaryStore) purge_expired_at(max_age_ms i64, now_ms i64) int {
+	if max_age_ms <= 0 {
+		return 0
+	}
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	mut to_remove := []string{}
+	for id, m in s.meta {
+		if m.created_at_ms > 0 && now_ms - m.created_at_ms >= max_age_ms {
+			to_remove << id
+		}
+	}
+	mut removed := 0
+	for id in to_remove {
+		if _ := s.remove_locked(id) {
+			removed++
+		}
+	}
+	return removed
 }
 
 // total_bytes_used returns the total buffered byte size in the store.

@@ -8,36 +8,51 @@ module webview
 
 $if darwin {
 	#flag darwin -framework Cocoa -framework WebKit
-	#flag darwin -mmacosx-version-min=11.0
 	#include "@VMODROOT/webview_darwin_shim.m"
 
 	// vulpi_darwin_gui_available reports whether a main display exists (1/0).
-	fn C.vulpi_darwin_gui_available() int
+	fn C.vulpi_darwin_gui_available() i32
 
 	fn C.vulpi_darwin_scheme_headers(mime_type &char, block &char) voidptr
 	fn C.vulpi_darwin_add_header(headers voidptr, name &char, name_len u64, value &char, value_len u64)
+	fn C.vulpi_darwin_release_headers(headers voidptr)
 
 	// vulpi_darwin_scheme_request_headers iterates incoming HTTP headers on a task.
 	fn C.vulpi_darwin_scheme_request_headers(task_ptr voidptr, cb voidptr, ctx voidptr)
 
+	// vulpi_darwin_scheme_request_frame_info extracts Sec-Fetch-Dest frame kind and Origin/document origin.
+	fn C.vulpi_darwin_scheme_request_frame_info(task_ptr voidptr, out_frame_kind &i32, origin_buf &char, origin_cap i32)
+
 	// vulpi_darwin_scheme_request_body copies incoming request body bytes (`vulpi_darwin_free_bytes`).
-	fn C.vulpi_darwin_scheme_request_body(task_ptr voidptr, out_len &int) voidptr
+	fn C.vulpi_darwin_scheme_request_body(task_ptr voidptr, max_body_bytes i32, out_len &i32, out_too_large &i32) voidptr
 
 	// vulpi_darwin_scheme_reply completes a WKURLSchemeTask (sync or async).
-	fn C.vulpi_darwin_scheme_reply(task_ptr voidptr, status int, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial int, body voidptr, body_len int)
+	fn C.vulpi_darwin_scheme_reply(task_ptr voidptr, status i32, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial i32, body voidptr, body_len i32)
 
 	// vulpi_darwin_scheme_fail fails a WKURLSchemeTask with an error message.
 	fn C.vulpi_darwin_scheme_fail(task_ptr voidptr, err_msg &char)
 
 	// vulpi_darwin_create builds the NSWindow/WKWebView pair, registers
 	// the bridge handler, custom scheme handlers, and navigation delegate.
-	fn C.vulpi_darwin_create(title &char, width int, height int, bridge_script &char, handler_name &char, custom_schemes_csv &char, min_width int, min_height int, resizable int, drag_drop_enabled int, debug int, visible int, exit_on_last int, allow_subframes int, automation int, disable_preconnect int, disable_webrtc int, max_payload_bytes int, callback voidptr, scheme_cb voidptr, nav_cb voidptr, geo_cb voidptr, dnd_cb voidptr, ctx voidptr) voidptr
+	fn C.vulpi_darwin_create(title &char, width i32, height i32, bridge_script &char, handler_name &char, custom_schemes_csv &char, min_width i32, min_height i32, resizable i32, drag_drop_enabled i32, debug i32, visible i32, exit_on_last i32, allow_subframes i32, automation i32, disable_preconnect i32, disable_webrtc i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, nav_cb voidptr, geo_cb voidptr, dnd_cb voidptr, ctx voidptr) voidptr
 
 	// vulpi_darwin_create_ex builds the NSWindow/WKWebView pair with extended options.
-	fn C.vulpi_darwin_create_ex(title &char, width int, height int, bridge_script &char, handler_name &char, custom_schemes_csv &char, data_dir &char, min_width int, min_height int, resizable int, drag_drop_enabled int, debug int, allow_devtools_release int, visible int, exit_on_last int, allow_subframes int, automation int, disable_preconnect int, disable_webrtc int, graceful_signal_quit int, max_payload_bytes int, callback voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &int, ctx voidptr) voidptr
+	fn C.vulpi_darwin_create_ex(title &char, width i32, height i32, bridge_script &char, handler_name &char, custom_schemes_csv &char, data_dir &char, min_width i32, min_height i32, resizable i32, drag_drop_enabled i32, debug i32, allow_devtools_release i32, visible i32, exit_on_last i32, allow_subframes i32, automation i32, disable_preconnect i32, disable_webrtc i32, graceful_signal_quit i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &i32, ctx voidptr) voidptr
+
+	// vulpi_darwin_set_lifecycle_callbacks registers load-failed and web-process-terminated callbacks.
+	fn C.vulpi_darwin_set_lifecycle_callbacks(handle voidptr, load_failed_cb voidptr, process_term_cb voidptr)
+
+	// vulpi_darwin_set_devtools_shortcut toggles Cmd+Option+I devtools shortcut in non-release builds.
+	fn C.vulpi_darwin_set_devtools_shortcut(handle voidptr, enabled i32)
+
+	// vulpi_darwin_register_terminate_hook registers the idempotent NSApplicationWillTerminateNotification callback.
+	fn C.vulpi_darwin_register_terminate_hook(cb voidptr)
+
+	// vulpi_darwin_reset_terminate_hook_for_test resets the terminate-hook fired gate for unit tests.
+	fn C.vulpi_darwin_reset_terminate_hook_for_test()
 
 	// vulpi_darwin_install_content_rules compiles and installs a WKContentRuleList asynchronously.
-	fn C.vulpi_darwin_install_content_rules(handle voidptr, identifier &char, rules_json &char, cb voidptr, user_data voidptr)
+	fn C.vulpi_darwin_install_content_rules(handle voidptr, identifier &char, store_dir &char, rules_json &char, cb voidptr, user_data voidptr)
 
 	// vulpi_darwin_destroy removes the handler, closes the window, wakes
 	// the run loop when the last window closes, and releases the handle.
@@ -70,16 +85,16 @@ $if darwin {
 	fn C.vulpi_darwin_focus(handle voidptr)
 
 	// vulpi_darwin_is_focused reports whether the window is key (1/0).
-	fn C.vulpi_darwin_is_focused(handle voidptr) int
+	fn C.vulpi_darwin_is_focused(handle voidptr) i32
 
 	// vulpi_darwin_scale_factor returns the window backingScaleFactor.
 	fn C.vulpi_darwin_scale_factor(handle voidptr) f64
 
 	// vulpi_darwin_set_size resizes the window content size.
-	fn C.vulpi_darwin_set_size(handle voidptr, w int, h int, logical int)
+	fn C.vulpi_darwin_set_size(handle voidptr, w i32, h i32, logical i32)
 
 	// vulpi_darwin_set_position moves the window top-left origin.
-	fn C.vulpi_darwin_set_position(handle voidptr, x int, y int, logical int)
+	fn C.vulpi_darwin_set_position(handle voidptr, x i32, y i32, logical i32)
 
 	// vulpi_darwin_maximize zooms the window if not already zoomed.
 	fn C.vulpi_darwin_maximize(handle voidptr)
@@ -90,35 +105,38 @@ $if darwin {
 	// vulpi_darwin_minimize miniaturizes the window.
 	fn C.vulpi_darwin_minimize(handle voidptr)
 
+	// vulpi_darwin_unminimize deminiaturizes the window if minimized.
+	fn C.vulpi_darwin_unminimize(handle voidptr)
+
 	// vulpi_darwin_is_maximized reports whether the window is zoomed (1/0).
-	fn C.vulpi_darwin_is_maximized(handle voidptr) int
+	fn C.vulpi_darwin_is_maximized(handle voidptr) i32
 
 	// vulpi_darwin_is_minimized reports whether the window is miniaturized (1/0).
-	fn C.vulpi_darwin_is_minimized(handle voidptr) int
+	fn C.vulpi_darwin_is_minimized(handle voidptr) i32
 
 	// vulpi_darwin_is_fullscreen reports whether the window is fullscreen (1/0).
-	fn C.vulpi_darwin_is_fullscreen(handle voidptr) int
+	fn C.vulpi_darwin_is_fullscreen(handle voidptr) i32
 
 	// vulpi_darwin_set_fullscreen toggles macOS fullscreen mode.
-	fn C.vulpi_darwin_set_fullscreen(handle voidptr, enabled int)
+	fn C.vulpi_darwin_set_fullscreen(handle voidptr, enabled i32)
 
 	// vulpi_darwin_get_geometry reads viewport size, frame size, origin, and scale.
-	fn C.vulpi_darwin_get_geometry(handle voidptr, inner_w &int, inner_h &int, outer_w &int, outer_h &int, outer_x &int, outer_y &int, out_scale &f64)
+	fn C.vulpi_darwin_get_geometry(handle voidptr, inner_w &i32, inner_h &i32, outer_w &i32, outer_h &i32, outer_x &i32, outer_y &i32, out_scale &f64)
 
 	// vulpi_darwin_monitor_count returns the number of NSScreen displays.
-	fn C.vulpi_darwin_monitor_count() int
+	fn C.vulpi_darwin_monitor_count() i32
 
 	// vulpi_darwin_monitor_at reads monitor metadata at index `idx`.
-	fn C.vulpi_darwin_monitor_at(idx int, x &int, y &int, w &int, h &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+	fn C.vulpi_darwin_monitor_at(idx i32, x &i32, y &i32, w &i32, h &i32, scale &f64, is_primary &i32, name_buf &char, name_cap i32) i32
 
 	// vulpi_darwin_monitor_at_ex reads monitor geometry and work area metadata at index `idx`.
-	fn C.vulpi_darwin_monitor_at_ex(idx int, x &int, y &int, w &int, h &int, wx &int, wy &int, ww &int, wh &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+	fn C.vulpi_darwin_monitor_at_ex(idx i32, x &i32, y &i32, w &i32, h &i32, wx &i32, wy &i32, ww &i32, wh &i32, scale &f64, is_primary &i32, name_buf &char, name_cap i32) i32
 
 	// vulpi_darwin_open_devtools enables and opens the WebKit inspector.
 	fn C.vulpi_darwin_open_devtools(handle voidptr)
 
 	// vulpi_darwin_open_devtools_ex enables/opens the inspector honoring `allow_in_release`.
-	fn C.vulpi_darwin_open_devtools_ex(handle voidptr, allow_in_release int)
+	fn C.vulpi_darwin_open_devtools_ex(handle voidptr, allow_in_release i32)
 
 	// vulpi_darwin_native_window returns the underlying NSWindow pointer.
 	fn C.vulpi_darwin_native_window(handle voidptr) voidptr
@@ -127,43 +145,43 @@ $if darwin {
 	fn C.vulpi_darwin_native_webview(handle voidptr) voidptr
 
 	// vulpi_darwin_is_visible reports whether the NSWindow is currently visible (1/0).
-	fn C.vulpi_darwin_is_visible(handle voidptr) int
+	fn C.vulpi_darwin_is_visible(handle voidptr) i32
 
 	// vulpi_darwin_set_app_icon_file updates NSApp application icon from an image file.
 	fn C.vulpi_darwin_set_app_icon_file(path &char)
 
 	// vulpi_darwin_set_app_icon_rgba updates NSApp application icon from RGBA pixels.
-	fn C.vulpi_darwin_set_app_icon_rgba(rgba &u8, w int, h int)
+	fn C.vulpi_darwin_set_app_icon_rgba(rgba &u8, w i32, h i32)
 
 	// vulpi_darwin_menu_popup_at shows a Cocoa popup menu optionally at (x, y) and evaluates `closed_script` after dismissal.
-	fn C.vulpi_darwin_menu_popup_at(handle voidptr, entries voidptr, count int, has_pos int, x f64, y f64, closed_script &char) int
+	fn C.vulpi_darwin_menu_popup_at(handle voidptr, entries voidptr, count i32, has_pos i32, x f64, y f64, closed_script &char) i32
 
 	// vulpi_darwin_set_menu_hooks registers the check-toggle sync callback and popup-closed JS emitter.
 	fn C.vulpi_darwin_set_menu_hooks(handle voidptr, check_fn voidptr, check_ctx voidptr, closed_script &char)
 
 	// vulpi_darwin_is_closed reports the handle closed flag (1/0).
-	fn C.vulpi_darwin_is_closed(handle voidptr) int
+	fn C.vulpi_darwin_is_closed(handle voidptr) i32
 
 	// vulpi_darwin_run runs the NSApplication run loop until close/stop.
 	fn C.vulpi_darwin_run(handle voidptr)
 
 	// vulpi_darwin_menu_set installs or clears the application menu bar.
-	fn C.vulpi_darwin_menu_set(handle voidptr, entries voidptr, count int) int
+	fn C.vulpi_darwin_menu_set(handle voidptr, entries voidptr, count i32) i32
 
 	// vulpi_darwin_menu_popup shows a Cocoa popup menu at the pointer.
-	fn C.vulpi_darwin_menu_popup(handle voidptr, entries voidptr, count int) int
+	fn C.vulpi_darwin_menu_popup(handle voidptr, entries voidptr, count i32) i32
 
 	// vulpi_darwin_run_tray runs the native tray loop; 0 means setup failed.
-	fn C.vulpi_darwin_run_tray(handle voidptr, icon_name &char, tooltip &char) int
+	fn C.vulpi_darwin_run_tray(handle voidptr, icon_name &char, tooltip &char) i32
 
 	// vulpi_darwin_dispatch_main schedules `cb(data)` on GCD's main queue.
 	fn C.vulpi_darwin_dispatch_main(cb voidptr, data voidptr)
 
 	// vulpi_darwin_os_version reports the macOS version that WKWebView tracks.
-	fn C.vulpi_darwin_os_version(major &int, minor &int, patch &int)
+	fn C.vulpi_darwin_os_version(major &i32, minor &i32, patch &i32)
 
 	// vulpi_darwin_capture_snapshot captures the WKWebView viewport as PNG/JPEG bytes.
-	fn C.vulpi_darwin_capture_snapshot(handle voidptr, format_code int, quality int, target_w int, target_h int, out_ptr &voidptr, out_len &int) int
+	fn C.vulpi_darwin_capture_snapshot(handle voidptr, format_code i32, quality i32, target_w i32, target_h i32, out_ptr &voidptr, out_len &i32) i32
 
 	// vulpi_darwin_free_bytes frees buffers returned by `vulpi_darwin_capture_snapshot`.
 	fn C.vulpi_darwin_free_bytes(ptr voidptr)

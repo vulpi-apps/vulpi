@@ -13,6 +13,8 @@ mut:
 fn C.GetLastInputInfo(plii &C.LASTINPUTINFO) bool
 fn C.GetTickCount() u32
 
+fn platform_start_idle_monitor(_timeout_ms u32) {}
+
 // platform_user_idle_ms returns Windows user idle milliseconds via `GetLastInputInfo`.
 fn platform_user_idle_ms() ?u64 {
 	mut lii := C.LASTINPUTINFO{

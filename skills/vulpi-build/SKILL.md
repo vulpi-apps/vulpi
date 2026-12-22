@@ -91,16 +91,16 @@ fn setup_app() ! {
 	perms.grant(capabilities.Capability{
 		command: 'notes:list'
 		window:  'main'
-		origin:  'vulpi://localhost'
+		origin:  'vulpi://app'
 	})
 
 	mut view := webview.create(
 		title:  'Notes'
-		url:    'vulpi://localhost/'
+		url:    'vulpi://app/'
 		width:  1024
 		height: 720
 	)!
-	webview.attach_view_bridge(mut view, mut router, perms, 'main', 'vulpi://localhost')!
+	webview.attach_view_bridge(mut view, mut router, perms, 'main', 'vulpi://app')!
 	webview.run_view(view)!
 }
 ```
@@ -133,7 +133,7 @@ fn test_notes_list_requires_capability() {
 	})
 
 	perms := capabilities.new_permission_set()
-	assert !perms.check('notes:list', 'main', 'vulpi://localhost')
+	assert !perms.check('notes:list', 'main', 'vulpi://app')
 	_ = backend
 }
 ```

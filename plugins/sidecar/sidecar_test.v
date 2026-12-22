@@ -1,11 +1,17 @@
 module sidecar
 
+import encoding.utf8
 import os
 import sync
 import time
 import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.confinement
+
+$if linux || macos {
+	fn C.signal(sig i32, handler voidptr) voidptr
+	fn C.pipe(pipefd &i32) i32
+}
 
 $if linux {
 	fn C.pthread_sigmask(how i32, set &C.sigset_t, oldset &C.sigset_t) i32
@@ -27,6 +33,7 @@ const helper_c_src = '
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #endif
 
@@ -298,6 +305,86 @@ int main(int argc, char **argv) {
 #endif
 		return 0;
 #endif
+	}
+	if (strcmp(mode, "life4-sig-check") == 0) {
+#ifdef _WIN32
+		return 0;
+#else
+		struct sigaction sa_int, sa_term;
+		sigaction(SIGINT, NULL, &sa_int);
+		sigaction(SIGTERM, NULL, &sa_term);
+		int int_dfl = (sa_int.sa_handler == SIG_DFL) ? 1 : 0;
+		int term_dfl = (sa_term.sa_handler == SIG_DFL) ? 1 : 0;
+		printf("int_dfl=%d term_dfl=%d\\n", int_dfl, term_dfl);
+		fflush(stdout);
+		if (!int_dfl || !term_dfl) {
+			return 71;
+		}
+		if (argc >= 3 && strcmp(argv[2], "once") == 0) {
+			return 0;
+		}
+		for (int i = 0; i < 300; i++) {
+			usleep(50000);
+		}
+		return 0;
+#endif
+	}
+	if (strcmp(mode, "fd-leak-check") == 0 && argc >= 3) {
+#ifdef _WIN32
+		return 0;
+#else
+		int leak_fd = atoi(argv[2]);
+		if (leak_fd < 3) return 72;
+		if (fcntl(leak_fd, F_GETFD) != -1) {
+			return 73;
+		}
+		return 0;
+#endif
+	}
+	if (strcmp(mode, "conf4-uname") == 0) {
+#ifdef __linux__
+		struct utsname u;
+		if (uname(&u) == 0) {
+			return 74;
+		}
+		if (errno != ENOSYS) {
+			return 75;
+		}
+#endif
+		return 0;
+	}
+	if (strcmp(mode, "utf8-split") == 0) {
+		const unsigned char p1[] = { 0x41, 0xE2 }; /* "A" + start of euro */
+		const unsigned char p2[] = { 0x82, 0xAC, 0xF0, 0x9F }; /* rest of euro + start of emoji */
+		const unsigned char p3[] = { 0x98, 0x80, 0xE6 }; /* rest of emoji + start of kanji */
+		const unsigned char p4[] = { 0x97, 0xA5, 0x5A }; /* rest of kanji + "Z" */
+		const unsigned char bad_tail[] = { 0x45, 0xF0, 0x9F }; /* "E" + truncated emoji */
+		fwrite(p1, 1, sizeof(p1), stdout);
+		fflush(stdout);
+#ifdef _WIN32
+		Sleep(15);
+#else
+		usleep(15000);
+#endif
+		fwrite(p2, 1, sizeof(p2), stdout);
+		fflush(stdout);
+#ifdef _WIN32
+		Sleep(15);
+#else
+		usleep(15000);
+#endif
+		fwrite(p3, 1, sizeof(p3), stdout);
+		fflush(stdout);
+#ifdef _WIN32
+		Sleep(15);
+#else
+		usleep(15000);
+#endif
+		fwrite(p4, 1, sizeof(p4), stdout);
+		fflush(stdout);
+		fwrite(bad_tail, 1, sizeof(bad_tail), stderr);
+		fflush(stderr);
+		return 0;
 	}
 	return 3;
 }
@@ -1544,6 +1631,364 @@ fn test_conf_4_through_14_sidecar_lifecycle_and_hardening() {
 				u_res := unix_mgr.wait_run(u_id)!
 				assert u_res.exit_code == 0, 'deny_unix_sockets did not block AF_UNIX (exit_code=${u_res.exit_code})'
 			}
+		}
+	}
+}
+
+fn test_life4_resets_sigint_sigterm_to_dfl() {
+	$if linux || macos {
+		base := os.join_path(os.temp_dir(), 'vulpi_sidecar_life4_${os.getpid()}')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		helper := build_sidecar_test_helper(base, 'life4-probe')!
+
+		// Simulate macOS webview shim setting SIGINT and SIGTERM to SIG_IGN process-wide.
+		prev_int := C.signal(i32(C.SIGINT), voidptr(1))
+		prev_term := C.signal(i32(C.SIGTERM), voidptr(1))
+		defer {
+			C.signal(i32(C.SIGINT), prev_int)
+			C.signal(i32(C.SIGTERM), prev_term)
+		}
+
+		// 1. Registry.run resets SIGINT/SIGTERM to SIG_DFL.
+		mut sync_reg := Registry{}
+		sync_reg.register(Command{
+			name:       'life4-once'
+			executable: helper
+			args:       ['life4-sig-check', 'once']
+		})!
+		assert sync_reg.run('life4-once')! == 0
+
+		// 2. SidecarManager.spawn_streaming resets SIGINT/SIGTERM to SIG_DFL so SIGTERM kills the child.
+		mut reg := Registry{}
+		reg.register_profile(SidecarProfile{
+			name:       'life4-wait'
+			executable: helper
+			fixed_args: ['life4-sig-check']
+		})!
+		mut mgr := new_sidecar_manager(reg)
+		defer { mgr.shutdown() }
+
+		col := &StreamCollector{}
+		rid := mgr.spawn_streaming('life4-wait', SidecarRunOptions{}, fn [col] (ev SidecarStreamEvent) {
+			if ev.kind == .stdout {
+				mut c := unsafe { col }
+				c.mu.lock()
+				defer { c.mu.unlock() }
+				c.stdout_buf << ev.chunk
+			}
+		})!
+		mut ready := false
+		for _ in 0 .. 100 {
+			col.mu.lock()
+			txt := col.stdout_buf.bytestr()
+			col.mu.unlock()
+			if txt.contains('int_dfl=1 term_dfl=1') {
+				ready = true
+				break
+			}
+			time.sleep(10 * time.millisecond)
+		}
+		assert ready, 'child did not report SIG_DFL for SIGINT/SIGTERM'
+		runs := mgr.active_runs()
+		assert runs.len == 1
+		assert C.kill(i32(runs[0].pid), i32(C.SIGTERM)) == 0
+		res := mgr.wait_run(rid)!
+		assert res.signal == C.SIGTERM
+		assert res.end_reason == .exited
+	}
+}
+
+fn test_sidecar_v4_cloexec_conf1_conf4_conf6() {
+	// CONF-6: Sidecar Seatbelt args support custom_seatbelt_profile + -D KEY=VAL params.
+	$if linux || macos {
+		custom_sb := '(version 1)\n(allow default)\n(deny file-write* (subpath (param "WORK_DIR")))'
+		sb_args := build_sidecar_sandbox_exec_args(confinement.ConfinementPolicy{
+			custom_seatbelt_profile: custom_sb
+			seatbelt_params:         {
+				'WORK_DIR': '/tmp/work'
+				'BIN_DIR':  '/tmp/bin'
+			}
+		}, '/tmp/tool', ['--ok'])
+		assert sb_args == [
+			'/usr/bin/sandbox-exec',
+			'-D',
+			'BIN_DIR=/tmp/bin',
+			'-D',
+			'WORK_DIR=/tmp/work',
+			'-p',
+			custom_sb,
+			'/tmp/tool',
+			'--ok',
+		]
+	}
+
+	$if linux || macos {
+		base := os.join_path(os.temp_dir(), 'vulpi_sidecar_m5_${os.getpid()}')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		helper := build_sidecar_test_helper(base, 'm5-probe')!
+
+		// V-4 + CONF-3: Leaked non-CLOEXEC pipe FD >= 3 must NOT survive execve in child.
+		mut leak_pipe := [2]i32{}
+		assert C.pipe(&leak_pipe[0]) == 0
+		defer {
+			C.close(leak_pipe[0])
+			C.close(leak_pipe[1])
+		}
+		mut reg := Registry{}
+		reg.register_profile(SidecarProfile{
+			name:               'fd-leak'
+			executable:         helper
+			fixed_args:         ['fd-leak-check']
+			allow_dynamic_args: true
+			arg_rules:          [
+				ArgRule{
+					kind:    .regex
+					pattern: r'^[0-9]+$'
+				},
+			]
+			confinement:        confinement.ConfinementPolicy{
+				mandatory:           false
+				close_inherited_fds: true
+			}
+		})!
+		reg.register(Command{
+			name:       'fd-leak-sync'
+			executable: helper
+			args:       ['fd-leak-check', '${leak_pipe[1]}']
+		})!
+		assert reg.run('fd-leak-sync')! == 0
+
+		mut mgr := new_sidecar_manager(reg)
+		defer { mgr.shutdown() }
+		fid := mgr.spawn_streaming('fd-leak', SidecarRunOptions{
+			args: ['${leak_pipe[1]}']
+		}, unsafe { nil })!
+		fres := mgr.wait_run(fid)!
+		assert fres.exit_code == 0, 'V-4 leaked FD was inherited by sidecar child (exit=${fres.exit_code})'
+
+		// CONF-1 + CONF-4: Parent-built PathRule + extra_denied_syscalls in SidecarManager.
+		$if linux {
+			caps := confinement.capabilities()
+			if caps.landlock_fs && caps.seccomp_bpf {
+				mgr.register_profile(SidecarProfile{
+					name:                  'conf4-uname'
+					executable:            helper
+					fixed_args:            ['conf4-uname']
+					mandatory_confinement: true
+					confinement:           confinement.ConfinementPolicy{
+						mandatory:             true
+						path_rules:            [
+							confinement.PathRule{
+								path:     '/dev/urandom'
+								rights:   confinement.LandlockRights{
+									read_file: true
+								}
+								required: true
+							},
+						]
+						extra_denied_syscalls: [
+							confinement.SyscallDenyRule{
+								syscall_nr: int(C.SYS_uname)
+								name:       'uname'
+								err_no:     int(C.ENOSYS)
+							},
+						]
+					}
+				})!
+				uid := mgr.spawn_streaming('conf4-uname', SidecarRunOptions{}, unsafe { nil })!
+				ures := mgr.wait_run(uid)!
+				assert ures.exit_code == 0, 'CONF-4 sidecar uname deny failed (exit=${ures.exit_code})'
+			}
+		}
+	}
+}
+
+@[heap]
+struct Conf7Collector {
+mut:
+	mu           &sync.Mutex = sync.new_mutex()
+	stdout_texts []string
+	stderr_texts []string
+	stdout_bytes []u8
+	stderr_bytes []u8
+	term_events  []SidecarStreamEvent
+}
+
+fn test_conf7_end_reasons_and_utf8_boundary_buffering() {
+	// 1. Direct unit tests for Utf8StreamDecoder across 2/3/4-byte split boundaries and EOF flush.
+	mut dec := Utf8StreamDecoder{}
+	// "A€😀日Z" = [0x41, 0xE2,0x82,0xAC, 0xF0,0x9F,0x98,0x80, 0xE6,0x97,0xA5, 0x5A]
+	full_bytes := 'A€😀日Z'.bytes()
+	mut combined := ''
+	for b in full_bytes {
+		part := dec.decode_chunk([b])
+		assert utf8.validate_str(part)
+		combined += part
+	}
+	assert dec.flush() == ''
+	assert combined == 'A€😀日Z'
+
+	// Incomplete trailing bytes flushed as U+FFFD at EOF.
+	mut trunc_dec := Utf8StreamDecoder{}
+	p_a := trunc_dec.decode_chunk([u8(`E`), 0xf0, 0x9f])
+	assert p_a == 'E'
+	assert trunc_dec.flush() == '\ufffd'
+	assert trunc_dec.flush() == ''
+
+	// Invalid bytes + surrogate/overlong emit U+FFFD cleanly without corrupting following valid UTF-8.
+	mut bad_dec := Utf8StreamDecoder{}
+	p_bad := bad_dec.decode_chunk([u8(0xff), 0xed, 0xa0, 0x80, 0xe2, 0x82, 0xac])
+	assert utf8.validate_str(p_bad)
+	assert p_bad.ends_with('€')
+
+	// 2. End-to-end piped sidecar tests for UTF-8 boundary buffering and all 5 SidecarEndReason values.
+	base := os.join_path(os.temp_dir(), 'vulpi_sidecar_conf7_${os.getpid()}')
+	os.rmdir_all(base) or {}
+	defer { os.rmdir_all(base) or {} }
+	helper := build_sidecar_test_helper(base, 'conf7-probe')!
+
+	mut reg := Registry{}
+	reg.register_profile(SidecarProfile{
+		name:       'utf8-split'
+		executable: helper
+		fixed_args: ['utf8-split']
+	})!
+	reg.register_profile(SidecarProfile{
+		name:       'sleeper'
+		executable: helper
+		fixed_args: ['sleep']
+	})!
+	reg.register_profile(SidecarProfile{
+		name:             'flood'
+		executable:       helper
+		fixed_args:       ['flood']
+		max_output_bytes: 512
+	})!
+
+	mut mgr := new_sidecar_manager(reg)
+	defer { mgr.shutdown() }
+
+	// a) .exited + split UTF-8 across stdout/stderr pipe reads
+	ucol := &Conf7Collector{}
+	uid := mgr.spawn_streaming('utf8-split', SidecarRunOptions{}, fn [ucol] (ev SidecarStreamEvent) {
+		mut c := unsafe { ucol }
+		c.mu.lock()
+		defer { c.mu.unlock() }
+		match ev.kind {
+			.stdout {
+				assert utf8.validate_str(ev.text)
+				c.stdout_texts << ev.text
+				c.stdout_bytes << ev.chunk
+			}
+			.stderr {
+				assert utf8.validate_str(ev.text)
+				c.stderr_texts << ev.text
+				c.stderr_bytes << ev.chunk
+			}
+			.exit, .error {
+				c.term_events << ev
+			}
+		}
+	})!
+	ures := mgr.wait_run(uid)!
+	assert ures.end_reason == .exited
+	assert ures.exit_code == 0
+	assert ucol.stdout_texts.join('') == 'A€😀日Z'
+	assert ucol.stdout_bytes == 'A€😀日Z'.bytes()
+	assert ucol.stderr_texts.join('') == 'E\ufffd'
+	assert ucol.stderr_bytes == [u8(0x45), 0xf0, 0x9f]
+	assert ucol.term_events.len == 1
+	assert ucol.term_events[0].kind == .exit
+	assert ucol.term_events[0].end_reason == .exited
+
+	// b) .timed_out
+	tcol := &Conf7Collector{}
+	tid := mgr.spawn_streaming('sleeper', SidecarRunOptions{
+		timeout_ms: 80
+	}, fn [tcol] (ev SidecarStreamEvent) {
+		if ev.kind == .exit || ev.kind == .error {
+			mut c := unsafe { tcol }
+			c.mu.lock()
+			defer { c.mu.unlock() }
+			c.term_events << ev
+		}
+	})!
+	tres := mgr.wait_run(tid)!
+	assert tres.timed_out
+	assert tres.end_reason == .timed_out
+	assert tcol.term_events.len == 1
+	assert tcol.term_events[0].kind == .error
+	assert tcol.term_events[0].end_reason == .timed_out
+
+	// c) .output_exceeded
+	ocol := &Conf7Collector{}
+	oid := mgr.spawn_streaming('flood', SidecarRunOptions{}, fn [ocol] (ev SidecarStreamEvent) {
+		if ev.kind == .exit || ev.kind == .error {
+			mut c := unsafe { ocol }
+			c.mu.lock()
+			defer { c.mu.unlock() }
+			c.term_events << ev
+		}
+	})!
+	ores := mgr.wait_run(oid)!
+	assert ores.output_exceeded
+	assert ores.end_reason == .output_exceeded
+	assert ocol.term_events.len == 1
+	assert ocol.term_events[0].kind == .error
+	assert ocol.term_events[0].end_reason == .output_exceeded
+
+	// d) .cancelled
+	ccol := &Conf7Collector{}
+	cid := mgr.spawn_streaming('sleeper', SidecarRunOptions{}, fn [ccol] (ev SidecarStreamEvent) {
+		if ev.kind == .exit || ev.kind == .error {
+			mut c := unsafe { ccol }
+			c.mu.lock()
+			defer { c.mu.unlock() }
+			c.term_events << ev
+		}
+	})!
+	time.sleep(30 * time.millisecond)
+	assert mgr.cancel_run(cid)
+	cres := mgr.wait_run(cid)!
+	assert cres.cancelled
+	assert cres.end_reason == .cancelled
+	assert ccol.term_events.len == 1
+	assert ccol.term_events[0].kind == .error
+	assert ccol.term_events[0].end_reason == .cancelled
+
+	// e) .spawn_failed (trigger pre_exec_fn or missing mandatory rule)
+	scol := &Conf7Collector{}
+	mut spawn_err := false
+	mgr.spawn_streaming('sleeper', SidecarRunOptions{
+		working_dir:          ''
+		confinement_override: confinement.ConfinementPolicy{
+			mandatory:  true
+			path_rules: [
+				confinement.PathRule{
+					path:     os.join_path(base, 'does_not_exist_spawn_fail')
+					rights:   confinement.LandlockRights{
+						read_file: true
+					}
+					required: true
+				},
+			]
+		}
+	}, fn [scol] (ev SidecarStreamEvent) {
+		if ev.kind == .exit || ev.kind == .error {
+			mut c := unsafe { scol }
+			c.mu.lock()
+			defer { c.mu.unlock() }
+			c.term_events << ev
+		}
+	}) or { spawn_err = true }
+	$if linux {
+		if confinement.capabilities().landlock_fs {
+			assert spawn_err
+			assert scol.term_events.len == 1
+			assert scol.term_events[0].kind == .error
+			assert scol.term_events[0].end_reason == .spawn_failed
 		}
 	}
 }

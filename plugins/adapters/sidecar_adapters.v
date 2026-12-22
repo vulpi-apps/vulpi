@@ -65,6 +65,7 @@ struct SidecarSyncRunOutput {
 	command         string
 	exit_code       int
 	signal          int
+	end_reason      string
 	stdout_b64      string
 	stderr_b64      string
 	stdout_text     string
@@ -72,6 +73,16 @@ struct SidecarSyncRunOutput {
 	cancelled       bool
 	timed_out       bool
 	output_exceeded bool
+}
+
+fn sidecar_end_reason_name(reason sidecar.SidecarEndReason) string {
+	return match reason {
+		.exited { 'exited' }
+		.timed_out { 'timed_out' }
+		.output_exceeded { 'output_exceeded' }
+		.cancelled { 'cancelled' }
+		.spawn_failed { 'spawn_failed' }
+	}
 }
 
 struct SidecarWriteStdinOutput {
@@ -222,22 +233,24 @@ pub fn (a Adapters) handle_sidecar_run(msg ipc.Message) !string {
 				}
 				.exit {
 					ev_map := {
-						'kind':      json2.Any('exit')
-						'run_id':    json2.Any(ev.run_id)
-						'command':   json2.Any(ev.command)
-						'exit_code': json2.Any(ev.exit_code)
-						'signal':    json2.Any(ev.signal)
+						'kind':       json2.Any('exit')
+						'run_id':     json2.Any(ev.run_id)
+						'command':    json2.Any(ev.command)
+						'exit_code':  json2.Any(ev.exit_code)
+						'signal':     json2.Any(ev.signal)
+						'end_reason': json2.Any(sidecar_end_reason_name(ev.end_reason))
 					}
 					emitter(ev.channel_id, .data, json2.encode(ev_map))
 					emitter(ev.channel_id, .end, '')
 				}
 				.error {
 					ev_map := {
-						'kind':    json2.Any('error')
-						'run_id':  json2.Any(ev.run_id)
-						'command': json2.Any(ev.command)
-						'message': json2.Any(ev.message)
-						'code':    json2.Any(ev.code)
+						'kind':       json2.Any('error')
+						'run_id':     json2.Any(ev.run_id)
+						'command':    json2.Any(ev.command)
+						'message':    json2.Any(ev.message)
+						'code':       json2.Any(ev.code)
+						'end_reason': json2.Any(sidecar_end_reason_name(ev.end_reason))
 					}
 					emitter(ev.channel_id, .data, json2.encode(ev_map))
 					emitter(ev.channel_id, .error, json2.encode(ev_map))
@@ -283,6 +296,7 @@ pub fn (a Adapters) handle_sidecar_run(msg ipc.Message) !string {
 		command:         res.command
 		exit_code:       res.exit_code
 		signal:          res.signal
+		end_reason:      sidecar_end_reason_name(res.end_reason)
 		stdout_b64:      base64.encode(out_bytes)
 		stderr_b64:      base64.encode(err_bytes)
 		stdout_text:     out_bytes.bytestr()

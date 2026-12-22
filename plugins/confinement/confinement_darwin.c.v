@@ -14,10 +14,10 @@ mut:
 	rlim_max u64
 }
 
-fn C.setpgid(pid i32, pgid i32) int
-fn C.killpg(pgrp i32, sig int) int
-fn C.setrlimit(resource int, rlim &C.rlimit) int
-fn C.getrlimit(resource int, rlim &C.rlimit) int
+fn C.setpgid(pid i32, pgid i32) i32
+fn C.killpg(pgrp i32, sig i32) i32
+fn C.setrlimit(resource i32, rlim &C.rlimit) i32
+fn C.getrlimit(resource i32, rlim &C.rlimit) i32
 
 // platform_capabilities probes macOS Seatbelt (`/usr/bin/sandbox-exec`),
 // `FD_CLOEXEC`, process-group isolation, and `setrlimit`.
@@ -34,37 +34,55 @@ fn platform_capabilities() ConfinementCapabilities {
 	}
 }
 
-// platform_terminate_process_group sends SIGKILL to process group `pgid` on macOS.
-fn platform_terminate_process_group(pgid int) ! {
-	if C.killpg(i32(pgid), C.SIGKILL) != 0 {
-		err_no := int(C.errno)
-		if err_no != C.ESRCH {
-			return error('vulpi.plugins.confinement: killpg(${pgid}) failed: ${os.posix_get_error_msg(err_no)}')
+// platform_check_policy_support verifies macOS Seatbelt availability and required paths.
+fn platform_check_policy_support(policy ConfinementPolicy, caps ConfinementCapabilities) ! {
+	if policy.mandatory && !caps.seatbelt_exec {
+		return IError(ConfinementError{
+			reason:  .seatbelt_missing
+			message: 'vulpi.plugins.confinement: mandatory confinement requires /usr/bin/sandbox-exec on macOS'
+		})
+	}
+	for rule in expand_path_rules(policy) {
+		if rule.required && !os.exists(rule.path) {
+			return IError(ConfinementError{
+				reason:  .rule_path_missing
+				path:    rule.path
+				message: 'vulpi.plugins.confinement: required confinement path does not exist: "${rule.path}"'
+			})
 		}
 	}
 }
 
-// darwin_close_or_cloexec marks descriptors >= 3 as `FD_CLOEXEC` (or closes them
-// when `close_all` is true) using `/dev/fd` enumeration.
-fn darwin_close_or_cloexec(close_all bool) {
-	if entries := os.ls('/dev/fd') {
-		for entry in entries {
-			fd := entry.int()
-			if fd >= 3 {
-				if close_all {
-					C.close(fd)
-				} else {
-					C.fcntl(fd, C.F_SETFD, C.FD_CLOEXEC)
-				}
-			}
+// platform_terminate_process_group sends SIGKILL to process group `pgid` on macOS.
+fn platform_terminate_process_group(pgid int) ! {
+	if C.killpg(i32(pgid), i32(C.SIGKILL)) != 0 {
+		err_no := int(C.errno)
+		if err_no != C.ESRCH {
+			return IError(ConfinementError{
+				reason:  .process_group_failed
+				err_no:  err_no
+				message: 'vulpi.plugins.confinement: killpg(${pgid}) failed: ${os.posix_get_error_msg(err_no)}'
+			})
 		}
-		return
 	}
-	for fd := 3; fd < 1024; fd++ {
-		if close_all {
-			C.close(fd)
+}
+
+// darwin_mark_fds_cloexec marks descriptors >= 3 as `FD_CLOEXEC` up to `RLIMIT_NOFILE`
+// without heap allocations so start-error pipes remain open until `execve`.
+fn darwin_mark_fds_cloexec() {
+	mut rl := C.rlimit{}
+	mut max_fd := i32(1024)
+	if C.getrlimit(i32(C.RLIMIT_NOFILE), &rl) == 0 && rl.rlim_cur != u64(C.RLIM_INFINITY) {
+		if rl.rlim_cur > 65536 {
+			max_fd = 65536
 		} else {
-			C.fcntl(fd, C.F_SETFD, C.FD_CLOEXEC)
+			max_fd = i32(rl.rlim_cur)
+		}
+	}
+	for fd := i32(3); fd < max_fd; fd++ {
+		flags := C.fcntl(fd, C.F_GETFD, 0)
+		if flags >= 0 && (flags & C.FD_CLOEXEC) == 0 {
+			C.fcntl(fd, C.F_SETFD, flags | C.FD_CLOEXEC)
 		}
 	}
 }
@@ -75,8 +93,13 @@ fn darwin_clamp_rlimit(res int, requested u64) ! {
 		return
 	}
 	mut cur := C.rlimit{}
-	if C.getrlimit(res, &cur) != 0 {
-		return error('vulpi.plugins.confinement: getrlimit(${res}) failed: ${os.posix_get_error_msg(int(C.errno))}')
+	if C.getrlimit(i32(res), &cur) != 0 {
+		err_no := int(C.errno)
+		return IError(ConfinementError{
+			reason:  .rlimit_failed
+			err_no:  err_no
+			message: 'vulpi.plugins.confinement: getrlimit(${res}) failed: ${os.posix_get_error_msg(err_no)}'
+		})
 	}
 	mut target := requested
 	if cur.rlim_max != u64(C.RLIM_INFINITY) && target > cur.rlim_max {
@@ -86,28 +109,39 @@ fn darwin_clamp_rlimit(res int, requested u64) ! {
 		rlim_cur: target
 		rlim_max: target
 	}
-	if C.setrlimit(res, &next) != 0 {
-		return error('vulpi.plugins.confinement: setrlimit(${res}, ${target}) failed: ${os.posix_get_error_msg(int(C.errno))}')
+	if C.setrlimit(i32(res), &next) != 0 {
+		err_no := int(C.errno)
+		return IError(ConfinementError{
+			reason:  .rlimit_failed
+			err_no:  err_no
+			message: 'vulpi.plugins.confinement: setrlimit(${res}, ${target}) failed: ${os.posix_get_error_msg(err_no)}'
+		})
 	}
 }
 
 // platform_apply_current_process enforces macOS process-group isolation,
-// FD_CLOEXEC / descriptor cleanup, clamped rlimits, and builds the Seatbelt profile.
+// FD_CLOEXEC descriptor sanitation, clamped rlimits, and builds the Seatbelt profile.
 fn platform_apply_current_process(policy ConfinementPolicy) !ConfinementReport {
 	if policy.mandatory && !os.exists('/usr/bin/sandbox-exec') {
-		return error('vulpi.plugins.confinement: mandatory confinement requires /usr/bin/sandbox-exec on macOS')
+		return IError(ConfinementError{
+			reason:  .seatbelt_missing
+			message: 'vulpi.plugins.confinement: mandatory confinement requires /usr/bin/sandbox-exec on macOS'
+		})
 	}
 	mut isolated_pgid := 0
 	if policy.isolate_process_group {
 		if C.setpgid(0, 0) != 0 && int(C.errno) != C.EPERM {
-			return error('vulpi.plugins.confinement: setpgid failed: ${os.posix_get_error_msg(int(C.errno))}')
+			err_no := int(C.errno)
+			return IError(ConfinementError{
+				reason:  .process_group_failed
+				err_no:  err_no
+				message: 'vulpi.plugins.confinement: setpgid failed: ${os.posix_get_error_msg(err_no)}'
+			})
 		}
 		isolated_pgid = os.getpid()
 	}
 	if policy.close_inherited_fds {
-		darwin_close_or_cloexec(true)
-	} else {
-		darwin_close_or_cloexec(false)
+		darwin_mark_fds_cloexec()
 	}
 	mut enforced_rlimits := false
 	if policy.max_memory_bytes > 0 || policy.max_open_files > 0 || policy.max_processes > 0

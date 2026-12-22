@@ -9,15 +9,23 @@
 //   - Responses include `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
 module localhost
 
+import crypto.rand
 import net
 import net.http.mime
 import net.urllib
 import os
+import strconv
 import sync
 import time
 
 // max_request_bytes_default caps an incoming HTTP request header/line read.
 pub const max_request_bytes_default = 65536
+
+// hard_max_request_bytes caps `ServerConfig.max_request_bytes` to prevent OOM allocations.
+pub const hard_max_request_bytes = 16 * 1024 * 1024
+
+// default_max_asset_bytes caps a single served asset read (256 MiB).
+pub const default_max_asset_bytes = u64(256 * 1024 * 1024)
 
 // CallbackCapture records one HTTP request received on an OAuth callback path.
 pub struct CallbackCapture {
@@ -47,17 +55,29 @@ pub:
 	read_timeout_ms int = 5000
 	// max_request_bytes bounds the maximum accepted request header size.
 	max_request_bytes int = max_request_bytes_default
+	// access_token optionally gates static asset requests to callers presenting
+	// this secret via `?token=`, `X-Vulpi-Token`, or `Authorization: Bearer`.
+	access_token string
+	// require_token auto-generates a 128-bit CSPRNG token when `access_token` is empty.
+	require_token bool
+	// enable_ranges enables HTTP `Accept-Ranges: bytes` and `Range` 206 responses
+	// (required for loopback media playback via `<video>`/`<audio>`).
+	enable_ranges bool = true
+	// max_asset_bytes bounds the maximum single response allocation in bytes.
+	max_asset_bytes u64 = default_max_asset_bytes
 }
 
 // HttpResponseData represents an HTTP response produced by `handle_http_request`.
 pub struct HttpResponseData {
 pub:
-	// status_code is the HTTP status code (e.g. 200, 403, 404, 405).
+	// status_code is the HTTP status code (e.g. 200, 206, 403, 404, 405, 416).
 	status_code int
 	// status_text is the HTTP reason phrase.
 	status_text string
 	// content_type is the MIME Content-Type header value.
 	content_type string
+	// headers holds extra response headers (for example `Accept-Ranges`, `Content-Range`).
+	headers map[string]string
 	// body holds the response payload bytes.
 	body []u8
 }
@@ -68,14 +88,15 @@ pub:
 	// config is the validated server configuration.
 	config ServerConfig
 mut:
-	mu        sync.Mutex
-	listener  &net.TcpListener = unsafe { nil }
-	bound     u16
-	running   bool
-	stopping  bool
-	worker    thread
-	callbacks []CallbackCapture
-	root_real string
+	mu           sync.Mutex
+	listener     &net.TcpListener = unsafe { nil }
+	bound        u16
+	running      bool
+	stopping     bool
+	worker       thread
+	callbacks    []CallbackCapture
+	root_real    string
+	access_token string
 }
 
 // validate_loopback_host verifies that `host` resolves strictly to loopback.
@@ -107,21 +128,42 @@ pub fn new_server(cfg ServerConfig) !&Server {
 	} else {
 		'/${cfg.callback_path}'
 	}
+	mut req_cap := if cfg.max_request_bytes > 0 {
+		cfg.max_request_bytes
+	} else {
+		max_request_bytes_default
+	}
+	if req_cap > hard_max_request_bytes {
+		req_cap = hard_max_request_bytes
+	}
+	mut tok := cfg.access_token.trim_space()
+	if cfg.require_token && tok == '' {
+		rnd := rand.bytes(16) or {
+			return error('vulpi.plugins.localhost: failed to generate access token: ${err.msg()}')
+		}
+		tok = rnd.hex()
+	}
+	max_asset := if cfg.max_asset_bytes > 0 && cfg.max_asset_bytes <= u64(0x7fff_ffff) {
+		cfg.max_asset_bytes
+	} else {
+		default_max_asset_bytes
+	}
 	return &Server{
-		config:    ServerConfig{
+		config:       ServerConfig{
 			root_dir:          cfg.root_dir
 			index_file:        if cfg.index_file == '' { 'index.html' } else { cfg.index_file }
 			host:              bind_host
 			port:              cfg.port
 			callback_path:     norm_cb
 			read_timeout_ms:   if cfg.read_timeout_ms > 0 { cfg.read_timeout_ms } else { 5000 }
-			max_request_bytes: if cfg.max_request_bytes > 0 {
-				cfg.max_request_bytes
-			} else {
-				max_request_bytes_default
-			}
+			max_request_bytes: req_cap
+			access_token:      tok
+			require_token:     cfg.require_token || tok != ''
+			enable_ranges:     cfg.enable_ranges
+			max_asset_bytes:   max_asset
 		}
-		root_real: root_real
+		root_real:    root_real
+		access_token: tok
 	}
 }
 
@@ -194,6 +236,22 @@ pub fn (mut s Server) base_url() string {
 	return 'http://${host}:${p}' // DevSkim: ignore DS137138 (loopback-only local server)
 }
 
+// token returns the server's configured or generated access token (empty when disabled).
+pub fn (s &Server) token() string {
+	return s.access_token
+}
+
+// asset_url returns a loopback URL for `rel_path`, appending `?token=...` when
+// token-gating is active.
+pub fn (mut s Server) asset_url(rel_path string) string {
+	clean := rel_path.trim_left('/')
+	base := '${s.base_url()}/${clean}'
+	if s.access_token != '' {
+		return '${base}?token=${s.access_token}'
+	}
+	return base
+}
+
 // callbacks returns a snapshot of captured OAuth callback requests.
 pub fn (mut s Server) captured_callbacks() []CallbackCapture {
 	s.mu.lock()
@@ -251,12 +309,21 @@ fn (mut s Server) handle_connection(mut conn net.TcpConn) {
 	}
 	raw := buf[..n].bytestr()
 	resp := s.handle_http_request(raw)
-	header := 'HTTP/1.1 ${resp.status_code} ${resp.status_text}\r\n' +
+	content_len := resp.headers['Content-Length'] or { '${resp.body.len}' }
+	mut header := 'HTTP/1.1 ${resp.status_code} ${resp.status_text}\r\n' +
 		'Content-Type: ${resp.content_type}\r\n' +
-		'Content-Length: ${resp.body.len}\r\n' +
+		'Content-Length: ${content_len}\r\n' +
 		'X-Content-Type-Options: nosniff\r\n' +
-		'Cache-Control: no-store\r\n' +
-		'Connection: close\r\n\r\n'
+		'Cache-Control: no-store\r\n'
+	for k, v in resp.headers {
+		low := k.to_lower()
+		if low in ['content-type', 'content-length', 'x-content-type-options', 'cache-control',
+			'connection'] {
+			continue
+		}
+		header += '${k}: ${v}\r\n'
+	}
+	header += 'Connection: close\r\n\r\n'
 	if resp.body.len > 0 && !raw.starts_with('HEAD ') {
 		mut full := []u8{cap: header.len + resp.body.len}
 		full << header.bytes()
@@ -269,7 +336,13 @@ fn (mut s Server) handle_connection(mut conn net.TcpConn) {
 
 // handle_http_request routes a raw HTTP/1.1 request string cleanly.
 pub fn (mut s Server) handle_http_request(raw string) HttpResponseData {
-	first_line := raw.all_before('\r\n').all_before('\n').trim_space()
+	norm_raw := raw.replace('\r\n', '\n')
+	head_block := norm_raw.all_before('\n\n')
+	lines := head_block.split('\n')
+	if lines.len == 0 {
+		return text_response(400, 'Bad Request', 'bad request')
+	}
+	first_line := lines[0].trim_space()
 	parts := first_line.split(' ')
 	if parts.len < 2 {
 		return text_response(400, 'Bad Request', 'bad request')
@@ -278,6 +351,20 @@ pub fn (mut s Server) handle_http_request(raw string) HttpResponseData {
 	target := parts[1]
 	if method != 'GET' && method != 'HEAD' {
 		return text_response(405, 'Method Not Allowed', 'method not allowed')
+	}
+	mut req_headers := map[string]string{}
+	for i := 1; i < lines.len; i++ {
+		line := lines[i]
+		if line.trim_space() == '' {
+			continue
+		}
+		if colon := line.index(':') {
+			k := line[..colon].trim_space().to_lower()
+			v := line[colon + 1..].trim_space()
+			if k != '' {
+				req_headers[k] = v
+			}
+		}
 	}
 	path_part, raw_query := split_target(target)
 	if path_part == s.config.callback_path {
@@ -297,6 +384,11 @@ pub fn (mut s Server) handle_http_request(raw string) HttpResponseData {
 			body:         html.bytes()
 		}
 	}
+	if s.access_token != '' {
+		if !s.authorize_request(req_headers, raw_query) {
+			return text_response(403, 'Forbidden', 'forbidden')
+		}
+	}
 	if s.root_real == '' {
 		return text_response(404, 'Not Found', 'not found')
 	}
@@ -307,15 +399,192 @@ pub fn (mut s Server) handle_http_request(raw string) HttpResponseData {
 		}
 		return text_response(404, 'Not Found', 'not found')
 	}
+	file_size := os.file_size(resolved)
+	ct := mime_type_for(resolved)
+	if s.config.enable_ranges {
+		if range_hdr := req_headers['range'] {
+			return s.serve_ranged_asset(resolved, file_size, ct, range_hdr, method == 'HEAD')
+		}
+	}
+	if file_size > s.config.max_asset_bytes || file_size > u64(0x7fff_ffff) {
+		return text_response(413, 'Payload Too Large', 'payload too large')
+	}
+	mut hdrs := map[string]string{}
+	if s.config.enable_ranges {
+		hdrs['Accept-Ranges'] = 'bytes'
+	}
+	hdrs['Content-Length'] = '${file_size}'
+	if method == 'HEAD' {
+		return HttpResponseData{
+			status_code:  200
+			status_text:  'OK'
+			content_type: ct
+			headers:      hdrs
+			body:         []u8{}
+		}
+	}
 	data := os.read_bytes(resolved) or {
 		return text_response(404, 'Not Found', 'not found')
 	}
 	return HttpResponseData{
 		status_code:  200
 		status_text:  'OK'
-		content_type: mime_type_for(resolved)
+		content_type: ct
+		headers:      hdrs
 		body:         data
 	}
+}
+
+fn (s &Server) authorize_request(req_headers map[string]string, raw_query string) bool {
+	if tok := req_headers['x-vulpi-token'] {
+		if constant_time_eq(tok.trim_space(), s.access_token) {
+			return true
+		}
+	}
+	if auth := req_headers['authorization'] {
+		trimmed := auth.trim_space()
+		if trimmed.len > 7 && trimmed[..7].to_lower() == 'bearer ' {
+			if constant_time_eq(trimmed[7..].trim_space(), s.access_token) {
+				return true
+			}
+		}
+	}
+	if raw_query != '' {
+		params := parse_query_params(raw_query)
+		if qtok := params['token'] {
+			if constant_time_eq(qtok.trim_space(), s.access_token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn constant_time_eq(a string, b string) bool {
+	if a.len != b.len {
+		return false
+	}
+	mut diff := u8(0)
+	for i := 0; i < a.len; i++ {
+		diff |= a[i] ^ b[i]
+	}
+	return diff == 0
+}
+
+fn (s &Server) serve_ranged_asset(resolved string, file_size u64, ct string, range_hdr string, is_head bool) HttpResponseData {
+	if file_size == 0 {
+		return HttpResponseData{
+			status_code:  416
+			status_text:  'Range Not Satisfiable'
+			content_type: 'text/plain; charset=utf-8'
+			headers:      {
+				'Accept-Ranges': 'bytes'
+				'Content-Range': 'bytes */0'
+			}
+			body:         'range not satisfiable'.bytes()
+		}
+	}
+	start, end, ok := parse_byte_range(range_hdr, file_size)
+	if !ok {
+		return HttpResponseData{
+			status_code:  416
+			status_text:  'Range Not Satisfiable'
+			content_type: 'text/plain; charset=utf-8'
+			headers:      {
+				'Accept-Ranges': 'bytes'
+				'Content-Range': 'bytes */${file_size}'
+			}
+			body:         'range not satisfiable'.bytes()
+		}
+	}
+	slice_len := end - start + 1
+	if slice_len > s.config.max_asset_bytes || slice_len > u64(0x7fff_ffff) {
+		return text_response(413, 'Payload Too Large', 'payload too large')
+	}
+	hdrs := {
+		'Accept-Ranges':  'bytes'
+		'Content-Range':  'bytes ${start}-${end}/${file_size}'
+		'Content-Length': '${slice_len}'
+	}
+	if is_head {
+		return HttpResponseData{
+			status_code:  206
+			status_text:  'Partial Content'
+			content_type: ct
+			headers:      hdrs
+			body:         []u8{}
+		}
+	}
+	mut f := os.open(resolved) or {
+		return text_response(404, 'Not Found', 'not found')
+	}
+	defer { f.close() }
+	f.seek(i64(start), .start) or {
+		return text_response(500, 'Internal Server Error', 'seek failed')
+	}
+	mut buf := []u8{len: int(slice_len)}
+	mut total := 0
+	for total < int(slice_len) {
+		n := f.read(mut buf[total..]) or { break }
+		if n <= 0 {
+			break
+		}
+		total += n
+	}
+	return HttpResponseData{
+		status_code:  206
+		status_text:  'Partial Content'
+		content_type: ct
+		headers:      {
+			'Accept-Ranges':  'bytes'
+			'Content-Range':  'bytes ${start}-${end}/${file_size}'
+			'Content-Length': '${total}'
+		}
+		body:         buf[..total].clone()
+	}
+}
+
+fn parse_byte_range(hdr string, total u64) (u64, u64, bool) {
+	trimmed := hdr.trim_space()
+	if trimmed.len < 6 || trimmed[..6].to_lower() != 'bytes=' {
+		return 0, 0, false
+	}
+	spec := trimmed[6..].trim_space()
+	// Reject multi-range specs for simplicity & safety.
+	if spec == '' || spec.contains(',') {
+		return 0, 0, false
+	}
+	dash := spec.index('-') or { return 0, 0, false }
+	left := spec[..dash].trim_space()
+	right := spec[dash + 1..].trim_space()
+	if left == '' && right == '' {
+		return 0, 0, false
+	}
+	if left == '' {
+		suffix := strconv.parse_uint(right, 10, 64) or { return 0, 0, false }
+		if suffix == 0 {
+			return 0, 0, false
+		}
+		if suffix >= total {
+			return 0, total - 1, true
+		}
+		return total - suffix, total - 1, true
+	}
+	start := strconv.parse_uint(left, 10, 64) or { return 0, 0, false }
+	if start >= total {
+		return 0, 0, false
+	}
+	if right == '' {
+		return start, total - 1, true
+	}
+	mut end := strconv.parse_uint(right, 10, 64) or { return 0, 0, false }
+	if end < start {
+		return 0, 0, false
+	}
+	if end >= total {
+		end = total - 1
+	}
+	return start, end, true
 }
 
 // resolve_asset_path strictly canonicalizes `req_path` within `root_dir`,
@@ -376,6 +645,14 @@ pub fn mime_type_for(path string) string {
 		'json' { return 'application/json; charset=utf-8' }
 		'ico' { return 'image/x-icon' }
 		'txt' { return 'text/plain; charset=utf-8' }
+		'mp4', 'm4v' { return 'video/mp4' }
+		'webm' { return 'video/webm' }
+		'ogv', 'ogg' { return 'video/ogg' }
+		'mp3' { return 'audio/mpeg' }
+		'wav' { return 'audio/wav' }
+		'm4a' { return 'audio/mp4' }
+		'aac' { return 'audio/aac' }
+		'flac' { return 'audio/flac' }
 		else {}
 	}
 	mt := mime.get_mime_type(ext)

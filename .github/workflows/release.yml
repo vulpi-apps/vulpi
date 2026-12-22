@@ -99,7 +99,7 @@ jobs:
       matrix:
         include:
           - target: linux-x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             kind: linux-glibc
             arch: x86_64
             v_arch: amd64
@@ -107,7 +107,7 @@ jobs:
             optional: false
           - target: linux-arm64
             runner: ubuntu-24.04-arm
-            kind: linux-glibc
+            kind: linux-glibc-container
             arch: aarch64
             v_arch: arm64
             ext: .tar.gz
@@ -125,7 +125,7 @@ jobs:
             arch: aarch64
             v_arch: arm64
             ext: .tar.gz
-            optional: true
+            optional: false
           - target: darwin-arm64
             runner: macos-15
             kind: darwin
@@ -299,6 +299,10 @@ jobs:
               echo "::error::Unresolved shared libraries detected" >&2
               exit 1
             fi
+            if objdump -T "${stage}/vulpi" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
+              echo "::error::Binary requires glibc > 2.35 symbol" >&2
+              exit 1
+            fi
           fi
 
           archive="vulpi-cli-${TAG}-${TARGET}.tar.gz"
@@ -325,6 +329,125 @@ jobs:
 
           comp_out="$("${smoke}/vulpi" completion bash)"
           grep -q "_vulpi" <<< "$comp_out"
+
+      - name: Build, verify, package, and live-smoke (Linux arm64 glibc 2.35 container)
+        if: matrix.kind == 'linux-glibc-container'
+        shell: bash
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          V_ARCH: ${{ matrix.v_arch }}
+        run: |
+          set -euo pipefail
+          v_bin="$(command -v v)"
+          v_root="$(dirname "$(readlink -f "$v_bin")")"
+
+          work="${RUNNER_TEMP}/glibc235-${TARGET}"
+          rm -rf "$work"
+          mkdir -p "${work}/stage/licenses" "${work}/smoke" dist
+          cp vulpi/LICENSE "${work}/stage/licenses/LICENSE"
+
+          cd ~/.vmodules
+          v -prod -no-parallel -os linux -arch "$V_ARCH" -o "${work}/vulpi.c" vulpi/cmd/vulpi/
+          cd - >/dev/null
+
+          ubuntu_image=""
+          for candidate in mirror.gcr.io/library/ubuntu:22.04 public.ecr.aws/docker/library/ubuntu:22.04 ubuntu:22.04; do
+            if docker pull "$candidate" >/dev/null 2>&1; then
+              ubuntu_image="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$ubuntu_image" ]]; then
+            echo "::error::Failed to pull ubuntu:22.04 container image" >&2
+            exit 1
+          fi
+
+          docker run --rm \
+            -v "${work}:/work" \
+            -v "${v_root}:${v_root}:ro" \
+            -e "V_ROOT=${v_root}" \
+            -e "ARCH=${ARCH}" \
+            "$ubuntu_image" bash -lc '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils file >/dev/null
+              mkdir -p /tmp/objs
+              CFLAGS="-D_GNU_SOURCE -std=gnu11 -O2 -fno-lto -w -Wno-incompatible-pointer-types"
+              CFLAGS="$CFLAGS -fwrapv -Wno-int-conversion -DUSE_MMAP=1 -DUSE_MUNMAP=1"
+              CFLAGS="$CFLAGS -DHANDLE_FORK=1 -DGC_THREADS=1 -DTHREAD_LOCAL_ALLOC=1"
+              CFLAGS="$CFLAGS -DGC_BUILTIN_ATOMIC=1 -DALL_INTERIOR_POINTERS=1 -DV_GCBOEHM_NATIVE"
+              CFLAGS="$CFLAGS -I$V_ROOT/thirdparty/libgc/include -I$V_ROOT/thirdparty/stdatomic/nix"
+              CFLAGS="$CFLAGS -I$V_ROOT/thirdparty/mbedtls/library -I$V_ROOT/thirdparty/mbedtls/include"
+              CFLAGS="$CFLAGS -I$V_ROOT/thirdparty/mbedtls/3rdparty/everest/include"
+              CFLAGS="$CFLAGS -I$V_ROOT/thirdparty/mbedtls/3rdparty/everest/include/everest"
+              CFLAGS="$CFLAGS -I$V_ROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib"
+              for f in \
+                "$V_ROOT/thirdparty/libgc/gc.c" \
+                "$V_ROOT/vlib/builtin/gc_boehm_helpers.c" \
+                "$V_ROOT/vlib/builtin/segfault_handler_nix.c" \
+                "$V_ROOT/vlib/os/execute_capture_nix.c" \
+                "$V_ROOT/vlib/os/posix_spawn_nix.c" \
+                "$V_ROOT/vlib/sync/thread_helper.c" \
+                "$V_ROOT/vlib/compress/brotli/brotli_msan.c" \
+                "$V_ROOT"/thirdparty/mbedtls/library/*.c \
+                "$V_ROOT/thirdparty/mbedtls/3rdparty/everest/library/everest.c" \
+                "$V_ROOT/thirdparty/mbedtls/3rdparty/everest/library/x25519.c" \
+                "$V_ROOT/thirdparty/mbedtls/3rdparty/everest/library/Hacl_Curve25519_joined.c"; do
+                obj="/tmp/objs/$(basename "$f" .c)_$(printf "%s" "$f" | sha256sum | cut -c1-8).o"
+                gcc $CFLAGS -c "$f" -o "$obj"
+              done
+              gcc $CFLAGS /work/vulpi.c /tmp/objs/*.o -o /work/stage/vulpi -ldl -lpthread -lm
+              strip /work/stage/vulpi
+
+              file_out="$(file /work/stage/vulpi)"
+              echo "$file_out"
+              grep -q "ELF 64-bit" <<< "$file_out"
+              grep -q "ARM aarch64" <<< "$file_out"
+              ldd /work/stage/vulpi
+              if ldd /work/stage/vulpi | grep -q "not found"; then
+                echo "::error::Unresolved shared libraries detected" >&2
+                exit 1
+              fi
+              if objdump -T /work/stage/vulpi | grep -E "GLIBC_2\.(3[6-9]|[4-9][0-9])"; then
+                echo "::error::Binary requires glibc > 2.35 symbol" >&2
+                exit 1
+              fi
+            '
+
+          archive="vulpi-cli-${TAG}-${TARGET}.tar.gz"
+          tar -czf "dist/${archive}" -C "${work}/stage" vulpi licenses/LICENSE
+          tar -tzf "dist/${archive}"
+
+          tar -xzf "dist/${archive}" -C "${work}/smoke"
+          test -f "${work}/smoke/licenses/LICENSE"
+
+          docker run --rm \
+            -v "${work}/smoke:/smoke:ro" \
+            -e "VERSION=${VERSION}" \
+            "$ubuntu_image" bash -lc '
+              set -euo pipefail
+              ver_out="$(/smoke/vulpi --version)"
+              echo "vulpi --version: $ver_out"
+              grep -Fq "$VERSION" <<< "$ver_out"
+
+              info_out="$(/smoke/vulpi info --json)"
+              echo "vulpi info --json: $info_out"
+              grep -Fq "\"version\":\"$VERSION\"" <<< "$info_out"
+
+              set +e
+              doc_out="$(/smoke/vulpi doctor --json)"
+              doc_rc=$?
+              set -e
+              echo "vulpi doctor --json (rc=$doc_rc): $doc_out"
+              grep -Fq "\"command\":\"doctor\"" <<< "$doc_out"
+
+              comp_out="$(/smoke/vulpi completion bash)"
+              grep -q "_vulpi" <<< "$comp_out"
+            '
 
       - name: Build, verify, package, and live-smoke (Linux Alpine musl)
         if: matrix.kind == 'linux-musl'
@@ -567,6 +690,7 @@ jobs:
             "vulpi-cli-${TAG}-linux-x86_64.tar.gz"
             "vulpi-cli-${TAG}-linux-arm64.tar.gz"
             "vulpi-cli-${TAG}-linux-x86_64-musl.tar.gz"
+            "vulpi-cli-${TAG}-linux-arm64-musl.tar.gz"
             "vulpi-cli-${TAG}-darwin-arm64.tar.gz"
             "vulpi-cli-${TAG}-darwin-x86_64.tar.gz"
             "vulpi-cli-${TAG}-windows-x86_64.zip"

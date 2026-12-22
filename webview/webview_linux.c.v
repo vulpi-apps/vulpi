@@ -59,13 +59,13 @@ fn C.webkit_get_minor_version() u32
 fn C.webkit_get_micro_version() u32
 
 // gtk_window_new creates a top-level GTK window (type 0 = GTK_WINDOW_TOPLEVEL).
-fn C.gtk_window_new(window_type int) voidptr
+fn C.gtk_window_new(window_type i32) voidptr
 
 // gtk_window_set_title copies `title` (UTF-8, NUL-terminated) synchronously.
 fn C.gtk_window_set_title(window voidptr, title &char)
 
 // gtk_window_set_default_size sets the default window size in pixels.
-fn C.gtk_window_set_default_size(window voidptr, width int, height int)
+fn C.gtk_window_set_default_size(window voidptr, width i32, height i32)
 
 // gtk_container_add adds `widget` to `container`; GTK takes its own reference.
 fn C.gtk_container_add(container voidptr, widget voidptr)
@@ -111,10 +111,11 @@ fn C.webkit_web_view_get_user_content_manager(web_view voidptr) voidptr
 
 fn C.vulpi_gtk_supports_reply() bool
 fn C.vulpi_gtk_register_bridge(manager voidptr, name &char) bool
-fn C.vulpi_gtk_reply_bytes(ok bool, text &char, len int) voidptr
-fn C.g_bytes_get_data(bytes voidptr, size &uint) &u8
+fn C.vulpi_gtk_reply_bytes(ok bool, text &char, len u64) voidptr
+fn C.g_bytes_get_data(bytes voidptr, size &u64) &u8
 fn C.g_bytes_unref(bytes voidptr)
-fn C.vulpi_gtk_reply_string(value voidptr, reply voidptr, ok bool, text &char, len int)
+fn C.vulpi_gtk_reply_string(value voidptr, reply voidptr, ok bool, text &char, len u64)
+fn C.vulpi_gtk_reply_undefined(value voidptr, reply voidptr)
 
 // webkit_user_content_manager_add_script adds a user `script` to
 // `manager`; the manager takes its own reference.
@@ -124,7 +125,7 @@ fn C.webkit_user_content_manager_add_script(manager voidptr, script voidptr)
 // NUL-terminated). `injected_frames` 0 means all frames and
 // `injection_time` 0 means inject at document start (the WebKitGTK
 // enum values). Nil allow/deny lists mean all origins.
-fn C.webkit_user_script_new(source &char, injected_frames int, injection_time int, allow_list voidptr, deny_list voidptr) voidptr
+fn C.webkit_user_script_new(source &char, injected_frames i32, injection_time i32, allow_list voidptr, deny_list voidptr) voidptr
 
 // webkit_user_script_unref drops one reference to a user script.
 fn C.webkit_user_script_unref(script voidptr)
@@ -160,7 +161,7 @@ pub struct C.JSCValue {
 // `script-message-received` (detailed, since 2.8) shows one
 // `JavascriptResult` parameter, so the V callback takes
 // (manager, js_result, user_data).
-fn C.g_signal_connect_data(instance voidptr, detailed_signal &char, c_handler voidptr, data voidptr, destroy_data voidptr, connect_flags int) u64
+fn C.g_signal_connect_data(instance voidptr, detailed_signal &char, c_handler voidptr, data voidptr, destroy_data voidptr, connect_flags i32) u64
 
 // webkit_javascript_result_get_js_value returns the JSCValue borrowed
 // from `js_result`; the result owns it.
@@ -191,14 +192,14 @@ fn C.gtk_main_level() u32
 fn C.vulpi_gtk_menu_layout(window voidptr, view voidptr)
 
 // vulpi_gtk_menu_set installs or clears the GTK application menu bar.
-fn C.vulpi_gtk_menu_set(window voidptr, view voidptr, entries voidptr, count int) int
+fn C.vulpi_gtk_menu_set(window voidptr, view voidptr, entries voidptr, count i32) i32
 
 // vulpi_gtk_menu_popup shows a GTK context menu at the pointer.
-fn C.vulpi_gtk_menu_popup(window voidptr, view voidptr, entries voidptr, count int) int
+fn C.vulpi_gtk_menu_popup(window voidptr, view voidptr, entries voidptr, count i32) i32
 
 // vulpi_linux_run_tray runs the GTK tray loop for a borrowed window.
 // 0 = setup failed, 1 = quit requested, 2 = window destroyed externally.
-fn C.vulpi_linux_run_tray(window voidptr, icon_name &char, tooltip &char) int
+fn C.vulpi_linux_run_tray(window voidptr, icon_name &char, tooltip &char) i32
 
 // g_malloc allocates `n_bytes` from GLib's allocator.
 fn C.g_malloc(n_bytes u64) voidptr
@@ -216,7 +217,7 @@ fn C.g_signal_handler_disconnect(instance voidptr, handler_id u64)
 fn C.g_idle_add(function voidptr, data voidptr) u32
 
 // g_error_new_literal creates a GLib GError with a static domain and code.
-fn C.g_error_new_literal(domain u32, code int, message &char) voidptr
+fn C.g_error_new_literal(domain u32, code i32, message &char) voidptr
 
 // g_error_free frees a GLib GError.
 fn C.g_error_free(err voidptr)
@@ -238,10 +239,10 @@ fn C.webkit_web_view_get_settings(web_view voidptr) voidptr
 fn C.webkit_settings_set_enable_developer_extras(settings voidptr, enabled bool)
 
 // Set the compositing policy on this view's borrowed settings before navigation.
-fn C.webkit_settings_set_hardware_acceleration_policy(settings voidptr, policy int)
+fn C.webkit_settings_set_hardware_acceleration_policy(settings voidptr, policy i32)
 
 // Read the current compositing policy for comparison with WebKit's default.
-fn C.webkit_settings_get_hardware_acceleration_policy(settings voidptr) int
+fn C.webkit_settings_get_hardware_acceleration_policy(settings voidptr) i32
 
 // webkit_settings_new returns a new owned settings object.
 fn C.webkit_settings_new() voidptr
@@ -292,7 +293,7 @@ fn C.webkit_uri_scheme_response_set_content_type(response voidptr, content_type 
 fn C.webkit_uri_scheme_response_set_http_headers(response voidptr, headers voidptr)
 
 // soup_message_headers_new allocates SoupMessageHeaders (1 = SOUP_MESSAGE_HEADERS_RESPONSE).
-fn C.soup_message_headers_new(header_type int) voidptr
+fn C.soup_message_headers_new(header_type i32) voidptr
 
 // soup_message_headers_append appends one header name/value pair.
 fn C.soup_message_headers_append(hdrs voidptr, name &char, value &char)
@@ -334,10 +335,16 @@ fn C.vulpi_gtk_scheme_request_header(request voidptr, name &char) &char
 fn C.vulpi_gtk_scheme_request_headers(request voidptr, fn_cb voidptr, user_data voidptr)
 
 // vulpi_gtk_scheme_request_body reads the HTTP request body stream into a GLib buffer (`g_free`).
-fn C.vulpi_gtk_scheme_request_body(request voidptr, out_len &int) voidptr
+fn C.vulpi_gtk_scheme_request_body(request voidptr, max_body_bytes u64, out_len &i32, out_too_large &i32) voidptr
 
 // vulpi_gtk_scheme_request_view returns the borrowed WebKitWebView for `request`.
 fn C.vulpi_gtk_scheme_request_view(request voidptr) voidptr
+
+// vulpi_gtk_scheme_request_frame_kind classifies request frame context (0=unknown, 1=main, 2=child).
+fn C.vulpi_gtk_scheme_request_frame_kind(request voidptr) i32
+
+// vulpi_gtk_gerror_message returns the message of a non-cancelled GError, or nil.
+fn C.vulpi_gtk_gerror_message(err voidptr) &char
 
 // vulpi_gtk_set_prgname sets the GLib program name if unset or default.
 fn C.vulpi_gtk_set_prgname(app_id &char)
@@ -346,7 +353,7 @@ fn C.vulpi_gtk_set_prgname(app_id &char)
 fn C.vulpi_gtk_create_web_context(data_dir &char, cache_dir &char) voidptr
 
 // vulpi_gtk_new_view_with_context creates a WebKitWebView on `ctx` with optional automation.
-fn C.vulpi_gtk_new_view_with_context(ctx voidptr, controlled_by_automation int) voidptr
+fn C.vulpi_gtk_new_view_with_context(ctx voidptr, controlled_by_automation i32) voidptr
 
 // vulpi_gtk_idle_add schedules `fn_cb(user_data)` on the GTK main loop.
 fn C.vulpi_gtk_idle_add(fn_cb voidptr, user_data voidptr) u32
@@ -355,10 +362,10 @@ fn C.vulpi_gtk_idle_add(fn_cb voidptr, user_data voidptr) u32
 fn C.vulpi_gtk_connect_view_close(view voidptr, win voidptr) u64
 
 // vulpi_gtk_set_automation_allowed enables WebDriver automation on `ctx`.
-fn C.vulpi_gtk_set_automation_allowed(ctx voidptr, allowed int)
+fn C.vulpi_gtk_set_automation_allowed(ctx voidptr, allowed i32)
 
 // vulpi_gtk_set_automation_graceful_quit toggles graceful close on WebDriver `will-close`.
-fn C.vulpi_gtk_set_automation_graceful_quit(ctx voidptr, enabled int)
+fn C.vulpi_gtk_set_automation_graceful_quit(ctx voidptr, enabled i32)
 
 // vulpi_gtk_new_automation_view constructs a WebKitWebView with `is-controlled-by-automation` set.
 fn C.vulpi_gtk_new_automation_view(ctx voidptr) voidptr
@@ -370,59 +377,83 @@ fn C.vulpi_gtk_register_automation_view(ctx voidptr, view voidptr, app_name &cha
 fn C.vulpi_gtk_register_automation_window(ctx voidptr, win voidptr)
 
 // vulpi_gtk_is_controlled_by_automation reports whether `view` allows WebDriver control.
-fn C.vulpi_gtk_is_controlled_by_automation(view voidptr) int
+fn C.vulpi_gtk_is_controlled_by_automation(view voidptr) i32
 
 // vulpi_gtk_settings_harden applies LinkPreconnect and WebRTC hardening toggles
 // and returns a bitmask (`1` = preconnect disabled, `2` = webrtc disabled).
-fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect int, disable_webrtc int) int
+fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect i32, disable_webrtc i32) i32
 
 // vulpi_gtk_feature_enabled queries a WebKitSettings feature toggle (1=on, 0=off, -1=unavailable).
-fn C.vulpi_gtk_feature_enabled(settings voidptr, feature_name &char) int
+fn C.vulpi_gtk_feature_enabled(settings voidptr, feature_name &char) i32
 
 // vulpi_gtk_dns_prefetch_enabled queries WebKitSettings DNS prefetching (1=on, 0=off, -1=unavailable).
-fn C.vulpi_gtk_dns_prefetch_enabled(settings voidptr) int
+fn C.vulpi_gtk_dns_prefetch_enabled(settings voidptr) i32
 
 // vulpi_gtk_open_devtools enables developer extras and shows the WebKit inspector.
 fn C.vulpi_gtk_open_devtools(view voidptr)
 
 // vulpi_gtk_open_devtools_ex enables developer extras honoring `allow_in_release`.
-fn C.vulpi_gtk_open_devtools_ex(view voidptr, allow_in_release int)
+fn C.vulpi_gtk_open_devtools_ex(view voidptr, allow_in_release i32)
+
+// vulpi_gtk_connect_devtools_shortcut connects Ctrl+Shift+I inspector shortcut when enabled.
+fn C.vulpi_gtk_connect_devtools_shortcut(view voidptr) u64
 
 // vulpi_gtk_connect_load_changed connects WebKitWebView::load-changed to `fn_cb`.
 fn C.vulpi_gtk_connect_load_changed(view voidptr, fn_cb voidptr, user_data voidptr) u64
 
+// vulpi_gtk_connect_load_failed connects WebKitWebView::load-failed to `fn_cb`.
+fn C.vulpi_gtk_connect_load_failed(view voidptr, fn_cb voidptr, user_data voidptr) u64
+
+// vulpi_gtk_connect_web_process_terminated connects WebKitWebView::web-process-terminated to `fn_cb`.
+fn C.vulpi_gtk_connect_web_process_terminated(view voidptr, fn_cb voidptr, user_data voidptr) u64
+
+// vulpi_gtk_schedule_show_fallback schedules a fallback show timer for hidden windows.
+fn C.vulpi_gtk_schedule_show_fallback(window voidptr, timeout_ms i32) u32
+
+// vulpi_gtk_cancel_source removes a pending GLib timer/idle source.
+fn C.vulpi_gtk_cancel_source(source_id u32)
+
+// vulpi_gtk_setup_dbus_close_handler hooks session D-Bus close logging and exit-on-close policy.
+fn C.vulpi_gtk_setup_dbus_close_handler(exit_on_close i32) i32
+
 // vulpi_gtk_install_unix_signal_quit installs GLib Unix signal handlers for SIGINT/SIGTERM/SIGHUP.
 fn C.vulpi_gtk_install_unix_signal_quit(fn_cb voidptr, user_data voidptr)
 
-// vulpi_gtk_is_visible reports whether `window` is currently visible (1/0).
-fn C.vulpi_gtk_is_visible(window voidptr) int
+// vulpi_gtk_reset_unix_signal_quit_state resets the multi-signal force-quit counter.
+fn C.vulpi_gtk_reset_unix_signal_quit_state()
 
-// vulpi_gtk_window_close_now calls `gtk_window_close` on `window`.
+// vulpi_gtk_is_visible reports whether `window` is currently visible (1/0).
+fn C.vulpi_gtk_is_visible(window voidptr) i32
+
+// gtk_widget_get_realized reports whether `widget` is realized.
+fn C.gtk_widget_get_realized(widget voidptr) i32
+
+// vulpi_gtk_window_close_now closes realized windows or destroys unrealized windows.
 fn C.vulpi_gtk_window_close_now(window voidptr)
 
 // vulpi_gtk_set_window_icon_file sets window icon from `path`.
-fn C.vulpi_gtk_set_window_icon_file(window voidptr, path &char) int
+fn C.vulpi_gtk_set_window_icon_file(window voidptr, path &char) i32
 
 // vulpi_gtk_set_window_icon_rgba sets window icon from RGBA pixels.
-fn C.vulpi_gtk_set_window_icon_rgba(window voidptr, rgba &u8, w int, h int) int
+fn C.vulpi_gtk_set_window_icon_rgba(window voidptr, rgba &u8, w i32, h i32) i32
 
 // vulpi_gtk_drag_drop_set toggles GTK drag destination acceptance on `view`.
-fn C.vulpi_gtk_drag_drop_set(view voidptr, enabled int)
+fn C.vulpi_gtk_drag_drop_set(view voidptr, enabled i32)
 
 // vulpi_gtk_add_user_script_allowlist adds a user script with optional newline allowlist.
-fn C.vulpi_gtk_add_user_script_allowlist(manager voidptr, source &char, all_frames int, allow_lines &char)
+fn C.vulpi_gtk_add_user_script_allowlist(manager voidptr, source &char, all_frames i32, allow_lines &char)
 
 // vulpi_gtk_install_content_rules compiles and installs a Content Rule List asynchronously.
 fn C.vulpi_gtk_install_content_rules(manager voidptr, store_dir &char, identifier &char, rules_json &char, ready_cb voidptr, user_data voidptr)
 
 // vulpi_gtk_set_window_constraints configures min width/height and resizability.
-fn C.vulpi_gtk_set_window_constraints(window voidptr, min_w int, min_h int, resizable int)
+fn C.vulpi_gtk_set_window_constraints(window voidptr, min_w i32, min_h i32, resizable i32)
 
 // vulpi_gtk_is_focused reports whether `window` is currently active (1/0).
-fn C.vulpi_gtk_is_focused(window voidptr) int
+fn C.vulpi_gtk_is_focused(window voidptr) i32
 
 // vulpi_gtk_window_states reads maximized, minimized, and fullscreen flags.
-fn C.vulpi_gtk_window_states(window voidptr, is_max &int, is_min &int, is_fs &int)
+fn C.vulpi_gtk_window_states(window voidptr, is_max &i32, is_min &i32, is_fs &i32)
 
 // vulpi_gtk_maximize maximizes `window`.
 fn C.vulpi_gtk_maximize(window voidptr)
@@ -433,29 +464,32 @@ fn C.vulpi_gtk_unmaximize(window voidptr)
 // vulpi_gtk_minimize minimizes (iconifies) `window`.
 fn C.vulpi_gtk_minimize(window voidptr)
 
+// vulpi_gtk_unminimize restores (deiconifies) `window`.
+fn C.vulpi_gtk_unminimize(window voidptr)
+
 // vulpi_gtk_set_fullscreen toggles fullscreen state on `window`.
-fn C.vulpi_gtk_set_fullscreen(window voidptr, enabled int)
+fn C.vulpi_gtk_set_fullscreen(window voidptr, enabled i32)
 
 // vulpi_gtk_scale_factor returns the window's integer/float scale factor.
 fn C.vulpi_gtk_scale_factor(window voidptr) f64
 
 // vulpi_gtk_set_size resizes `window` in logical or physical pixels.
-fn C.vulpi_gtk_set_size(window voidptr, w int, h int, logical int)
+fn C.vulpi_gtk_set_size(window voidptr, w i32, h i32, logical i32)
 
 // vulpi_gtk_set_position moves `window` in logical or physical pixels.
-fn C.vulpi_gtk_set_position(window voidptr, x int, y int, logical int)
+fn C.vulpi_gtk_set_position(window voidptr, x i32, y i32, logical i32)
 
 // vulpi_gtk_get_geometry reads physical window inner size, frame size, position, and scale.
-fn C.vulpi_gtk_get_geometry(window voidptr, view voidptr, inner_w &int, inner_h &int, outer_w &int, outer_h &int, outer_x &int, outer_y &int, scale &f64)
+fn C.vulpi_gtk_get_geometry(window voidptr, view voidptr, inner_w &i32, inner_h &i32, outer_w &i32, outer_h &i32, outer_x &i32, outer_y &i32, scale &f64)
 
 // vulpi_gtk_get_content_size reads the realized WebKitWebView viewport size in physical pixels.
-fn C.vulpi_gtk_get_content_size(window voidptr, view voidptr, cw &int, ch &int)
+fn C.vulpi_gtk_get_content_size(window voidptr, view voidptr, cw &i32, ch &i32)
 
 // vulpi_gtk_monitor_count returns the number of monitors on the display.
-fn C.vulpi_gtk_monitor_count(window voidptr) int
+fn C.vulpi_gtk_monitor_count(window voidptr) i32
 
 // vulpi_gtk_monitor_at reads monitor `idx` geometry and workarea metadata into output buffers.
-fn C.vulpi_gtk_monitor_at(window voidptr, idx int, x &int, y &int, w &int, h &int, wx &int, wy &int, ww &int, wh &int, scale &f64, is_primary &int, name_buf &char, name_cap int) int
+fn C.vulpi_gtk_monitor_at(window voidptr, idx i32, x &i32, y &i32, w &i32, h &i32, wx &i32, wy &i32, ww &i32, wh &i32, scale &f64, is_primary &i32, name_buf &char, name_cap i32) i32
 
 // vulpi_gtk_gdk_backend_name returns `'wayland'`, `'x11'`, or `''`.
 fn C.vulpi_gtk_gdk_backend_name(window voidptr) &char
@@ -471,19 +505,19 @@ fn C.vulpi_gtk_disconnect_dnd(view voidptr, user_data voidptr)
 
 // vulpi_gtk_decision_frame_kind classifies a navigation action decision:
 // 1 = provably the main frame, 0 = provably a sub-frame, -1 = unknown.
-fn C.vulpi_gtk_decision_frame_kind(decision voidptr) int
+fn C.vulpi_gtk_decision_frame_kind(decision voidptr) i32
 
 // vulpi_gtk_response_frame_info reports 1 for the main frame's main resource,
 // 0 for a sub-frame resource and -1 when unusable. `uri_out` receives the
 // borrowed request URI.
-fn C.vulpi_gtk_response_frame_info(decision voidptr, uri_out &&char) int
+fn C.vulpi_gtk_response_frame_info(decision voidptr, uri_out &&char) i32
 
 // vulpi_gtk_permission_kind classifies a WebKitPermissionRequest into the
 // integer codes decoded by `permission_kinds_from_native_code`.
-fn C.vulpi_gtk_permission_kind(request voidptr) int
+fn C.vulpi_gtk_permission_kind(request voidptr) i32
 
 // vulpi_gtk_permission_respond allows (1) or denies (0) the request.
-fn C.vulpi_gtk_permission_respond(request voidptr, allow int)
+fn C.vulpi_gtk_permission_respond(request voidptr, allow i32)
 
 // vulpi_gtk_capture_snapshot captures the visible WebKitGTK viewport as PNG/JPEG bytes.
-fn C.vulpi_gtk_capture_snapshot(view voidptr, format_code int, quality int, target_w int, target_h int, out_ptr &voidptr, out_len &int) int
+fn C.vulpi_gtk_capture_snapshot(view voidptr, format_code i32, quality i32, target_w i32, target_h i32, out_ptr &voidptr, out_len &i32) i32

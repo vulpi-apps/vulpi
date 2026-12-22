@@ -13,21 +13,22 @@ $if linux {
 	#include <unistd.h>
 
 	fn C.fork() i32
-	fn C.waitpid(pid i32, wstatus &int, options int) i32
-	fn C._exit(status int)
-	fn C.pipe(pipefd &i32) int
+	fn C.waitpid(pid i32, wstatus &i32, options i32) i32
+	fn C._exit(status i32)
+	fn C.pipe(pipefd &i32) i32
 	fn C.socket(domain i32, typ i32, protocol i32) i32
-	fn C.socketpair(domain i32, typ i32, protocol i32, sv &i32) int
-	fn C.symlink(target &char, linkpath &char) int
-	fn C.rename(oldpath &char, newpath &char) int
-	fn C.unlink(pathname &char) int
-	fn C.mkdir(pathname &char, mode u32) int
-	fn C.truncate(path &char, length i64) int
+	fn C.socketpair(domain i32, typ i32, protocol i32, sv &i32) i32
+	fn C.symlink(target &char, linkpath &char) i32
+	fn C.rename(oldpath &char, newpath &char) i32
+	fn C.unlink(pathname &char) i32
+	fn C.mkdir(pathname &char, mode u32) i32
+	fn C.truncate(path &char, length i64) i32
 	fn C.setsid() i32
 	fn C.opendir(name &char) voidptr
-	fn C.closedir(dirp voidptr) int
-	fn C.bind(sockfd i32, addr voidptr, addrlen u32) int
-	fn C.sendto(sockfd i32, buf voidptr, len uint, flags int, dest_addr voidptr, addrlen u32) int
+	fn C.closedir(dirp voidptr) i32
+	fn C.bind(sockfd i32, addr voidptr, addrlen u32) i32
+	fn C.sendto(sockfd i32, buf voidptr, len uint, flags i32, dest_addr voidptr, addrlen u32) i32
+	fn C.uname(buf voidptr) i32
 }
 
 // test_capabilities_discovery verifies OS confinement probe fields.
@@ -174,8 +175,9 @@ fn test_seccomp_bpf_filter_and_kernel_enforcement() {
 				C._exit(2)
 				return
 			}
-			// 1. Leaked fd >= 3 must now be closed.
-			if C.fcntl(leak_write_fd, C.F_GETFD, 0) != -1 {
+			// 1. Leaked fd >= 3 must now be marked FD_CLOEXEC (or closed).
+			fd_flags := C.fcntl(leak_write_fd, C.F_GETFD, 0)
+			if fd_flags != -1 && (fd_flags & C.FD_CLOEXEC) == 0 {
 				C._exit(3)
 			}
 			// 2. Landlock enforcement verification (when active on kernel).
@@ -212,7 +214,7 @@ fn test_seccomp_bpf_filter_and_kernel_enforcement() {
 			}
 			C._exit(0)
 		}
-		mut status := 0
+		mut status := i32(0)
 		assert C.waitpid(pid, &status, 0) == pid
 		assert status == 0, 'forked confinement child failed with raw status ${status}'
 	}
@@ -242,7 +244,7 @@ fn test_linux_process_group_tree_kill() {
 		_ = C.read(p[0], &ack, 1)
 		C.close(p[0])
 		terminate_process_group(int(pid))!
-		mut status := 0
+		mut status := i32(0)
 		assert C.waitpid(pid, &status, 0) == pid
 		// Killed by signal 9 (SIGKILL) -> status & 0x7f == 9.
 		assert (status & 0x7f) == C.SIGKILL
@@ -262,7 +264,7 @@ fn test_non_mandatory_rlimit_failure_reports_false() {
 			}
 			C._exit(0)
 		}
-		mut status := 0
+		mut status := i32(0)
 		assert C.waitpid(pid, &status, 0) == pid
 		assert status == 0
 	}
@@ -408,7 +410,7 @@ fn test_strict_seccomp_owned_append_and_rlimit_data() {
 			}
 			C._exit(0)
 		}
-		mut status := 0
+		mut status := i32(0)
 		assert C.waitpid(pid, &status, 0) == pid
 		assert status == 0, 'strict confinement child failed with raw status ${status} (exit=${status >> 8})'
 	}
@@ -548,8 +550,441 @@ fn test_conf_socket_allowlist_x32_resolve_unix_and_exec_no_readdir() {
 			}
 			C._exit(0)
 		}
-		mut status := 0
+		mut status := i32(0)
 		assert C.waitpid(pid, &status, 0) == pid
 		assert status == 0, 'conf gaps child failed with raw status ${status} (exit=${status >> 8})'
+	}
+}
+
+fn test_conf_1_path_rules_device_and_write_exec() {
+	// Verify LandlockRights bitmask conversion and Seatbelt generation across platforms.
+	full := LandlockRights{
+		read_file:    true
+		read_dir:     true
+		write_file:   true
+		remove_dir:   true
+		remove_file:  true
+		make_dir:     true
+		make_reg:     true
+		make_sym:     true
+		make_fifo:    true
+		make_sock:    true
+		make_char:    true
+		make_block:   true
+		truncate:     true
+		refer:        true
+		execute:      true
+		ioctl_dev:    true
+		resolve_unix: true
+	}
+	assert full.any()
+	assert !LandlockRights{}.any()
+
+	sb := build_seatbelt_profile(ConfinementPolicy{
+		path_rules: [
+			PathRule{
+				path:   '/tmp/wx-dir'
+				rights: LandlockRights{
+					read_file:  true
+					write_file: true
+					execute:    true
+				}
+			},
+			PathRule{
+				path:   '/dev/urandom'
+				rights: LandlockRights{
+					read_file: true
+					ioctl_dev: true
+				}
+			},
+		]
+	})
+	assert sb.contains('(allow process-exec file-read* file-write*')
+	assert sb.contains('/tmp/wx-dir')
+	assert sb.contains('(allow file-ioctl')
+	assert sb.contains('/dev/urandom')
+
+	$if linux {
+		mask := landlock_rights_to_mask(full)
+		assert (mask & landlock_fs_execute) != 0
+		assert (mask & landlock_fs_write_file) != 0
+		assert (mask & landlock_fs_read_file) != 0
+		assert (mask & landlock_fs_ioctl_dev) != 0
+		assert (mask & landlock_fs_truncate) != 0
+		assert (mask & landlock_fs_refer) != 0
+		assert (mask & landlock_fs_resolve_unix) != 0
+
+		caps := capabilities()
+		if !caps.landlock_fs {
+			return
+		}
+		base := os.join_path(os.temp_dir(), 'vulpi_conf1_${os.getpid()}')
+		wx_dir := os.join_path(base, 'wx')
+		ro_dir := os.join_path(base, 'ro')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		os.mkdir_all(wx_dir)!
+		os.mkdir_all(ro_dir)!
+		os.write_file(os.join_path(ro_dir, 'ro.txt'), 'readonly')!
+
+		pid := C.fork()
+		assert pid >= 0
+		if pid == 0 {
+			report := apply_current_process(ConfinementPolicy{
+				mandatory:           true
+				read_paths:          [ro_dir]
+				close_inherited_fds: false
+				path_rules:          [
+					PathRule{
+						path:     '/dev/urandom'
+						rights:   LandlockRights{
+							read_file: true
+						}
+						required: true
+					},
+					PathRule{
+						path:     wx_dir
+						rights:   LandlockRights{
+							read_file:  true
+							read_dir:   true
+							write_file: true
+							make_reg:   true
+							truncate:   true
+							execute:    true
+						}
+						required: true
+					},
+					PathRule{
+						path:     os.join_path(base, 'optional_nonexistent')
+						rights:   LandlockRights{
+							read_file: true
+						}
+						required: false
+					},
+				]
+			}) or {
+				C._exit(2)
+				return
+			}
+			if !report.enforced_landlock {
+				C._exit(3)
+			}
+			// /dev/urandom readable, not writable.
+			ufd := C.open(c'/dev/urandom', C.O_RDONLY)
+			if ufd < 0 {
+				C._exit(4)
+			}
+			C.close(ufd)
+			// wx_dir is writable AND allows execute right; /dev/zero stays blocked.
+			wx_file := os.join_path(wx_dir, 'test.txt')
+			wfd := C.open(&char(wx_file.str), C.O_RDWR | C.O_CREAT | C.O_TRUNC, 0o700)
+			if wfd < 0 {
+				C._exit(5)
+			}
+			C.close(wfd)
+			zfd := C.open(c'/dev/zero', C.O_RDONLY)
+			if zfd >= 0 {
+				C.close(zfd)
+				C._exit(6)
+			}
+			C._exit(0)
+		}
+		mut status := i32(0)
+		assert C.waitpid(pid, &status, 0) == pid
+		assert status == 0, 'CONF-1 child failed with raw status ${status} (exit=${status >> 8})'
+	}
+}
+
+fn test_conf_2_parent_prepare_before_fork_noalloc_child() {
+	$if linux {
+		caps := capabilities()
+		if !caps.landlock_fs || !caps.seccomp_bpf {
+			return
+		}
+		base := os.join_path(os.temp_dir(), 'vulpi_conf2_${os.getpid()}')
+		allowed := os.join_path(base, 'allowed')
+		denied := os.join_path(base, 'denied')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+		os.mkdir_all(allowed)!
+		os.mkdir_all(denied)!
+		ok_file := os.join_path(allowed, 'ok.txt')
+		bad_file := os.join_path(denied, 'bad.txt')
+		os.write_file(ok_file, 'ok')!
+		os.write_file(bad_file, 'bad')!
+
+		policy := ConfinementPolicy{
+			mandatory:        true
+			read_paths:       [allowed]
+			allow_network:    false
+			deny_raw_sockets: true
+			deny_ptrace:      true
+		}
+		// CONF-2: Build Landlock ruleset FD and Seccomp BPF array in parent BEFORE fork().
+		prep := prepare_landlock_ruleset(policy)!
+		assert prep.ruleset_fd >= 0
+		c_insns := prepare_seccomp_c_filter(policy)
+		assert c_insns.len > 0
+
+		pid := C.fork()
+		assert pid >= 0
+		if pid == 0 {
+			// Child performs strictly async-signal-safe, zero-allocation enforcement.
+			if enforce_landlock_ruleset_noalloc(prep.ruleset_fd) != 0 {
+				C._exit(2)
+			}
+			C.close(prep.ruleset_fd)
+			if enforce_seccomp_noalloc(unsafe { &C.sock_filter(c_insns.data) }, i32(c_insns.len)) != 0 {
+				C._exit(3)
+			}
+			ok_fd := C.open(&char(ok_file.str), C.O_RDONLY)
+			if ok_fd < 0 {
+				C._exit(4)
+			}
+			C.close(ok_fd)
+			bad_fd := C.open(&char(bad_file.str), C.O_RDONLY)
+			if bad_fd >= 0 {
+				C.close(bad_fd)
+				C._exit(5)
+			}
+			sock := C.socket(C.AF_INET, C.SOCK_STREAM, 0)
+			if sock >= 0 {
+				C.close(sock)
+				C._exit(6)
+			}
+			C._exit(0)
+		}
+		// Close ruleset FD in parent immediately after fork().
+		close_landlock_ruleset(prep.ruleset_fd)
+		assert C.fcntl(prep.ruleset_fd, C.F_GETFD, 0) == -1
+		mut status := i32(0)
+		assert C.waitpid(pid, &status, 0) == pid
+		assert status == 0, 'CONF-2 child failed with raw status ${status} (exit=${status >> 8})'
+	}
+}
+
+fn test_conf_3_cloexec_and_close_range_error_fallbacks() {
+	$if linux {
+		// Verify direct fallback marks open pipe FDs >= 3 with FD_CLOEXEC and keeps pipe open.
+		mut p := [2]i32{}
+		assert C.pipe(&p[0]) == 0
+		defer {
+			C.close(p[0])
+			C.close(p[1])
+		}
+		assert (C.fcntl(p[1], C.F_GETFD, 0) & C.FD_CLOEXEC) == 0
+
+		pid_fb := C.fork()
+		assert pid_fb >= 0
+		if pid_fb == 0 {
+			mark_fds_cloexec_fallback(3) or { C._exit(2) }
+			flags := C.fcntl(p[1], C.F_GETFD, 0)
+			if flags < 0 || (flags & C.FD_CLOEXEC) == 0 {
+				C._exit(3)
+			}
+			C._exit(0)
+		}
+		mut st_fb := i32(0)
+		assert C.waitpid(pid_fb, &st_fb, 0) == pid_fb
+		assert st_fb == 0
+
+		// Verify close_inherited_fds falls back cleanly when close_range returns EINVAL or EPERM.
+		caps := capabilities()
+		if !caps.seccomp_bpf {
+			return
+		}
+		for sim_err in [int(C.EINVAL), int(C.EPERM)] {
+			pid := C.fork()
+			assert pid >= 0
+			if pid == 0 {
+				apply_seccomp(ConfinementPolicy{
+					mandatory:             false
+					allow_network:         true
+					deny_raw_sockets:      false
+					deny_ptrace:           false
+					extra_denied_syscalls: [
+						SyscallDenyRule{
+							syscall_nr: int(nr_close_range)
+							name:       'close_range'
+							err_no:     sim_err
+						},
+					]
+				}) or { C._exit(2) }
+				// Confirm close_range indeed returns sim_err here.
+				if C.syscall(nr_close_range, u64(3), u64(0xffffffff), close_range_cloexec) == 0
+					|| int(C.errno) != sim_err {
+					C._exit(3)
+				}
+				// close_inherited_fds must fall back cleanly instead of failing.
+				close_inherited_fds() or { C._exit(4) }
+				flags := C.fcntl(p[1], C.F_GETFD, 0)
+				if flags < 0 || (flags & C.FD_CLOEXEC) == 0 {
+					C._exit(5)
+				}
+				C._exit(0)
+			}
+			mut status := i32(0)
+			assert C.waitpid(pid, &status, 0) == pid
+			assert status == 0, 'CONF-3 fallback test (errno=${sim_err}) failed with status ${status} (exit=${status >> 8})'
+		}
+	}
+}
+
+fn test_conf_4_extra_denied_syscalls_custom_errno() {
+	$if linux {
+		insns := build_seccomp_filter(ConfinementPolicy{
+			extra_denied_syscalls: [
+				SyscallDenyRule{
+					syscall_nr: int(C.SYS_uname)
+					name:       'uname'
+					err_no:     int(C.ENOSYS)
+				},
+				SyscallDenyRule{
+					syscall_nr: int(C.SYS_getuid)
+					name:       'getuid'
+					err_no:     int(C.EACCES)
+				},
+			]
+		})
+		assert insns.any(it.k == u32(C.SYS_uname))
+		assert insns.any(it.k == (seccomp_ret_errno | u32(C.ENOSYS)))
+		assert insns.any(it.k == (seccomp_ret_errno | u32(C.EACCES)))
+
+		caps := capabilities()
+		if !caps.seccomp_bpf {
+			return
+		}
+		pid := C.fork()
+		assert pid >= 0
+		if pid == 0 {
+			apply_seccomp(ConfinementPolicy{
+				mandatory:             false
+				allow_network:         true
+				deny_raw_sockets:      false
+				deny_ptrace:           false
+				extra_denied_syscalls: [
+					SyscallDenyRule{
+						syscall_nr: int(C.SYS_uname)
+						name:       'uname'
+						err_no:     int(C.ENOSYS)
+					},
+				]
+			}) or { C._exit(2) }
+			mut ubuf := [512]u8{}
+			if C.uname(&ubuf[0]) == 0 || int(C.errno) != C.ENOSYS {
+				C._exit(3)
+			}
+			C._exit(0)
+		}
+		mut status := i32(0)
+		assert C.waitpid(pid, &status, 0) == pid
+		assert status == 0, 'CONF-4 child failed with status ${status} (exit=${status >> 8})'
+	}
+}
+
+fn test_conf_5_typed_confinement_error_and_check_policy_support() {
+	// Valid policy succeeds.
+	tmp_ok := os.temp_dir()
+	caps := check_policy_support(ConfinementPolicy{
+		mandatory:  false
+		path_rules: [
+			PathRule{
+				path:     tmp_ok
+				rights:   LandlockRights{
+					read_file: true
+					read_dir:  true
+				}
+				required: true
+			},
+			PathRule{
+				path:     os.join_path(tmp_ok, 'missing_optional_conf5_${os.getpid()}')
+				rights:   LandlockRights{
+					read_file: true
+				}
+				required: false
+			},
+		]
+	})!
+	assert caps.os != ''
+
+	// Invalid policy returns typed ConfinementError with .invalid_policy.
+	mut got_invalid := false
+	check_policy_support(ConfinementPolicy{
+		extra_denied_syscalls: [
+			SyscallDenyRule{
+				syscall_nr: -1
+			},
+		]
+	}) or {
+		if err is ConfinementError {
+			got_invalid = err.reason == .invalid_policy
+		}
+	}
+	assert got_invalid
+
+	// Missing required PathRule returns typed ConfinementError with .rule_path_missing and path.
+	$if linux || macos {
+		missing_path := os.join_path(tmp_ok, 'missing_required_conf5_${os.getpid()}')
+		mut got_missing := false
+		mut captured_path := ''
+		check_policy_support(ConfinementPolicy{
+			mandatory:  false
+			path_rules: [
+				PathRule{
+					path:     missing_path
+					rights:   LandlockRights{
+						read_file: true
+					}
+					required: true
+				},
+			]
+		}) or {
+			if err is ConfinementError {
+				got_missing = err.reason == .rule_path_missing
+				captured_path = err.path
+			}
+		}
+		assert got_missing
+		assert captured_path == missing_path
+	}
+}
+
+fn test_conf_6_custom_seatbelt_profile_and_params() {
+	custom_sb := '(version 1)\n(allow default)\n(deny file-write* (subpath (param "WORK_DIR")))'
+	policy := ConfinementPolicy{
+		custom_seatbelt_profile: custom_sb
+		seatbelt_params:         {
+			'WORK_DIR': '/tmp/work'
+			'APP_DIR':  '/Applications/App'
+		}
+	}
+	validate_policy(policy)!
+	assert build_seatbelt_profile(policy) == custom_sb
+
+	argv := build_sandbox_exec_args(policy, '/usr/bin/tool', ['--arg'])
+	assert argv == [
+		'/usr/bin/sandbox-exec',
+		'-D',
+		'APP_DIR=/Applications/App',
+		'-D',
+		'WORK_DIR=/tmp/work',
+		'-p',
+		custom_sb,
+		'/usr/bin/tool',
+		'--arg',
+	]
+
+	for bad_key in ['', 'BAD=KEY', 'BAD KEY', 'BAD\nKEY'] {
+		mut rejected := false
+		validate_policy(ConfinementPolicy{
+			seatbelt_params: {
+				bad_key: 'val'
+			}
+		}) or {
+			if err is ConfinementError {
+				rejected = err.reason == .invalid_policy
+			}
+		}
+		assert rejected, 'expected invalid_policy for seatbelt_params key "${bad_key}"'
 	}
 }

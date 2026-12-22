@@ -4,16 +4,21 @@
 // name and import path are `vulpi.plugins.http`; the V module
 // declaration is the last segment, `http`.
 //
-// A URL is fetched only when its scheme is `https` (plain `http` is
-// allowed only for `localhost` and `127.0.0.1`), its host exactly
-// matches an entry in the client allowlist (case-insensitive, no
-// wildcards, port ignored), and it carries no credentials, fragments,
-// or control characters. Redirects are disabled (`allow_redirect: false`).
+// Protocol support: `vulpi.plugins.http` currently speaks HTTP/1.1 over
+// TCP/TLS (ALPN `http/1.1`) with HTTP/1.1 connection pooling, `http://`,
+// `https://`, and `socks5://` / `socks5h://` proxy tunnels. The `http2`
+// option on `HttpClient` / `RequestOptions` is forward-compatible and
+// reserved for future ALPN + HTTP/2 framing (`h2`) support.
 //
-// `max_bytes` is enforced during streaming/chunked reading via
-// `net.http.FetchConfig.on_progress_body` + `stop_copying_limit`,
-// aborting oversized responses at the socket layer before buffering an
-// unbounded body into RAM.
+// A URL is fetched only when its scheme is `https` (plain `http` is
+// allowed only for `localhost` and `127.0.0.1` unless `allow_plain_http`
+// is set), its host matches an entry in the client allowlist (or
+// `allow_public_hosts` is enabled, still blocking SSRF private/metadata
+// addresses by default), and it carries no fragments or control characters
+// (URL userinfo is rejected unless `allow_url_userinfo` is opted in).
+//
+// `max_bytes` is enforced during streaming/chunked reading at the socket
+// layer before buffering an unbounded body into RAM.
 module http
 
 import encoding.base64
@@ -26,8 +31,53 @@ import time
 // default_max_bytes is the default response body size cap: 1 MiB.
 pub const default_max_bytes = 1024 * 1024
 
+// max_safe_alloc_bytes caps single-buffer allocations below 2 GiB (V-2).
+pub const max_safe_alloc_bytes = u64(256 * 1024 * 1024)
+
 // default_timeout_ms is the default request timeout: 30 seconds.
 pub const default_timeout_ms = 30_000
+
+// no_timeout_ms disables a timeout when passed as `timeout_ms`,
+// `connect_timeout_ms`, `idle_timeout_ms`, or `total_timeout_ms`.
+pub const no_timeout_ms = -1
+
+// HttpError represents a structured HTTP client/transport failure with
+// lifecycle `stage` (`validate`, `proxy`, `connect`, `tls`, `send`, `read`,
+// `redirect`), redacted `url`, OS/transport error text, and optional
+// `status_code`.
+pub struct HttpError {
+	Error
+pub:
+	stage       string
+	url         string
+	os_error    string
+	status_code int
+	code_num    int
+}
+
+// msg formats `[stage] <url>: <os_error>`.
+pub fn (e HttpError) msg() string {
+	target := if e.url != '' { e.url } else { '<unknown>' }
+	if e.status_code > 0 {
+		return '[${e.stage}] ${target} (status ${e.status_code}): ${e.os_error}'
+	}
+	return '[${e.stage}] ${target}: ${e.os_error}'
+}
+
+// code returns the underlying numeric error code when present.
+pub fn (e HttpError) code() int {
+	return e.code_num
+}
+
+fn make_http_error(stage string, raw_url string, os_err string, status_code int, code_num int) IError {
+	return IError(HttpError{
+		stage:       stage
+		url:         if raw_url != '' { redact_url(raw_url) } else { '' }
+		os_error:    redact_secrets(os_err)
+		status_code: status_code
+		code_num:    code_num
+	})
+}
 
 // HttpMethod enumerates supported HTTP methods for `HttpClient.request`.
 pub enum HttpMethod {
@@ -45,6 +95,8 @@ pub enum HttpMethod {
 	head
 	// options issues an HTTP OPTIONS request.
 	options
+	// custom issues an arbitrary RFC 9110 token method from `RequestOptions.custom_method`.
+	custom
 }
 
 // RedirectPolicy controls how HTTP 3xx responses are handled.
@@ -57,6 +109,17 @@ pub enum RedirectPolicy {
 	manual
 	// follow validates each redirect target and follows up to `max_redirects`.
 	follow
+}
+
+// CrossOriginBodyRedirectPolicy controls how 301/302/307/308 redirects with a
+// request body targeting a different origin are handled (SEC-12).
+pub enum CrossOriginBodyRedirectPolicy {
+	// allow preserves existing behavior (resend body on 307/308 or non-POST 301/302).
+	allow
+	// strip_body_to_get converts the redirected request to GET with an empty body.
+	strip_body_to_get
+	// refuse denies cross-origin redirects carrying a request body with `redirect_denied`.
+	refuse
 }
 
 // BodyKind selects the wire representation of a `RequestBody`.
@@ -107,6 +170,9 @@ pub struct RequestOptions {
 pub:
 	// method selects the HTTP verb (default `.get`).
 	method HttpMethod = .get
+	// custom_method specifies an arbitrary RFC 9110 token method (for example
+	// `PROPFIND`, `MKCOL`, `PURGE`), used when `custom_method != ''` or `method == .custom`.
+	custom_method string
 	// url is the target URL, validated against the client allowlist.
 	url string
 	// headers holds optional custom request headers.
@@ -120,11 +186,24 @@ pub:
 	body_v2 RequestBody
 	// redirect_policy controls redirect handling (`.inherit` uses `HttpClient.default_redirect_policy`).
 	redirect_policy RedirectPolicy = .inherit
+	// cross_origin_body_redirect_policy optionally overrides `HttpClient.cross_origin_body_redirect_policy`.
+	cross_origin_body_redirect_policy ?CrossOriginBodyRedirectPolicy
+	// no_cross_origin_body_redirect is an opt-in shorthand for `.refuse` on
+	// cross-origin 301/302/307/308 redirects carrying a body.
+	no_cross_origin_body_redirect bool
 	// max_redirects caps redirect hops when `redirect_policy == .follow`.
 	max_redirects int = 10
-	// timeout_ms overrides the client whole-request deadline in milliseconds when positive.
+	// timeout_ms overrides the client whole-request deadline in milliseconds
+	// when positive (`no_timeout_ms` / `< 0` disables the timeout).
 	timeout_ms int
-	// connect_timeout_ms overrides the TCP+TLS connect deadline in milliseconds when positive.
+	// total_timeout_ms overrides the whole-request deadline in milliseconds
+	// (`no_timeout_ms` / `< 0` disables the total timeout).
+	total_timeout_ms int
+	// idle_timeout_ms caps silence between consecutive read chunks in
+	// milliseconds (`no_timeout_ms` / `< 0` disables idle timeout).
+	idle_timeout_ms int
+	// connect_timeout_ms overrides the TCP+TLS connect deadline in milliseconds
+	// when positive (`no_timeout_ms` / `< 0` disables the connect timeout).
 	connect_timeout_ms int
 	// max_bytes overrides the client response body cap when positive.
 	max_bytes int
@@ -137,6 +216,9 @@ pub:
 	max_header_bytes int
 	// proxy_url optionally overrides `HttpClient.proxy_url` for this request.
 	proxy_url string
+	// http2 is a forward-compatible flag reserved for future HTTP/2 (`h2`)
+	// ALPN multiplexing support. Current transport uses HTTP/1.1.
+	http2 bool
 }
 
 // HttpResponse holds the status, headers, and body returned by `request`.
@@ -181,7 +263,8 @@ fn default_fetch(url string) !string {
 	return resp.body
 }
 
-// parse_method parses an HTTP method string (case-insensitive).
+// parse_method parses a standard HTTP method string (case-insensitive).
+// For arbitrary RFC 9110 extension tokens, use `parse_method_token`.
 pub fn parse_method(name string) !HttpMethod {
 	return match name.trim_space().to_upper() {
 		'GET' { HttpMethod.get }
@@ -193,6 +276,37 @@ pub fn parse_method(name string) !HttpMethod {
 		'OPTIONS' { HttpMethod.options }
 		else { error('vulpi.plugins.http: unsupported HTTP method "${name}"') }
 	}
+}
+
+// parse_method_token parses any valid RFC 9110 token method, returning
+// `(HttpMethod, wire_method_name)`.
+pub fn parse_method_token(name string) !(HttpMethod, string) {
+	trimmed := name.trim_space()
+	if !is_valid_http_token(trimmed) {
+		return error('vulpi.plugins.http: invalid HTTP method token "${name}"')
+	}
+	upper := trimmed.to_upper()
+	match upper {
+		'GET' { return HttpMethod.get, 'GET' }
+		'POST' { return HttpMethod.post, 'POST' }
+		'PUT' { return HttpMethod.put, 'PUT' }
+		'DELETE' { return HttpMethod.delete, 'DELETE' }
+		'PATCH' { return HttpMethod.patch, 'PATCH' }
+		'HEAD' { return HttpMethod.head, 'HEAD' }
+		'OPTIONS' { return HttpMethod.options, 'OPTIONS' }
+		else { return HttpMethod.custom, trimmed }
+	}
+}
+
+fn resolve_effective_method(opts RequestOptions) !(HttpMethod, string) {
+	cm := opts.custom_method.trim_space()
+	if cm != '' {
+		return parse_method_token(cm)
+	}
+	if opts.method == .custom {
+		return error('vulpi.plugins.http: custom_method must not be empty when method is .custom')
+	}
+	return opts.method, method_to_wire(opts.method)
 }
 
 // default_resolve_host resolves `host` via the OS resolver for SSRF validation.
@@ -248,23 +362,48 @@ pub:
 	allow_private_network bool
 	// allow_plain_http permits non-localhost `http://` destinations when opted in.
 	allow_plain_http bool
+	// allow_url_userinfo permits `user:pass@host` URLs when opted in, stripping
+	// credentials from the wire URL and sending `Authorization: Basic ...`.
+	allow_url_userinfo bool
 	// strip_url_fragment strips `#fragment` suffixes instead of rejecting them.
 	strip_url_fragment bool
 	// use_system_proxy enables `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`
 	// and OS proxy lookup when opted in.
 	use_system_proxy bool
-	// proxy_url optionally configures an explicit HTTP/HTTPS proxy URL.
+	// proxy_url optionally configures an explicit HTTP/HTTPS/SOCKS5 proxy URL.
 	proxy_url string
 	// no_proxy optionally configures comma-separated proxy bypass patterns.
 	no_proxy string
 	// allow_private_proxy permits proxies hosted on private/loopback addresses.
 	allow_private_proxy bool
-	// connect_timeout_ms caps TCP + TLS connect/handshake time in milliseconds.
+	// connect_timeout_ms caps TCP + TLS connect/handshake time in milliseconds
+	// (`no_timeout_ms` / `< 0` disables connect timeout).
 	connect_timeout_ms int = 10_000
-	// request_timeout_ms caps total request wall-clock time in milliseconds.
+	// request_timeout_ms caps total request wall-clock time in milliseconds
+	// (`no_timeout_ms` / `< 0` disables request timeout).
 	request_timeout_ms int = default_timeout_ms
+	// total_timeout_ms overrides the total request timeout in milliseconds when
+	// non-zero (`no_timeout_ms` / `< 0` disables total timeout).
+	total_timeout_ms int
+	// idle_timeout_ms caps silence between response read chunks in milliseconds
+	// (`no_timeout_ms` / `< 0` disables idle timeout).
+	idle_timeout_ms int
+	// pool_idle_timeout_ms sets the idle TTL for pooled connections in milliseconds.
+	pool_idle_timeout_ms int = 90_000
+	// tcp_keepalive_idle_s sets TCP keepalive idle probe delay in seconds (0 disables).
+	tcp_keepalive_idle_s int = 15
+	// tcp_keepalive_interval_s sets TCP keepalive probe interval in seconds.
+	tcp_keepalive_interval_s int = 5
+	// tcp_keepalive_count sets TCP keepalive unacknowledged probe count.
+	tcp_keepalive_count int = 3
+	// tcp_user_timeout_ms sets Linux `TCP_USER_TIMEOUT` in milliseconds (0 disables).
+	tcp_user_timeout_ms int = 30_000
 	// default_redirect_policy configures the default redirect handling policy.
 	default_redirect_policy RedirectPolicy = .error
+	// cross_origin_body_redirect_policy configures cross-origin body redirect handling.
+	cross_origin_body_redirect_policy CrossOriginBodyRedirectPolicy = .allow
+	// no_cross_origin_body_redirect is an opt-in shorthand for `.refuse`.
+	no_cross_origin_body_redirect bool
 	// max_redirects caps redirect hops when following redirects.
 	max_redirects int = 10
 	// max_response_headers caps the maximum number of parsed response headers.
@@ -278,11 +417,14 @@ pub:
 	disable_keep_alive bool
 	// insecure_skip_tls_verify disables TLS certificate verification (tests only).
 	insecure_skip_tls_verify bool
+	// http2 is a forward-compatible option reserved for future HTTP/2 (`h2`)
+	// support; current transport speaks HTTP/1.1.
+	http2 bool
 	// max_bytes caps the response body size in bytes. A value at or
 	// below zero uses `default_max_bytes`.
 	max_bytes int = default_max_bytes
 	// timeout_ms caps request read/write duration in milliseconds.
-	// A value at or below zero uses `default_timeout_ms`.
+	// A value of zero uses `default_timeout_ms`; `no_timeout_ms` (`< 0`) disables timeout.
 	timeout_ms int = default_timeout_ms
 	// fetch performs GET when overridden by tests.
 	fetch FetchFn = default_fetch
@@ -323,23 +465,34 @@ pub fn (c HttpClient) allows_host(host string) bool {
 // validate_url checks `url` against scheme, credential, fragment,
 // control-character, SSRF private-network, and host-allowlist rules,
 // returning the normalized URL (with `#fragment` stripped if `strip_url_fragment`
-// is enabled).
+// is enabled and userinfo stripped when `allow_url_userinfo` is enabled).
 pub fn (c HttpClient) validate_url(url string) !string {
-	parsed := parse_http_url(url, c.strip_url_fragment)!
+	clean_url, _ := c.validate_url_with_userinfo(url)!
+	return clean_url
+}
+
+fn (c HttpClient) validate_url_with_userinfo(url string) !(string, string) {
+	parsed := parse_http_url_with_options(url, c.strip_url_fragment, c.allow_url_userinfo) or {
+		return make_http_error('validate', url, err.msg(), 0, err.code())
+	}
 	host_for_match := parsed.bracketed_host
 	host_bare := parsed.host.to_lower()
 	is_local := host_bare == 'localhost' || host_bare == '127.0.0.1' || host_bare == '::1'
 	if parsed.scheme == 'http' {
 		if !is_local && !c.allow_plain_http {
-			return error('vulpi.plugins.http: plain http denied for non-localhost host "${host_for_match}"')
+			return make_http_error('validate', parsed.raw_url, 'vulpi.plugins.http: plain http denied for non-localhost host "${host_for_match}"',
+				0, 0)
 		}
 	}
 	explicit_allowed := c.allows_host(host_for_match)
 	if !c.allow_public_hosts && !explicit_allowed {
-		return error('vulpi.plugins.http: host not allowed: "${host_for_match}"')
+		return make_http_error('validate', parsed.raw_url, 'vulpi.plugins.http: host not allowed: "${host_for_match}"',
+			0, 0)
 	}
-	c.validate_ssrf_host(host_for_match, explicit_allowed)!
-	return parsed.raw_url
+	c.validate_ssrf_host(host_for_match, explicit_allowed) or {
+		return make_http_error('validate', parsed.raw_url, err.msg(), 0, err.code())
+	}
+	return parsed.raw_url, parsed.basic_auth
 }
 
 // validate_ssrf_host rejects private/loopback/link-local/metadata IP literals
@@ -398,16 +551,33 @@ pub fn validate_raw_headers(headers [][2]string) ! {
 	}
 }
 
-fn validate_header_pair(k string, v string) ! {
-	if k.trim_space() == '' || k.trim_space() != k {
-		return error('vulpi.plugins.http: invalid header name "${k}"')
+// is_valid_http_token reports whether `s` is a non-empty RFC 9110 §5.6.2 token:
+// `tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA`.
+pub fn is_valid_http_token(s string) bool {
+	if s.len == 0 {
+		return false
 	}
-	for ch in k {
+	for ch in s {
 		is_alpha := (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
 		is_digit := ch >= `0` && ch <= `9`
-		if !is_alpha && !is_digit && ch != `-` && ch != `_` {
-			return error('vulpi.plugins.http: invalid header name character in "${k}"')
+		if is_alpha || is_digit {
+			continue
 		}
+		match ch {
+			`!`, `#`, `$`, `%`, `&`, `'`, `*`, `+`, `-`, `.`, `^`, `_`, 0x60, `|`, `~` {
+				continue
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+fn validate_header_pair(k string, v string) ! {
+	if !is_valid_http_token(k) {
+		return error('vulpi.plugins.http: invalid header name "${k}"')
 	}
 	for ch in v {
 		if ch == `\r` || ch == `\n` || ch == 0 {
@@ -416,26 +586,99 @@ fn validate_header_pair(k string, v string) ! {
 	}
 }
 
-// effective_limit resolves the active body size cap in bytes.
+// effective_limit resolves the active body size cap in bytes (clamped to `max_safe_alloc_bytes`).
 fn (c HttpClient) effective_limit(override int) int {
-	if override > 0 {
-		return override
+	raw := if override > 0 {
+		override
+	} else if c.max_bytes > 0 {
+		c.max_bytes
+	} else {
+		default_max_bytes
 	}
-	if c.max_bytes > 0 {
-		return c.max_bytes
+	if u64(raw) > max_safe_alloc_bytes {
+		return int(max_safe_alloc_bytes)
 	}
-	return default_max_bytes
+	return raw
 }
 
 // effective_timeout resolves the active request timeout in milliseconds.
+// Negative values (`no_timeout_ms`) disable the timeout; 0 falls back to client/default.
 fn (c HttpClient) effective_timeout(override int) int {
+	if override < 0 {
+		return no_timeout_ms
+	}
 	if override > 0 {
 		return override
+	}
+	if c.total_timeout_ms < 0 || c.timeout_ms < 0 || c.request_timeout_ms < 0 {
+		return no_timeout_ms
+	}
+	if c.total_timeout_ms > 0 {
+		return c.total_timeout_ms
+	}
+	if c.request_timeout_ms > 0 && c.request_timeout_ms != default_timeout_ms
+		&& c.timeout_ms == default_timeout_ms {
+		return c.request_timeout_ms
 	}
 	if c.timeout_ms > 0 {
 		return c.timeout_ms
 	}
 	return default_timeout_ms
+}
+
+fn (c HttpClient) effective_total_timeout_ms(opts RequestOptions) int {
+	if opts.total_timeout_ms < 0 || opts.timeout_ms < 0 {
+		return no_timeout_ms
+	}
+	if opts.total_timeout_ms > 0 {
+		return opts.total_timeout_ms
+	}
+	return c.effective_timeout(opts.timeout_ms)
+}
+
+fn (c HttpClient) effective_connect_timeout_ms(override int) int {
+	if override < 0 {
+		return no_timeout_ms
+	}
+	if override > 0 {
+		return override
+	}
+	if c.connect_timeout_ms < 0 {
+		return no_timeout_ms
+	}
+	if c.connect_timeout_ms > 0 {
+		return c.connect_timeout_ms
+	}
+	return default_connect_timeout_ms
+}
+
+fn (c HttpClient) effective_idle_timeout_ms(override int) int {
+	if override < 0 {
+		return no_timeout_ms
+	}
+	if override > 0 {
+		return override
+	}
+	if c.idle_timeout_ms < 0 {
+		return no_timeout_ms
+	}
+	if c.idle_timeout_ms > 0 {
+		return c.idle_timeout_ms
+	}
+	return 0
+}
+
+fn (c HttpClient) effective_cross_origin_body_redirect_policy(opts RequestOptions) CrossOriginBodyRedirectPolicy {
+	if opts.no_cross_origin_body_redirect {
+		return .refuse
+	}
+	if p := opts.cross_origin_body_redirect_policy {
+		return p
+	}
+	if c.no_cross_origin_body_redirect {
+		return .refuse
+	}
+	return c.cross_origin_body_redirect_policy
 }
 
 // effective_redirect_policy resolves the effective redirect policy for a request.
@@ -486,14 +729,26 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 	if voidptr(c.request_fn) == voidptr(default_request) {
 		return c.transport_request(opts, limit)
 	}
-	mut current_url := c.validate_url(opts.url)!
-	validate_headers(opts.headers)!
-	validate_raw_headers(opts.raw_headers)!
-	timeout_ms := c.effective_timeout(opts.timeout_ms)
-	mut cur_method := opts.method
+	mut current_url, basic_auth := c.validate_url_with_userinfo(opts.url)!
+	validate_headers(opts.headers) or {
+		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+	}
+	validate_raw_headers(opts.raw_headers) or {
+		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+	}
+	timeout_ms := c.effective_total_timeout_ms(opts)
+	mut cur_method, mut cur_custom_method := resolve_effective_method(opts) or {
+		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+	}
 	mut cur_headers := opts.headers.clone()
 	mut cur_raw_headers := opts.raw_headers.clone()
-	encoded_body, extra_ct := encode_request_body(opts.body, opts.body_v2)!
+	if basic_auth != '' && !has_header_ci(cur_headers, 'authorization')
+		&& !has_pair_ci(cur_raw_headers, 'authorization') {
+		cur_headers['Authorization'] = basic_auth
+	}
+	encoded_body, extra_ct := encode_request_body(opts.body, opts.body_v2) or {
+		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+	}
 	if extra_ct != '' && !has_header_ci(cur_headers, 'content-type')
 		&& !has_pair_ci(cur_raw_headers, 'content-type') {
 		cur_headers['Content-Type'] = extra_ct
@@ -507,26 +762,37 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 		10
 	}
 	eff_redir := c.effective_redirect_policy(opts.redirect_policy)
+	cross_body_pol := c.effective_cross_origin_body_redirect_policy(opts)
 	for hop := 0; hop <= max_hops; hop++ {
 		resolved := RequestOptions{
-			method:               cur_method
-			url:                  current_url
-			headers:              cur_headers.clone()
-			raw_headers:          cur_raw_headers.clone()
-			body:                 cur_body
-			redirect_policy:      eff_redir
-			max_redirects:        max_hops
-			timeout_ms:           timeout_ms
-			connect_timeout_ms:   opts.connect_timeout_ms
-			max_bytes:            limit
-			raw_compressed:       opts.raw_compressed
-			max_response_headers: opts.max_response_headers
-			max_header_bytes:     opts.max_header_bytes
-			proxy_url:            opts.proxy_url
+			method:                            cur_method
+			custom_method:                     if cur_method == .custom {
+				cur_custom_method
+			} else {
+				''
+			}
+			url:                               current_url
+			headers:                           cur_headers.clone()
+			raw_headers:                       cur_raw_headers.clone()
+			body:                              cur_body
+			redirect_policy:                   eff_redir
+			cross_origin_body_redirect_policy: cross_body_pol
+			max_redirects:                     max_hops
+			timeout_ms:                        timeout_ms
+			total_timeout_ms:                  opts.total_timeout_ms
+			idle_timeout_ms:                   opts.idle_timeout_ms
+			connect_timeout_ms:                opts.connect_timeout_ms
+			max_bytes:                         limit
+			raw_compressed:                    opts.raw_compressed
+			max_response_headers:              opts.max_response_headers
+			max_header_bytes:                  opts.max_header_bytes
+			proxy_url:                         opts.proxy_url
+			http2:                             opts.http2
 		}
 		resp := c.request_fn(resolved, limit)!
 		if resp.body.len > limit {
-			return error('vulpi.plugins.http: response body of ${resp.body.len} bytes exceeds max_bytes ${limit}')
+			return make_http_error('read', current_url, 'vulpi.plugins.http: response body of ${resp.body.len} bytes exceeds max_bytes ${limit}',
+				resp.status_code, 0)
 		}
 		if is_redirect_status(resp.status_code) {
 			match eff_redir {
@@ -541,25 +807,63 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 					}
 				}
 				.error, .inherit {
-					return error('vulpi.plugins.http: redirect denied (${resp.status_code}) from "${redact_url(current_url)}"')
+					return make_http_error('redirect', current_url, 'vulpi.plugins.http: redirect denied (${resp.status_code}) from "${redact_url(current_url)}"',
+						resp.status_code, 0)
 				}
 				.follow {
-					if hop >= max_hops {
-						return error('vulpi.plugins.http: exceeded max_redirects (${max_hops})')
-					}
 					loc := header_value_ci(resp.headers, 'location')
 					if loc == '' {
-						return error('vulpi.plugins.http: redirect response (${resp.status_code}) missing Location header')
+						// HTTP-8: 3xx without Location returns response as-is.
+						return HttpResponse{
+							status_code: resp.status_code
+							status_text: resp.status_text
+							headers:     resp.headers
+							raw_headers: resp.raw_headers
+							body:        resp.body
+							final_url:   current_url
+						}
 					}
-					next_raw := resolve_redirect_url(current_url, loc)!
+					if hop >= max_hops {
+						return make_http_error('redirect', current_url, 'vulpi.plugins.http: exceeded max_redirects (${max_hops})',
+							resp.status_code, 0)
+					}
+					next_raw := resolve_redirect_url(current_url, loc) or {
+						return make_http_error('redirect', current_url, err.msg(), resp.status_code,
+							err.code())
+					}
 					next_url := c.validate_url(next_raw)!
-					if !same_origin(current_url, next_url) {
+					cross_origin := !same_origin(current_url, next_url)
+					if cross_origin {
 						strip_sensitive_cross_origin_headers(mut cur_headers)
 						strip_sensitive_cross_origin_raw_headers(mut cur_raw_headers)
 					}
-					if resp.status_code == 303
-						|| ((resp.status_code == 301 || resp.status_code == 302) && cur_method == .post) {
+					if cross_origin && cur_body.len > 0
+						&& (resp.status_code in [307, 308] || cur_method in [.put, .patch, .delete]) {
+						match cross_body_pol {
+							.refuse {
+								return make_http_error('redirect', next_url, 'redirect_denied: cross-origin redirect with body refused (${resp.status_code})',
+									resp.status_code, 0)
+							}
+							.strip_body_to_get {
+								cur_method = .get
+								cur_custom_method = 'GET'
+								cur_body = ''
+								strip_body_headers(mut cur_headers, mut cur_raw_headers)
+							}
+							.allow {}
+						}
+					}
+					if resp.status_code == 303 {
+						if cur_method != .head {
+							cur_method = .get
+							cur_custom_method = 'GET'
+						}
+						cur_body = ''
+						strip_body_headers(mut cur_headers, mut cur_raw_headers)
+					} else if (resp.status_code == 301 || resp.status_code == 302)
+						&& cur_method == .post {
 						cur_method = .get
+						cur_custom_method = 'GET'
 						cur_body = ''
 						strip_body_headers(mut cur_headers, mut cur_raw_headers)
 					}
@@ -577,15 +881,33 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 			final_url:   current_url
 		}
 	}
-	return error('vulpi.plugins.http: exceeded max_redirects (${max_hops})')
+	return make_http_error('redirect', current_url, 'vulpi.plugins.http: exceeded max_redirects (${max_hops})',
+		0, 0)
 }
 
 // redact_url replaces sensitive query parameter values and embedded URL
 // credentials with `[REDACTED]`.
 pub fn redact_url(raw_url string) string {
 	trimmed := raw_url.trim_space()
-	parsed := urllib.parse(trimmed) or { return redact_secrets(trimmed) }
-	mut out := '${parsed.scheme}://'
+	parsed := urllib.parse(trimmed) or {
+		mut cleaned := trimmed
+		if sep := cleaned.index('://') {
+			rest := cleaned[sep + 3..]
+			mut auth_end := rest.len
+			for i, ch in rest {
+				if ch == `/` || ch == `?` || ch == `#` {
+					auth_end = i
+					break
+				}
+			}
+			auth := rest[..auth_end]
+			if at := auth.last_index('@') {
+				cleaned = cleaned[..sep + 3] + '[REDACTED]@' + rest[at + 1..]
+			}
+		}
+		return redact_secrets(cleaned)
+	}
+	mut out := if parsed.scheme != '' { '${parsed.scheme}://' } else { '' }
 	if parsed.host != '' {
 		out += parsed.host
 	}

@@ -115,3 +115,38 @@ fn test_path_resolver_discovers_resource_dir_when_empty() ! {
 	assert resolver.resource_dir() == res_dir
 	assert resolver.resolve_resource('models/a.bin')! == os.join_path(res_dir, 'models', 'a.bin')
 }
+
+// test_discover_resource_dir_empty_and_symlink verifies CLI-12: empty exe_path
+// fails cleanly without falling back to CWD, and symlinked executables resolve
+// to their target installation resources.
+fn test_discover_resource_dir_empty_and_symlink() ! {
+	assert discover_resource_dir('', 'dez', '') == ''
+	assert discover_resource_dir('   ', 'dez', '') == ''
+	for empty in ['', '   '] {
+		mut got_err := false
+		discover_resource_dir_checked(empty, 'dez', '') or { got_err = true }
+		assert got_err, 'expected error for empty executable path'
+	}
+
+	$if !windows {
+		base := os.join_path(os.temp_dir(), 'vulpi_paths_symlink_${os.getpid()}')
+		os.rmdir_all(base) or {}
+		defer { os.rmdir_all(base) or {} }
+
+		real_bin_dir := os.join_path(base, 'opt', 'my-app', 'bin')
+		real_res_dir := os.join_path(base, 'opt', 'my-app', 'resources')
+		link_dir := os.join_path(base, 'usr_local_bin')
+		os.mkdir_all(real_bin_dir)!
+		os.mkdir_all(real_res_dir)!
+		os.mkdir_all(link_dir)!
+
+		real_bin := os.join_path(real_bin_dir, 'my-app')
+		os.write_file(real_bin, '#!/bin/sh\n')!
+		link_bin := os.join_path(link_dir, 'my-app')
+		os.symlink(real_bin, link_bin)!
+
+		resolved := discover_resource_dir_checked(link_bin, 'my-app', '')!
+		assert resolved == os.real_path(real_res_dir)
+		assert discover_resource_dir(link_bin, 'my-app', '') == os.real_path(real_res_dir)
+	}
+}

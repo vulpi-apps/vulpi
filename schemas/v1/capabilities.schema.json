@@ -102,6 +102,15 @@
         "minLength": 1
       }
     },
+    "dev_origins": {
+      "type": "array",
+      "description": "Development-only webview origins allowed only in non-release builds when matching the active devUrl.",
+      "default": [],
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "http_allowed_hosts": {
       "type": "array",
       "description": "Exact host names permitted for outbound plugin HTTP requests.",
@@ -273,6 +282,15 @@
             "minLength": 1
           }
         },
+        "dev_origins": {
+          "type": "array",
+          "default": [],
+          "description": "Development-only webview origins permitted only in non-release builds when matching the active devUrl.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "expires": {
           "type": "integer",
           "minimum": 0,
@@ -370,6 +388,15 @@
           "type": "array",
           "default": [],
           "description": "Webview origins permitted for this window.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dev_origins": {
+          "type": "array",
+          "default": [],
+          "description": "Development-only webview origins permitted for this window in non-release builds.",
           "items": {
             "type": "string",
             "minLength": 1
@@ -621,6 +648,15 @@
         "origins": {
           "type": "array",
           "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dev_origins": {
+          "type": "array",
+          "default": [],
+          "description": "Development-only webview origins permitted only in non-release builds when matching devUrl.",
           "items": {
             "type": "string",
             "minLength": 1

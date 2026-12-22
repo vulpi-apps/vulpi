@@ -9,7 +9,7 @@ import os
 #flag windows -lshell32
 #flag windows -lole32
 
-fn C.ShellExecuteW(hwnd voidptr, lpOperation &u16, lpFile &u16, lpParameters &u16, lpDirectory &u16, nShowCmd int) voidptr
+fn C.ShellExecuteW(hwnd voidptr, lpOperation &u16, lpFile &u16, lpParameters &u16, lpDirectory &u16, nShowCmd i32) voidptr
 fn C.ILCreateFromPathW(pszPath &u16) voidptr
 fn C.ILFree(pidl voidptr)
 fn C.SHOpenFolderAndSelectItems(pidlFolder voidptr, cidl u32, apidl voidptr, dwFlags u32) i32
@@ -28,7 +28,7 @@ fn platform_windows_open(action OpenerAction, target string, open_with string) !
 			params := if open_with != '' { target } else { '' }
 			p_ptr := if params != '' { params.to_wide() } else { unsafe { &u16(nil) } }
 			res := C.ShellExecuteW(unsafe { nil }, 'open'.to_wide(), exe.to_wide(),
-				p_ptr, unsafe { nil }, sw_shownormal)
+				p_ptr, unsafe { nil }, i32(sw_shownormal))
 			if i64(res) <= 32 {
 				return error('vulpi.plugins.opener: ShellExecuteW failed (${i64(res)}) for "${target}"')
 			}

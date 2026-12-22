@@ -240,15 +240,51 @@ fn test_macos_plist_merge_and_codesign_args() {
 	assert plist.contains('<key>CFBundleURLTypes</key>')
 	assert plist.contains('<key>LSUIElement</key>\n\t<true/>')
 
-	// Ad-hoc codesign args omit `--options runtime`
+	// Ad-hoc codesign args include `--options runtime` and never `--deep` (`PKG-5`).
 	adhoc_args := build_codesign_args('/usr/bin/codesign', 'Dez.app', '-', '')!
-	assert adhoc_args == ['/usr/bin/codesign', '--force', '--deep', '--sign', '-', 'Dez.app']
+	assert adhoc_args == ['/usr/bin/codesign', '--force', '--options', 'runtime', '--sign', '-',
+		'Dez.app']
 
-	// Developer ID codesign args include `--options runtime` + `--entitlements`
+	// Developer ID codesign args include `--options runtime`, `--timestamp`, and `--entitlements` (no `--deep`).
 	id_args := build_codesign_args('/usr/bin/codesign', 'Dez.app', 'Developer ID Application: Tao Effect',
 		'entitlements.plist')!
-	assert id_args == ['/usr/bin/codesign', '--force', '--deep', '--options', 'runtime', '--sign',
+	assert id_args == ['/usr/bin/codesign', '--force', '--options', 'runtime', '--timestamp', '--sign',
 		'Developer ID Application: Tao Effect', '--entitlements', 'entitlements.plist', 'Dez.app']
+
+	// Inside-out signing orders dylibs/frameworks -> external_bins (with per-binary entitlements) -> outer .app.
+	os.mkdir_all(os.join_path(src, 'bin'))!
+	os.write_file(os.join_path(src, 'bin', 'deno-aarch64-apple-darwin'), 'deno-bin')!
+	os.write_file(os.join_path(src, 'macos', 'deno.entitlements'), '<plist/>')!
+	os.write_file(os.join_path(src, 'macos', 'app.entitlements'), '<plist/>')!
+	mac_with_bins := PackageConfig{
+		name:                      'dez'
+		version:                   '2.1.0'
+		binary:                    'build/dez'
+		bundle_id:                 'com.taoeffect.dez'
+		external_bins:             ['bin/deno-aarch64-apple-darwin']
+		entitlements:              'macos/app.entitlements'
+		external_bin_entitlements: {
+			'deno': 'macos/deno.entitlements'
+		}
+	}
+	out2 := os.join_path(root, 'out2')
+	mac_with_bins.materialize_macos_bundle(src, out2)!
+	app_bundle := os.join_path(out2, 'Dez.app')
+	os.mkdir_all(os.join_path(app_bundle, 'Contents', 'Frameworks', 'Sub.framework'))!
+	os.write_file(os.join_path(app_bundle, 'Contents', 'Frameworks', 'libfoo.dylib'), 'dylib')!
+	targets := collect_macos_inside_out_targets(app_bundle, src, mac_with_bins.external_bins,
+		mac_with_bins.external_bin_entitlements, os.join_path(src, 'macos', 'app.entitlements'))!
+	assert targets.len == 4
+	assert targets[0].path.ends_with('libfoo.dylib') && targets[0].entitlements == ''
+	assert targets[1].path.ends_with('Sub.framework') && targets[1].entitlements == ''
+	assert targets[2].path.ends_with('Contents/MacOS/deno')
+		&& targets[2].entitlements.ends_with('deno.entitlements')
+	assert targets[3].path == app_bundle && targets[3].entitlements.ends_with('app.entitlements')
+
+	// `--format app` defaults to ad-hoc signing unless --no-sign (`PKG-4`).
+	assert effective_macos_sign_identity('app', '', false, false) == '-'
+	assert effective_macos_sign_identity('app', 'Dev ID', false, false) == 'Dev ID'
+	assert effective_macos_sign_identity('app', 'Dev ID', true, true) == ''
 
 	// Malformed plist merge fails closed
 	mut bad_err := ''

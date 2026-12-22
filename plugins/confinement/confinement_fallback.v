@@ -18,13 +18,29 @@ $if !linux && !macos && !windows {
 		}
 	}
 
+	// platform_check_policy_support fails closed when mandatory confinement is requested on mobile targets.
+	fn platform_check_policy_support(policy ConfinementPolicy, _caps ConfinementCapabilities) ! {
+		if policy.mandatory {
+			return IError(ConfinementError{
+				reason:  .unsupported_os
+				message: 'vulpi.plugins.confinement: process confinement is unsupported on this host OS'
+			})
+		}
+	}
+
 	// platform_apply_current_process fails closed on platforms without desktop confinement APIs.
 	fn platform_apply_current_process(_policy ConfinementPolicy) !ConfinementReport {
-		return error('vulpi.plugins.confinement: process confinement is unsupported on this host OS')
+		return IError(ConfinementError{
+			reason:  .unsupported_os
+			message: 'vulpi.plugins.confinement: process confinement is unsupported on this host OS'
+		})
 	}
 
 	// platform_terminate_process_group fails closed on platforms without desktop process-group termination.
 	fn platform_terminate_process_group(_pgid int) ! {
-		return error('vulpi.plugins.confinement: process group termination is unsupported on this host OS')
+		return IError(ConfinementError{
+			reason:  .unsupported_os
+			message: 'vulpi.plugins.confinement: process group termination is unsupported on this host OS'
+		})
 	}
 }

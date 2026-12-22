@@ -15,12 +15,12 @@ $if linux || macos {
 		size     u64
 		mtime_ns i64
 		ctime_ns i64
-		is_reg   int
+		is_reg   i32
 	}
 
-	fn C.vulpi_sidecar_payload_open_nofollow(path &char, out &C.VulpiSidecarFileStat) int
-	fn C.vulpi_sidecar_payload_read_fd(fd int, buf voidptr, len u64) i64
-	fn C.vulpi_sidecar_payload_close_fd(fd int)
+	fn C.vulpi_sidecar_payload_open_nofollow(path &char, out &C.VulpiSidecarFileStat) i32
+	fn C.vulpi_sidecar_payload_read_fd(fd i32, buf voidptr, len u64) i64
+	fn C.vulpi_sidecar_payload_close_fd(fd i32)
 
 	fn verify_file_sha256_platform(path string, expected string) ! {
 		mut st := C.VulpiSidecarFileStat{}

@@ -332,3 +332,123 @@ fn test_mobile_schema_and_config_parsing() {
 	bad_issues := validate_json_against_schema(bad_abi, 'config', 'vulpi.config.json')
 	assert bad_issues.len > 0
 }
+
+fn extract_json_code_blocks(md string) []string {
+	mut blocks := []string{}
+	lines := md.split('\n')
+	mut in_json := false
+	mut cur := []string{}
+	for line in lines {
+		trimmed := line.trim_space()
+		if !in_json && (trimmed == '```json' || trimmed.starts_with('```json ')) {
+			in_json = true
+			cur = []string{}
+			continue
+		}
+		if in_json && trimmed == '```' {
+			in_json = false
+			blocks << cur.join('\n')
+			continue
+		}
+		if in_json {
+			cur << line
+		}
+	}
+	return blocks
+}
+
+fn test_m6_schema_extensions_and_skills_json_examples() ! {
+	// DEV-4, DEV-5, DEV-8, DESK-13, CLI-1, CLI-2, CLI-5, PKG-1, PKG-2, PKG-5, PKG-6, PKG-7, PKG-8
+	cfg_raw := '{
+  "\$schema": "${vulpi_config_schema_uri}",
+  "app_id": "com.example.m6app",
+  "name": "m6app",
+  "version": "0.22.0",
+  "build": {
+    "beforeBuildCommand": ["npm run typecheck", "npm run build"],
+    "beforeDevCommand": "npm run dev",
+    "devStopTimeoutMs": 3000,
+    "watchPaths": ["src-native", "assets/prompts"],
+    "watchIgnore": ["src-native/tmp"],
+    "vFlags": {
+      "default": ["-d", "vulpi_custom"],
+      "dev": "-g",
+      "release": ["-d", "vulpi_allow_devtools"]
+    },
+    "target": "linux-x86_64"
+  },
+  "webview": {
+    "devtoolsShortcut": true,
+    "origins": ["vulpi://app"],
+    "dev_origins": ["http://localhost:5173"]
+  },
+  "bundle": {
+    "build_version": "42",
+    "display_name": "M6 App",
+    "icon_composer_path": "assets/M6App.icon",
+    "external_bins": ["bin/deno"],
+    "external_bin_entitlements": {
+      "deno": "macos/Deno.entitlements"
+    },
+    "appimage": {
+      "full_bundle": true,
+      "appimagetool_path": "tools/appimagetool",
+      "appimage_runtime_file": "tools/runtime-x86_64",
+      "appimagetool_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "appimage_runtime_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    "dmg": {
+      "background": "assets/bg.png",
+      "window_size": { "width": 720, "height": 480 },
+      "files": [
+        "README.txt",
+        { "src": "docs/GUIDE.txt", "dst": "Guide.txt", "x": 300, "y": 300 }
+      ]
+    }
+  }
+}'
+	cfg_issues := validate_json_against_schema(cfg_raw, 'config', 'vulpi.config.json')
+	assert cfg_issues.len == 0, 'unexpected M6 config schema issues: ${cfg_issues}'
+
+	cap_raw := '{
+  "\$schema": "${vulpi_capabilities_schema_uri}",
+  "app_id": "com.example.m6app",
+  "version": "0.22.0",
+  "dev_origins": ["http://localhost:5173"],
+  "windows": [
+    {
+      "id": "main",
+      "origins": ["vulpi://app"],
+      "dev_origins": ["http://localhost:5173"],
+      "allow": [
+        { "command": "app:ping", "dev_origins": ["http://localhost:5173"] }
+      ]
+    }
+  ]
+}'
+	cap_issues := validate_json_against_schema(cap_raw, 'capabilities', 'vulpi.capabilities.json')
+	assert cap_issues.len == 0, 'unexpected M6 capabilities schema issues: ${cap_issues}'
+
+	// DOC-1 & DOC-2: validate every JSON block in skills/**/*.md and ensure zero vulpi://localhost.
+	repo_root := os.real_path(os.join_path(os.dir(@FILE), '..', '..'))
+	skills_dir := os.join_path(repo_root, 'skills')
+	skill_files := os.walk_ext(skills_dir, '.md')
+	assert skill_files.len >= 3
+	mut validated_blocks := 0
+	for sf in skill_files {
+		md := os.read_file(sf)!
+		assert !md.contains('vulpi://localhost'), 'deprecated vulpi://localhost found in ${sf}'
+		for block in extract_json_code_blocks(md) {
+			if block.contains('vulpi.config.schema.json') {
+				iss := validate_json_against_schema(block, 'config', sf)
+				assert iss.len == 0, 'invalid config JSON example in ${sf}: ${iss}'
+				validated_blocks++
+			} else if block.contains('capabilities.schema.json') {
+				iss := validate_json_against_schema(block, 'capabilities', sf)
+				assert iss.len == 0, 'invalid capabilities JSON example in ${sf}: ${iss}'
+				validated_blocks++
+			}
+		}
+	}
+	assert validated_blocks >= 2
+}
