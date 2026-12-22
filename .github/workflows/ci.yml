@@ -745,10 +745,10 @@ jobs:
           xvfb-run -a v -no-parallel run "$RUNNER_TEMP/display_probe.v" | grep -qxF "DISPLAY_PROBE_OK"
 
   darwin-webview:
-    name: darwin webview (macos-15)
+    name: darwin webview (macos-14)
     needs: changes
     if: needs.changes.outputs.run_code == 'true'
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 30
     steps:
       - name: Checkout Vulpi
@@ -928,7 +928,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        os: [ubuntu-24.04, macos-14, windows-2022]
     steps:
       - name: Checkout Vulpi
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1447,10 +1447,10 @@ jobs:
           if-no-files-found: error
 
   mobile-ios:
-    name: mobile ios (macos-15)
+    name: mobile ios (macos-14)
     needs: changes
     if: needs.changes.outputs.run_code == 'true'
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 45
     steps:
       - name: Checkout Vulpi
