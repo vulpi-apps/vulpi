@@ -342,3 +342,12 @@ fn test_resource_dirs_stage_across_rpm_nsis_msi_tarball_deb_macos() ! {
 	assert wxs.contains('resources\\ml\\models\\en\\weights.bin')
 	assert wxs.contains('<ComponentRef Id="ResComp_0"/>')
 }
+
+fn test_ios_arch_to_v_arch_mapping() {
+	assert normalize_ios_arch('x86_64') == 'x86_64'
+	assert normalize_ios_arch('amd64') == 'x86_64'
+	assert normalize_ios_arch('arm64') == 'arm64'
+	assert ios_v_arch('x86_64') == 'amd64'
+	assert ios_v_arch('amd64') == 'amd64'
+	assert ios_v_arch('arm64') == 'arm64'
+}

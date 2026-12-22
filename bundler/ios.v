@@ -560,10 +560,24 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 	}
 	os.mkdir_all(stage_dir)!
 
-	// 1. Emit iOS C translation unit via `v -os ios`.
+	// 1. Determine target arch & emit iOS C translation unit via `v -os ios -arch <v_arch>`.
+	arch := if is_simulator {
+		if c.architecture != '' {
+			normalize_ios_arch(c.architecture)
+		} else {
+			$if arm64 {
+				'arm64'
+			} $else {
+				'x86_64'
+			}
+		}
+	} else {
+		'arm64'
+	}
+	v_arch := ios_v_arch(arch)
 	c_out := os.join_path(stage_dir, 'vulpi_ios.c')
 	v_exe := os.find_abs_path_of_executable('v') or { 'v' }
-	mut v_cmd := [v_exe, '-no-parallel', '-os', 'ios']
+	mut v_cmd := [v_exe, '-no-parallel', '-os', 'ios', '-arch', v_arch]
 	if release_mode {
 		v_cmd << '-prod'
 	}
@@ -583,20 +597,7 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 	}
 	needs_mbedtls := c_text.contains('mbedtls_')
 
-	// 2. Determine target arch & min-version flag.
-	arch := if is_simulator {
-		if c.architecture != '' {
-			normalize_ios_arch(c.architecture)
-		} else {
-			$if arm64 {
-				'arm64'
-			} $else {
-				'x86_64'
-			}
-		}
-	} else {
-		'arm64'
-	}
+	// 2. Determine min-version flag.
 	deploy_target := if c.ios_deployment_target.trim_space() != '' {
 		c.ios_deployment_target.trim_space()
 	} else {
@@ -793,5 +794,12 @@ fn normalize_ios_arch(arch string) string {
 	match arch.trim_space().to_lower() {
 		'x86_64', 'amd64', 'x64' { return 'x86_64' }
 		else { return 'arm64' }
+	}
+}
+
+fn ios_v_arch(arch string) string {
+	return match normalize_ios_arch(arch) {
+		'x86_64' { 'amd64' }
+		else { 'arm64' }
 	}
 }
