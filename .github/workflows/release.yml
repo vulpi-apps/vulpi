@@ -343,6 +343,7 @@ jobs:
           set -euo pipefail
           v_bin="$(command -v v)"
           v_root="$(dirname "$(readlink -f "$v_bin")")"
+          vulpi_root="$(readlink -f "$PWD/vulpi")"
 
           work="${RUNNER_TEMP}/glibc235-${TARGET}"
           rm -rf "$work"
@@ -368,6 +369,7 @@ jobs:
           docker run --rm \
             -v "${work}:/work" \
             -v "${v_root}:${v_root}:ro" \
+            -v "${vulpi_root}:${vulpi_root}:ro" \
             -e "V_ROOT=${v_root}" \
             -e "ARCH=${ARCH}" \
             "$ubuntu_image" bash -lc '
@@ -462,6 +464,7 @@ jobs:
           set -euo pipefail
           v_bin="$(command -v v)"
           v_root="$(dirname "$(readlink -f "$v_bin")")"
+          vulpi_root="$(readlink -f "$PWD/vulpi")"
 
           work="${RUNNER_TEMP}/musl-${TARGET}"
           rm -rf "$work"
@@ -487,6 +490,7 @@ jobs:
           docker run --rm \
             -v "${work}:/work" \
             -v "${v_root}:${v_root}:ro" \
+            -v "${vulpi_root}:${vulpi_root}:ro" \
             -e "V_ROOT=${v_root}" \
             -e "ARCH=${ARCH}" \
             -e "VERSION=${VERSION}" \
