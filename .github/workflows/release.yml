@@ -127,7 +127,7 @@ jobs:
             ext: .tar.gz
             optional: false
           - target: darwin-arm64
-            runner: macos-26
+            runner: macos-15
             kind: darwin
             arch: arm64
             v_arch: arm64
