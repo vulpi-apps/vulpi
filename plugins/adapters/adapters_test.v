@@ -2372,10 +2372,10 @@ fn test_gate2_repairs_idle_start_menu_desk12_http_and_opener_security() ! {
 		allowed_paths: [sub_dir]
 	})
 	_ = router.dispatch(ipc.new_message('op4', command_opener_open_path,
-		'{"path":"${sub_dir}","exact":true}'))!
+		'{"path":${json2.encode(sub_dir)},"exact":true}'))!
 	mut child_denied := false
 	router.dispatch(ipc.new_message('op5', command_opener_open_path,
-		'{"path":"${sub_file}","exact":true}')) or {
+		'{"path":${json2.encode(sub_file)},"exact":true}')) or {
 		child_denied = true
 	}
 	assert child_denied

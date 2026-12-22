@@ -285,16 +285,23 @@ jobs:
           	const btn = document.getElementById("btn");
           	const out = document.getElementById("out");
           	let ipcDone = false;
+          	let ipcErr = null;
           	btn.addEventListener("mousedown", () => {
-          		window.__vulpi__.invoke("probe.ping", {}).then(() => { ipcDone = true; });
+          		window.__vulpi__.invoke("probe.ping", {})
+          			.then(() => { ipcDone = true; })
+          			.catch((err) => { ipcErr = String(err); });
           	});
           	btn.addEventListener("mouseup", () => {
-          		out.textContent = JSON.stringify({ active: navigator.userActivation ? navigator.userActivation.isActive : true, ipcDone });
+          		out.textContent = JSON.stringify({
+          			active: navigator.userActivation ? navigator.userActivation.isActive : true,
+          			ipcDone,
+          			ipcErr
+          		});
           	});
           	</script></body></html>'
           	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
           		url:                        'vulpi://app/index.html'
-          		visible:                    true
+          		visible:                    false
           		exit_on_last_window_closed: true
           		automation:                 os.getenv('VULPI_WEBVIEW_AUTOMATION') in ['1', 'true']
           		manifest_json:              '{"allow":[{"window":"main","command":"probe.ping","origins":["vulpi://app"]}]}'
@@ -305,7 +312,8 @@ jobs:
           	wb.register_command('probe.ping', fn (_msg ipc.Message) !string {
           		return '{"pong":true}'
           	})
-          	_ = wb.create_window('Ipc1Probe', 640, 480) or { panic(err) }
+          	id := wb.create_window('Ipc1Probe', 640, 480) or { panic(err) }
+          	wb.show_window(id) or { panic(err) }
           	wb.run() or { panic(err) }
           }
           EOF
@@ -367,6 +375,19 @@ jobs:
               assert st == 200, (st, body)
               session_id = body["value"]["sessionId"]
 
+              ready_deadline = time.time() + 10.0
+              ready_val = False
+              while time.time() < ready_deadline:
+                  st, res = req("POST", f"/session/{session_id}/execute/sync", {
+                      "script": 'return document.readyState === "complete" && Boolean(window.__vulpi__) && Boolean(document.getElementById("btn"));',
+                      "args": [],
+                  })
+                  if st == 200 and res.get("value") is True:
+                      ready_val = True
+                      break
+                  time.sleep(0.1)
+              assert ready_val is True, f"IPC-1 page/bridge did not become ready in time: last={res}"
+
               st, btn = req("POST", f"/session/{session_id}/element", {"using": "css selector", "value": "#btn"})
               assert st == 200, (st, btn)
               elem_id = next(iter(btn["value"].values()))
@@ -377,7 +398,7 @@ jobs:
                       "id": "mouse",
                       "parameters": {"pointerType": "mouse"},
                       "actions": [
-                          {"type": "pointerMove", "duration": 0, "origin": {"element-6066-11e4-a52e-4f735466cecf": elem_id}, "x": 0, "y": 0},
+                          {"type": "pointerMove", "duration": 20, "origin": {"element-6066-11e4-a52e-4f735466cecf": elem_id}, "x": 0, "y": 0},
                           {"type": "pointerDown", "button": 0},
                           {"type": "pause", "duration": 150},
                           {"type": "pointerUp", "button": 0}
@@ -387,10 +408,25 @@ jobs:
               assert st == 200, (st, act)
 
               st, out = req("POST", f"/session/{session_id}/element", {"using": "css selector", "value": "#out"})
+              assert st == 200, (st, out)
               out_id = next(iter(out["value"].values()))
-              st, txt = req("GET", f"/session/{session_id}/element/{out_id}/text")
-              assert st == 200, (st, txt)
-              parsed = json.loads(txt["value"])
+              raw_out = ""
+              out_deadline = time.time() + 3.0
+              while time.time() < out_deadline:
+                  st, txt = req("GET", f"/session/{session_id}/element/{out_id}/text")
+                  assert st == 200, (st, txt)
+                  raw_out = txt.get("value", "") or ""
+                  if raw_out.lstrip().startswith("{"):
+                      break
+                  time.sleep(0.1)
+              if not raw_out.lstrip().startswith("{"):
+                  _, diag = req("POST", f"/session/{session_id}/execute/sync", {
+                      "script": "return { readyState: document.readyState, hasVulpi: Boolean(window.__vulpi__), outText: document.getElementById('out') ? document.getElementById('out').textContent : null };",
+                      "args": [],
+                  })
+                  raise AssertionError(f"IPC-1 #out did not contain JSON: raw_out={raw_out!r}, diag={diag}")
+              parsed = json.loads(raw_out)
+              assert not parsed.get("ipcErr"), f"IPC invoke returned error: {parsed}"
               assert parsed["ipcDone"] is True, f"IPC did not finish during press: {parsed}"
               assert parsed["active"] is True, f"IPC reply stole user activation (IPC-1): {parsed}"
               print(f"IPC1_USER_ACTIVATION_OK {parsed}")
