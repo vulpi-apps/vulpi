@@ -279,11 +279,18 @@ jobs:
           import os
           import vulpi.ipc
           import vulpi.runtime
+          import vulpi.webview
 
           fn main() {
           	html := '<!doctype html><html><body><button id="btn" style="width:200px;height:100px">Go</button><div id="out">pending</div><script>
           	const btn = document.getElementById("btn");
           	const out = document.getElementById("out");
+          	window.__ev = [];
+          	for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
+          		window.addEventListener(t, (e) => {
+          			window.__ev.push({ t, x: e.clientX, y: e.clientY, target: e.target ? e.target.id || e.target.tagName : null });
+          		}, true);
+          	}
           	let ipcDone = false;
           	let ipcErr = null;
           	btn.addEventListener("mousedown", () => {
@@ -299,21 +306,28 @@ jobs:
           		});
           	});
           	</script></body></html>'
+          	mut wb_ref := []&runtime.WebviewBackend{}
           	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
           		url:                        'vulpi://app/index.html'
           		visible:                    false
+          		show_fallback_timeout_ms:   1500
           		exit_on_last_window_closed: true
           		automation:                 os.getenv('VULPI_WEBVIEW_AUTOMATION') in ['1', 'true']
           		manifest_json:              '{"allow":[{"window":"main","command":"probe.ping","origins":["vulpi://app"]}]}'
+          		on_page_load:               fn [mut wb_ref] (window_id int, ev webview.PageLoadEvent) {
+          			if ev.phase == .finished && wb_ref.len > 0 {
+          				wb_ref[0].show_window(window_id) or {}
+          			}
+          		}
           		assets:                     {
           			'index.html': html.bytes()
           		}
           	}) or { panic(err) }
+          	wb_ref << wb
           	wb.register_command('probe.ping', fn (_msg ipc.Message) !string {
           		return '{"pong":true}'
           	})
-          	id := wb.create_window('Ipc1Probe', 640, 480) or { panic(err) }
-          	wb.show_window(id) or { panic(err) }
+          	_ = wb.create_window('Ipc1Probe', 640, 480) or { panic(err) }
           	wb.run() or { panic(err) }
           }
           EOF
@@ -377,9 +391,10 @@ jobs:
 
               ready_deadline = time.time() + 10.0
               ready_val = False
+              res = {}
               while time.time() < ready_deadline:
                   st, res = req("POST", f"/session/{session_id}/execute/sync", {
-                      "script": 'return document.readyState === "complete" && Boolean(window.__vulpi__) && Boolean(document.getElementById("btn"));',
+                      "script": 'return document.readyState === "complete" && Boolean(window.__vulpi__) && window.innerWidth > 0 && window.innerHeight > 0 && Boolean(document.getElementById("btn"));',
                       "args": [],
                   })
                   if st == 200 and res.get("value") is True:
@@ -387,6 +402,7 @@ jobs:
                       break
                   time.sleep(0.1)
               assert ready_val is True, f"IPC-1 page/bridge did not become ready in time: last={res}"
+              time.sleep(0.6)
 
               st, btn = req("POST", f"/session/{session_id}/element", {"using": "css selector", "value": "#btn"})
               assert st == 200, (st, btn)
@@ -403,7 +419,7 @@ jobs:
                       "id": "mouse",
                       "parameters": {"pointerType": "mouse"},
                       "actions": [
-                          {"type": "pointerMove", "duration": 20, "origin": "viewport", "x": cx, "y": cy},
+                          {"type": "pointerMove", "duration": 0, "origin": "viewport", "x": cx, "y": cy},
                           {"type": "pointerDown", "button": 0},
                           {"type": "pause", "duration": 150},
                           {"type": "pointerUp", "button": 0}
@@ -427,7 +443,7 @@ jobs:
               if not raw_out.lstrip().startswith("{"):
                   _, win_rect = req("GET", f"/session/{session_id}/window/rect")
                   _, diag = req("POST", f"/session/{session_id}/execute/sync", {
-                      "script": "return { readyState: document.readyState, hasVulpi: Boolean(window.__vulpi__), outText: document.getElementById('out') ? document.getElementById('out').textContent : null };",
+                      "script": "return { readyState: document.readyState, hasVulpi: Boolean(window.__vulpi__), innerWidth: window.innerWidth, innerHeight: window.innerHeight, events: window.__ev || [], outText: document.getElementById('out') ? document.getElementById('out').textContent : null };",
                       "args": [],
                   })
                   raise AssertionError(
