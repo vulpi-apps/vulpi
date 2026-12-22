@@ -745,10 +745,10 @@ jobs:
           xvfb-run -a v -no-parallel run "$RUNNER_TEMP/display_probe.v" | grep -qxF "DISPLAY_PROBE_OK"
 
   darwin-webview:
-    name: darwin webview (macos-14)
+    name: darwin webview (macos-15-intel)
     needs: changes
     if: needs.changes.outputs.run_code == 'true'
-    runs-on: macos-14
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - name: Checkout Vulpi
@@ -757,10 +757,32 @@ jobs:
           persist-credentials: false
           path: vulpi
 
-      - name: Setup V
-        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+      - name: Checkout pinned V compiler source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          repository: vlang/v
+          ref: 4446856e74ef128041009d756a0edbf8967a7130
+          persist-credentials: false
+          path: _v_bootstrap
+
+      - name: Checkout V bootstrap C source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: vlang/vc
+          ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+          persist-credentials: false
+          path: _v_bootstrap/vc
+
+      - name: Build pinned V compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          v_dir="${RUNNER_TEMP}/v"
+          rm -rf "$v_dir"
+          mv _v_bootstrap "$v_dir"
+          make -C "$v_dir" local=1 -j"$(sysctl -n hw.ncpu)"
+          echo "$v_dir" >> "$GITHUB_PATH"
+          "${v_dir}/v" version
 
       - name: Link Vulpi into V modules
         run: |
@@ -928,7 +950,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14, windows-2022]
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
     steps:
       - name: Checkout Vulpi
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -936,14 +958,14 @@ jobs:
           persist-credentials: false
           path: vulpi
 
-      - name: Setup V (Unix)
-        if: matrix.os != 'windows-2022'
+      - name: Setup V (Linux)
+        if: matrix.os == 'ubuntu-24.04'
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
           version: 4446856e74ef128041009d756a0edbf8967a7130
 
-      - name: Checkout pinned V compiler source (Windows)
-        if: matrix.os == 'windows-2022'
+      - name: Checkout pinned V compiler source (macOS / Windows)
+        if: matrix.os != 'ubuntu-24.04'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/v
@@ -951,14 +973,26 @@ jobs:
           persist-credentials: false
           path: _v_bootstrap
 
-      - name: Checkout V Windows bootstrap source (Windows)
-        if: matrix.os == 'windows-2022'
+      - name: Checkout V bootstrap source (macOS / Windows)
+        if: matrix.os != 'ubuntu-24.04'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/vc
           ref: 57198790d98d7f5d5099a22d062945eb64a128d2
           persist-credentials: false
           path: _v_bootstrap/vc
+
+      - name: Build pinned V compiler (macOS)
+        if: matrix.os == 'macos-15-intel'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v_dir="${RUNNER_TEMP}/v"
+          rm -rf "$v_dir"
+          mv _v_bootstrap "$v_dir"
+          make -C "$v_dir" local=1 -j"$(sysctl -n hw.ncpu)"
+          echo "$v_dir" >> "$GITHUB_PATH"
+          "${v_dir}/v" version
 
       - name: Checkout bundled Windows TCC (Windows)
         if: matrix.os == 'windows-2022'
@@ -1447,10 +1481,10 @@ jobs:
           if-no-files-found: error
 
   mobile-ios:
-    name: mobile ios (macos-14)
+    name: mobile ios (macos-15-intel)
     needs: changes
     if: needs.changes.outputs.run_code == 'true'
-    runs-on: macos-14
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Checkout Vulpi
@@ -1459,10 +1493,32 @@ jobs:
           persist-credentials: false
           path: vulpi
 
-      - name: Setup V
-        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+      - name: Checkout pinned V compiler source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          repository: vlang/v
+          ref: 4446856e74ef128041009d756a0edbf8967a7130
+          persist-credentials: false
+          path: _v_bootstrap
+
+      - name: Checkout V bootstrap C source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: vlang/vc
+          ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+          persist-credentials: false
+          path: _v_bootstrap/vc
+
+      - name: Build pinned V compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          v_dir="${RUNNER_TEMP}/v"
+          rm -rf "$v_dir"
+          mv _v_bootstrap "$v_dir"
+          make -C "$v_dir" local=1 -j"$(sysctl -n hw.ncpu)"
+          echo "$v_dir" >> "$GITHUB_PATH"
+          "${v_dir}/v" version
 
       - name: Link Vulpi into V modules
         run: |

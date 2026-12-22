@@ -127,7 +127,7 @@ jobs:
             ext: .tar.gz
             optional: false
           - target: darwin-arm64
-            runner: macos-14
+            runner: macos-15-intel
             kind: darwin
             arch: arm64
             v_arch: arm64
@@ -155,14 +155,14 @@ jobs:
           persist-credentials: false
           path: vulpi
 
-      - name: Setup pinned V (Linux x86_64 / Darwin arm64 via setup-v)
-        if: matrix.kind != 'windows' && matrix.arch != 'aarch64' && matrix.target != 'darwin-x86_64'
+      - name: Setup pinned V (Linux x86_64 via setup-v)
+        if: matrix.kind != 'windows' && matrix.arch != 'aarch64' && matrix.kind != 'darwin'
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
           version: 4446856e74ef128041009d756a0edbf8967a7130
 
-      - name: Checkout pinned V compiler source (Linux arm64 / Darwin x86_64 / Windows)
-        if: matrix.kind == 'windows' || matrix.arch == 'aarch64' || matrix.target == 'darwin-x86_64'
+      - name: Checkout pinned V compiler source (Linux arm64 / Darwin / Windows)
+        if: matrix.kind == 'windows' || matrix.arch == 'aarch64' || matrix.kind == 'darwin'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/v
@@ -170,8 +170,8 @@ jobs:
           persist-credentials: false
           path: _v_bootstrap
 
-      - name: Checkout V bootstrap C source (Linux arm64 / Darwin x86_64 / Windows)
-        if: matrix.kind == 'windows' || matrix.arch == 'aarch64' || matrix.target == 'darwin-x86_64'
+      - name: Checkout V bootstrap C source (Linux arm64 / Darwin / Windows)
+        if: matrix.kind == 'windows' || matrix.arch == 'aarch64' || matrix.kind == 'darwin'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/vc
@@ -188,8 +188,8 @@ jobs:
           persist-credentials: false
           path: _v_bootstrap/thirdparty/tcc
 
-      - name: Build pinned V compiler (Linux arm64 / Darwin x86_64)
-        if: (matrix.arch == 'aarch64' && matrix.kind != 'windows' && matrix.kind != 'darwin') || matrix.target == 'darwin-x86_64'
+      - name: Build pinned V compiler (Linux arm64 / Darwin)
+        if: (matrix.arch == 'aarch64' && matrix.kind != 'windows' && matrix.kind != 'darwin') || matrix.kind == 'darwin'
         shell: bash
         run: |
           set -euo pipefail
@@ -261,7 +261,11 @@ jobs:
 
           cd ~/.vmodules
           if [[ "$KIND" == "darwin" ]]; then
-            v -prod -no-parallel -cc clang -o "${stage}/vulpi" vulpi/cmd/vulpi/
+            if [[ "$ARCH" == "arm64" && "$(uname -m)" != "arm64" ]]; then
+              v -prod -no-parallel -cc clang -os macos -arch arm64 -cflags "-arch arm64" -ldflags "-arch arm64" -o "${stage}/vulpi" vulpi/cmd/vulpi/
+            else
+              v -prod -no-parallel -cc clang -o "${stage}/vulpi" vulpi/cmd/vulpi/
+            fi
           else
             v -prod -cflags -fno-lto -no-parallel -cc gcc -o "${stage}/vulpi" vulpi/cmd/vulpi/
           fi
@@ -312,23 +316,31 @@ jobs:
           tar -xzf "dist/${archive}" -C "$smoke"
           test -f "${smoke}/licenses/LICENSE"
 
-          ver_out="$("${smoke}/vulpi" --version)"
-          echo "vulpi --version: $ver_out"
-          grep -Fq "$VERSION" <<< "$ver_out"
+          if [[ "$KIND" == "darwin" && "$ARCH" == "arm64" && "$(uname -m)" != "arm64" ]]; then
+            smoke_file="$(file "${smoke}/vulpi")"
+            echo "cross-compiled smoke binary: $smoke_file"
+            grep -q "Mach-O 64-bit executable" <<< "$smoke_file"
+            grep -q "arm64" <<< "$smoke_file"
+            otool -L "${smoke}/vulpi"
+          else
+            ver_out="$("${smoke}/vulpi" --version)"
+            echo "vulpi --version: $ver_out"
+            grep -Fq "$VERSION" <<< "$ver_out"
 
-          info_out="$("${smoke}/vulpi" info --json)"
-          echo "vulpi info --json: $info_out"
-          jq -e --arg v "$VERSION" '.command == "info" and .version == $v' <<< "$info_out"
+            info_out="$("${smoke}/vulpi" info --json)"
+            echo "vulpi info --json: $info_out"
+            jq -e --arg v "$VERSION" '.command == "info" and .version == $v' <<< "$info_out"
 
-          set +e
-          doc_out="$("${smoke}/vulpi" doctor --json)"
-          doc_rc=$?
-          set -e
-          echo "vulpi doctor --json (rc=$doc_rc): $doc_out"
-          jq -e '.command == "doctor" and (.checks | length > 0)' <<< "$doc_out"
+            set +e
+            doc_out="$("${smoke}/vulpi" doctor --json)"
+            doc_rc=$?
+            set -e
+            echo "vulpi doctor --json (rc=$doc_rc): $doc_out"
+            jq -e '.command == "doctor" and (.checks | length > 0)' <<< "$doc_out"
 
-          comp_out="$("${smoke}/vulpi" completion bash)"
-          grep -q "_vulpi" <<< "$comp_out"
+            comp_out="$("${smoke}/vulpi" completion bash)"
+            grep -q "_vulpi" <<< "$comp_out"
+          fi
 
       - name: Build, verify, package, and live-smoke (Linux arm64 glibc 2.35 container)
         if: matrix.kind == 'linux-glibc-container'
