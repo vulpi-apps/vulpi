@@ -469,3 +469,152 @@ fn test_menu_batch_accelerators_about_png_cache_and_emit_event_only() ! {
 	}
 	assert false, 'expected InvalidConfigError for unknown id in batch'
 }
+
+fn test_menu_in_place_mutations_preserve_tree_and_handle_errors() ! {
+	key := u64(778899)
+	items := [
+		MenuItem{
+			id:       'file_menu'
+			kind:     .submenu
+			label:    'File'
+			children: [
+				MenuItem{
+					id:          'save'
+					label:       'Save'
+					accelerator: 'CmdOrCtrl+S'
+					enabled:     false
+				},
+				MenuItem{
+					id:       'autosave'
+					label:    'Autosave'
+					is_check: true
+					checked:  false
+					enabled:  true
+				},
+				MenuItem{
+					id:          'close_tab'
+					label:       'Close Tab'
+					accelerator: 'CmdOrCtrl+W'
+					enabled:     true
+				},
+			]
+		},
+	]
+	store_menu_tree(key, items)
+	defer { store_menu_tree(key, []MenuItem{}) }
+
+	// Single-item mutations preserve sibling state.
+	t1 := mutate_stored_menu_tree(key, 'save', .set_enabled, '', true)!
+	store_menu_tree(key, t1)
+	t2 := mutate_stored_menu_tree(key, 'autosave', .set_checked, '', true)!
+	store_menu_tree(key, t2)
+	t3 := mutate_stored_menu_tree(key, 'close_tab', .set_accelerator, 'Ctrl+Shift+W', false)!
+	store_menu_tree(key, t3)
+	assert t3[0].children[0].enabled
+	assert t3[0].children[0].accelerator == 'CmdOrCtrl+S'
+	assert t3[0].children[1].checked
+	assert t3[0].children[2].accelerator == 'Ctrl+Shift+W'
+
+	// Missing ID errors across set_enabled, set_checked, set_accelerator.
+	for kind in [MenuMutationKind.set_enabled, .set_checked, .set_accelerator] {
+		mut missed := false
+		mutate_stored_menu_tree(key, 'missing_id', kind, 'Ctrl+K', true) or {
+			assert err is InvalidConfigError
+			missed = true
+		}
+		assert missed
+	}
+
+	// Closed view errors and native nil-handle safety per platform.
+	$if linux {
+		closed_wv := LinuxWebView{
+			closed:     true
+			bridge_ctx: unsafe { nil }
+		}
+		mut err_count := 0
+		closed_wv.set_enabled('save', false) or { err_count++ }
+		closed_wv.set_checked('autosave', true) or { err_count++ }
+		closed_wv.set_accelerator('save', 'Ctrl+S') or { err_count++ }
+		closed_wv.set_accelerators({
+			'save': 'Ctrl+K'
+		}) or { err_count++ }
+		assert err_count == 4
+
+		if has_display() {
+			mut wv := new_linux_webview(Config{
+				app_id:  'dev.vulpi.desk11test'
+				title:   'DESK11'
+				url:     'about:blank'
+				visible: false
+			}) or {
+				if err is NoDisplayError {
+					return
+				}
+				return err
+			}
+			defer { wv.close() }
+			wv.set_menu(items)!
+			wv.set_enabled('save', true)!
+			wv.set_checked('autosave', true)!
+			wv.set_accelerator('save', 'Ctrl+Shift+S')!
+			wv.set_accelerators({
+				'save':      ''
+				'close_tab': 'Ctrl+Alt+W'
+			})!
+			mut mreg := unsafe { g_menu_trees }
+			mreg.mu.lock()
+			stored := mreg.trees[u64(wv.window)].clone()
+			mreg.mu.unlock()
+			assert stored.len == 1
+			assert stored[0].children[0].enabled
+			assert stored[0].children[0].accelerator == ''
+			assert stored[0].children[1].checked
+			assert stored[0].children[2].accelerator == 'Ctrl+Alt+W'
+
+			mut missing_err := false
+			wv.set_enabled('nonexistent', true) or {
+				assert err is InvalidConfigError
+				missing_err = true
+			}
+			assert missing_err
+		}
+	} $else $if darwin {
+		unsafe {
+			assert C.vulpi_darwin_menu_update_item_enabled(nil, c'save', 1) == 0
+			assert C.vulpi_darwin_menu_update_item_checked(nil, c'autosave', 1) == 0
+			assert C.vulpi_darwin_menu_update_item_accelerator(nil, c'save', c'Ctrl+S') == 0
+			assert C.vulpi_darwin_menu_update_accelerators(nil, nil, nil, 0) == 0
+		}
+		closed_wv := DarwinWebView{
+			closed:     true
+			bridge_ctx: unsafe { nil }
+		}
+		mut err_count := 0
+		closed_wv.set_enabled('save', false) or { err_count++ }
+		closed_wv.set_checked('autosave', true) or { err_count++ }
+		closed_wv.set_accelerator('save', 'Ctrl+S') or { err_count++ }
+		closed_wv.set_accelerators({
+			'save': 'Ctrl+K'
+		}) or { err_count++ }
+		assert err_count == 4
+	} $else $if windows {
+		unsafe {
+			assert C.vulpi_wv2_menu_update_item_enabled(nil, c'save', 1) == 0
+			assert C.vulpi_wv2_menu_update_item_checked(nil, c'autosave', 1) == 0
+			assert C.vulpi_wv2_menu_update_item_accelerator(nil, c'save', c'Ctrl+S') == 0
+			assert C.vulpi_wv2_menu_update_accelerators(nil, nil, nil, 0) == 0
+		}
+		closed_wv := WindowsWebView{
+			closed:     true
+			bridge_ctx: unsafe { nil }
+		}
+		mut err_count := 0
+		closed_wv.set_enabled('save', false) or { err_count++ }
+		closed_wv.set_checked('autosave', true) or { err_count++ }
+		closed_wv.set_accelerator('save', 'Ctrl+S') or { err_count++ }
+		closed_wv.set_accelerators({
+			'save': 'Ctrl+K'
+		}) or { err_count++ }
+		assert err_count == 4
+	}
+}

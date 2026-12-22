@@ -2031,6 +2031,8 @@ mut:
 	accel_batch    map[string]string
 	saved_dialog   bool
 	installed_menu []hosts.DesktopMenuItem
+	open_paths     []string
+	save_path      string
 }
 
 fn (mut m MockExtendedWindowAndMenuHost) set_window_title(_id int, _title string) ! {}
@@ -2132,11 +2134,23 @@ fn (mut m MockExtendedWindowAndMenuHost) menu_set_checked(_id string, _checked b
 fn (mut m MockExtendedWindowAndMenuHost) menu_set_enabled(_id string, _enabled bool) ! {}
 
 fn (mut m MockExtendedWindowAndMenuHost) dialog_open(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
+	if m.open_paths.len > 0 {
+		return hosts.DesktopDialogPayload{
+			path:  m.open_paths[0]
+			paths: m.open_paths.clone()
+		}
+	}
 	return hosts.DesktopDialogPayload{ cancelled: true }
 }
 
 fn (mut m MockExtendedWindowAndMenuHost) dialog_save(_inp hosts.DesktopDialogInput) !hosts.DesktopDialogPayload {
 	m.saved_dialog = true
+	if m.save_path != '' {
+		return hosts.DesktopDialogPayload{
+			path:  m.save_path
+			paths: [m.save_path]
+		}
+	}
 	return hosts.DesktopDialogPayload{ cancelled: true }
 }
 
@@ -2379,4 +2393,267 @@ fn test_gate2_repairs_idle_start_menu_desk12_http_and_opener_security() ! {
 		child_denied = true
 	}
 	assert child_denied
+}
+
+fn test_sec6_exact_picked_target_dialog_and_fs_token_enforcement() ! {
+	base := os.join_path(os.temp_dir(), 'vulpi_sec6_adapters_${os.getpid()}')
+	sandbox_dir := os.join_path(base, 'sandbox')
+	picked_dir := os.join_path(base, 'picked')
+	os.mkdir_all(sandbox_dir)!
+	os.mkdir_all(picked_dir)!
+	defer {
+		os.rmdir_all(base) or {}
+	}
+
+	save_target := os.join_path(picked_dir, 'saved-report.txt')
+	bytes_target := os.join_path(picked_dir, 'saved-bin.dat')
+	other_target := os.join_path(picked_dir, 'disallowed.txt')
+	open_target_1 := os.join_path(picked_dir, 'input-1.txt')
+	open_target_2 := os.join_path(picked_dir, 'input-2.txt')
+	os.write_file(other_target, 'untouched')!
+	os.write_file(open_target_1, 'hello-read-1')!
+	os.write_file(open_target_2, 'hello-read-2')!
+
+	scoped := fs.new_scoped_fs(sandbox_dir)!
+	mut logger := log.new_logger(.info)
+	mut perms := capabilities.new_permission_set()
+	for win in ['main', 'secondary'] {
+		for cmd in [command_dialog_save, command_dialog_open, command_fs_write, command_fs_write_bytes,
+			command_fs_read, command_fs_read_bytes, command_fs_stat, command_fs_export_file] {
+			perms.grant(capabilities.Capability{
+				window:  win
+				command: cmd
+			})
+		}
+	}
+	ads := new_adapters_with_options(
+		fs_root: scoped
+		logger:  logger
+		perms:   perms
+		window:  'main'
+	)
+	mut gr := capabilities.new_grant_registry()
+	ads.set_grants(mut gr)
+	mut host := &MockExtendedWindowAndMenuHost{
+		save_path:  save_target
+		open_paths: [open_target_1, open_target_2]
+	}
+	ads.set_desktop_host(host)
+
+	mut router := ipc.new_router()
+	ads.register_with_specs(mut router)!
+
+	// 1. dialog.save(exact: true) issues a one-time token and NO reusable DynamicGrant.
+	save_raw := router.dispatch(ipc.new_message('s1', command_dialog_save, '{"exact":true}'))!
+	save_res := json2.decode[DesktopDialogPayload](save_raw)!
+	assert save_res.path == save_target
+	assert save_res.token.len == 32
+	assert save_res.tokens == [save_res.token]
+	assert save_res.granted_ids.len == 0
+	assert !gr.check(save_target, .write, 'main')
+
+	// Cross-window replay on a second window must fail without consuming the token.
+	ads_other := new_adapters_with_options(
+		fs_root: scoped
+		logger:  logger
+		perms:   perms
+		window:  'secondary'
+	)
+	ads_other.set_grants(mut gr)
+	mut router_other := ipc.new_router()
+	ads_other.register_with_specs(mut router_other)!
+	mut cross_win_denied := false
+	router_other.dispatch(ipc.new_message('cw1', command_fs_write, json2.encode({
+		'token':   json2.Any(save_res.token)
+		'content': json2.Any('hijacked')
+	}))) or {
+		cross_win_denied = err.msg().contains('webview mismatch')
+	}
+	assert cross_win_denied
+
+	// Supplying a different disallowed path with the write token fails without writing.
+	mut path_mismatch_denied := false
+	router.dispatch(ipc.new_message('pm1', command_fs_write, json2.encode({
+		'token':   json2.Any(save_res.token)
+		'path':    json2.Any(other_target)
+		'content': json2.Any('overwrite-evil')
+	}))) or {
+		path_mismatch_denied = err.msg().contains('mismatch')
+	}
+	assert path_mismatch_denied
+	assert os.read_file(other_target)! == 'untouched'
+
+	// Legacy path-only write without token fails because exact mode left no DynamicGrant.
+	mut path_bypass_denied := false
+	router.dispatch(ipc.new_message('bp1', command_fs_write, json2.encode({
+		'path':    json2.Any(save_target)
+		'content': json2.Any('bypass')
+	}))) or {
+		path_bypass_denied = err.msg().contains('denied')
+	}
+	assert path_bypass_denied
+
+	// Consuming the exact token via fs.write succeeds ONCE and creates the exact picked file.
+	w1 := router.dispatch(ipc.new_message('fw1', command_fs_write, json2.encode({
+		'token':   json2.Any(save_res.token)
+		'content': json2.Any('exact-content-ok')
+	})))!
+	assert w1 == 'ok'
+	assert os.read_file(save_target)! == 'exact-content-ok'
+
+	// Second reuse with the same consumed token must fail.
+	mut replay_denied := false
+	router.dispatch(ipc.new_message('fw2', command_fs_write, json2.encode({
+		'token':   json2.Any(save_res.token)
+		'content': json2.Any('replay')
+	}))) or {
+		replay_denied = err.msg().contains('unknown or already consumed')
+	}
+	assert replay_denied
+
+	// 2. fs.write_bytes with exact token works once and rejects replay.
+	host.save_path = bytes_target
+	save_b_res := json2.decode[DesktopDialogPayload](router.dispatch(ipc.new_message('s2',
+		command_dialog_save, '{"exact":true}'))!)!
+	assert save_b_res.token.len == 32
+	wb1 := router.dispatch(ipc.new_message('fwb1', command_fs_write_bytes, json2.encode({
+		'token':    json2.Any(save_b_res.token)
+		'data_b64': json2.Any(base64.encode('bin-exact'.bytes()))
+	})))!
+	assert wb1 == 'ok'
+	assert os.read_bytes(bytes_target)! == 'bin-exact'.bytes()
+	mut wb_replay := false
+	router.dispatch(ipc.new_message('fwb2', command_fs_write_bytes, json2.encode({
+		'token':    json2.Any(save_b_res.token)
+		'data_b64': json2.Any(base64.encode('bin-again'.bytes()))
+	}))) or {
+		wb_replay = true
+	}
+	assert wb_replay
+
+	// 3. dialog.open(exact: true, multiple: true) issues read-only tokens; write is rejected; read/stat succeed once.
+	mut dir_exact_denied := false
+	router.dispatch(ipc.new_message('do-dir', command_dialog_open, '{"exact":true,"directory":true}')) or {
+		dir_exact_denied = err.msg().contains('directory')
+	}
+	assert dir_exact_denied
+
+	open_res := json2.decode[DesktopDialogPayload](router.dispatch(ipc.new_message('do1',
+		command_dialog_open, '{"exact":true,"multiple":true}'))!)!
+	assert open_res.paths == [open_target_1, open_target_2]
+	assert open_res.tokens.len == 2
+	assert open_res.granted_ids.len == 0
+
+	// Read-only token from dialog.open cannot be used for fs.write.
+	mut write_with_read_tok := false
+	router.dispatch(ipc.new_message('wr-deny', command_fs_write, json2.encode({
+		'token':   json2.Any(open_res.tokens[0])
+		'content': json2.Any('evil')
+	}))) or {
+		write_with_read_tok = err.msg().contains('mode denied')
+	}
+	assert write_with_read_tok
+
+	// Read token works once for fs.read, and second token works once for fs.read_bytes.
+	assert router.dispatch(ipc.new_message('fr1', command_fs_read, json2.encode({
+		'token': json2.Any(open_res.tokens[0])
+	})))! == 'hello-read-1'
+	mut fr_replay := false
+	router.dispatch(ipc.new_message('fr2', command_fs_read, json2.encode({
+		'token': json2.Any(open_res.tokens[0])
+	}))) or {
+		fr_replay = true
+	}
+	assert fr_replay
+
+	rb_out := json2.decode[BinaryReadPayload](router.dispatch(ipc.new_message('frb1',
+		command_fs_read_bytes, json2.encode({
+			'token': json2.Any(open_res.tokens[1])
+		})))!)!
+	assert base64.decode(rb_out.data_b64) == 'hello-read-2'.bytes()
+
+	// 4. Legacy non-exact dialog + path-only fs.write / fs.read remain backward compatible.
+	assert router.dispatch(ipc.new_message('leg-w', command_fs_write, json2.encode({
+		'path':    json2.Any('legacy.txt')
+		'content': json2.Any('legacy-ok')
+	})))! == 'ok'
+	assert router.dispatch(ipc.new_message('leg-r', command_fs_read, 'legacy.txt'))! == 'legacy-ok'
+	leg_save := json2.decode[DesktopDialogPayload](router.dispatch(ipc.new_message('leg-s',
+		command_dialog_save, '{}'))!)!
+	assert leg_save.token == ''
+	assert leg_save.tokens.len == 0
+	assert leg_save.granted_ids.len == 1
+
+	// 5. fs.export_file with PickedTargetToken (dialog.save exact -> fs.export_file token without dst).
+	export_target := os.join_path(picked_dir, 'exported-via-token.txt')
+	host.save_path = export_target
+	export_tok_res := json2.decode[DesktopDialogPayload](router.dispatch(ipc.new_message('s-exp',
+		command_dialog_save, '{"exact":true}'))!)!
+	assert export_tok_res.token.len == 32
+
+	// Mismatched dst path paired with token fails without consuming token or writing other_target.
+	mut exp_dst_mismatch := false
+	router.dispatch(ipc.new_message('exp-bad-dst', command_fs_export_file, json2.encode({
+		'src':       json2.Any('legacy.txt')
+		'dst':       json2.Any(other_target)
+		'token':     json2.Any(export_tok_res.token)
+		'overwrite': json2.Any(true)
+	}))) or {
+		exp_dst_mismatch = err.msg().contains('mismatch')
+	}
+	assert exp_dst_mismatch
+	assert os.read_file(other_target)! == 'untouched'
+
+	// Missing src fails cleanly without burning the valid token.
+	mut exp_missing_src := false
+	router.dispatch(ipc.new_message('exp-no-src', command_fs_export_file, json2.encode({
+		'src':   json2.Any('does-not-exist.txt')
+		'token': json2.Any(export_tok_res.token)
+	}))) or {
+		exp_missing_src = true
+	}
+	assert exp_missing_src
+
+	// Valid export succeeds once with token only (no dst) and returns canonical path.
+	exp_out := router.dispatch(ipc.new_message('exp-ok', command_fs_export_file, json2.encode({
+		'src':       json2.Any('legacy.txt')
+		'token':     json2.Any(export_tok_res.token)
+		'overwrite': json2.Any(false)
+	})))!
+	assert os.read_file(export_target)! == 'legacy-ok'
+	assert exp_out == os.real_path(export_target)
+
+	// Reusing the same token or omitting token without DynamicGrant fails.
+	mut exp_replay := false
+	router.dispatch(ipc.new_message('exp-replay', command_fs_export_file, json2.encode({
+		'src':       json2.Any('legacy.txt')
+		'token':     json2.Any(export_tok_res.token)
+		'overwrite': json2.Any(true)
+	}))) or {
+		exp_replay = err.msg().contains('unknown or already consumed')
+	}
+	assert exp_replay
+
+	mut exp_no_grant := false
+	router.dispatch(ipc.new_message('exp-nogrant', command_fs_export_file, json2.encode({
+		'src':       json2.Any('legacy.txt')
+		'dst':       json2.Any(export_target)
+		'overwrite': json2.Any(true)
+	}))) or {
+		exp_no_grant = err.msg().contains('denied')
+	}
+	assert exp_no_grant
+
+	// Verify CommandSpec parity for dialog.open, dialog.save, and fs.export_file.
+	specs := router.specs()
+	exp_specs := specs.filter(it.command == command_fs_export_file)
+	assert exp_specs.len == 1
+	assert exp_specs[0].input_fields.any(it.name == 'token' && !it.required)
+	for dlg_cmd in [command_dialog_open, command_dialog_save] {
+		dlg_specs := specs.filter(it.command == dlg_cmd)
+		assert dlg_specs.len == 1
+		assert dlg_specs[0].input_fields.any(it.name == 'exact' && !it.required)
+		assert dlg_specs[0].output_fields.any(it.name == 'token')
+		assert dlg_specs[0].output_fields.any(it.name == 'tokens')
+	}
 }

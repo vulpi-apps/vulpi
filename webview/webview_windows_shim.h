@@ -220,6 +220,19 @@ void vulpi_wv2_run(void *handle);
 // Install a window menu bar or clear it when count is zero.
 int vulpi_wv2_menu_set(void *handle, const VulpiMenuEntry *entries, int count);
 
+// Update native Win32 menu item enabled state in-place without rebuilding HMENU.
+int vulpi_wv2_menu_update_item_enabled(void *handle, const char *id, int enabled);
+
+// Update native Win32 menu item check state in-place without rebuilding HMENU.
+int vulpi_wv2_menu_update_item_checked(void *handle, const char *id, int checked);
+
+// Update a single Win32 menu item accelerator and label in-place.
+int vulpi_wv2_menu_update_item_accelerator(void *handle, const char *id, const char *accel);
+
+// Atomically update multiple Win32 menu item accelerators and HACCEL in-place.
+int vulpi_wv2_menu_update_accelerators(void *handle, const char * const *ids,
+    const char * const *accels, int count);
+
 // Queue a native popup at the pointer; it is tracked by the message loop.
 int vulpi_wv2_menu_popup(void *handle, const VulpiMenuEntry *entries, int count);
 

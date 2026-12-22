@@ -238,6 +238,8 @@ pub:
 	grant bool = true
 	// grant_persistent marks issued grants persistent when true.
 	grant_persistent bool
+	// exact issues one-time `PickedTargetToken`s bound to exact chosen paths (`SEC-6`).
+	exact bool
 	// webview_id scopes issued grants to a webview identifier (default `a.window`).
 	webview_id string
 }
@@ -253,6 +255,10 @@ pub:
 	paths []string
 	// granted_ids lists dynamic grant IDs issued for the chosen paths.
 	granted_ids []string
+	// token is the primary one-time `PickedTargetToken` when `exact: true` (`SEC-6`).
+	token string
+	// tokens lists one-time `PickedTargetToken`s for each chosen path when `exact: true` (`SEC-6`).
+	tokens []string
 }
 
 // DesktopMessageInput parses JSON arguments for `dialog.message`.

@@ -199,4 +199,22 @@ fn test_exact_picked_target_token_issue_mismatch_and_replay() ! {
 		revoked_err = true
 	}
 	assert revoked_err
+
+	// consume_picked_target_token_by_id_at resolves raw_path when expected_raw_path is omitted,
+	// rejects mismatched expected_raw_path without consuming, and consumes once on valid access.
+	tok4 := reg.grant_exact_picked_target_at('/tmp/by-id.txt', .write, 'main', 2000, 1000)!
+	mut id_mismatch := false
+	reg.consume_picked_target_token_by_id_at(tok4.token, '/tmp/other.txt', .write, 'main',
+		1100) or {
+		id_mismatch = err.msg().contains('mismatch')
+	}
+	assert id_mismatch
+	resolved := reg.consume_picked_target_token_by_id_at(tok4.token, '', .write, 'main',
+		1150)!
+	assert resolved.raw_path == '/tmp/by-id.txt'
+	mut id_replay := false
+	reg.consume_picked_target_token_by_id_at(tok4.token, '', .write, 'main', 1151) or {
+		id_replay = err.msg().contains('unknown or already consumed')
+	}
+	assert id_replay
 }

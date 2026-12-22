@@ -547,6 +547,7 @@ typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 struct VulpiDarwinHandle {
 	NSWindow *window;
 	NSMenu *menu;
+	NSMutableDictionary<NSString *, NSMenuItem *> *menuIdMap;
 	WKWebView *webView;
 	VulpiDarwinBridgeHandler *handler;
 	VulpiDarwinSchemeHandler *schemeHandler;
@@ -1456,6 +1457,10 @@ void vulpi_darwin_destroy(void *handle_ptr) {
 		[handle->menu release];
 		handle->menu = nil;
 	}
+	if (handle->menuIdMap != nil) {
+		[handle->menuIdMap release];
+		handle->menuIdMap = nil;
+	}
 	vulpi_darwin_remove_tray(handle);
 	// Disable the bridge before releasing anything it can reach.
 	if (handle->handler != nil) {
@@ -2032,7 +2037,8 @@ static NSString *vulpi_darwin_parse_accel(const char *canon, NSEventModifierFlag
 // The returned root is owned by the caller. NSMenu owns its items,
 // and a submenu is retained by its parent item.
 static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
-    const VulpiMenuEntry *entries, int count) {
+    const VulpiMenuEntry *entries, int count,
+    NSMutableDictionary<NSString *, NSMenuItem *> *idMap) {
 	WKWebView *view = handle != NULL ? handle->webView : nil;
 	NSMenu *root = [[NSMenu alloc] initWithTitle:@""];
 	[root setAutoenablesItems:NO];
@@ -2193,11 +2199,49 @@ static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
 				[img release];
 			}
 		}
+		if (entry->id != NULL && entry->id[0] != '\0') {
+			NSString *eid = [NSString stringWithUTF8String:entry->id];
+			if (eid != nil) {
+				[item setRepresentedObject:eid];
+				if (idMap != nil) {
+					idMap[eid] = item;
+				}
+			}
+		}
 		[parent addItem:item];
 		[item release];
 	}
 	free(parents);
 	return root;
+}
+
+static NSMenuItem *vulpi_darwin_find_menu_item_recursive(NSMenu *menu, NSString *targetId) {
+	if (menu == nil || targetId == nil) return nil;
+	for (NSMenuItem *item in [menu itemArray]) {
+		id rep = [item representedObject];
+		if ([rep isKindOfClass:[NSString class]] && [(NSString *)rep isEqualToString:targetId]) {
+			return item;
+		}
+		if ([item hasSubmenu]) {
+			NSMenuItem *found = vulpi_darwin_find_menu_item_recursive([item submenu], targetId);
+			if (found != nil) return found;
+		}
+	}
+	return nil;
+}
+
+static NSMenuItem *vulpi_darwin_lookup_menu_item(VulpiDarwinHandle *handle, const char *id) {
+	if (handle == NULL || handle->closed || id == NULL || id[0] == '\0') return nil;
+	NSString *targetId = [NSString stringWithUTF8String:id];
+	if (targetId == nil) return nil;
+	if (handle->menuIdMap != nil) {
+		NSMenuItem *mapped = handle->menuIdMap[targetId];
+		if (mapped != nil) return mapped;
+	}
+	if (handle->menu != nil) {
+		return vulpi_darwin_find_menu_item_recursive(handle->menu, targetId);
+	}
+	return nil;
 }
 
 void vulpi_darwin_set_menu_hooks(void *handle_ptr, VulpiMenuCheckToggleFn check_fn,
@@ -2219,13 +2263,107 @@ int vulpi_darwin_menu_set(void *handle_ptr, const VulpiMenuEntry *entries, int c
 	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
 	if (handle == NULL || handle->closed) return 0;
 	@autoreleasepool {
-		NSMenu *menu = count > 0 ? vulpi_darwin_menu_build(handle, entries, count) : nil;
-		if (count > 0 && menu == nil) return 0;
+		NSMutableDictionary<NSString *, NSMenuItem *> *idMap =
+		    count > 0 ? [[NSMutableDictionary alloc] init] : nil;
+		NSMenu *menu = count > 0 ? vulpi_darwin_menu_build(handle, entries, count, idMap) : nil;
+		if (count > 0 && menu == nil) {
+			[idMap release];
+			return 0;
+		}
 		if (menu != nil || (handle->menu != nil && [NSApp mainMenu] == handle->menu)) {
 			[NSApp setMainMenu:menu];
 		}
 		[handle->menu release];
 		handle->menu = menu;
+		[handle->menuIdMap release];
+		handle->menuIdMap = idMap;
+	}
+	return 1;
+}
+
+int vulpi_darwin_menu_update_item_enabled(void *handle_ptr, const char *id, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->menu == nil || id == NULL || id[0] == '\0') {
+		return 0;
+	}
+	@autoreleasepool {
+		NSMenuItem *item = vulpi_darwin_lookup_menu_item(handle, id);
+		if (item == nil) return 0;
+		[item setEnabled:(enabled != 0)];
+	}
+	return 1;
+}
+
+int vulpi_darwin_menu_update_item_checked(void *handle_ptr, const char *id, int checked) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->menu == nil || id == NULL || id[0] == '\0') {
+		return 0;
+	}
+	@autoreleasepool {
+		NSMenuItem *item = vulpi_darwin_lookup_menu_item(handle, id);
+		if (item == nil || [item hasSubmenu]) return 0;
+		[item setState:(checked != 0 ? NSControlStateValueOn : NSControlStateValueOff)];
+	}
+	return 1;
+}
+
+int vulpi_darwin_menu_update_item_accelerator(void *handle_ptr, const char *id, const char *accel) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->menu == nil || id == NULL || id[0] == '\0') {
+		return 0;
+	}
+	@autoreleasepool {
+		NSMenuItem *item = vulpi_darwin_lookup_menu_item(handle, id);
+		if (item == nil || [item hasSubmenu]) return 0;
+		NSEventModifierFlags mods = 0;
+		NSString *keyEq = @"";
+		if (accel != NULL && accel[0] != '\0') {
+			keyEq = vulpi_darwin_parse_accel(accel, &mods);
+			if (keyEq == nil || [keyEq length] == 0) return 0;
+		}
+		[item setKeyEquivalent:keyEq];
+		[item setKeyEquivalentModifierMask:([keyEq length] > 0 ? mods : 0)];
+	}
+	return 1;
+}
+
+int vulpi_darwin_menu_update_accelerators(void *handle_ptr, const char * const *ids,
+    const char * const *accels, int count) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->menu == nil) return 0;
+	if (count <= 0) return 1;
+	if (ids == NULL || accels == NULL) return 0;
+	@autoreleasepool {
+		NSMutableArray<NSMenuItem *> *items = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+		NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+		NSEventModifierFlags *mods = (NSEventModifierFlags *)calloc((size_t)count, sizeof(NSEventModifierFlags));
+		if (mods == NULL) return 0;
+		for (int i = 0; i < count; ++i) {
+			NSMenuItem *item = vulpi_darwin_lookup_menu_item(handle, ids[i]);
+			if (item == nil || [item hasSubmenu]) {
+				free(mods);
+				return 0;
+			}
+			NSEventModifierFlags itemMods = 0;
+			NSString *keyEq = @"";
+			const char *a = accels[i];
+			if (a != NULL && a[0] != '\0') {
+				keyEq = vulpi_darwin_parse_accel(a, &itemMods);
+				if (keyEq == nil || [keyEq length] == 0) {
+					free(mods);
+					return 0;
+				}
+			}
+			[items addObject:item];
+			[keys addObject:keyEq];
+			mods[i] = ([keyEq length] > 0) ? itemMods : 0;
+		}
+		for (int i = 0; i < count; ++i) {
+			NSMenuItem *item = items[(NSUInteger)i];
+			[item setKeyEquivalent:keys[(NSUInteger)i]];
+			[item setKeyEquivalentModifierMask:mods[i]];
+		}
+		free(mods);
 	}
 	return 1;
 }
@@ -2236,7 +2374,7 @@ int vulpi_darwin_menu_popup_at(void *handle_ptr, const VulpiMenuEntry *entries, 
 	if (handle == NULL || handle->closed || count <= 0) return 0;
 	@autoreleasepool {
 		WKWebView *view = handle->webView;
-		NSMenu *menu = vulpi_darwin_menu_build(handle, entries, count);
+		NSMenu *menu = vulpi_darwin_menu_build(handle, entries, count, nil);
 		if (menu == nil) return 0;
 		NSString *closedJs = nil;
 		if (closed_script != NULL && closed_script[0] != '\0') {

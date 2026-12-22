@@ -336,6 +336,23 @@ pub fn (mut r GrantRegistry) consume_picked_target_token_at(token string, raw_pa
 // consume_picked_target_token_scoped validates mode, webview_id, expiry, and exact
 // `raw_path` equality before consuming the one-time token (`SEC-6`).
 pub fn (mut r GrantRegistry) consume_picked_target_token_scoped(token string, raw_path string, mode GrantMode, webview_id string, now_unix i64) !PickedTargetToken {
+	if raw_path == '' {
+		return error('capabilities.grants: picked target path mismatch')
+	}
+	return r.consume_picked_target_token_by_id_at(token, raw_path, mode, webview_id,
+		now_unix)
+}
+
+// consume_picked_target_token_by_id validates mode, webview_id, expiry, and
+// optional exact `expected_raw_path` (when non-empty) before atomically consuming
+// the one-time token and returning its `PickedTargetToken` (`SEC-6`).
+pub fn (mut r GrantRegistry) consume_picked_target_token_by_id(token string, expected_raw_path string, mode GrantMode, webview_id string) !PickedTargetToken {
+	return r.consume_picked_target_token_by_id_at(token, expected_raw_path, mode, webview_id,
+		time.unix_now())
+}
+
+// consume_picked_target_token_by_id_at validates and consumes a token by ID at `now_unix`.
+pub fn (mut r GrantRegistry) consume_picked_target_token_by_id_at(token string, expected_raw_path string, mode GrantMode, webview_id string, now_unix i64) !PickedTargetToken {
 	clean_tok := token.trim_space()
 	if clean_tok == '' {
 		return error('capabilities.grants: picked target token must not be empty')
@@ -356,7 +373,7 @@ pub fn (mut r GrantRegistry) consume_picked_target_token_scoped(token string, ra
 	if !grant_mode_satisfies(entry.mode, mode) {
 		return error('capabilities.grants: picked target token mode denied')
 	}
-	if entry.raw_path != raw_path {
+	if expected_raw_path != '' && entry.raw_path != expected_raw_path {
 		return error('capabilities.grants: picked target path mismatch')
 	}
 	r.picked_tokens.delete(clean_tok)

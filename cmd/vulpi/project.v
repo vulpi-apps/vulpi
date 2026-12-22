@@ -434,6 +434,11 @@ pub fn make_build_plan_with_config(project_dir string, project_name string, entr
 		if min_ver != '' {
 			ver_flag := '-mmacosx-version-min=${min_ver}'
 			macos_cflags = if macos_cflags != '' { '${macos_cflags} ${ver_flag}' } else { ver_flag }
+			macos_ldflags = if macos_ldflags != '' {
+				'${macos_ldflags} ${ver_flag}'
+			} else {
+				ver_flag
+			}
 		}
 		if macos_cflags != '' {
 			cmd << '-cflags'

@@ -1481,7 +1481,12 @@ fn test_m6_sec5_sec11_cli3_to_cli11_and_pkg9() ! {
 			}
 		})!
 	assert mac_plan.build_cmd.join(' ').contains('-arch arm64')
-	assert mac_plan.build_cmd.join(' ').contains('-mmacosx-version-min=13.0')
+	cflags_idx := mac_plan.build_cmd.index('-cflags')
+	ldflags_idx := mac_plan.build_cmd.index('-ldflags')
+	assert cflags_idx >= 0
+		&& mac_plan.build_cmd[cflags_idx + 1].contains('-mmacosx-version-min=13.0')
+	assert ldflags_idx >= 0
+		&& mac_plan.build_cmd[ldflags_idx + 1].contains('-mmacosx-version-min=13.0')
 
 	// CLI-7 & CLI-8: check excludes node_modules/target/hidden dirs and creates empty assets stub when stale
 	chk_proj := os.join_path(root, 'chk-proj')

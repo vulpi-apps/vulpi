@@ -683,6 +683,31 @@ fn (a Adapters) issue_dialog_grants(res hosts.DesktopDialogPayload, inp hosts.De
 		return res
 	}
 	mut gr := a.grants()
+	if inp.exact {
+		if inp.directory {
+			return error('vulpi.plugins.adapters: exact picked target mode does not support directory selection')
+		}
+		if isnil(gr) {
+			return error('vulpi.plugins.adapters: GrantRegistry unavailable for exact picked target issuance')
+		}
+		mut toks := []string{cap: targets.len}
+		for raw_p in targets {
+			trimmed_p := raw_p.trim_space()
+			if trimmed_p == '' {
+				continue
+			}
+			pt := gr.grant_exact_picked_target(trimmed_p, mode, wv, 0)!
+			toks << pt.token
+		}
+		primary_tok := if toks.len > 0 { toks[0] } else { '' }
+		return hosts.DesktopDialogPayload{
+			cancelled: res.cancelled
+			path:      res.path
+			paths:     res.paths
+			token:     primary_tok
+			tokens:    toks
+		}
+	}
 	issued := gr.grant_dialog_paths(targets, mode, wv, inp.grant_persistent)!
 	mut ids := res.granted_ids.clone()
 	for g in issued {
@@ -729,7 +754,8 @@ pub fn (a Adapters) handle_dialog_save(msg ipc.Message) !string {
 	_ = a.resolve_webview_id(inp.webview_id)!
 	mut host := a.desktop_host()
 	res := host.dialog_save(inp)!
-	enriched := a.issue_dialog_grants(res, inp, .read_write)!
+	mode := if inp.exact { capabilities.GrantMode.write } else { capabilities.GrantMode.read_write }
+	enriched := a.issue_dialog_grants(res, inp, mode)!
 	return json2.encode(enriched)
 }
 
@@ -941,6 +967,7 @@ pub fn track_c_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'filters', kind: .array_type, required: false },
 				ipc.FieldSpec{ name: 'grant', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'grant_persistent', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'exact', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'webview_id', kind: .string_type, required: false },
 			]
 			output_type_name: 'DialogResult'
@@ -949,6 +976,8 @@ pub fn track_c_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'path', kind: .string_type },
 				ipc.FieldSpec{ name: 'paths', kind: .array_type },
 				ipc.FieldSpec{ name: 'granted_ids', kind: .array_type },
+				ipc.FieldSpec{ name: 'token', kind: .string_type },
+				ipc.FieldSpec{ name: 'tokens', kind: .array_type },
 			]
 		},
 		ipc.CommandSpec{
@@ -965,6 +994,7 @@ pub fn track_c_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'confirm_overwrite', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'grant', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'grant_persistent', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'exact', kind: .bool_type, required: false },
 				ipc.FieldSpec{ name: 'webview_id', kind: .string_type, required: false },
 			]
 			output_type_name: 'DialogResult'
@@ -973,6 +1003,8 @@ pub fn track_c_command_specs() []ipc.CommandSpec {
 				ipc.FieldSpec{ name: 'path', kind: .string_type },
 				ipc.FieldSpec{ name: 'paths', kind: .array_type },
 				ipc.FieldSpec{ name: 'granted_ids', kind: .array_type },
+				ipc.FieldSpec{ name: 'token', kind: .string_type },
+				ipc.FieldSpec{ name: 'tokens', kind: .array_type },
 			]
 		},
 		ipc.CommandSpec{

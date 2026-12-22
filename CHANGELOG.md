@@ -4,6 +4,27 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-22
+
+### Added
+
+- **Security, Native Menus, Docs & macOS Linker Flags (`SEC-6`, `DESK-11`, `IPC-11`, `PKG-9`):**
+  - Enforced exact-token capability matching across `plugins/adapters`, including
+    `fs.export_file` `token` support and `dialog.open`/`dialog.save` `CommandSpec` updates
+    (`SEC-6`).
+  - Added in-place `NSMenuItem` (macOS) and `HMENU` (Windows) menu item mutation and atomic
+    `menu.set_accelerators` parity (`DESK-11`).
+  - Documented `AdaptersOptions.json_responses` (default `false` backward compatibility vs
+    uniform `'{"ok":true}'` JSON opt-in, `@vulpi-apps/api` dual decoding, and dev vs release
+    `'not registered'` / `'not granted'` distinction) in `docs/KNOWN_LIMITS.md` (`IPC-11`).
+  - Propagated `-mmacosx-version-min` onto `macos_ldflags` alongside `macos_cflags` in
+    `cmd/vulpi/project.v` (`PKG-9`).
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.22.0`
+  to `0.22.1`.
+
 ## [0.22.0] - 2026-12-22
 
 ### Added

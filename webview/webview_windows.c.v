@@ -154,6 +154,18 @@ $if windows {
 	// vulpi_wv2_menu_set installs or clears the Win32 menu bar.
 	fn C.vulpi_wv2_menu_set(handle voidptr, entries voidptr, count i32) i32
 
+	// vulpi_wv2_menu_update_item_enabled updates a Win32 menu item's enabled state in-place.
+	fn C.vulpi_wv2_menu_update_item_enabled(handle voidptr, id &char, enabled i32) i32
+
+	// vulpi_wv2_menu_update_item_checked updates a Win32 menu item's check state in-place.
+	fn C.vulpi_wv2_menu_update_item_checked(handle voidptr, id &char, checked i32) i32
+
+	// vulpi_wv2_menu_update_item_accelerator updates a Win32 menu item's shortcut label and HACCEL in-place.
+	fn C.vulpi_wv2_menu_update_item_accelerator(handle voidptr, id &char, accel &char) i32
+
+	// vulpi_wv2_menu_update_accelerators atomically updates multiple Win32 menu shortcuts in-place.
+	fn C.vulpi_wv2_menu_update_accelerators(handle voidptr, ids &&char, accels &&char, count i32) i32
+
 	// vulpi_wv2_menu_popup queues a Win32 context menu at the pointer.
 	fn C.vulpi_wv2_menu_popup(handle voidptr, entries voidptr, count i32) i32
 

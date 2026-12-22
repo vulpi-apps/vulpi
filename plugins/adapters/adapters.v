@@ -769,7 +769,7 @@ pub fn register_process_info(mut router ipc.Router, a Adapters) {
 	})
 }
 
-// handle_fs_read handles `fs.read`: accepts a relative path or JSON `{"root","path"}`.
+// handle_fs_read handles `fs.read`: accepts a relative path or JSON `{"root","path","token"}`.
 pub fn (a Adapters) handle_fs_read(msg ipc.Message) !string {
 	a.require_capability(command_fs_read)!
 	trimmed := msg.payload.trim_space()
@@ -777,7 +777,11 @@ pub fn (a Adapters) handle_fs_read(msg ipc.Message) !string {
 		inp := json2.decode[FsRootPathInput](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid fs.read JSON: ${err.msg()}')
 		}
-		scoped, rel := a.resolve_fs_scope(inp.root, inp.path, .read)!
+		scoped, rel := if inp.token.trim_space() != '' {
+			a.resolve_fs_token_scope(inp.root, inp.path, inp.token, .read)!
+		} else {
+			a.resolve_fs_scope(inp.root, inp.path, .read)!
+		}
 		return scoped.read(rel)!
 	}
 	scoped, rel := a.resolve_fs_scope('', trimmed, .read)!
@@ -785,7 +789,7 @@ pub fn (a Adapters) handle_fs_read(msg ipc.Message) !string {
 }
 
 // handle_fs_write handles `fs.write`: accepts `<path>\n<content>` or JSON
-// `{"root","path","content"}` and writes atomically with `0600`.
+// `{"root","path","token","content"}` and writes atomically with `0600`.
 pub fn (a Adapters) handle_fs_write(msg ipc.Message) !string {
 	a.require_capability(command_fs_write)!
 	trimmed := msg.payload.trim_space()
@@ -793,14 +797,18 @@ pub fn (a Adapters) handle_fs_write(msg ipc.Message) !string {
 		inp := json2.decode[FsRootWriteInput](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid fs.write JSON: ${err.msg()}')
 		}
-		scoped, rel := a.resolve_fs_scope(inp.root, inp.path, .write)!
+		scoped, rel := if inp.token.trim_space() != '' {
+			a.resolve_fs_token_scope(inp.root, inp.path, inp.token, .write)!
+		} else {
+			a.resolve_fs_scope(inp.root, inp.path, .write)!
+		}
 		scoped.write_bytes_atomic(rel, inp.content.bytes(), 0o600)!
-		return 'ok'
+		return a.ok_result()
 	}
 	path, content := split_write_payload(msg.payload)!
 	scoped, rel := a.resolve_fs_scope('', path, .write)!
 	scoped.write(rel, content)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // handle_fs_list handles `fs.list`: accepts a path or JSON `{"root","path"}`.
@@ -828,7 +836,11 @@ pub fn (a Adapters) handle_fs_stat(msg ipc.Message) !string {
 		inp := json2.decode[FsRootPathInput](trimmed) or {
 			return error('vulpi.plugins.adapters: invalid fs.stat JSON: ${err.msg()}')
 		}
-		scoped, rel := a.resolve_fs_scope(inp.root, inp.path, .read)!
+		scoped, rel := if inp.token.trim_space() != '' {
+			a.resolve_fs_token_scope(inp.root, inp.path, inp.token, .read)!
+		} else {
+			a.resolve_fs_scope(inp.root, inp.path, .read)!
+		}
 		return json2.encode(scoped.stat(rel)!)
 	}
 	scoped, rel := a.resolve_fs_scope('', trimmed, .read)!
@@ -2110,13 +2122,15 @@ fn (a Adapters) resolve_secure_storage_app_id(requested string) !string {
 }
 
 struct FsRootPathInput {
-	root string
-	path string
+	root  string
+	path  string
+	token string
 }
 
 struct FsRootWriteInput {
 	root    string
 	path    string
+	token   string
 	content string
 }
 
@@ -2138,12 +2152,14 @@ struct FsExportInput {
 	root      string
 	src       string
 	dst       string
+	token     string
 	overwrite bool
 }
 
 struct FsReadBytesInput {
 	root   string
 	path   string
+	token  string
 	binary bool
 }
 
@@ -2151,6 +2167,7 @@ struct FsWriteBytesV2Input {
 mut:
 	root        string
 	path        string
+	token       string
 	data_b64    string
 	binary_url  string
 	binary_id   string
@@ -2277,6 +2294,35 @@ fn (a Adapters) resolve_fs_scope(root_name string, path string, mode capabilitie
 	}
 	mr := a.multi_root()
 	return mr.resolve_access(trimmed_root, path, mode, a.window)
+}
+
+// resolve_fs_token_scope validates and consumes a one-time `PickedTargetToken`
+// (`SEC-6`) and resolves a `ScopedFs` + relative filename confined exclusively
+// to that exact target path.
+fn (a Adapters) resolve_fs_token_scope(root_name string, raw_path string, token string, mode capabilities.GrantMode) !(fs.ScopedFs, string) {
+	if root_name.trim_space() != '' {
+		return error('vulpi.plugins.adapters: exact picked target token cannot be combined with a named root')
+	}
+	mut gr := a.grants()
+	if isnil(gr) {
+		return error('vulpi.plugins.adapters: GrantRegistry unavailable for picked target token validation')
+	}
+	consumed := gr.consume_picked_target_token_by_id(token, raw_path, mode, a.window)!
+	if os.is_dir(consumed.raw_path) {
+		return error('vulpi.plugins.adapters: exact picked target token path must not be a directory')
+	}
+	if !os.is_abs_path(consumed.raw_path) {
+		if a.state != unsafe { nil } && !a.state.has_scoped_fs {
+			return error('vulpi.plugins.adapters: fs_root is not configured')
+		}
+		return a.scoped, consumed.raw_path
+	}
+	parent := os.dir(consumed.raw_path)
+	leaf := os.file_name(consumed.raw_path)
+	if leaf == '' || leaf == '.' || leaf == '..' {
+		return error('vulpi.plugins.adapters: invalid exact picked target filename "${consumed.raw_path}"')
+	}
+	return fs.new_scoped_fs(parent)!, leaf
 }
 
 // register_extended_plugins registers all Track B+D+F IPC commands on `router`.
@@ -2553,6 +2599,16 @@ pub fn (a Adapters) handle_fs_export_file(msg ipc.Message) !string {
 	inp := json2.decode[FsExportInput](msg.payload) or {
 		return error('vulpi.plugins.adapters: invalid fs.export_file JSON: ${err.msg()}')
 	}
+	if inp.token.trim_space() != '' {
+		src_fs, src_rel := a.resolve_fs_scope(inp.root, inp.src, .read)!
+		data := src_fs.read_bytes(src_rel)!
+		dst_scope, dst_leaf := a.resolve_fs_token_scope('', inp.dst, inp.token, .write)!
+		if !inp.overwrite && dst_scope.exists(dst_leaf) {
+			return error('vulpi.plugins.fs: export destination already exists: "${dst_leaf}"')
+		}
+		dst_scope.write_bytes_atomic(dst_leaf, data, 0o600)!
+		return dst_scope.canonical_path(dst_leaf)
+	}
 	if inp.root.trim_space() == '' && !os.is_abs_path(inp.src) {
 		mr := a.multi_root()
 		if !isnil(a.grants()) && !a.grants().check(inp.dst, .write, a.window) {
@@ -2568,7 +2624,7 @@ pub fn (a Adapters) handle_fs_export_file(msg ipc.Message) !string {
 	}, a.window)
 }
 
-// handle_fs_read_bytes_v2 supports legacy string paths, multi-root JSON, and `BinaryStore`.
+// handle_fs_read_bytes_v2 supports legacy string paths, multi-root JSON, one-time tokens, and `BinaryStore`.
 fn (a Adapters) handle_fs_read_bytes_v2(msg ipc.Message) !string {
 	trimmed := msg.payload.trim_space()
 	inp := if trimmed.starts_with('{') {
@@ -2580,7 +2636,11 @@ fn (a Adapters) handle_fs_read_bytes_v2(msg ipc.Message) !string {
 			path: trimmed
 		}
 	}
-	scoped, rel := a.resolve_fs_scope(inp.root, inp.path, .read)!
+	scoped, rel := if inp.token.trim_space() != '' {
+		a.resolve_fs_token_scope(inp.root, inp.path, inp.token, .read)!
+	} else {
+		a.resolve_fs_scope(inp.root, inp.path, .read)!
+	}
 	data := scoped.read_bytes(rel)!
 	if inp.binary {
 		mut st := a.state
@@ -2622,6 +2682,13 @@ fn merge_fs_write_meta_map(mut inp FsWriteBytesV2Input, m map[string]json2.Any) 
 		if v := m['path'] {
 			if v is string {
 				inp.path = v
+			}
+		}
+	}
+	if inp.token == '' {
+		if v := m['token'] {
+			if v is string {
+				inp.token = v
 			}
 		}
 	}
@@ -2686,16 +2753,30 @@ fn decode_fs_write_bytes_v2_input(payload string) !FsWriteBytesV2Input {
 	return inp
 }
 
-// handle_fs_write_bytes_v2 supports multi-root JSON, `invokeBinary` metadata
+// handle_fs_write_bytes_v2 supports multi-root JSON, one-time tokens, `invokeBinary` metadata
 // (`args` / `meta` / top-level `BinaryEnvelope`), Base64, and `BinaryStore` (`vulpi://ipc-bin/`).
 fn (a Adapters) handle_fs_write_bytes_v2(msg ipc.Message) !string {
 	inp := decode_fs_write_bytes_v2_input(msg.payload)!
-	if inp.path.trim_space() == '' {
-		return error('vulpi.plugins.adapters: fs.write_bytes path must not be empty')
+	if inp.token.trim_space() == '' && inp.path.trim_space() == '' {
+		return error('vulpi.plugins.adapters: fs.write_bytes path or token must not be empty')
 	}
-	scoped, rel := a.resolve_fs_scope(inp.root, inp.path, .write)!
 	mut raw := []u8{}
-	if inp.binary_url != '' || inp.binary_id != '' {
+	mut has_raw := false
+	if inp.binary_url == '' && inp.binary_id == '' && inp.data_b64 != '' {
+		raw = base64.decode_strict(inp.data_b64) or {
+			return error('vulpi.plugins.adapters: invalid base64 in fs.write_bytes: ${err.msg()}')
+		}
+		if inp.total_bytes >= 0 && raw.len != inp.total_bytes {
+			return error('vulpi.plugins.adapters: fs.write_bytes byte length mismatch (${raw.len} != ${inp.total_bytes})')
+		}
+		has_raw = true
+	}
+	scoped, rel := if inp.token.trim_space() != '' {
+		a.resolve_fs_token_scope(inp.root, inp.path, inp.token, .write)!
+	} else {
+		a.resolve_fs_scope(inp.root, inp.path, .write)!
+	}
+	if !has_raw && (inp.binary_url != '' || inp.binary_id != '') {
 		mut bin_id := inp.binary_id.trim_space()
 		if bin_id == '' && inp.binary_url.starts_with(ipc.ipc_bin_prefix) {
 			bin_id = inp.binary_url[ipc.ipc_bin_prefix.len..]
@@ -2709,16 +2790,9 @@ fn (a Adapters) handle_fs_write_bytes_v2(msg ipc.Message) !string {
 		}
 		payload := bs.take(bin_id)!
 		raw = payload.data
-	} else if inp.data_b64 != '' {
-		raw = base64.decode_strict(inp.data_b64) or {
-			return error('vulpi.plugins.adapters: invalid base64 in fs.write_bytes: ${err.msg()}')
-		}
-		if inp.total_bytes >= 0 && raw.len != inp.total_bytes {
-			return error('vulpi.plugins.adapters: fs.write_bytes byte length mismatch (${raw.len} != ${inp.total_bytes})')
-		}
 	}
 	scoped.write_bytes_atomic(rel, raw, 0o600)!
-	return 'ok'
+	return a.ok_result()
 }
 
 // parse_redirect_policy parses Track E redirect policy values (`follow`, `manual`, `error`, `inherit`, bool, int).
@@ -3528,14 +3602,15 @@ pub fn extended_command_specs() []ipc.CommandSpec {
 		},
 		ipc.CommandSpec{
 			command:          command_fs_export_file
-			description:      'Atomically export a scoped file to an approved destination path.'
+			description:      'Atomically export a scoped file to an approved destination path or exact picked target token.'
 			capability:       command_fs_export_file
 			payload_format:   'json'
 			input_type_name:  'FsExportInput'
 			input_fields:     [
 				ipc.FieldSpec{ name: 'root', kind: .string_type, required: false },
 				ipc.FieldSpec{ name: 'src', kind: .string_type },
-				ipc.FieldSpec{ name: 'dst', kind: .string_type },
+				ipc.FieldSpec{ name: 'dst', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'token', kind: .string_type, required: false },
 				ipc.FieldSpec{ name: 'overwrite', kind: .bool_type, required: false },
 			]
 			output_type_name: 'string'

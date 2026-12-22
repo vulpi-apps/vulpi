@@ -109,6 +109,20 @@ that affect desktop Vulpi applications.
   host GTK/WebKitGTK unless `bundle.appimage.full_bundle` (with `linuxdeploy` GTK/GStreamer
   plugins) is enabled.
 
+## 12. Adapter Response Formatting (`IPC-11`)
+
+- `plugins/adapters` supports `AdaptersOptions.json_responses` (default: `false`) so legacy
+  V handlers that expect plain `'ok'` responses remain backward compatible without breaking
+  existing tests or custom V callers.
+- Setting `json_responses: true` in `AdaptersOptions` (or `AdaptersConfig`) standardizes
+  built-in unit adapters (`window.*`, `menu.*`, `dialog.*`, `notification.*`, etc.) to emit
+  uniform JSON `'{"ok":true}'` payloads instead of raw `'ok'`.
+- On the JS side, `@vulpi-apps/api` decodes both JSON (`{"ok":true}`) and legacy `'ok'`
+  strings transparently so frontends work seamlessly under either setting.
+- In dev builds, IPC authorization/lookup errors distinguish unregistered commands (`not
+  registered`) from denied capability grants (`not granted`), whereas release builds coalesce
+  unknown and denied error detail to avoid exposing internal command topology.
+
 ---
 
 ## V Compiler and Stdlib Guidance (`V-1` .. `V-8`)
