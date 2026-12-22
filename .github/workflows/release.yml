@@ -262,7 +262,7 @@ jobs:
           cd ~/.vmodules
           if [[ "$KIND" == "darwin" ]]; then
             if [[ "$ARCH" == "arm64" && "$(uname -m)" != "arm64" ]]; then
-              v -prod -no-parallel -cc clang -os macos -arch arm64 -cflags "-arch arm64" -ldflags "-arch arm64" -o "${stage}/vulpi" vulpi/cmd/vulpi/
+              v -prod -d use_bundled_libgc -no-parallel -cc clang -os macos -arch arm64 -cflags "-arch arm64" -ldflags "-arch arm64" -o "${stage}/vulpi" vulpi/cmd/vulpi/
             else
               v -prod -no-parallel -cc clang -o "${stage}/vulpi" vulpi/cmd/vulpi/
             fi

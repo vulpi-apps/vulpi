@@ -773,6 +773,14 @@ jobs:
           persist-credentials: false
           path: _v_bootstrap/vc
 
+      - name: Checkout macOS x86_64 TCC and libgc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: vlang/tccbin
+          ref: 566b6dfdb843763533e2134423f75139b4285a03
+          persist-credentials: false
+          path: _v_bootstrap/thirdparty/tcc
+
       - name: Build pinned V compiler
         shell: bash
         run: |
@@ -993,6 +1001,15 @@ jobs:
           make -C "$v_dir" local=1 -j"$(sysctl -n hw.ncpu)"
           echo "$v_dir" >> "$GITHUB_PATH"
           "${v_dir}/v" version
+
+      - name: Checkout bundled macOS TCC and libgc (macOS)
+        if: matrix.os == 'macos-15-intel'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: vlang/tccbin
+          ref: 566b6dfdb843763533e2134423f75139b4285a03
+          persist-credentials: false
+          path: _v_bootstrap/thirdparty/tcc
 
       - name: Checkout bundled Windows TCC (Windows)
         if: matrix.os == 'windows-2022'
@@ -1508,6 +1525,14 @@ jobs:
           ref: 57198790d98d7f5d5099a22d062945eb64a128d2
           persist-credentials: false
           path: _v_bootstrap/vc
+
+      - name: Checkout macOS x86_64 TCC and libgc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: vlang/tccbin
+          ref: 566b6dfdb843763533e2134423f75139b4285a03
+          persist-credentials: false
+          path: _v_bootstrap/thirdparty/tcc
 
       - name: Build pinned V compiler
         shell: bash
