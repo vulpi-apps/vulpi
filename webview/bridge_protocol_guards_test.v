@@ -122,8 +122,13 @@ fn test_dev7_and_sec2_env_gates_for_debug_vs_release() {
 	}
 	os.setenv('VULPI_DEVTOOLS', '1', true)
 	assert devtools_env_requested()
-	assert effective_debug_for_config(Config{})
-	assert effective_devtools_shortcut_enabled(Config{})
+	$if (prod || vulpi_release ?) && !vulpi_allow_devtools ? {
+		assert !effective_debug_for_config(Config{})
+		assert !effective_devtools_shortcut_enabled(Config{})
+	} $else {
+		assert effective_debug_for_config(Config{})
+		assert effective_devtools_shortcut_enabled(Config{})
+	}
 	assert !effective_devtools_shortcut_enabled(Config{ devtools_shortcut_enabled: false })
 }
 

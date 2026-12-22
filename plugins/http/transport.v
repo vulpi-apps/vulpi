@@ -88,28 +88,6 @@ fn (mut c TransportConn) set_io_timeout(dur time.Duration) {
 	}
 }
 
-fn effective_read_slice_duration(deadline time.Time, has_deadline bool, idle_timeout_ms int) !(time.Duration, bool) {
-	now := time.now()
-	mut has_limit := false
-	mut best := time.Duration(0)
-	if has_deadline {
-		rem := deadline - now
-		if rem <= 0 {
-			return error_with_code('vulpi.plugins.http: request timed out', -26624)
-		}
-		has_limit = true
-		best = rem
-	}
-	if idle_timeout_ms > 0 {
-		idle_d := time.Duration(i64(idle_timeout_ms) * time.millisecond)
-		if !has_limit || idle_d < best {
-			has_limit = true
-			best = idle_d
-		}
-	}
-	return best, has_limit
-}
-
 fn (mut c TransportConn) read(mut buf []u8, deadline time.Time, has_deadline bool, idle_timeout_ms int) !int {
 	idle_deadline := if idle_timeout_ms > 0 {
 		time.now().add(i64(idle_timeout_ms) * time.millisecond)
@@ -145,13 +123,13 @@ fn (mut c TransportConn) read(mut buf []u8, deadline time.Time, has_deadline boo
 		}
 		if c.is_nested_tls && !isnil(c.ssl) && !isnil(c.outer_ssl) {
 			$if !use_openssl ? {
-				slice := if has_limit {
+				slice := time.Duration(if has_limit {
 					rem
 				} else if !isnil(c.tok) {
 					200 * time.millisecond
 				} else {
 					30 * time.second
-				}
+				})
 				c.set_io_timeout(slice)
 				res := unsafe {
 					C.vulpi_http_nested_tls_read(voidptr(&c.ssl.ssl), &u8(buf.data), u32(buf.len))
@@ -190,11 +168,11 @@ fn (mut c TransportConn) read(mut buf []u8, deadline time.Time, has_deadline boo
 		}
 		$if windows {
 			if !isnil(c.tok) {
-				slice := if has_limit && rem < 50 * time.millisecond {
+				slice := time.Duration(if has_limit && rem < 50 * time.millisecond {
 					rem
 				} else {
 					50 * time.millisecond
-				}
+				})
 				if c.is_tls && !isnil(c.ssl) {
 					c.set_io_timeout(slice)
 					n := c.ssl.read(mut buf) or {
@@ -211,11 +189,16 @@ fn (mut c TransportConn) read(mut buf []u8, deadline time.Time, has_deadline boo
 						}
 						if err.code() == -26624 || err.msg().contains('timed out')
 							|| err.msg().contains('MBEDTLS_ERR_SSL_TIMEOUT') {
-							if !has_limit || time.now() < deadline {
-								if idle_timeout_ms > 0 && time.now() >= idle_deadline {
-									return error_with_code('vulpi.plugins.http: read idle timed out',
-										-26624)
-								}
+							if has_deadline && time.now() >= deadline {
+								return error_with_code('vulpi.plugins.http: request timed out',
+									-26624)
+							}
+							if idle_timeout_ms > 0 && time.now() >= idle_deadline {
+								return error_with_code('vulpi.plugins.http: read idle timed out',
+									-26624)
+							}
+							if !has_limit || (has_deadline && time.now() < deadline)
+								|| (idle_timeout_ms > 0 && time.now() < idle_deadline) {
 								continue
 							}
 						}

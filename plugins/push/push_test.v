@@ -4,11 +4,15 @@ import encoding.base64
 import vulpi.plugins
 
 fn test_push_validation_and_rfc8291_envelopes() ! {
+	sample_vapid := base64.url_encode([]u8{len: 65, init: if index == 0 {
+		u8(0x04)
+	} else {
+		u8(index)
+	}}).trim_right('=')
 	clean := validate_register_options(RegisterOptions{
 		transport:              'unifiedpush'
 		distributor:            'io.heckel.ntfy'
-		application_server_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-' +
-			'SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U'
+		application_server_key: sample_vapid
 		topics:                 ['alerts', 'updates']
 	})!
 	assert clean.transport == 'unifiedpush'

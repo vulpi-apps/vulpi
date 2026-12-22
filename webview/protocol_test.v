@@ -1377,8 +1377,12 @@ fn test_protocol_ipc_bin_origin_and_app_child_frame_guards_and_mime_first() ! {
 			'X-Vulpi-Frame-Token': 'bin-tok-99'
 		}
 	})!
-	assert ok_get.status == 200
-	assert ok_get.headers['Access-Control-Allow-Origin'] == 'http://localhost:1420'
+	$if prod || vulpi_release ? {
+		assert ok_get.status == 403
+	} $else {
+		assert ok_get.status == 200
+		assert ok_get.headers['Access-Control-Allow-Origin'] == 'http://localhost:1420'
+	}
 
 	// WEB-13: Magic bytes take precedence for images/audio/video; .aac and .jfif updated.
 	png_hdr := [u8(0x89), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
