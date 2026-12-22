@@ -392,13 +392,18 @@ jobs:
               assert st == 200, (st, btn)
               elem_id = next(iter(btn["value"].values()))
 
+              st, rect = req("GET", f"/session/{session_id}/element/{elem_id}/rect")
+              assert st == 200, (st, rect)
+              cx = int(rect["value"]["x"] + rect["value"]["width"] / 2)
+              cy = int(rect["value"]["y"] + rect["value"]["height"] / 2)
+
               st, act = req("POST", f"/session/{session_id}/actions", {
                   "actions": [{
                       "type": "pointer",
                       "id": "mouse",
                       "parameters": {"pointerType": "mouse"},
                       "actions": [
-                          {"type": "pointerMove", "duration": 20, "origin": {"element-6066-11e4-a52e-4f735466cecf": elem_id}, "x": 0, "y": 0},
+                          {"type": "pointerMove", "duration": 20, "origin": "viewport", "x": cx, "y": cy},
                           {"type": "pointerDown", "button": 0},
                           {"type": "pause", "duration": 150},
                           {"type": "pointerUp", "button": 0}
@@ -420,11 +425,14 @@ jobs:
                       break
                   time.sleep(0.1)
               if not raw_out.lstrip().startswith("{"):
+                  _, win_rect = req("GET", f"/session/{session_id}/window/rect")
                   _, diag = req("POST", f"/session/{session_id}/execute/sync", {
                       "script": "return { readyState: document.readyState, hasVulpi: Boolean(window.__vulpi__), outText: document.getElementById('out') ? document.getElementById('out').textContent : null };",
                       "args": [],
                   })
-                  raise AssertionError(f"IPC-1 #out did not contain JSON: raw_out={raw_out!r}, diag={diag}")
+                  raise AssertionError(
+                      f"IPC-1 #out did not contain JSON: raw_out={raw_out!r}, rect={rect}, windowRect={win_rect}, diag={diag}"
+                  )
               parsed = json.loads(raw_out)
               assert not parsed.get("ipcErr"), f"IPC invoke returned error: {parsed}"
               assert parsed["ipcDone"] is True, f"IPC did not finish during press: {parsed}"
