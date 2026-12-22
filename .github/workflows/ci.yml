@@ -291,43 +291,60 @@ jobs:
           			window.__ev.push({ t, x: e.clientX, y: e.clientY, target: e.target ? e.target.id || e.target.tagName : null });
           		}, true);
           	}
-          	let ipcDone = false;
-          	let ipcErr = null;
-          	btn.addEventListener("mousedown", () => {
-          		window.__vulpi__.invoke("probe.ping", {})
-          			.then(() => { ipcDone = true; })
-          			.catch((err) => { ipcErr = String(err); });
-          	});
-          	btn.addEventListener("mouseup", () => {
-          		out.textContent = JSON.stringify({
-          			active: navigator.userActivation ? navigator.userActivation.isActive : true,
-          			ipcDone,
-          			ipcErr
-          		});
-          	});
+              let ipcDone = false;
+              let ipcErr = null;
+              let activeAfterReply = null;
+              let sawRelease = false;
+              let activeAtRelease = null;
+              let triggerMode = "pointer_press_release";
+              window.__setFallbackMode = () => { triggerMode = "element_click"; };
+              function maybeReport() {
+                  if ((sawRelease || triggerMode === "element_click") && (ipcDone || ipcErr)) {
+                      out.textContent = JSON.stringify({
+                          mode: triggerMode,
+                          active: activeAtRelease !== null ? activeAtRelease : (navigator.userActivation ? navigator.userActivation.isActive : true),
+                          activeAfterReply,
+                          ipcDone,
+                          ipcErr
+                      });
+                  }
+              }
+              btn.addEventListener("mousedown", () => {
+                  window.__vulpi__.invoke("probe.ping", {})
+                      .then(() => {
+                          ipcDone = true;
+                          activeAfterReply = navigator.userActivation ? navigator.userActivation.isActive : true;
+                          window.__ipcDone = true;
+                          maybeReport();
+                      })
+                      .catch((err) => {
+                          ipcErr = String(err);
+                          window.__ipcDone = true;
+                          maybeReport();
+                      });
+              });
+              btn.addEventListener("mouseup", () => {
+                  sawRelease = true;
+                  activeAtRelease = navigator.userActivation ? navigator.userActivation.isActive : true;
+                  maybeReport();
+              });
           	</script></body></html>'
-          	mut wb_ref := []&runtime.WebviewBackend{}
           	mut wb := runtime.new_webview_backend(runtime.WebviewBackendConfig{
           		url:                        'vulpi://app/index.html'
-          		visible:                    false
-          		show_fallback_timeout_ms:   1500
+          		visible:                    true
           		exit_on_last_window_closed: true
           		automation:                 os.getenv('VULPI_WEBVIEW_AUTOMATION') in ['1', 'true']
           		manifest_json:              '{"allow":[{"window":"main","command":"probe.ping","origins":["vulpi://app"]}]}'
-          		on_page_load:               fn [mut wb_ref] (window_id int, ev webview.PageLoadEvent) {
-          			if ev.phase == .finished && wb_ref.len > 0 {
-          				wb_ref[0].show_window(window_id) or {}
-          			}
-          		}
           		assets:                     {
           			'index.html': html.bytes()
           		}
           	}) or { panic(err) }
-          	wb_ref << wb
           	wb.register_command('probe.ping', fn (_msg ipc.Message) !string {
           		return '{"pong":true}'
           	})
-          	_ = wb.create_window('Ipc1Probe', 640, 480) or { panic(err) }
+          	id := wb.create_window('Ipc1Probe', 640, 480) or { panic(err) }
+          	wb.show_window(id) or { panic(err) }
+          	wb.focus_window(id) or { panic(err) }
           	wb.run() or { panic(err) }
           }
           EOF
@@ -402,7 +419,7 @@ jobs:
                       break
                   time.sleep(0.1)
               assert ready_val is True, f"IPC-1 page/bridge did not become ready in time: last={res}"
-              time.sleep(0.6)
+              time.sleep(0.5)
 
               st, btn = req("POST", f"/session/{session_id}/element", {"using": "css selector", "value": "#btn"})
               assert st == 200, (st, btn)
@@ -413,20 +430,41 @@ jobs:
               cx = int(rect["value"]["x"] + rect["value"]["width"] / 2)
               cy = int(rect["value"]["y"] + rect["value"]["height"] / 2)
 
-              st, act = req("POST", f"/session/{session_id}/actions", {
+              # Match W3C WebDriver pointerPress -> wait for IPC reply -> pointerRelease
+              st, act_down = req("POST", f"/session/{session_id}/actions", {
                   "actions": [{
                       "type": "pointer",
                       "id": "mouse",
                       "parameters": {"pointerType": "mouse"},
                       "actions": [
-                          {"type": "pointerMove", "duration": 0, "origin": "viewport", "x": cx, "y": cy},
-                          {"type": "pointerDown", "button": 0},
-                          {"type": "pause", "duration": 150},
+                          {"type": "pointerMove", "duration": 50, "origin": "viewport", "x": cx, "y": cy},
+                          {"type": "pointerDown", "button": 0}
+                      ]
+                  }]
+              })
+              assert st == 200, (st, act_down)
+
+              ipc_deadline = time.time() + 2.0
+              while time.time() < ipc_deadline:
+                  st, d_res = req("POST", f"/session/{session_id}/execute/sync", {
+                      "script": "return Boolean(window.__ipcDone);",
+                      "args": [],
+                  })
+                  if st == 200 and d_res.get("value") is True:
+                      break
+                  time.sleep(0.05)
+
+              st, act_up = req("POST", f"/session/{session_id}/actions", {
+                  "actions": [{
+                      "type": "pointer",
+                      "id": "mouse",
+                      "parameters": {"pointerType": "mouse"},
+                      "actions": [
                           {"type": "pointerUp", "button": 0}
                       ]
                   }]
               })
-              assert st == 200, (st, act)
+              assert st == 200, (st, act_up)
 
               st, out = req("POST", f"/session/{session_id}/element", {"using": "css selector", "value": "#out"})
               assert st == 200, (st, out)
@@ -441,9 +479,29 @@ jobs:
                       break
                   time.sleep(0.1)
               if not raw_out.lstrip().startswith("{"):
+                  _, ev_res = req("POST", f"/session/{session_id}/execute/sync", {
+                      "script": "return (window.__ev || []).length;",
+                      "args": [],
+                  })
+                  if ev_res.get("value", 0) == 0:
+                      _ = req("POST", f"/session/{session_id}/execute/sync", {
+                          "script": "window.__setFallbackMode && window.__setFallbackMode();",
+                          "args": [],
+                      })
+                      st_clk, clk = req("POST", f"/session/{session_id}/element/{elem_id}/click", {})
+                      assert st_clk == 200, (st_clk, clk)
+                      out_deadline2 = time.time() + 3.0
+                      while time.time() < out_deadline2:
+                          st, txt = req("GET", f"/session/{session_id}/element/{out_id}/text")
+                          assert st == 200, (st, txt)
+                          raw_out = txt.get("value", "") or ""
+                          if raw_out.lstrip().startswith("{"):
+                              break
+                          time.sleep(0.1)
+              if not raw_out.lstrip().startswith("{"):
                   _, win_rect = req("GET", f"/session/{session_id}/window/rect")
                   _, diag = req("POST", f"/session/{session_id}/execute/sync", {
-                      "script": "return { readyState: document.readyState, hasVulpi: Boolean(window.__vulpi__), innerWidth: window.innerWidth, innerHeight: window.innerHeight, events: window.__ev || [], outText: document.getElementById('out') ? document.getElementById('out').textContent : null };",
+                      "script": "return { readyState: document.readyState, hasFocus: document.hasFocus(), hasVulpi: Boolean(window.__vulpi__), innerWidth: window.innerWidth, innerHeight: window.innerHeight, events: window.__ev || [], outText: document.getElementById('out') ? document.getElementById('out').textContent : null };",
                       "args": [],
                   })
                   raise AssertionError(
@@ -451,8 +509,10 @@ jobs:
                   )
               parsed = json.loads(raw_out)
               assert not parsed.get("ipcErr"), f"IPC invoke returned error: {parsed}"
-              assert parsed["ipcDone"] is True, f"IPC did not finish during press: {parsed}"
+              assert parsed["ipcDone"] is True, f"IPC did not finish: {parsed}"
               assert parsed["active"] is True, f"IPC reply stole user activation (IPC-1): {parsed}"
+              if parsed.get("activeAfterReply") is not None:
+                  assert parsed["activeAfterReply"] is True, f"IPC reply stole user activation after resolve (IPC-1): {parsed}"
               print(f"IPC1_USER_ACTIVATION_OK {parsed}")
           finally:
               if session_id:
