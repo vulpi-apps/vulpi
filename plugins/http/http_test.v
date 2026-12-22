@@ -1073,44 +1073,56 @@ fn test_repair_batch_ipv6_ssrf_cidr_redirect_case_and_policies() ! {
 					dest := first2.split(' ')[1]
 					mut up := net.dial_tcp(dest) or { return }
 					defer { up.close() or {} }
-					up.set_read_timeout(20 * time.millisecond)
-					c2.set_read_timeout(20 * time.millisecond)
+					up.set_read_timeout(15 * time.millisecond)
+					up.set_write_timeout(2 * time.second)
+					c2.set_read_timeout(15 * time.millisecond)
+					c2.set_write_timeout(2 * time.second)
 					c2.write_string('HTTP/1.1 200 Connection Established\r\n\r\n') or { return }
-					mut done := false
-					done_ptr := &done
-					spawn fn (mut pc ssl.SSLConn, mut uc net.TcpConn, dptr &bool) {
-						mut ubuf := []u8{len: 4096}
+					// Single-threaded tunnel relay: mbedTLS SSLConn is not safe for concurrent read + write.
+					mut pbuf := []u8{len: 4096}
+					mut ubuf := []u8{len: 4096}
+					mut closed := false
+					for _ in 0 .. 400 {
+						if closed {
+							break
+						}
 						for {
-							if unsafe { *dptr } {
+							pn := c2.read(mut pbuf) or {
+								if err.msg().contains('timed out') || err.code() == -26624 {
+									break
+								}
+								closed = true
 								break
 							}
-							un := uc.read(mut ubuf) or {
+							if pn <= 0 {
+								closed = true
+								break
+							}
+							up.write(pbuf[..pn]) or {
+								closed = true
+								break
+							}
+						}
+						if closed {
+							break
+						}
+						for {
+							un := up.read(mut ubuf) or {
 								if err.msg().contains('timed out') {
-									continue
+									break
 								}
+								closed = true
 								break
 							}
 							if un <= 0 {
+								closed = true
 								break
 							}
-							pc.write(ubuf[..un]) or { break }
-						}
-					}(mut c2, mut up, done_ptr)
-					mut pbuf := []u8{len: 4096}
-					for {
-						pn := c2.read(mut pbuf) or {
-							if err.msg().contains('timed out') || err.code() == -26624 {
-								continue
+							c2.write(ubuf[..un]) or {
+								closed = true
+								break
 							}
-							break
 						}
-						if pn <= 0 {
-							break
-						}
-						up.write(pbuf[..pn]) or { break }
-					}
-					unsafe {
-						*done_ptr = true
 					}
 				}
 			}
@@ -1154,12 +1166,15 @@ fn test_http1_keepalive_and_http9_pool_idle_timeout() ! {
 		mut seq := 0
 		for {
 			mut c := l.accept() or { return }
+			c.set_read_timeout(2 * time.second)
+			c.set_write_timeout(2 * time.second)
 			seq++
 			counts <- seq
 			mut buf := []u8{len: 1024}
-			_ = c.read(mut buf) or { 0 }
-			c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok') or {}
-			time.sleep(80 * time.millisecond)
+			n := c.read(mut buf) or { 0 }
+			if n > 0 {
+				c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok') or {}
+			}
 			c.close() or {}
 		}
 	}(mut ln, conn_count)
