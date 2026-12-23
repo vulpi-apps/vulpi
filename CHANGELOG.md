@@ -4,20 +4,28 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.2] - 2026-12-23
+
 ### Added
 
-- **Android secure storage:** `webview.CredentialStore` now works on Android. Secrets are
-  encrypted with AES-256-GCM under a non-exportable Android Keystore key and only the
-  ciphertext is written to private SharedPreferences (`VulpiBridge.credentialSet/Get/Delete`,
-  `webview/secure_storage_android.h`).
+- **Android secure storage (`#195`, thanks `@Gako91`):** `webview.CredentialStore` now works on
+  Android. Secrets are encrypted with AES-256-GCM under a non-exportable Android Keystore key
+  (`vulpi.credential.<app_id>`) and only the IV and ciphertext are written to private
+  `SharedPreferences` (`VulpiBridge.credentialSet/Get/Delete`, `webview/secure_storage_android.h`,
+  with `i32` JNI ABI parity in `webview/secure_storage.c.v`).
 
 ### Fixed
 
-- **Android action bar above the WebView (`bundler/android.v`):** `VulpiActivity` had no theme
-  in the generated `AndroidManifest.xml`, so Android drew its default title/action bar (with the
-  app label) above the full-window WebView. The activity now declares
+- **Android action bar above the WebView (`#196`, thanks `@Gako91`):** `VulpiActivity` had no
+  theme in the generated `AndroidManifest.xml`, so Android drew its default title/action bar (with
+  the app label) above the full-window WebView. The activity now declares
   `@android:style/Theme.DeviceDefault.Light.NoActionBar` (`android_activity_theme`), covered by
   `test_android_activity_has_no_action_bar`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.22.1`
+  to `0.22.2`.
 
 ## [0.22.1] - 2026-12-22
 
