@@ -1,6 +1,7 @@
 #!/usr/bin/env -S v run
 
 // Audit public V declarations for immediate `//` documentation comments.
+import flag
 
 const public_kinds = ['fn', 'struct', 'interface', 'enum', 'type', 'const']
 const default_excludes = [
@@ -21,66 +22,31 @@ struct MissingDoc {
 }
 
 struct CliOptions {
-mut:
-	root     string = '.'
+	root     string
 	includes []string
 	excludes []string
 	summary  bool
 }
 
-fn print_usage() {
-	println('Usage: audit_public_docs.vsh [--root DIR] [--include GLOB]... [--exclude GLOB]... [--summary] [-h|--help]')
-	println('')
-	println('Audit public V declarations for immediate `//` documentation comments.')
-	println('')
-	println('Options:')
-	println('  --root DIR       repository root (default: .)')
-	println('  --include GLOB   glob of files to include; may be repeated')
-	println('  --exclude GLOB   additional glob of files to exclude; may be repeated')
-	println('  --summary        print only summary')
-	println('  -h, --help       show this help message and exit')
-}
-
 fn parse_cli(args []string) !CliOptions {
-	mut opts := CliOptions{}
-	mut i := 1
-	for i < args.len {
-		arg := args[i]
-		if arg == '-h' || arg == '--help' {
-			print_usage()
-			exit(0)
-		} else if arg == '--summary' {
-			opts.summary = true
-		} else if arg == '--root' {
-			if i + 1 >= args.len {
-				return error('missing value for --root')
-			}
-			i++
-			opts.root = args[i]
-		} else if arg.starts_with('--root=') {
-			opts.root = arg.all_after('--root=')
-		} else if arg == '--include' {
-			if i + 1 >= args.len {
-				return error('missing value for --include')
-			}
-			i++
-			opts.includes << args[i]
-		} else if arg.starts_with('--include=') {
-			opts.includes << arg.all_after('--include=')
-		} else if arg == '--exclude' {
-			if i + 1 >= args.len {
-				return error('missing value for --exclude')
-			}
-			i++
-			opts.excludes << args[i]
-		} else if arg.starts_with('--exclude=') {
-			opts.excludes << arg.all_after('--exclude=')
-		} else {
-			return error('unrecognized argument: ${arg}')
-		}
-		i++
+	mut fp := flag.new_flag_parser(args)
+	fp.application('audit_public_docs.vsh')
+	fp.description('Audit public V declarations for immediate `//` documentation comments.')
+	fp.skip_executable()
+	fp.limit_free_args(0, 0)!
+
+	root := fp.string('root', 0, '.', 'repository root')
+	includes := fp.string_multi('include', 0, 'glob of files to include; may be repeated')
+	excludes := fp.string_multi('exclude', 0, 'additional glob of files to exclude; may be repeated')
+	summary := fp.bool('summary', 0, false, 'print only summary')
+	fp.finalize()!
+
+	return CliOptions{
+		root:     root
+		includes: includes
+		excludes: excludes
+		summary:  summary
 	}
-	return opts
 }
 
 fn git_files(root string) ![]string {
