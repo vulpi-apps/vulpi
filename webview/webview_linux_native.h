@@ -912,7 +912,7 @@ static gboolean vulpi_gtk_show_fallback_cb(gpointer data) {
     VulpiShowFallbackCtx *ctx = (VulpiShowFallbackCtx *)data;
     if (ctx != NULL && ctx->win != NULL && GTK_IS_WINDOW(ctx->win) &&
         !gtk_widget_in_destruction(ctx->win) && !gtk_widget_get_visible(ctx->win)) {
-        fprintf(stderr, "vulpi.webview: show_fallback_timeout_ms (%d ms) elapsed while window hidden; showing window\n",
+        fprintf(stderr, "vulpi.webview: show_fallback_timeout_ms (%d ms) elapsed while window hidden; showing window\n", // DevSkim: ignore DS154189 (static format string to stderr)
             ctx->timeout_ms);
         gtk_widget_show_all(ctx->win);
     }
@@ -942,7 +942,7 @@ static void vulpi_gtk_on_dbus_closed(GDBusConnection *connection,
     const char *msg = (error != NULL && error->message != NULL)
         ? error->message
         : (remote_peer_vanished ? "remote peer vanished" : "connection closed");
-    fprintf(stderr, "vulpi.webview: session D-Bus connection closed (%s)\n", msg);
+    fprintf(stderr, "vulpi.webview: session D-Bus connection closed (%s)\n", msg); // DevSkim: ignore DS154189 (static format string to stderr)
 }
 
 static int vulpi_gtk_setup_dbus_close_handler(int exit_on_close) {

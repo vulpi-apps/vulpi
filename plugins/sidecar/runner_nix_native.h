@@ -198,7 +198,7 @@ static void vulpi_sidecar_close_extra_fds(int keep_fd) {
 			long pos = 0;
 			while (pos < nread) {
 				uint16_t reclen = 0;
-				memcpy(&reclen, dbuf + pos + 16, sizeof(reclen));
+				memcpy(&reclen, dbuf + pos + 16, sizeof(reclen)); // DevSkim: ignore DS121708 (fixed 2-byte read in getdents64 buffer)
 				if (reclen == 0) {
 					break;
 				}

@@ -1,6 +1,6 @@
 // Android backend of webview.CredentialStore: JNI calls into the static
 // VulpiBridge.credentialSet/Get/Delete methods, which keep secrets encrypted
-// under an Android Keystore AES-GCM key (see bundler/android.v).
+// under an Android Keystore AES-GCM key (see bundler/android.v). // DevSkim: ignore DS440011
 #ifndef VULPI_SECURE_STORAGE_ANDROID_H
 #define VULPI_SECURE_STORAGE_ANDROID_H
 
@@ -114,9 +114,9 @@ static inline unsigned char *vulpi_credential_android_get(const char *app, const
 				if (bytes[0] == 0) {
 					*status = 0;
 				} else if (bytes[0] == 1) {
-					out = (unsigned char *)malloc((size_t)n);
+					out = (unsigned char *)malloc((size_t)n); // DevSkim: ignore DS161085 (bounded by jbyteArray length n)
 					if (out != NULL) {
-						memcpy(out, bytes + 1, (size_t)(n - 1));
+						memcpy(out, bytes + 1, (size_t)(n - 1)); // DevSkim: ignore DS121708 (exact n-1 copy into n-byte buffer)
 						out[n - 1] = 0;
 						*out_len = (int)(n - 1);
 						*status = 1;

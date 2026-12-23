@@ -537,8 +537,8 @@ jobs:
         run: |
           set -euo pipefail
           cd ~/.vmodules
-          if grep -rn "vulpi://localhost" vulpi/skills/; then
-            echo "::error::Deprecated vulpi://localhost origin found in skills/ (DOC-2)" >&2
+          if grep -rn "vulpi://localhost" vulpi/skills/; then # DevSkim: ignore DS162092
+            echo "::error::Deprecated vulpi://localhost origin found in skills/ (DOC-2)" >&2 # DevSkim: ignore DS162092
             exit 1
           fi
           v -no-parallel -cc gcc test vulpi/cmd/vulpi/schema_test.v

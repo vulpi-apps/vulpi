@@ -427,7 +427,7 @@ void vulpi_darwin_scheme_request_frame_info(void *task_ptr, int *out_frame_kind,
 		if (orig != nil && [orig length] > 0) {
 			const char *u = [orig UTF8String];
 			if (u != NULL) {
-				size_t len = strlen(u);
+				size_t len = strlen(u); // DevSkim: ignore DS140021 (NUL-terminated NSString UTF8String)
 				size_t copy_len = len < (size_t)(origin_cap - 1) ? len : (size_t)(origin_cap - 1);
 				memcpy(origin_buf, u, copy_len); // DevSkim: ignore DS121708
 				origin_buf[copy_len] = '\0';
@@ -776,7 +776,7 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	if (u == nil && webView != nil) u = webView.URL.absoluteString;
 	const char *urlUtf8 = u != nil ? [u UTF8String] : "";
 	const char *errUtf8 = error != nil ? [error.localizedDescription UTF8String] : "provisional load failed";
-	fprintf(stderr, "vulpi: darwin provisional load failed (%s): %s\n",
+	fprintf(stderr, "vulpi: darwin provisional load failed (%s): %s\n", // DevSkim: ignore DS154189 (static format string to stderr)
 	    urlUtf8 != NULL ? urlUtf8 : "", errUtf8 != NULL ? errUtf8 : "unknown");
 	if (self.loadFailedCallback != NULL) {
 		self.loadFailedCallback(self.ctx,
@@ -797,7 +797,7 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	if (u == nil && webView != nil) u = webView.URL.absoluteString;
 	const char *urlUtf8 = u != nil ? [u UTF8String] : "";
 	const char *errUtf8 = error != nil ? [error.localizedDescription UTF8String] : "navigation failed";
-	fprintf(stderr, "vulpi: darwin load failed (%s): %s\n",
+	fprintf(stderr, "vulpi: darwin load failed (%s): %s\n", // DevSkim: ignore DS154189 (static format string to stderr)
 	    urlUtf8 != NULL ? urlUtf8 : "", errUtf8 != NULL ? errUtf8 : "unknown");
 	if (self.loadFailedCallback != NULL) {
 		self.loadFailedCallback(self.ctx,
@@ -809,7 +809,7 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
 	(void)webView;
-	fprintf(stderr, "vulpi: darwin WKWebContent process terminated\n");
+	fprintf(stderr, "vulpi: darwin WKWebContent process terminated\n"); // DevSkim: ignore DS154189 (static format string to stderr)
 	if (self.processTermCallback != NULL) {
 		self.processTermCallback(self.ctx, 0);
 	}
@@ -1537,7 +1537,7 @@ void vulpi_darwin_eval(void *handle_ptr, const char *script) {
 	}
 	NSString *source = [NSString stringWithUTF8String:script];
 	if (source == nil) {
-		fprintf(stderr, "vulpi: darwin eval skipped: invalid UTF-8 script\n");
+		fprintf(stderr, "vulpi: darwin eval skipped: invalid UTF-8 script\n"); // DevSkim: ignore DS154189 (static format string to stderr)
 		return;
 	}
 	[handle->webView evaluateJavaScript:source // DevSkim: ignore DS165746
@@ -1545,7 +1545,7 @@ void vulpi_darwin_eval(void *handle_ptr, const char *script) {
 		(void)result;
 		if (error != nil) {
 			const char *errUtf8 = [error.localizedDescription UTF8String];
-			fprintf(stderr, "vulpi: darwin eval failed: %s\n",
+			fprintf(stderr, "vulpi: darwin eval failed: %s\n", // DevSkim: ignore DS154189 (static format string to stderr)
 			    errUtf8 != NULL ? errUtf8 : "unknown error");
 		}
 	}];

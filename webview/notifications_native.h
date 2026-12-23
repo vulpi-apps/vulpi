@@ -294,8 +294,8 @@ static int vulpi_linux_is_wayland_display(void *handle) {
             }
         }
     }
-    const char *wl_env = getenv("WAYLAND_DISPLAY");
-    const char *gdk_env = getenv("GDK_BACKEND");
+    const char *wl_env = getenv("WAYLAND_DISPLAY"); // DevSkim: ignore DS154189 (read-only Linux display env check)
+    const char *gdk_env = getenv("GDK_BACKEND"); // DevSkim: ignore DS154189 (read-only Linux display env check)
     if (gdk_env && g_ascii_strcasecmp(gdk_env, "x11") == 0) return 0;
     return (wl_env != NULL && wl_env[0] != '\0') ? 1 : 0;
 }

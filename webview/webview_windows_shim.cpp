@@ -1124,7 +1124,7 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (handle && wparam == kShowFallbackTimer) {
                 KillTimer(hwnd, kShowFallbackTimer);
                 if (!handle->closed && !IsWindowVisible(hwnd)) {
-                    fprintf(stderr,
+                    fprintf(stderr, // DevSkim: ignore DS154189 (static format string to stderr)
                         "vulpi.webview: show_fallback_timeout_ms (%dms) elapsed while window hidden; showing window\n",
                         handle->show_fallback_timeout_ms);
                     vulpi_wv2_show(handle);
@@ -1547,7 +1547,7 @@ struct NavigationCompletedHandler final : ICoreWebView2NavigationCompletedEventH
             }
             char err_buf[64];
             snprintf(err_buf, sizeof(err_buf), "WebView2 error status %d", static_cast<int>(err_status));
-            fprintf(stderr, "vulpi: windows load failed (%s): %s\n", uri_utf8.c_str(), err_buf);
+            fprintf(stderr, "vulpi: windows load failed (%s): %s\n", uri_utf8.c_str(), err_buf); // DevSkim: ignore DS154189 (static format string to stderr)
             if (owner->load_failed_cb != nullptr) {
                 owner->load_failed_cb(owner->ctx, uri_utf8.c_str(), err_buf, static_cast<int>(err_status));
             }
@@ -1584,7 +1584,7 @@ struct ProcessFailedHandler final : ICoreWebView2ProcessFailedEventHandler {
         (void)sender;
         COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
         if (args != nullptr) args->get_ProcessFailedKind(&kind);
-        fprintf(stderr, "vulpi: windows WebView2 process failed (kind=%d)\n", static_cast<int>(kind));
+        fprintf(stderr, "vulpi: windows WebView2 process failed (kind=%d)\n", static_cast<int>(kind)); // DevSkim: ignore DS154189 (static format string to stderr)
         if (owner != nullptr && owner->process_term_cb != nullptr) {
             owner->process_term_cb(owner->ctx, static_cast<int>(kind));
         }
@@ -2636,7 +2636,7 @@ extern "C" void vulpi_wv2_eval(void *handle_ptr, const char *script) {
     if (handle == nullptr || handle->webview == nullptr || script == nullptr) return;
     HRESULT hr = handle->webview->ExecuteScript(utf8_to_utf16(script).c_str(), nullptr);
     if (FAILED(hr)) {
-        fprintf(stderr, "vulpi: windows eval failed (0x%08lx)\n", static_cast<unsigned long>(hr));
+        fprintf(stderr, "vulpi: windows eval failed (0x%08lx)\n", static_cast<unsigned long>(hr)); // DevSkim: ignore DS154189 (static format string to stderr)
     }
 }
 
