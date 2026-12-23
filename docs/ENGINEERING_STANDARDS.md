@@ -10,7 +10,7 @@ Canonical specification:
    `assets`, `bin`, `bundler`, `capabilities`, `cmd`, `docs`, `examples`, `ipc`,
    `platform`, `plugins`, `runtime`, `tools`, `updater`, `webview`, `window`.
 2. **Formatting & Docs:** Pass `v -no-parallel fmt -verify`,
-   `missing_public_docs=0` (`tools/audit_public_docs.py`), and
+   `missing_public_docs=0` (`tools/audit_public_docs.vsh`), and
    `v -no-parallel check-md -hide-warnings`.
 3. **Sequential Testing:** Run `./bin/test` sequentially (`VJOBS=1`,
    `-no-parallel`) with `-cc gcc` (`-prod -cflags -fno-lto` on Linux) and

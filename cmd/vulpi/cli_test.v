@@ -1529,3 +1529,14 @@ fn test_m6_sec5_sec11_cli3_to_cli11_and_pkg9() ! {
 	missing_tcc := check_tcc_and_libgc_from_v_exe('')
 	assert missing_tcc.name == 'v_tcc_libgc'
 }
+
+fn test_audit_public_docs_vsh_command() {
+	script := audit_public_docs_script_path('/tmp/vulpi-proj')
+	assert script == os.join_path('/tmp/vulpi-proj', 'tools', 'audit_public_docs.vsh')
+	cmd := audit_public_docs_cmd(script)
+	assert cmd.len == 5
+	assert cmd[1] == '-no-parallel'
+	assert cmd[2] == 'run'
+	assert cmd[3] == script
+	assert cmd[4] == '--summary'
+}

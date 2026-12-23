@@ -161,7 +161,7 @@ test('enumerates all 20 canonical vulpi top-level directories including fuzz, sc
 			'fuzz/origin_fuzz.v',
 			'schemas/v1/vulpi.config.schema.json',
 			'skills/vulpi/SKILL.md',
-			'tools/audit_public_docs.py',
+			'tools/audit_public_docs.vsh',
 			'assets/vulpi-logo.svg',
 			'webview/v.mod',
 			'plugins/v.mod',
@@ -201,7 +201,7 @@ test('warns on oversized PRs and V edits missing *_test.v', () => {
 
 	const resNoTests = runEval({}, { created_files: [], modified_files: ['ipc/ipc.v'] });
 	assert.ok(resNoTests.warnings.some((w) => w.includes('*_test.v')));
-	assert.ok(resNoTests.messages.some((m) => m.includes('audit_public_docs.py')));
+	assert.ok(resNoTests.messages.some((m) => m.includes('audit_public_docs.vsh')));
 });
 
 test('resolves org repo configs and exempts bots', () => {

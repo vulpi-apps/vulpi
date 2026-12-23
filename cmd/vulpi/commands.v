@@ -322,6 +322,17 @@ pub:
 	detail string
 }
 
+// audit_public_docs_script_path returns the path to `tools/audit_public_docs.vsh` under `project_dir`.
+pub fn audit_public_docs_script_path(project_dir string) string {
+	return os.join_path(project_dir, 'tools', 'audit_public_docs.vsh')
+}
+
+// audit_public_docs_cmd builds the argv array to run `audit_script` in summary mode.
+pub fn audit_public_docs_cmd(audit_script string) []string {
+	v_exe := os.find_abs_path_of_executable('v') or { 'v' }
+	return [v_exe, '-no-parallel', 'run', audit_script, '--summary']
+}
+
 // run_lint_checks runs fmt, vet, public docs audit (if present), and manifest
 // validation inside `project_dir`.
 pub fn run_lint_checks(project_dir string) ![]LintCheckResult {
@@ -347,18 +358,17 @@ pub fn run_lint_checks(project_dir string) ![]LintCheckResult {
 		detail: if vet_code == 0 { 'v vet passed' } else { 'v vet exited ${vet_code}' }
 	}
 
-	// 3. audit_public_docs.py if present
-	audit_script := os.join_path(abs_dir, 'tools', 'audit_public_docs.py')
+	// 3. audit_public_docs.vsh if present
+	audit_script := audit_public_docs_script_path(abs_dir)
 	if os.is_file(audit_script) {
-		py := os.find_abs_path_of_executable('python3') or { 'python3' }
-		audit_code := run_exec_in(abs_dir, [py, audit_script, '--summary'])
+		audit_code := run_exec_in(abs_dir, audit_public_docs_cmd(audit_script))
 		results << LintCheckResult{
 			name:   'public_docs'
 			ok:     audit_code == 0
 			detail: if audit_code == 0 {
 				'missing_public_docs=0'
 			} else {
-				'audit_public_docs.py exited ${audit_code}'
+				'audit_public_docs.vsh exited ${audit_code}'
 			}
 		}
 	}

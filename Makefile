@@ -19,7 +19,7 @@ examples:
 	./bin/test --examples-only
 
 audit-docs:
-	python3 tools/audit_public_docs.py --summary
+	v -no-parallel run tools/audit_public_docs.vsh --summary
 
 danger-test:
 	node --test .github/danger/dangerfile.test.mjs

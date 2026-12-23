@@ -60,7 +60,7 @@ jobs:
           run_lint=false
           for f in "${changed[@]}"; do
             case "$f" in
-              *.md|*.v|tools/audit_public_docs.py|bin/test|.github/workflows/v-lint.yml)
+              *.md|*.v|*.vsh|tools/audit_public_docs.vsh|bin/test|.github/workflows/v-lint.yml)
                 run_lint=true
                 break
                 ;;
@@ -147,9 +147,6 @@ jobs:
           persist-credentials: false
           path: vulpi
 
-      - name: Audit public documentation
-        run: python3 vulpi/tools/audit_public_docs.py --root vulpi --summary
-
       - name: Check test runner syntax
         run: bash -n vulpi/bin/test
 
@@ -163,9 +160,12 @@ jobs:
           mkdir -p ~/.vmodules
           ln -sfn "$PWD/vulpi" ~/.vmodules/vulpi
 
+      - name: Audit public documentation
+        run: v -no-parallel run vulpi/tools/audit_public_docs.vsh --root vulpi --summary
+
       - name: Check Formatting
         run: |
-          mapfile -t v_files < <(git -C ~/.vmodules/vulpi ls-files '*.v')
+          mapfile -t v_files < <(git -C ~/.vmodules/vulpi ls-files '*.v' '*.vsh')
           for i in "${!v_files[@]}"; do
             v_files[i]="./vulpi/${v_files[i]}"
           done
