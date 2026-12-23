@@ -2166,7 +2166,7 @@ extern "C" int vulpi_wv2_runtime_version(char *buf, int buf_len) {
     std::string utf8 = utf16_to_utf8(ver);
     CoTaskMemFree(ver);
     if (utf8.empty() || static_cast<int>(utf8.size()) >= buf_len) return 4;
-    memcpy(buf, utf8.c_str(), utf8.size() + 1);
+    memcpy(buf, utf8.c_str(), utf8.size() + 1); // DevSkim: ignore DS121708 (bounds checked against buf_len above)
     return 0;
 }
 
@@ -2204,7 +2204,7 @@ extern "C" void vulpi_wv2_scheme_request_frame_info(void *req_ctx_ptr, int *out_
     auto *req_ctx = static_cast<VulpiWv2SchemeRequestCtx *>(req_ctx_ptr);
     if (req_ctx == nullptr) return;
     auto eq_ci = [](const std::string &a, const char *b) -> bool {
-        size_t blen = strlen(b);
+        size_t blen = strlen(b); // DevSkim: ignore DS140021 (compile-time NUL-terminated string literal)
         if (a.size() != blen) return false;
         for (size_t i = 0; i < blen; ++i) {
             if (std::tolower(static_cast<unsigned char>(a[i])) !=
@@ -2237,7 +2237,7 @@ extern "C" void vulpi_wv2_scheme_request_frame_info(void *req_ctx_ptr, int *out_
                 size_t copy_len = len < static_cast<size_t>(origin_cap - 1)
                     ? len
                     : static_cast<size_t>(origin_cap - 1);
-                memcpy(origin_buf, kv.second.data(), copy_len);
+                memcpy(origin_buf, kv.second.data(), copy_len); // DevSkim: ignore DS121708 (copy_len < origin_cap)
                 origin_buf[copy_len] = '\0';
                 break;
             }
@@ -2249,9 +2249,9 @@ extern "C" void *vulpi_wv2_scheme_request_body(void *req_ctx_ptr, int *out_len) 
     if (out_len != nullptr) *out_len = 0;
     auto *req_ctx = static_cast<VulpiWv2SchemeRequestCtx *>(req_ctx_ptr);
     if (req_ctx == nullptr || out_len == nullptr || req_ctx->body.empty()) return nullptr;
-    void *buf = malloc(req_ctx->body.size());
+    void *buf = malloc(req_ctx->body.size()); // DevSkim: ignore DS161085 (bounded by req_ctx->body.size())
     if (buf == nullptr) return nullptr;
-    memcpy(buf, req_ctx->body.data(), req_ctx->body.size());
+    memcpy(buf, req_ctx->body.data(), req_ctx->body.size()); // DevSkim: ignore DS121708 (exact body.size() copy)
     *out_len = static_cast<int>(req_ctx->body.size());
     return buf;
 }
