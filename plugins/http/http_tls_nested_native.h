@@ -45,4 +45,11 @@ static int32_t vulpi_http_nested_tls_write(void *ssl_ctx, const uint8_t *buf, ui
 	return (int32_t)mbedtls_ssl_write((mbedtls_ssl_context *)ssl_ctx, (const unsigned char *)buf, (size_t)len);
 }
 
+static int32_t vulpi_http_tls_close_notify(void *ssl_ctx) {
+	if (!ssl_ctx) {
+		return -1;
+	}
+	return (int32_t)mbedtls_ssl_close_notify((mbedtls_ssl_context *)ssl_ctx);
+}
+
 #endif

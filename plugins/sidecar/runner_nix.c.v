@@ -61,6 +61,7 @@ $if linux || macos {
 	fn C.vulpi_sidecar_write_fd_cancellable(fd i32, buf voidptr, len uint, cancelled &i32, out_errno &i32) i32
 	fn C.vulpi_sidecar_read_fd(fd i32, buf voidptr, cap uint) i32
 	fn C.vulpi_sidecar_read_fd_cancellable(fd i32, buf voidptr, cap uint, stop_flag &i32) i32
+	fn C.vulpi_sidecar_wait_pid_nowait(pid i32) i32
 	fn C.vulpi_sidecar_wait_pid(pid i32, exit_code &i32, term_signal &i32) i32
 	fn C.close(fd i32) i32
 	fn C.kill(pid i32, sig i32) i32
@@ -331,6 +332,9 @@ $if linux || macos {
 			}
 		}
 		$if macos {
+			if kill_on_parent_exit {
+				return error('vulpi.plugins.sidecar: kill_on_parent_exit is only supported on Linux (macOS has no PR_SET_PDEATHSIG equivalent)')
+			}
 			if policy.mandatory && !caps.seatbelt_exec {
 				return IError(confinement.ConfinementError{
 					reason:  .seatbelt_missing
@@ -612,7 +616,13 @@ $if linux || macos {
 		}
 	}
 
-	fn platform_wait_child(child &SpawnedChild) !ChildWaitOutcome {
+	fn platform_wait_child_nowait(child &SpawnedChild) ! {
+		if unsafe { C.vulpi_sidecar_wait_pid_nowait(i32(child.pid)) } != 0 {
+			return error('vulpi.plugins.sidecar: waitid(${child.pid}, WNOWAIT) failed')
+		}
+	}
+
+	fn platform_reap_child(child &SpawnedChild) !ChildWaitOutcome {
 		mut exit_code := i32(0)
 		mut sig := i32(0)
 		if unsafe { C.vulpi_sidecar_wait_pid(i32(child.pid), &exit_code, &sig) } != 0 {
@@ -622,6 +632,10 @@ $if linux || macos {
 			exit_code: int(exit_code)
 			signal:    int(sig)
 		}
+	}
+
+	fn platform_wait_child(child &SpawnedChild) !ChildWaitOutcome {
+		return platform_reap_child(child)
 	}
 
 	fn platform_terminate_tree(child &SpawnedChild) ! {

@@ -171,6 +171,15 @@ fn normalize_proxy_scheme(raw string) string {
 	return 'http://${t}'
 }
 
+fn sanitize_proxy_for_error(raw string) string {
+	t := raw.trim_space()
+	if t == '' {
+		return '<empty>'
+	}
+	normalized := normalize_proxy_scheme(t)
+	return sanitize_url_for_error(normalized)
+}
+
 fn parse_proxy_url(raw string) !ProxyEndpoint {
 	return parse_proxy_url_with_source(raw, '')
 }
@@ -185,15 +194,16 @@ fn parse_proxy_url_with_source(raw string, source_env string) !ProxyEndpoint {
 			return error('vulpi.plugins.http: proxy URL contains control character')
 		}
 	}
-	sep := trimmed.index('://') or {
-		return error('vulpi.plugins.http: malformed proxy url "${redact_secrets(trimmed)}"')
+	normalized := normalize_proxy_scheme(trimmed)
+	sep := normalized.index('://') or {
+		return error('vulpi.plugins.http: malformed proxy url "${sanitize_proxy_for_error(trimmed)}"')
 	}
-	scheme := trimmed[..sep].to_lower()
+	scheme := normalized[..sep].to_lower()
 	if scheme !in ['http', 'https', 'socks5', 'socks5h'] {
 		src_note := if source_env != '' { ' (from ${source_env})' } else { '' }
 		return error('vulpi.plugins.http: unsupported proxy scheme "${scheme}"${src_note}')
 	}
-	mut rest := trimmed[sep + 3..]
+	mut rest := normalized[sep + 3..]
 	if slash := rest.index('/') {
 		rest = rest[..slash]
 	}
@@ -213,12 +223,18 @@ fn parse_proxy_url_with_source(raw string, source_env string) !ProxyEndpoint {
 			username = creds
 		}
 	}
+	if hostport == '' {
+		return error('vulpi.plugins.http: proxy URL missing host')
+	}
 	default_p := match scheme {
 		'https' { u16(443) }
 		'socks5', 'socks5h' { u16(1080) }
 		else { u16(80) }
 	}
-	host, port := parse_host_and_port(hostport, default_p)!
+	host, port := parse_host_and_port(hostport, default_p) or {
+		src_note := if source_env != '' { ' (from ${source_env})' } else { '' }
+		return error('vulpi.plugins.http: malformed proxy url "${sanitize_proxy_for_error(trimmed)}"${src_note}')
+	}
 	return ProxyEndpoint{
 		enabled:    true
 		scheme:     scheme
@@ -226,7 +242,7 @@ fn parse_proxy_url_with_source(raw string, source_env string) !ProxyEndpoint {
 		port:       port
 		username:   username
 		password:   password
-		raw_url:    trimmed
+		raw_url:    normalized
 		source_env: source_env
 	}
 }
@@ -454,7 +470,7 @@ fn establish_proxy_connect_tunnel(mut conn TransportConn, target ParsedHttpUrl, 
 		sb.write_string('Proxy-Authorization: Basic ${tok}\r\n')
 	}
 	sb.write_string('\r\n')
-	conn.write_all(sb.str().bytes(), deadline, has_deadline)!
+	conn.write_all(sb.str().bytes(), deadline, has_deadline, 0)!
 
 	mut reader := ConnReader{
 		conn: conn
@@ -503,9 +519,9 @@ fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy P
 		if proxy.username.len > 255 || proxy.password.len > 255 {
 			return error('vulpi.plugins.http: SOCKS5 username/password exceeds 255 bytes')
 		}
-		conn.write_all([u8(0x05), 0x02, 0x00, 0x02], deadline, has_deadline)!
+		conn.write_all([u8(0x05), 0x02, 0x00, 0x02], deadline, has_deadline, 0)!
 	} else {
-		conn.write_all([u8(0x05), 0x01, 0x00], deadline, has_deadline)!
+		conn.write_all([u8(0x05), 0x01, 0x00], deadline, has_deadline, 0)!
 	}
 
 	method_sel := socks5_read_exact(mut conn, 2, deadline, has_deadline)!
@@ -527,7 +543,7 @@ fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy P
 		auth_pkt << u_bytes
 		auth_pkt << u8(p_bytes.len)
 		auth_pkt << p_bytes
-		conn.write_all(auth_pkt, deadline, has_deadline)!
+		conn.write_all(auth_pkt, deadline, has_deadline, 0)!
 		auth_resp := socks5_read_exact(mut conn, 2, deadline, has_deadline)!
 		if auth_resp[0] != 0x01 || auth_resp[1] != 0x00 {
 			return error('vulpi.plugins.http: SOCKS5 RFC 1929 authentication failed (status ${auth_resp[1]})')
@@ -562,7 +578,7 @@ fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy P
 	}
 	req << u8((target.port >> 8) & 0xff)
 	req << u8(target.port & 0xff)
-	conn.write_all(req, deadline, has_deadline)!
+	conn.write_all(req, deadline, has_deadline, 0)!
 
 	rep_head := socks5_read_exact(mut conn, 4, deadline, has_deadline)!
 	if rep_head[0] != 0x05 {

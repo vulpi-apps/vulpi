@@ -129,10 +129,52 @@ fn detect_landlock_abi() int {
 	return int(ver)
 }
 
-// detect_seccomp_support reports whether seccomp mode filtering is supported.
-fn detect_seccomp_support() bool {
+// seccomp_audit_arch returns the Linux `AUDIT_ARCH_*` constant for verified
+// host CPU architectures (x86_64 and aarch64), or `0` on unsupported architectures.
+fn seccomp_audit_arch() u32 {
+	return $if amd64 {
+		u32(C.AUDIT_ARCH_X86_64)
+	} $else $if arm64 {
+		u32(C.AUDIT_ARCH_AARCH64)
+	} $else {
+		u32(0)
+	}
+}
+
+// validate_seccomp_arch fails closed when the target audit architecture is unsupported.
+fn validate_seccomp_arch(arch u32) ! {
+	if arch == 0 {
+		return IError(ConfinementError{
+			reason:  .seccomp_unsupported
+			message: 'vulpi.plugins.confinement: seccomp-bpf is unsupported on this CPU architecture (supported Linux architectures: x86_64, aarch64)'
+		})
+	}
+}
+
+// detect_seccomp_support_for_arch reports whether seccomp mode filtering is
+// supported for `arch` on the current kernel.
+fn detect_seccomp_support_for_arch(arch u32) bool {
+	if arch == 0 {
+		return false
+	}
 	res := C.prctl(i32(C.PR_GET_SECCOMP), 0, 0, 0, 0)
 	return res >= 0
+}
+
+// detect_seccomp_support reports whether seccomp mode filtering is supported.
+fn detect_seccomp_support() bool {
+	return detect_seccomp_support_for_arch(seccomp_audit_arch())
+}
+
+// platform_validate_policy enforces Linux-specific policy invariants, including
+// rejecting unsupported CPU architectures instead of omitting the seccomp arch check.
+fn platform_validate_policy(policy ConfinementPolicy) ! {
+	uses_seccomp := policy.mandatory || policy.strict_seccomp || policy.deny_ptrace
+		|| policy.deny_raw_sockets || policy.deny_unix_sockets || !policy.allow_network
+		|| policy.extra_denied_syscalls.len > 0
+	if uses_seccomp {
+		validate_seccomp_arch(seccomp_audit_arch())!
+	}
 }
 
 // platform_capabilities reports Linux Landlock, Seccomp-BPF, pgid, rlimits,
@@ -308,14 +350,18 @@ fn apply_clamp_rlimit(res int, requested u64) ! {
 }
 
 // build_seccomp_filter constructs the Linux Seccomp-BPF filter program for `policy`.
+// Returns an empty slice on unsupported CPU architectures so callers never install
+// a filter without an architecture check.
 pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
-	arch := $if amd64 {
-		u32(C.AUDIT_ARCH_X86_64)
-	} $else $if arm64 {
-		u32(C.AUDIT_ARCH_AARCH64)
-	} $else {
-		u32(0)
+	return build_seccomp_filter_for_arch(policy, seccomp_audit_arch()) or {
+		return []SeccompInstruction{}
 	}
+}
+
+// build_seccomp_filter_for_arch constructs the Linux Seccomp-BPF filter program
+// for `policy` pinned to `arch`, failing closed when `arch == 0`.
+fn build_seccomp_filter_for_arch(policy ConfinementPolicy, arch u32) ![]SeccompInstruction {
+	validate_seccomp_arch(arch)!
 
 	mut blocked_syscalls := []u32{}
 	if policy.deny_ptrace {
@@ -416,22 +462,20 @@ pub fn build_seccomp_filter(policy ConfinementPolicy) []SeccompInstruction {
 	}
 
 	mut prog := []SeccompInstruction{cap: 96 + policy.extra_denied_syscalls.len * 2}
-	// 1. Validate architecture.
-	if arch != 0 {
-		prog << SeccompInstruction{
-			code: bpf_ld | bpf_w | bpf_abs
-			k:    seccomp_data_arch_offset
-		}
-		prog << SeccompInstruction{
-			code: bpf_jmp | bpf_jeq | bpf_k
-			jt:   1
-			jf:   0
-			k:    arch
-		}
-		prog << SeccompInstruction{
-			code: bpf_ret | bpf_k
-			k:    seccomp_ret_kill_process
-		}
+	// 1. Validate architecture unconditionally (fail closed on mismatch).
+	prog << SeccompInstruction{
+		code: bpf_ld | bpf_w | bpf_abs
+		k:    seccomp_data_arch_offset
+	}
+	prog << SeccompInstruction{
+		code: bpf_jmp | bpf_jeq | bpf_k
+		jt:   1
+		jf:   0
+		k:    arch
+	}
+	prog << SeccompInstruction{
+		code: bpf_ret | bpf_k
+		k:    seccomp_ret_kill_process
 	}
 
 	// 2. Load syscall number.
@@ -883,7 +927,22 @@ fn apply_landlock(policy ConfinementPolicy, _abi int) ! {
 
 // apply_seccomp installs the BPF filter on the calling thread/process.
 fn apply_seccomp(policy ConfinementPolicy) ! {
-	c_insns := prepare_seccomp_c_filter(policy)
+	insns := build_seccomp_filter_for_arch(policy, seccomp_audit_arch())!
+	if insns.len == 0 {
+		return IError(ConfinementError{
+			reason:  .seccomp_unsupported
+			message: 'vulpi.plugins.confinement: empty seccomp-bpf filter program'
+		})
+	}
+	mut c_insns := []C.sock_filter{len: insns.len}
+	for i, ins in insns {
+		c_insns[i] = C.sock_filter{
+			code: ins.code
+			jt:   ins.jt
+			jf:   ins.jf
+			k:    ins.k
+		}
+	}
 	rc := enforce_seccomp_noalloc(unsafe { &C.sock_filter(c_insns.data) }, i32(c_insns.len))
 	if rc != 0 {
 		return IError(ConfinementError{

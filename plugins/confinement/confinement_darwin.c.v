@@ -34,6 +34,9 @@ fn platform_capabilities() ConfinementCapabilities {
 	}
 }
 
+// platform_validate_policy performs macOS-specific policy validation.
+fn platform_validate_policy(_policy ConfinementPolicy) ! {}
+
 // platform_check_policy_support verifies macOS Seatbelt availability and required paths.
 fn platform_check_policy_support(policy ConfinementPolicy, caps ConfinementCapabilities) ! {
 	if policy.mandatory && !caps.seatbelt_exec {

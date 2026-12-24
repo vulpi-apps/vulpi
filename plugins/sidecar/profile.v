@@ -11,11 +11,22 @@ import vulpi.capabilities
 import vulpi.plugins.confinement
 import vulpi.plugins.paths
 
-// max_sidecar_args caps the maximum number of dynamic + fixed arguments.
+// max_sidecar_args caps the default maximum number of dynamic + fixed arguments.
 pub const max_sidecar_args = 128
 
-// max_sidecar_arg_len caps the byte length of a single sidecar argument.
+// max_sidecar_arg_len caps the default byte length of a single sidecar argument.
 pub const max_sidecar_arg_len = 8192
+
+// hard_max_sidecar_args is the upper OS-safe bound for `SidecarProfile.max_args`.
+pub const hard_max_sidecar_args = 4096
+
+// hard_max_sidecar_arg_len is the upper OS-safe bound for `SidecarProfile.max_arg_len`
+// (Linux `MAX_ARG_STRLEN` is 128 KiB including the terminating NUL).
+pub const hard_max_sidecar_arg_len = 131071
+
+// windows_max_command_line_chars is the Win32 `CreateProcessW` UTF-16 command line
+// limit including the terminating NUL character.
+pub const windows_max_command_line_chars = 32767
 
 // ArgRuleKind specifies how a dynamic sidecar argument is validated.
 pub enum ArgRuleKind {
@@ -59,6 +70,9 @@ pub:
 	repeatable bool
 	// max_repeat bounds repeated matches when `repeatable` is true (default 16).
 	max_repeat int = 16
+	// allow_newlines permits `\n` and `\r` characters in dynamic values matched by
+	// this rule (NUL bytes remain strictly forbidden; ignored for `.path_arg`).
+	allow_newlines bool
 }
 
 // SidecarProfile configures a named, integrity-checked, confined sidecar
@@ -98,6 +112,12 @@ pub:
 	// allow_dynamic_args must be true (with non-empty `arg_rules`) to accept
 	// dynamic caller arguments.
 	allow_dynamic_args bool
+	// max_args optionally overrides `max_sidecar_args` (default 128) up to
+	// `hard_max_sidecar_args` (4096). Zero keeps the default.
+	max_args int
+	// max_arg_len optionally overrides `max_sidecar_arg_len` (default 8192) up to
+	// `hard_max_sidecar_arg_len` (131071 bytes). Zero keeps the default.
+	max_arg_len int
 	// clear_env clears the inherited host environment before applying
 	// `allowed_env` and `fixed_env` (default true).
 	clear_env bool = true
@@ -529,6 +549,89 @@ pub fn validate_arg_rules(rules []ArgRule) ! {
 	}
 }
 
+// effective_max_args resolves the active maximum argument count for `profile`.
+pub fn effective_max_args(profile SidecarProfile) int {
+	if profile.max_args > 0 {
+		return profile.max_args
+	}
+	return max_sidecar_args
+}
+
+// effective_max_arg_len resolves the active maximum byte length per argument for `profile`.
+pub fn effective_max_arg_len(profile SidecarProfile) int {
+	if profile.max_arg_len > 0 {
+		return profile.max_arg_len
+	}
+	return max_sidecar_arg_len
+}
+
+// quote_windows_arg quotes a Windows `CreateProcessW` argument token cleanly.
+fn quote_windows_arg(arg string) string {
+	if arg == '' {
+		return '""'
+	}
+	needs_quote := arg.contains_any(' \t\n\r\v"')
+	if !needs_quote {
+		return arg
+	}
+	mut out := []u8{cap: arg.len + 8}
+	out << `"`
+	mut backslashes := 0
+	for ch in arg.bytes() {
+		if ch == `\\` {
+			backslashes++
+		} else if ch == `"` {
+			for _ in 0 .. (backslashes * 2 + 1) {
+				out << `\\`
+			}
+			out << `"`
+			backslashes = 0
+		} else {
+			for _ in 0 .. backslashes {
+				out << `\\`
+			}
+			backslashes = 0
+			out << ch
+		}
+	}
+	for _ in 0 .. (backslashes * 2) {
+		out << `\\`
+	}
+	out << `"`
+	return out.bytestr()
+}
+
+// utf16_code_unit_len returns the exact UTF-16 code-unit length of UTF-8 string `s`
+// (excluding the terminating NUL).
+fn utf16_code_unit_len(s string) int {
+	mut units := 0
+	for r in s.runes() {
+		if u32(r) > 0xffff {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
+}
+
+// validate_windows_command_line builds the quoted Win32 `CreateProcessW` command line
+// for `executable` and `args` and returns a clear error when it exceeds the 32,767
+// UTF-16 character limit (including terminating NUL).
+pub fn validate_windows_command_line(executable string, args []string) !string {
+	mut quoted_args := []string{cap: args.len + 1}
+	quoted_args << quote_windows_arg(executable)
+	for a in args {
+		quoted_args << quote_windows_arg(a)
+	}
+	cmd_str := quoted_args.join(' ')
+	utf16_len := utf16_code_unit_len(cmd_str)
+	if utf16_len + 1 > windows_max_command_line_chars {
+		return error('vulpi.plugins.sidecar: Windows command line exceeds CreateProcessW limit (${utf16_len} > ${windows_max_command_line_chars - 1} UTF-16 characters); pass large payloads via stdin or an argument file')
+	}
+	return cmd_str
+}
+
 // validate_dynamic_args prepends `profile.fixed_args` and strictly validates
 // every dynamic argument against `profile.arg_rules` (failing closed on unknown
 // flags, disallowed values, regex mismatches, path traversals, or ungranted paths).
@@ -547,15 +650,17 @@ pub fn validate_dynamic_args(profile SidecarProfile, dynamic_args []string, opts
 	if !profile.allow_dynamic_args || profile.arg_rules.len == 0 {
 		return error('sidecar: command "${profile.name}" does not allow dynamic arguments')
 	}
-	if out.len + dynamic_args.len > max_sidecar_args {
-		return error('sidecar: too many arguments (${out.len + dynamic_args.len} > ${max_sidecar_args})')
+	limit_args := effective_max_args(profile)
+	limit_arg_len := effective_max_arg_len(profile)
+	if out.len + dynamic_args.len > limit_args {
+		return error('sidecar: too many arguments (${out.len + dynamic_args.len} > ${limit_args})')
 	}
 	for raw_arg in dynamic_args {
-		if raw_arg.contains('\0') || raw_arg.contains('\n') || raw_arg.contains('\r') {
-			return error('sidecar: dynamic argument contains forbidden control character')
+		if raw_arg.contains('\0') {
+			return error('sidecar: dynamic argument contains forbidden NUL byte')
 		}
-		if raw_arg.len > max_sidecar_arg_len {
-			return error('sidecar: dynamic argument exceeds ${max_sidecar_arg_len} bytes')
+		if raw_arg.len > limit_arg_len {
+			return error('sidecar: dynamic argument exceeds ${limit_arg_len} bytes')
 		}
 	}
 
@@ -577,7 +682,7 @@ pub fn validate_dynamic_args(profile SidecarProfile, dynamic_args []string, opts
 		for rule_idx in flag_indices {
 			r := profile.arg_rules[rule_idx]
 			max_rep := if r.repeatable {
-				if r.max_repeat > 0 { r.max_repeat } else { max_sidecar_args }
+				if r.max_repeat > 0 { r.max_repeat } else { limit_args }
 			} else {
 				1
 			}
@@ -632,7 +737,7 @@ pub fn validate_dynamic_args(profile SidecarProfile, dynamic_args []string, opts
 			rule_idx := pos_indices[pos_cursor]
 			r := profile.arg_rules[rule_idx]
 			max_rep := if r.repeatable {
-				if r.max_repeat > 0 { r.max_repeat } else { max_sidecar_args }
+				if r.max_repeat > 0 { r.max_repeat } else { limit_args }
 			} else {
 				1
 			}
@@ -676,7 +781,11 @@ pub fn validate_dynamic_args(profile SidecarProfile, dynamic_args []string, opts
 
 // validate_single_rule_value validates one dynamic token `val` against `rule`.
 fn validate_single_rule_value(rule ArgRule, val string, opts ArgValidationOptions) !string {
-	if val.contains('\0') || val.contains('\n') || val.contains('\r') {
+	if val.contains('\0') {
+		return error('sidecar: argument contains forbidden NUL byte')
+	}
+	if (!rule.allow_newlines || rule.kind == .path_arg)
+		&& (val.contains('\n') || val.contains('\r')) {
 		return error('sidecar: argument contains forbidden control character')
 	}
 	match rule.kind {

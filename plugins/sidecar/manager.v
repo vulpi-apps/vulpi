@@ -177,8 +177,11 @@ mut:
 	max_output      u64
 	stdin_mu        &sync.Mutex = sync.new_mutex()
 	io_mu           &sync.Mutex = sync.new_mutex()
+	reap_mu         &sync.Mutex = sync.new_mutex()
 	stdin_closed    bool
 	exited          bool
+	reaped          bool
+	wait_outcome    ChildWaitOutcome
 	cancelled       bool
 	cancel_flag     i32
 	stop_read_flag  i32
@@ -199,6 +202,8 @@ mut:
 	reg               Registry
 	next_seq          u64 = 1
 	active            map[string]&ActiveRun
+	reserved          map[string]bool
+	shutting_down     bool
 	completed         map[string]SidecarExitResult
 	completed_order   []string
 	cancel_tombstones []string
@@ -271,17 +276,53 @@ pub fn (mut m SidecarManager) cancel_tombstone_count() int {
 	return m.cancel_tombstones.len
 }
 
+// terminate_run_tree signals the child process tree only while the child has not
+// yet been reaped, preventing any signal delivery to a recycled PID/PGID.
+fn terminate_run_tree(mut run ActiveRun) {
+	run.reap_mu.lock()
+	defer { run.reap_mu.unlock() }
+	if run.reaped {
+		return
+	}
+	platform_terminate_tree(&run.child) or {}
+}
+
+// reap_run_child optionally terminates the child's process group while the child
+// is still un-reaped (pinned in the process table), then reaps it exactly once.
+fn reap_run_child(mut run ActiveRun, signal_group_before_reap bool) ChildWaitOutcome {
+	run.reap_mu.lock()
+	defer { run.reap_mu.unlock() }
+	if run.reaped {
+		return run.wait_outcome
+	}
+	if signal_group_before_reap {
+		platform_terminate_tree(&run.child) or {}
+	}
+	outcome := platform_reap_child(&run.child) or {
+		ChildWaitOutcome{
+			exit_code: -1
+		}
+	}
+	run.reaped = true
+	run.wait_outcome = outcome
+	return outcome
+}
+
 // spawn_streaming launches registered sidecar `name` asynchronously under OS
 // confinement, streaming `.stdout`, `.stderr`, `.exit`, and `.error` events
 // to `emit`, and returns the assigned `run_id`.
 pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOptions, emit SidecarEmitFn) !string {
 	m.mu.lock()
+	if m.shutting_down {
+		m.mu.unlock()
+		return error('vulpi.plugins.sidecar: manager is shutting down')
+	}
 	mut run_id := opts.run_id.trim_space()
 	if run_id == '' {
 		run_id = 'sidecar-${m.next_seq}'
 		m.next_seq++
 	}
-	if run_id in m.active {
+	if run_id in m.active || run_id in m.reserved {
 		m.mu.unlock()
 		return error('vulpi.plugins.sidecar: duplicate active run_id "${run_id}"')
 	}
@@ -304,7 +345,17 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 		m.mu.unlock()
 		return err
 	}
+	m.reserved[run_id] = true
 	m.mu.unlock()
+
+	mut committed := false
+	defer {
+		if !committed {
+			m.mu.lock()
+			m.reserved.delete(run_id)
+			m.mu.unlock()
+		}
+	}
 
 	channel_id := if opts.channel_id.trim_space() != '' {
 		opts.channel_id.trim_space()
@@ -450,10 +501,13 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	}
 
 	m.mu.lock()
-	if m.consume_tombstone_locked(run_id) {
+	if m.shutting_down || m.consume_tombstone_locked(run_id) {
+		was_shutdown := m.shutting_down
+		m.reserved.delete(run_id)
+		committed = true
 		m.mu.unlock()
-		platform_terminate_tree(&run.child) or {}
-		_ = platform_wait_child(&run.child) or { ChildWaitOutcome{} }
+		terminate_run_tree(mut run)
+		_ = reap_run_child(mut run, true)
 		platform_release_child(mut run.child)
 		if emit != unsafe { nil } {
 			emit(SidecarStreamEvent{
@@ -462,13 +516,23 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 				command:    name
 				kind:       .error
 				end_reason: .cancelled
-				message:    'sidecar run "${run_id}" was cancelled'
+				message:    if was_shutdown {
+					'sidecar run "${run_id}" cancelled during manager shutdown'
+				} else {
+					'sidecar run "${run_id}" was cancelled'
+				}
 				code:       'cancelled'
 			})
 		}
-		return error('vulpi.plugins.sidecar: run "${run_id}" was cancelled')
+		return error(if was_shutdown {
+			'vulpi.plugins.sidecar: manager is shutting down'
+		} else {
+			'vulpi.plugins.sidecar: run "${run_id}" was cancelled'
+		})
 	}
+	m.reserved.delete(run_id)
 	m.active[run_id] = run
+	committed = true
 	m.mu.unlock()
 
 	out_done := chan bool{cap: 1}
@@ -698,7 +762,6 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 		}
 		mut chunk := buf[..n].clone()
 		mut hit_cap := false
-		mut emit_cap_err := false
 
 		run.io_mu.lock()
 		if run.output_exceeded {
@@ -710,14 +773,12 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 			chunk = []u8{}
 			run.output_exceeded = true
 			hit_cap = true
-			emit_cap_err = true
 		} else {
 			rem := run.max_output - used
 			if u64(chunk.len) > rem {
 				chunk = chunk[..int(rem)].clone()
 				run.output_exceeded = true
 				hit_cap = true
-				emit_cap_err = true
 			}
 			if is_stdout {
 				run.bytes_stdout += u64(chunk.len)
@@ -735,7 +796,7 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 					run.io_mu.lock()
 					run.cancelled = true
 					run.io_mu.unlock()
-					platform_terminate_tree(&run.child) or {}
+					terminate_run_tree(mut run)
 					break
 				}
 				if decoded_text.len > 0 {
@@ -783,18 +844,7 @@ fn read_sidecar_pipe(mut run ActiveRun, is_stdout bool, emit SidecarEmitFn, ch &
 					})
 				}
 			}
-			if emit_cap_err && emit != unsafe { nil } {
-				emit(SidecarStreamEvent{
-					run_id:     run.run_id
-					channel_id: run.channel_id
-					command:    run.command
-					kind:       .error
-					end_reason: .output_exceeded
-					message:    'sidecar output exceeded max_output_bytes (${run.max_output})'
-					code:       'output_limit'
-				})
-			}
-			platform_terminate_tree(&run.child) or {}
+			terminate_run_tree(mut run)
 			break
 		}
 	}
@@ -844,16 +894,11 @@ fn wait_pipe_done_until(ch chan bool, deadline time.Time) bool {
 }
 
 fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int, emit SidecarEmitFn, out_done chan bool, err_done chan bool) {
-	wait_ch := chan ChildWaitOutcome{cap: 1}
-	spawn fn (child SpawnedChild, out chan ChildWaitOutcome) {
-		outcome := platform_wait_child(&child) or {
-			out <- ChildWaitOutcome{
-				exit_code: -1
-			}
-			return
-		}
-		out <- outcome
-	}(run.child, wait_ch)
+	exited_ch := chan bool{cap: 1}
+	spawn fn (child SpawnedChild, out chan bool) {
+		platform_wait_child_nowait(&child) or {}
+		out <- true
+	}(run.child, exited_ch)
 
 	drain_dur := i64(if run.drain_timeout_ms > 0 {
 		run.drain_timeout_ms
@@ -862,12 +907,15 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 	}) * time.millisecond
 	mut outcome := ChildWaitOutcome{}
 	mut timed_out := false
+	mut child_exited := false
+	mut out_finished := false
+	mut err_finished := false
 
 	if timeout_ms > 0 {
 		deadline := time.now().add(i64(timeout_ms) * time.millisecond)
 		select {
-			res := <-wait_ch {
-				outcome = res
+			_ := <-exited_ch {
+				child_exited = true
 			}
 			timeout_ms * time.millisecond {
 				timed_out = true
@@ -875,9 +923,11 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 		}
 		if !timed_out {
 			// Wait for both pipes within the overall timeout deadline.
-			out_ok := wait_pipe_done_until(out_done, deadline)
-			err_ok := if out_ok { wait_pipe_done_until(err_done, deadline) } else { false }
-			if !out_ok || !err_ok {
+			out_finished = wait_pipe_done_until(out_done, deadline)
+			if out_finished {
+				err_finished = wait_pipe_done_until(err_done, deadline)
+			}
+			if !out_finished || !err_finished {
 				timed_out = true
 			}
 		}
@@ -886,60 +936,64 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 			run.timed_out = true
 			run.io_mu.unlock()
 			run.cancel_flag = 1
-			platform_terminate_tree(&run.child) or {}
-			if emit != unsafe { nil } {
-				emit(SidecarStreamEvent{
-					run_id:     run.run_id
-					channel_id: run.channel_id
-					command:    run.command
-					kind:       .error
-					end_reason: .timed_out
-					message:    'sidecar timed out after ${timeout_ms}ms'
-					code:       'timeout'
-				})
+			terminate_run_tree(mut run)
+			// Always wait until the killed child reaches zombie state, signal its
+			// process group before reaping, and reap it completely.
+			if !child_exited {
+				_ = <-exited_ch
 			}
+			outcome = reap_run_child(mut run, true)
 			drain_deadline := time.now().add(drain_dur)
-			rem_w := drain_deadline - time.now()
-			if rem_w > 0 {
-				select {
-					res := <-wait_ch {
-						outcome = res
-					}
-					rem_w {
-						outcome = ChildWaitOutcome{
-							exit_code: -1
-						}
-					}
-				}
+			if !out_finished {
+				out_finished = wait_pipe_done_until(out_done, drain_deadline)
 			}
-			if !wait_pipe_done_until(out_done, drain_deadline)
-				|| !wait_pipe_done_until(err_done, drain_deadline) {
+			if !err_finished {
+				err_finished = wait_pipe_done_until(err_done, drain_deadline)
+			}
+			if !out_finished || !err_finished {
 				run.stop_read_flag = 1
-				_ = wait_pipe_done_until(out_done, time.now().add(100 * time.millisecond))
-				_ = wait_pipe_done_until(err_done, time.now().add(100 * time.millisecond))
-			}
-		} else if run.kill_pgid_on_exit {
-			// CONF-5: Terminate any background grandchildren in the process group on normal exit.
-			platform_terminate_tree(&run.child) or {}
-		}
-	} else {
-		outcome = <-wait_ch
-		if run.kill_pgid_on_exit {
-			// Bounded pipe drain after child exit before terminating lingering grandchildren.
-			drain_deadline := time.now().add(drain_dur)
-			out_ok := wait_pipe_done_until(out_done, drain_deadline)
-			err_ok := if out_ok { wait_pipe_done_until(err_done, drain_deadline) } else { false }
-			platform_terminate_tree(&run.child) or {}
-			if !out_ok || !err_ok {
-				final_drain := time.now().add(drain_dur)
-				if !wait_pipe_done_until(out_done, final_drain)
-					|| !wait_pipe_done_until(err_done, final_drain) {
-					run.stop_read_flag = 1
-					_ = wait_pipe_done_until(out_done, time.now().add(100 * time.millisecond))
-					_ = wait_pipe_done_until(err_done, time.now().add(100 * time.millisecond))
+				if !out_finished {
+					_ = <-out_done
+				}
+				if !err_finished {
+					_ = <-err_done
 				}
 			}
 		} else {
+			// Signal any background grandchildren in the process group BEFORE reaping.
+			outcome = reap_run_child(mut run, run.kill_pgid_on_exit)
+		}
+	} else {
+		_ = <-exited_ch
+		if run.kill_pgid_on_exit {
+			// Bounded pipe drain after child exit before terminating lingering grandchildren.
+			drain_deadline := time.now().add(drain_dur)
+			out_finished = wait_pipe_done_until(out_done, drain_deadline)
+			if out_finished {
+				err_finished = wait_pipe_done_until(err_done, drain_deadline)
+			}
+			// Signal the process group BEFORE reaping the child PID.
+			outcome = reap_run_child(mut run, true)
+			if !out_finished || !err_finished {
+				final_drain := time.now().add(drain_dur)
+				if !out_finished {
+					out_finished = wait_pipe_done_until(out_done, final_drain)
+				}
+				if !err_finished {
+					err_finished = wait_pipe_done_until(err_done, final_drain)
+				}
+				if !out_finished || !err_finished {
+					run.stop_read_flag = 1
+					if !out_finished {
+						_ = <-out_done
+					}
+					if !err_finished {
+						_ = <-err_done
+					}
+				}
+			}
+		} else {
+			outcome = reap_run_child(mut run, false)
 			_ = <-out_done
 			_ = <-err_done
 		}
@@ -997,27 +1051,55 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 
 	platform_release_child(mut run.child)
 
+	// Emit the terminal event strictly last: after kill, reap, both reader
+	// goroutines finished, and all pipes closed.
 	if emit != unsafe { nil } {
-		if end_reason == .exited {
-			emit(SidecarStreamEvent{
-				run_id:     run.run_id
-				channel_id: run.channel_id
-				command:    run.command
-				kind:       .exit
-				end_reason: .exited
-				exit_code:  outcome.exit_code
-				signal:     outcome.signal
-			})
-		} else if end_reason == .cancelled {
-			emit(SidecarStreamEvent{
-				run_id:     run.run_id
-				channel_id: run.channel_id
-				command:    run.command
-				kind:       .error
-				end_reason: .cancelled
-				message:    err_msg
-				code:       'cancelled'
-			})
+		match end_reason {
+			.exited {
+				emit(SidecarStreamEvent{
+					run_id:     run.run_id
+					channel_id: run.channel_id
+					command:    run.command
+					kind:       .exit
+					end_reason: .exited
+					exit_code:  outcome.exit_code
+					signal:     outcome.signal
+				})
+			}
+			.timed_out {
+				emit(SidecarStreamEvent{
+					run_id:     run.run_id
+					channel_id: run.channel_id
+					command:    run.command
+					kind:       .error
+					end_reason: .timed_out
+					message:    err_msg
+					code:       'timeout'
+				})
+			}
+			.output_exceeded {
+				emit(SidecarStreamEvent{
+					run_id:     run.run_id
+					channel_id: run.channel_id
+					command:    run.command
+					kind:       .error
+					end_reason: .output_exceeded
+					message:    err_msg
+					code:       'output_limit'
+				})
+			}
+			.cancelled {
+				emit(SidecarStreamEvent{
+					run_id:     run.run_id
+					channel_id: run.channel_id
+					command:    run.command
+					kind:       .error
+					end_reason: .cancelled
+					message:    err_msg
+					code:       'cancelled'
+				})
+			}
+			.spawn_failed {}
 		}
 	}
 
@@ -1072,12 +1154,17 @@ pub fn (mut m SidecarManager) cancel_run(run_id string) bool {
 		// CONF-8: Signal cancellation and terminate the child tree BEFORE acquiring
 		// `stdin_mu`, so a blocked `write_stdin` wakes immediately without deadlock.
 		run.cancel_flag = 1
-		platform_terminate_tree(&run.child) or {}
+		terminate_run_tree(mut run)
 
 		run.stdin_mu.lock()
 		run.stdin_closed = true
 		platform_close_stdin(mut run.child)
 		run.stdin_mu.unlock()
+		return true
+	}
+	if id in m.reserved {
+		m.push_tombstone_locked(id)
+		m.mu.unlock()
 		return true
 	}
 	if id in m.completed {
@@ -1154,6 +1241,10 @@ pub fn (mut m SidecarManager) shutdown() {
 pub fn (mut m SidecarManager) shutdown_with_timeout(timeout_ms int) ! {
 	limit_ms := if timeout_ms > 0 { timeout_ms } else { default_shutdown_timeout_ms }
 	m.mu.lock()
+	m.shutting_down = true
+	for rid, _ in m.reserved {
+		m.push_tombstone_locked(rid)
+	}
 	mut runs := []&ActiveRun{cap: m.active.len}
 	for _, run in m.active {
 		runs << run
@@ -1183,6 +1274,16 @@ pub fn (mut m SidecarManager) shutdown_with_timeout(timeout_ms int) ! {
 				timed_out_ids << run.run_id
 			}
 		}
+	}
+	// Wait for any in-flight reserved spawns to observe shutdown and exit cleanly.
+	for time.now() < deadline {
+		m.mu.lock()
+		rem_res := m.reserved.len
+		m.mu.unlock()
+		if rem_res == 0 {
+			break
+		}
+		time.sleep(5 * time.millisecond)
 	}
 	if timed_out_ids.len > 0 {
 		return error('vulpi.plugins.sidecar: shutdown timed out after ${limit_ms}ms waiting for: ${timed_out_ids.join(', ')}')

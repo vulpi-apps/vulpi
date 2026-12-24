@@ -19,6 +19,12 @@ pub const default_download_max_bytes = u64(64 * 1024 * 1024)
 // inline_download_max_bytes caps inline (non-file) download responses (64 KiB).
 pub const inline_download_max_bytes = u64(64 * 1024)
 
+// max_download_error_body_bytes caps the response body prefix captured on non-2xx downloads (64 KiB).
+pub const max_download_error_body_bytes = 64 * 1024
+
+// max_stream_cancel_tombstones bounds queued pre-registration cancellation IDs.
+pub const max_stream_cancel_tombstones = 64
+
 // HttpStreamEventKind identifies the type of event delivered by `HttpClient.stream`.
 pub enum HttpStreamEventKind {
 	// headers signals response headers/status availability.
@@ -59,8 +65,11 @@ pub:
 	// stage carries the HTTP lifecycle stage (`validate`, `proxy`, `connect`,
 	// `tls`, `send`, `read`, `redirect`) when known.
 	stage string
-	// url carries the redacted URL associated with the failure when known.
+	// url carries the sanitized origin-only URL associated with the failure when known.
 	url string
+	// unverified_tls_eof is true on `.done` when `allow_unclean_tls_eof` accepted
+	// a close-delimited TLS body that ended without a peer `close_notify` alert.
+	unverified_tls_eof bool
 }
 
 // StreamEmitFn receives streaming HTTP events from `HttpClient.stream`.
@@ -77,36 +86,50 @@ mut:
 	active_fd int = -1
 }
 
-// set_active_fd binds the current socket descriptor to this token so
-// `cancel()` can immediately shut down a stalled socket read/handshake.
-fn (mut t StreamToken) set_active_fd(fd int) {
-	t.mu.lock()
-	already_cancelled := t.cancelled
-	if !already_cancelled {
-		t.active_fd = fd
-	}
-	t.mu.unlock()
-	if already_cancelled && fd >= 0 {
-		net.shutdown(fd)
+// new_stream_token constructs a caller-owned `StreamToken` that can be passed
+// via `RequestOptions.cancel_token` or `DownloadOptions.cancel_token`.
+pub fn new_stream_token(stream_id string) &StreamToken {
+	return &StreamToken{
+		stream_id: stream_id.trim_space()
+		mu:        sync.new_mutex()
 	}
 }
 
-// clear_active_fd unbinds the socket descriptor when an operation finishes.
+// set_active_fd binds the current socket descriptor to this token so
+// `cancel()` can immediately shut down a stalled socket read/handshake.
+// Calling `net.shutdown(fd)` while holding `t.mu` prevents racing with socket
+// close and fd reuse.
+fn (mut t StreamToken) set_active_fd(fd int) {
+	t.mu.lock()
+	defer { t.mu.unlock() }
+	if t.cancelled {
+		if fd >= 0 {
+			net.shutdown(fd)
+		}
+		t.active_fd = -1
+		return
+	}
+	t.active_fd = fd
+}
+
+// clear_active_fd unbinds the socket descriptor before closing the socket so
+// a concurrent `cancel()` can never shut down a reused file descriptor.
 fn (mut t StreamToken) clear_active_fd() {
 	t.mu.lock()
+	defer { t.mu.unlock() }
 	t.active_fd = -1
-	t.mu.unlock()
 }
 
 // cancel marks the stream token as cancelled and shuts down any active
-// socket descriptor immediately so stalled reads wake without waiting for timeout.
+// socket descriptor while holding `t.mu` so stalled reads wake without risking
+// shutdown on a closed or reused descriptor.
 pub fn (mut t StreamToken) cancel() {
 	t.mu.lock()
+	defer { t.mu.unlock() }
 	t.cancelled = true
-	fd := t.active_fd
-	t.mu.unlock()
-	if fd >= 0 {
-		net.shutdown(fd)
+	if t.active_fd >= 0 {
+		net.shutdown(t.active_fd)
+		t.active_fd = -1
 	}
 }
 
@@ -117,13 +140,14 @@ pub fn (mut t StreamToken) is_cancelled() bool {
 	return t.cancelled
 }
 
-// StreamManager tracks active `http.stream` handles for cancellation and
-// unified shutdown cleanup.
+// StreamManager tracks active `http.stream` and `http.download` handles for
+// cancellation (including bounded pre-registration tombstones) and shutdown cleanup.
 @[heap]
 pub struct StreamManager {
 mut:
-	mu     &sync.Mutex = sync.new_mutex()
-	active map[string]&StreamToken
+	mu                &sync.Mutex = sync.new_mutex()
+	active            map[string]&StreamToken
+	cancel_tombstones []string
 }
 
 // new_stream_manager allocates an empty `StreamManager`.
@@ -134,8 +158,41 @@ pub fn new_stream_manager() &StreamManager {
 	}
 }
 
-// register creates and tracks a new `StreamToken` for `stream_id`.
+fn (mut m StreamManager) push_tombstone_locked(id string) {
+	if id in m.cancel_tombstones {
+		return
+	}
+	m.cancel_tombstones << id
+	for m.cancel_tombstones.len > max_stream_cancel_tombstones {
+		m.cancel_tombstones.delete(0)
+	}
+}
+
+fn (mut m StreamManager) consume_tombstone_locked(id string) bool {
+	for idx, item in m.cancel_tombstones {
+		if item == id {
+			m.cancel_tombstones.delete(idx)
+			return true
+		}
+	}
+	return false
+}
+
+// cancel_tombstone_count returns the number of queued pre-registration cancellations.
+pub fn (mut m StreamManager) cancel_tombstone_count() int {
+	m.mu.lock()
+	defer { m.mu.unlock() }
+	return m.cancel_tombstones.len
+}
+
+// register creates and tracks a new `StreamToken` for `stream_id`. If `cancel`
+// was already called for `stream_id` before registration, the returned token is
+// already marked cancelled so no network bytes are sent.
 pub fn (mut m StreamManager) register(stream_id string) !&StreamToken {
+	return m.register_token(stream_id, unsafe { nil })
+}
+
+fn (mut m StreamManager) register_token(stream_id string, external &StreamToken) !&StreamToken {
 	id := stream_id.trim_space()
 	if id == '' {
 		return error('vulpi.plugins.http: stream_id must not be empty')
@@ -145,24 +202,38 @@ pub fn (mut m StreamManager) register(stream_id string) !&StreamToken {
 	if id in m.active {
 		return error('vulpi.plugins.http: stream_id already active: "${id}"')
 	}
-	tok := &StreamToken{
-		stream_id: id
-		mu:        sync.new_mutex()
+	pre_cancelled := m.consume_tombstone_locked(id)
+	mut tok := if !isnil(external) {
+		unsafe { external }
+	} else {
+		&StreamToken{
+			stream_id: id
+			mu:        sync.new_mutex()
+		}
+	}
+	if pre_cancelled {
+		tok.cancel()
 	}
 	m.active[id] = tok
 	return tok
 }
 
-// cancel marks `stream_id` cancelled if active and returns true.
+// cancel marks `stream_id` cancelled if active, or records a bounded tombstone
+// so a subsequent `register(stream_id)` sees cancellation immediately before
+// opening any connection or sending bytes.
 pub fn (mut m StreamManager) cancel(stream_id string) bool {
 	id := stream_id.trim_space()
-	m.mu.lock()
-	mut tok := m.active[id] or {
-		m.mu.unlock()
+	if id == '' {
 		return false
 	}
+	m.mu.lock()
+	if mut tok := m.active[id] {
+		m.mu.unlock()
+		tok.cancel()
+		return true
+	}
+	m.push_tombstone_locked(id)
 	m.mu.unlock()
-	tok.cancel()
 	return true
 }
 
@@ -236,6 +307,17 @@ pub:
 	connect_timeout_ms int
 	// auto_decompress overrides transparent gzip/deflate decoding when specified.
 	auto_decompress ?bool
+	// cancel_token optionally binds a caller-owned `StreamToken` for cancelling
+	// an in-flight download (removing any temporary file).
+	cancel_token &StreamToken = unsafe { nil }
+	// stream_manager optionally registers this download under `download_id` so
+	// callers can cancel via `stream_manager.cancel(download_id)`.
+	stream_manager &StreamManager = unsafe { nil }
+	// download_id identifies this download inside `stream_manager` when both are set.
+	download_id string
+	// allow_unclean_tls_eof opts out of failing closed on close-delimited TLS
+	// downloads that end without a peer `close_notify` alert.
+	allow_unclean_tls_eof bool
 }
 
 // DownloadResult describes the completed outcome of `HttpClient.download`.
@@ -253,6 +335,9 @@ pub:
 	final_url string
 	// data_b64 contains Base64 bytes when downloaded inline without a target file.
 	data_b64 string
+	// unverified_tls_eof is true when `allow_unclean_tls_eof` accepted a
+	// close-delimited TLS download without a peer `close_notify` alert.
+	unverified_tls_eof bool
 }
 
 // DownloadProgressFn receives `(bytes_downloaded, expected_total_bytes)`.
@@ -269,24 +354,60 @@ mut:
 @[heap]
 struct DownloadRunState {
 mut:
-	tmp_file   os.File
-	tmp_open   bool
-	inline_buf []u8
-	written    u64
-	write_err  string
+	tmp_file        os.File
+	tmp_open        bool
+	inline_buf      []u8
+	written         u64
+	write_err       string
+	is_error_status bool
+	error_status    int
+	error_headers   map[string]string
+	error_body_buf  []u8
+}
+
+fn emit_stream_error_event(emit StreamEmitFn, stream_id string, status_code int, message string, code string, stage string, raw_url string) {
+	if emit == unsafe { nil } {
+		return
+	}
+	emit(HttpStreamEvent{
+		kind:        .error
+		stream_id:   stream_id
+		status_code: status_code
+		message:     redact_secrets(message)
+		code:        code
+		stage:       stage
+		url:         if raw_url != '' { sanitize_url_for_error(raw_url) } else { '' }
+	})
 }
 
 // stream executes a streaming/SSE HTTP request tracked under `mgr` and
-// delivers `HttpStreamEvent` items incrementally via `emit`.
+// delivers `HttpStreamEvent` items incrementally via `emit`. Every call is
+// guaranteed to emit `.headers` before any `.chunk` and exactly one terminal
+// `.done` or `.error` event on all exit paths.
 pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts RequestOptions, emit StreamEmitFn) ! {
-	mut current_url, basic_auth := c.validate_url_with_userinfo(opts.url)!
+	mut current_url, basic_auth := c.validate_url_with_userinfo(opts.url) or {
+		emit_stream_error_event(emit, stream_id, 0, err.msg(), 'invalid_request', 'validate',
+			opts.url)
+		return err
+	}
 	validate_headers(opts.headers) or {
-		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+		http_err := make_http_error('validate', current_url, err.msg(), 0, err.code())
+		emit_stream_error_event(emit, stream_id, 0, http_err.msg(), 'invalid_request',
+			'validate', current_url)
+		return http_err
 	}
 	validate_raw_headers(opts.raw_headers) or {
-		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+		http_err := make_http_error('validate', current_url, err.msg(), 0, err.code())
+		emit_stream_error_event(emit, stream_id, 0, http_err.msg(), 'invalid_request',
+			'validate', current_url)
+		return http_err
 	}
-	mut tok := mgr.register(stream_id)!
+	mut tok := mgr.register_token(stream_id, opts.cancel_token) or {
+		http_err := make_http_error('validate', current_url, err.msg(), 0, err.code())
+		emit_stream_error_event(emit, stream_id, 0, http_err.msg(), 'invalid_request',
+			'validate', current_url)
+		return http_err
+	}
 	defer { mgr.remove(stream_id) }
 
 	limit := if opts.max_bytes > 0 {
@@ -299,6 +420,7 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 	timeout_ms := c.effective_total_timeout_ms(opts)
 	connect_ms := c.effective_connect_timeout_ms(opts.connect_timeout_ms)
 	idle_ms := c.effective_idle_timeout_ms(opts.idle_timeout_ms)
+	allow_unclean_eof := c.allow_unclean_tls_eof || opts.allow_unclean_tls_eof
 	max_hdrs := if opts.max_response_headers > 0 {
 		opts.max_response_headers
 	} else if c.max_response_headers > 0 {
@@ -324,7 +446,10 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 	}
 
 	mut cur_method, mut cur_custom_method := resolve_effective_method(opts) or {
-		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+		http_err := make_http_error('validate', current_url, err.msg(), 0, err.code())
+		emit_stream_error_event(emit, stream_id, 0, http_err.msg(), 'invalid_request',
+			'validate', current_url)
+		return http_err
 	}
 	mut cur_headers := opts.headers.clone()
 	mut cur_raw_headers := opts.raw_headers.clone()
@@ -333,7 +458,10 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 		cur_headers['Authorization'] = basic_auth
 	}
 	encoded_body, extra_ct := encode_request_body(opts.body, opts.body_v2) or {
-		return make_http_error('validate', current_url, err.msg(), 0, err.code())
+		http_err := make_http_error('validate', current_url, err.msg(), 0, err.code())
+		emit_stream_error_event(emit, stream_id, 0, http_err.msg(), 'invalid_request',
+			'validate', current_url)
+		return http_err
 	}
 	if extra_ct != '' && !has_header_ci(cur_headers, 'content-type')
 		&& !has_pair_ci(cur_raw_headers, 'content-type') {
@@ -352,38 +480,37 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 	cross_body_pol := c.effective_cross_origin_body_redirect_policy(opts)
 	for hop := 0; hop <= max_hops; hop++ {
 		if tok.is_cancelled() {
-			emit(HttpStreamEvent{
-				kind:      .error
-				stream_id: stream_id
-				message:   'stream cancelled'
-				code:      'cancelled'
-				stage:     'read'
-				url:       redact_url(current_url)
-			})
-			return make_http_error('read', current_url, 'vulpi.plugins.http: stream "${stream_id}" cancelled',
+			emit_stream_error_event(emit, stream_id, 0, 'stream cancelled', 'cancelled',
+				'read', current_url)
+			return make_http_error_kind('read', .cancelled, current_url, 'vulpi.plugins.http: stream "${stream_id}" cancelled',
 				0, 0)
 		}
 		parsed := parse_http_url_with_options(current_url, c.strip_url_fragment, c.allow_url_userinfo) or {
-			return make_http_error('validate', current_url, err.msg(), 0, err.code())
+			http_err := make_http_error('validate', current_url, err.msg(), 0, err.code())
+			emit_stream_error_event(emit, stream_id, 0, http_err.msg(), 'invalid_request',
+				'validate', current_url)
+			return http_err
 		}
 		mut st := &StreamRunState{}
 
 		hop_resp := c.execute_single_hop(parsed, cur_method, cur_custom_method, cur_headers,
 			cur_raw_headers, cur_body, limit, deadline, has_deadline, connect_ms,
 			idle_ms, max_hdrs, max_hdr_bytes, opts.raw_compressed, opts.proxy_url,
-			eff_redir, mut tok, fn [stream_id, current_url, emit, mut st] (sc int, stxt string, hdrs map[string]string, rhdrs [][2]string) ! {
+			eff_redir, allow_unclean_eof, mut tok, fn [stream_id, current_url, emit, mut st] (sc int, stxt string, hdrs map[string]string, rhdrs [][2]string) ! {
 				st.first_status = sc
 				if !st.headers_emitted {
 					st.headers_emitted = true
-					emit(HttpStreamEvent{
-						kind:        .headers
-						stream_id:   stream_id
-						status_code: sc
-						status_text: stxt
-						headers:     hdrs
-						raw_headers: rhdrs
-						final_url:   current_url
-					})
+					if emit != unsafe { nil } {
+						emit(HttpStreamEvent{
+							kind:        .headers
+							stream_id:   stream_id
+							status_code: sc
+							status_text: stxt
+							headers:     hdrs
+							raw_headers: rhdrs
+							final_url:   current_url
+						})
+					}
 				}
 			}, fn [mut tok, stream_id, limit, emit, mut st] (chunk []u8) ! {
 				if tok.is_cancelled() {
@@ -395,85 +522,56 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 						return error('vulpi.plugins.http: stream exceeded max_bytes ${limit}')
 					}
 					st.total_read = next_total
-					emit(HttpStreamEvent{
-						kind:      .chunk
-						stream_id: stream_id
-						chunk:     chunk.clone()
-					})
+					if emit != unsafe { nil } {
+						emit(HttpStreamEvent{
+							kind:      .chunk
+							stream_id: stream_id
+							chunk:     chunk.clone()
+						})
+					}
 				}
 			}) or {
 			msg := redact_secrets(err.msg())
 			mut err_stage := 'read'
-			mut err_url := redact_url(current_url)
+			mut err_url := sanitize_url_for_error(current_url)
 			mut err_status := 0
+			mut err_kind := HttpErrorKind.unknown
 			if err is HttpError {
 				err_stage = err.stage
 				if err.url != '' {
 					err_url = err.url
 				}
 				err_status = err.status_code
+				err_kind = err.kind
 			}
-			code := if tok.is_cancelled() {
+			code := if tok.is_cancelled() || err_kind == .cancelled {
 				'cancelled'
-			} else if msg.contains('timed out') {
+			} else if err_kind == .tls_truncated || err.code() == err_code_tls_truncated {
+				'tls_truncated'
+			} else if err_kind == .timeout || msg.contains('timed out') {
 				'timeout'
 			} else {
 				'transport_error'
 			}
-			emit(HttpStreamEvent{
-				kind:        .error
-				stream_id:   stream_id
-				status_code: err_status
-				message:     msg
-				code:        code
-				stage:       err_stage
-				url:         err_url
-			})
+			if emit != unsafe { nil } {
+				emit(HttpStreamEvent{
+					kind:        .error
+					stream_id:   stream_id
+					status_code: err_status
+					message:     msg
+					code:        code
+					stage:       err_stage
+					url:         err_url
+				})
+			}
 			return err
 		}
 
 		if is_redirect_status(hop_resp.status_code) {
 			match eff_redir {
 				.manual {
-					emit(HttpStreamEvent{
-						kind:        .headers
-						stream_id:   stream_id
-						status_code: hop_resp.status_code
-						status_text: hop_resp.status_text
-						headers:     hop_resp.headers
-						raw_headers: hop_resp.raw_headers
-						final_url:   current_url
-					})
-					emit(HttpStreamEvent{
-						kind:        .done
-						stream_id:   stream_id
-						status_code: hop_resp.status_code
-						status_text: hop_resp.status_text
-						headers:     hop_resp.headers
-						raw_headers: hop_resp.raw_headers
-						final_url:   current_url
-						total_bytes: st.total_read
-					})
-					return
-				}
-				.error, .inherit {
-					msg := 'redirect denied (${hop_resp.status_code}) from "${redact_url(current_url)}"'
-					emit(HttpStreamEvent{
-						kind:        .error
-						stream_id:   stream_id
-						status_code: hop_resp.status_code
-						message:     msg
-						code:        'redirect_denied'
-						stage:       'redirect'
-						url:         redact_url(current_url)
-					})
-					return make_http_error('redirect', current_url, 'vulpi.plugins.http: ${msg}',
-						hop_resp.status_code, 0)
-				}
-				.follow {
-					loc := header_value_ci(hop_resp.headers, 'location')
-					if loc == '' {
-						// HTTP-8: 3xx without Location returns response as-is.
+					if !st.headers_emitted && emit != unsafe { nil } {
+						st.headers_emitted = true
 						emit(HttpStreamEvent{
 							kind:        .headers
 							stream_id:   stream_id
@@ -483,45 +581,77 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 							raw_headers: hop_resp.raw_headers
 							final_url:   current_url
 						})
+					}
+					if emit != unsafe { nil } {
 						emit(HttpStreamEvent{
-							kind:        .done
-							stream_id:   stream_id
-							status_code: hop_resp.status_code
-							status_text: hop_resp.status_text
-							headers:     hop_resp.headers
-							raw_headers: hop_resp.raw_headers
-							final_url:   current_url
-							total_bytes: st.total_read
+							kind:               .done
+							stream_id:          stream_id
+							status_code:        hop_resp.status_code
+							status_text:        hop_resp.status_text
+							headers:            hop_resp.headers
+							raw_headers:        hop_resp.raw_headers
+							final_url:          current_url
+							total_bytes:        st.total_read
+							unverified_tls_eof: hop_resp.unverified_tls_eof
 						})
+					}
+					return
+				}
+				.error, .inherit {
+					msg := 'redirect denied (${hop_resp.status_code}) from "${sanitize_url_for_error(current_url)}"'
+					emit_stream_error_event(emit, stream_id, hop_resp.status_code, msg,
+						'redirect_denied', 'redirect', current_url)
+					return make_http_error('redirect', current_url, 'vulpi.plugins.http: ${msg}',
+						hop_resp.status_code, 0)
+				}
+				.follow {
+					loc := header_value_ci(hop_resp.headers, 'location')
+					if loc == '' {
+						// HTTP-8: 3xx without Location returns response as-is.
+						if !st.headers_emitted && emit != unsafe { nil } {
+							st.headers_emitted = true
+							emit(HttpStreamEvent{
+								kind:        .headers
+								stream_id:   stream_id
+								status_code: hop_resp.status_code
+								status_text: hop_resp.status_text
+								headers:     hop_resp.headers
+								raw_headers: hop_resp.raw_headers
+								final_url:   current_url
+							})
+						}
+						if emit != unsafe { nil } {
+							emit(HttpStreamEvent{
+								kind:               .done
+								stream_id:          stream_id
+								status_code:        hop_resp.status_code
+								status_text:        hop_resp.status_text
+								headers:            hop_resp.headers
+								raw_headers:        hop_resp.raw_headers
+								final_url:          current_url
+								total_bytes:        st.total_read
+								unverified_tls_eof: hop_resp.unverified_tls_eof
+							})
+						}
 						return
 					}
 					if hop >= max_hops {
 						msg := 'exceeded max_redirects (${max_hops})'
-						emit(HttpStreamEvent{
-							kind:        .error
-							stream_id:   stream_id
-							status_code: hop_resp.status_code
-							message:     msg
-							code:        'too_many_redirects'
-							stage:       'redirect'
-							url:         redact_url(current_url)
-						})
+						emit_stream_error_event(emit, stream_id, hop_resp.status_code,
+							msg, 'too_many_redirects', 'redirect', current_url)
 						return make_http_error('redirect', current_url, 'vulpi.plugins.http: ${msg}',
 							hop_resp.status_code, 0)
 					}
 					next_raw := resolve_redirect_url(current_url, loc) or {
-						return make_http_error('redirect', current_url, err.msg(), hop_resp.status_code,
-							err.code())
+						http_err := make_http_error('redirect', current_url, err.msg(),
+							hop_resp.status_code, err.code())
+						emit_stream_error_event(emit, stream_id, hop_resp.status_code,
+							http_err.msg(), 'invalid_redirect', 'redirect', current_url)
+						return http_err
 					}
 					next_url := c.validate_url(next_raw) or {
-						emit(HttpStreamEvent{
-							kind:      .error
-							stream_id: stream_id
-							message:   redact_secrets(err.msg())
-							code:      'ssrf_denied'
-							stage:     'redirect'
-							url:       redact_url(next_raw)
-						})
+						emit_stream_error_event(emit, stream_id, 0, err.msg(), 'ssrf_denied',
+							'redirect', next_raw)
 						return err
 					}
 					cross_origin := !same_origin(current_url, next_url)
@@ -535,15 +665,8 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 						match cross_body_pol {
 							.refuse {
 								msg := 'redirect_denied: cross-origin redirect with body refused (${hop_resp.status_code})'
-								emit(HttpStreamEvent{
-									kind:        .error
-									stream_id:   stream_id
-									status_code: hop_resp.status_code
-									message:     msg
-									code:        'redirect_denied'
-									stage:       'redirect'
-									url:         redact_url(next_url)
-								})
+								emit_stream_error_event(emit, stream_id, hop_resp.status_code,
+									msg, 'redirect_denied', 'redirect', next_url)
 								return make_http_error('redirect', next_url, msg, hop_resp.status_code,
 									0)
 							}
@@ -576,7 +699,8 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 			}
 		}
 
-		if !st.headers_emitted {
+		if !st.headers_emitted && emit != unsafe { nil } {
+			st.headers_emitted = true
 			emit(HttpStreamEvent{
 				kind:        .headers
 				stream_id:   stream_id
@@ -587,24 +711,33 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 				final_url:   current_url
 			})
 		}
-		emit(HttpStreamEvent{
-			kind:        .done
-			stream_id:   stream_id
-			status_code: hop_resp.status_code
-			status_text: hop_resp.status_text
-			headers:     hop_resp.headers
-			raw_headers: hop_resp.raw_headers
-			final_url:   current_url
-			total_bytes: st.total_read
-		})
+		if emit != unsafe { nil } {
+			emit(HttpStreamEvent{
+				kind:               .done
+				stream_id:          stream_id
+				status_code:        hop_resp.status_code
+				status_text:        hop_resp.status_text
+				headers:            hop_resp.headers
+				raw_headers:        hop_resp.raw_headers
+				final_url:          current_url
+				total_bytes:        st.total_read
+				unverified_tls_eof: hop_resp.unverified_tls_eof
+			})
+		}
 		return
 	}
-	return error('vulpi.plugins.http: exceeded max_redirects (${max_hops})')
+	msg := 'exceeded max_redirects (${max_hops})'
+	emit_stream_error_event(emit, stream_id, 0, msg, 'too_many_redirects', 'redirect',
+		current_url)
+	return make_http_error('redirect', current_url, 'vulpi.plugins.http: ${msg}', 0, 0)
 }
 
 // download streams an HTTP response directly to `rel_path` inside `target_fs`
 // using an exclusive `0600` temporary file and atomic rename, or falls back to
 // a bounded inline Base64 response (`<= 64 KiB`) when `target_fs` is `none`.
+// Supports cancellation via `DownloadOptions.cancel_token` or
+// `DownloadOptions.stream_manager` + `DownloadOptions.download_id`, and returns
+// a typed `HttpError` carrying status, headers, and a bounded body prefix on non-2xx.
 pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel_path string, on_progress ?DownloadProgressFn) !DownloadResult {
 	mut current_url, basic_auth := c.validate_url_with_userinfo(opts.url)!
 	validate_headers(opts.headers) or {
@@ -619,7 +752,32 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 		inline_download_max_bytes
 	}
 	if !is_disk && limit > inline_download_max_bytes {
-		return error('vulpi.plugins.http: inline download without target path cannot exceed ${inline_download_max_bytes} bytes')
+		return make_http_error_kind('validate', .body_limit, current_url, 'vulpi.plugins.http: inline download without target path cannot exceed ${inline_download_max_bytes} bytes',
+			0, 0)
+	}
+
+	mut managed_dl := false
+	dl_id := opts.download_id.trim_space()
+	mut tok := &StreamToken{
+		mu: sync.new_mutex()
+	}
+	if !isnil(opts.stream_manager) && dl_id != '' {
+		mut mgr := unsafe { opts.stream_manager }
+		tok = mgr.register_token(dl_id, opts.cancel_token)!
+		managed_dl = true
+	} else if !isnil(opts.cancel_token) {
+		tok = unsafe { opts.cancel_token }
+	}
+	defer {
+		if managed_dl && !isnil(opts.stream_manager) {
+			mut mgr := unsafe { opts.stream_manager }
+			mgr.remove(dl_id)
+		}
+	}
+
+	if tok.is_cancelled() {
+		return make_http_error_kind('read', .cancelled, current_url, 'vulpi.plugins.http: download cancelled',
+			0, 0)
 	}
 
 	mut dest_final := ''
@@ -655,6 +813,7 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 	}
 	connect_ms := c.effective_connect_timeout_ms(opts.connect_timeout_ms)
 	idle_ms := c.effective_idle_timeout_ms(opts.idle_timeout_ms)
+	allow_unclean_eof := c.allow_unclean_tls_eof || opts.allow_unclean_tls_eof
 	dl_raw_compressed := if ad := opts.auto_decompress { !ad } else { true }
 	eff_redir := c.effective_redirect_policy(opts.redirect_policy)
 	max_hdrs := if c.max_response_headers > 0 {
@@ -690,11 +849,15 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 	} else {
 		default_max_redirects
 	}
-	mut tok := &StreamToken{
-		mu: sync.new_mutex()
-	}
 
 	for hop := 0; hop <= max_hops; hop++ {
+		if tok.is_cancelled() {
+			if is_disk && tmp_path != '' {
+				os.rm(tmp_path) or {}
+			}
+			return make_http_error_kind('read', .cancelled, current_url, 'vulpi.plugins.http: download cancelled',
+				0, 0)
+		}
 		parsed := parse_http_url_with_options(current_url, c.strip_url_fragment, c.allow_url_userinfo) or {
 			return make_http_error('validate', current_url, err.msg(), 0, err.code())
 		}
@@ -715,10 +878,20 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 		expected_ptr := &expected_total
 		hop_resp := c.execute_single_hop(parsed, cur_method, '', cur_headers, cur_raw_headers,
 			'', limit, deadline, has_deadline, connect_ms, idle_ms, max_hdrs, max_hdr_bytes,
-			dl_raw_compressed, opts.proxy_url, eff_redir, mut tok,
-			fn [limit, opts, expected_ptr] (sc int, _stxt string, hdrs map[string]string, _rhdrs [][2]string) ! {
+			dl_raw_compressed, opts.proxy_url, eff_redir, allow_unclean_eof, mut tok,
+			fn [limit, opts, expected_ptr, is_disk, tmp_path, mut st] (sc int, _stxt string, hdrs map[string]string, _rhdrs [][2]string) ! {
 				if sc < 200 || sc >= 300 {
-					return error('vulpi.plugins.http: download returned status ${sc}')
+					st.is_error_status = true
+					st.error_status = sc
+					st.error_headers = hdrs.clone()
+					if st.tmp_open {
+						st.tmp_file.close()
+						st.tmp_open = false
+						if is_disk && tmp_path != '' {
+							os.rm(tmp_path) or {}
+						}
+					}
+					return
 				}
 				cl_str := header_value_ci(hdrs, 'content-length')
 				if cl_str != '' && is_all_digits(cl_str) {
@@ -745,7 +918,18 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 						return error('vulpi.plugins.http: content-type "${media_type}" is not allowed')
 					}
 				}
-			}, fn [is_disk, limit, on_progress, expected_ptr, mut st] (chunk []u8) ! {
+			}, fn [is_disk, limit, on_progress, expected_ptr, mut tok, mut st] (chunk []u8) ! {
+				if tok.is_cancelled() {
+					return error('vulpi.plugins.http: download cancelled')
+				}
+				if st.is_error_status {
+					if chunk.len > 0 && st.error_body_buf.len < max_download_error_body_bytes {
+						rem := max_download_error_body_bytes - st.error_body_buf.len
+						take := if chunk.len > rem { chunk[..rem] } else { chunk }
+						st.error_body_buf << take
+					}
+					return
+				}
 				if chunk.len > 0 {
 					next_total := st.written + u64(chunk.len)
 					if next_total > limit {
@@ -770,20 +954,29 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 			}) or {
 			if st.tmp_open {
 				st.tmp_file.close()
+				st.tmp_open = false
+			}
+			if is_disk && tmp_path != '' {
 				os.rm(tmp_path) or {}
 			}
-			return error('vulpi.plugins.http: download failed: ${redact_secrets(err.msg())}')
+			if err is HttpError {
+				return err
+			}
+			return make_http_error('read', current_url, 'vulpi.plugins.http: download failed: ${err.msg()}',
+				0, err.code())
 		}
 
 		if st.tmp_open {
 			st.tmp_file.flush()
 			st.tmp_file.close()
+			st.tmp_open = false
 		}
 		if st.write_err != '' {
 			if is_disk {
 				os.rm(tmp_path) or {}
 			}
-			return error('vulpi.plugins.http: download disk write failed: ${st.write_err}')
+			return make_http_error('read', current_url, 'vulpi.plugins.http: download disk write failed: ${st.write_err}',
+				hop_resp.status_code, 0)
 		}
 
 		if is_redirect_status(hop_resp.status_code) {
@@ -792,10 +985,20 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 			}
 			match eff_redir {
 				.manual {
-					return error('vulpi.plugins.http: unexpected redirect (${hop_resp.status_code}) during download')
+					return IError(HttpError{
+						stage:            'redirect'
+						kind:             .http_status
+						url:              sanitize_url_for_error(current_url)
+						sensitive_url:    current_url
+						os_error:         'vulpi.plugins.http: unexpected redirect (${hop_resp.status_code}) during download'
+						status_code:      hop_resp.status_code
+						response_headers: hop_resp.headers.clone()
+						response_body:    st.error_body_buf.bytestr()
+					})
 				}
 				.error, .inherit {
-					return error('vulpi.plugins.http: redirect denied (${hop_resp.status_code}) from "${redact_url(current_url)}"')
+					return make_http_error('redirect', current_url, 'vulpi.plugins.http: redirect denied (${hop_resp.status_code}) from "${sanitize_url_for_error(current_url)}"',
+						hop_resp.status_code, 0)
 				}
 				.follow {
 					if hop >= max_hops {
@@ -829,7 +1032,16 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 			if is_disk {
 				os.rm(tmp_path) or {}
 			}
-			return error('vulpi.plugins.http: download returned status ${hop_resp.status_code}')
+			return IError(HttpError{
+				stage:            'read'
+				kind:             .http_status
+				url:              sanitize_url_for_error(current_url)
+				sensitive_url:    current_url
+				os_error:         'vulpi.plugins.http: download returned status ${hop_resp.status_code}'
+				status_code:      hop_resp.status_code
+				response_headers: hop_resp.headers.clone()
+				response_body:    st.error_body_buf.bytestr()
+			})
 		}
 
 		ct := header_value_ci(hop_resp.headers, 'content-type').to_lower()
@@ -862,20 +1074,22 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 			}
 			canon := dest_scoped.canonical_path(rel_path) or { dest_final }
 			return DownloadResult{
-				path:         canon
-				size:         st.written
-				content_type: ct
-				status_code:  hop_resp.status_code
-				final_url:    current_url
+				path:               canon
+				size:               st.written
+				content_type:       ct
+				status_code:        hop_resp.status_code
+				final_url:          current_url
+				unverified_tls_eof: hop_resp.unverified_tls_eof
 			}
 		}
 
 		return DownloadResult{
-			size:         st.written
-			content_type: ct
-			status_code:  hop_resp.status_code
-			final_url:    current_url
-			data_b64:     base64.encode(st.inline_buf)
+			size:               st.written
+			content_type:       ct
+			status_code:        hop_resp.status_code
+			final_url:          current_url
+			data_b64:           base64.encode(st.inline_buf)
+			unverified_tls_eof: hop_resp.unverified_tls_eof
 		}
 	}
 	if is_disk {

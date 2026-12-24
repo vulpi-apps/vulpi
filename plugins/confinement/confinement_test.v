@@ -988,3 +988,43 @@ fn test_conf_6_custom_seatbelt_profile_and_params() {
 		assert rejected, 'expected invalid_policy for seatbelt_params key "${bad_key}"'
 	}
 }
+
+fn test_seccomp_fail_closed_on_unsupported_architecture() {
+	$if linux {
+		// Capabilities helper must report seccomp unavailable for unknown arch (0).
+		assert !detect_seccomp_support_for_arch(0)
+
+		// validate_seccomp_arch must fail closed with .seccomp_unsupported on arch 0.
+		mut val_err := false
+		validate_seccomp_arch(0) or {
+			if err is ConfinementError {
+				val_err = err.reason == .seccomp_unsupported
+			}
+		}
+		assert val_err
+
+		// build_seccomp_filter_for_arch must refuse to construct a filter without an arch check.
+		mut build_err := false
+		build_seccomp_filter_for_arch(ConfinementPolicy{}, 0) or {
+			if err is ConfinementError {
+				build_err = err.reason == .seccomp_unsupported
+			}
+			[]SeccompInstruction{}
+		}
+		assert build_err
+
+		// Supported architectures always start with the 3-instruction audit arch guard.
+		arch := seccomp_audit_arch()
+		$if amd64 || arm64 {
+			assert arch != 0
+			prog := build_seccomp_filter_for_arch(ConfinementPolicy{}, arch)!
+			assert prog.len >= 3
+			assert prog[0].code == (bpf_ld | bpf_w | bpf_abs)
+			assert prog[0].k == seccomp_data_arch_offset
+			assert prog[1].code == (bpf_jmp | bpf_jeq | bpf_k)
+			assert prog[1].k == arch
+			assert prog[2].code == (bpf_ret | bpf_k)
+			assert prog[2].k == seccomp_ret_kill_process
+		}
+	}
+}

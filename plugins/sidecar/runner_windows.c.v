@@ -27,42 +27,6 @@ $if windows {
 	fn C.vulpi_sidecar_win_terminate_tree(job voidptr, proc voidptr)
 	fn C.vulpi_sidecar_win_close_handle(h voidptr)
 
-	// quote_windows_arg quotes a Windows CreateProcessW argument token cleanly.
-	fn quote_windows_arg(arg string) string {
-		if arg.len == 0 {
-			return '""'
-		}
-		needs_quote := arg.contains_any(' \t\n\v"')
-		if !needs_quote {
-			return arg
-		}
-		mut out := []u8{cap: arg.len + 8}
-		out << `"`
-		mut backslashes := 0
-		for ch in arg.bytes() {
-			if ch == `\\` {
-				backslashes++
-			} else if ch == `"` {
-				for _ in 0 .. (backslashes * 2 + 1) {
-					out << `\\`
-				}
-				out << `"`
-				backslashes = 0
-			} else {
-				for _ in 0 .. backslashes {
-					out << `\\`
-				}
-				backslashes = 0
-				out << ch
-			}
-		}
-		for _ in 0 .. (backslashes * 2) {
-			out << `\\`
-		}
-		out << `"`
-		return out.bytestr()
-	}
-
 	// build_windows_env_block creates a double-NUL-terminated UTF-16 block.
 	fn build_windows_env_block(env []string) []u16 {
 		mut units := []u16{}
@@ -96,11 +60,7 @@ $if windows {
 		}
 		confinement.validate_policy(policy)!
 
-		mut quoted_args := [quote_windows_arg(cfg.executable)]
-		for a in cfg.args {
-			quoted_args << quote_windows_arg(a)
-		}
-		cmd_str := quoted_args.join(' ')
+		cmd_str := validate_windows_command_line(cfg.executable, cfg.args)!
 		env_block := build_windows_env_block(cfg.env)
 		wd_wide := if cfg.working_dir != '' {
 			cfg.working_dir.to_wide()
@@ -180,6 +140,14 @@ $if windows {
 		return ChildWaitOutcome{
 			exit_code: int(code)
 		}
+	}
+
+	fn platform_wait_child_nowait(child &SpawnedChild) ! {
+		_ = platform_wait_child(child)!
+	}
+
+	fn platform_reap_child(child &SpawnedChild) !ChildWaitOutcome {
+		return platform_wait_child(child)
 	}
 
 	fn platform_terminate_tree(child &SpawnedChild) ! {

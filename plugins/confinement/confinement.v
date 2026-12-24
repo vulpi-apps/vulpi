@@ -293,6 +293,7 @@ pub fn validate_policy(policy ConfinementPolicy) ! {
 			})
 		}
 	}
+	platform_validate_policy(policy)!
 }
 
 // expand_path_rules converts the five convenience path lists on `policy` into

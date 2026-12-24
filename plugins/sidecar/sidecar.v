@@ -110,11 +110,19 @@ pub fn (mut r Registry) register_profile(profile SidecarProfile) ! {
 		clean_payload_dir = check_payload_config(profile, real_exe)!
 		verify_payload(profile, clean_payload_dir)!
 	}
-	if profile.fixed_args.len > max_sidecar_args {
+	if profile.max_args < 0 || profile.max_args > hard_max_sidecar_args {
+		return error('sidecar: max_args must be between 0 and ${hard_max_sidecar_args}')
+	}
+	if profile.max_arg_len < 0 || profile.max_arg_len > hard_max_sidecar_arg_len {
+		return error('sidecar: max_arg_len must be between 0 and ${hard_max_sidecar_arg_len}')
+	}
+	limit_args := effective_max_args(profile)
+	limit_arg_len := effective_max_arg_len(profile)
+	if profile.fixed_args.len > limit_args {
 		return error('sidecar: too many arguments')
 	}
 	for arg in profile.fixed_args {
-		if arg.contains('\0') || arg.len > max_sidecar_arg_len {
+		if arg.contains('\0') || arg.len > limit_arg_len {
 			return error('sidecar: invalid argument')
 		}
 	}

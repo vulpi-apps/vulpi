@@ -41,21 +41,48 @@ pub const default_timeout_ms = 30_000
 // `connect_timeout_ms`, `idle_timeout_ms`, or `total_timeout_ms`.
 pub const no_timeout_ms = -1
 
+// err_code_tls_truncated is the numeric error code returned when a close-delimited
+// TLS body ends without a peer `close_notify` alert.
+pub const err_code_tls_truncated = -29184
+
+// HttpErrorKind classifies structured `HttpError` failures.
+pub enum HttpErrorKind {
+	unknown
+	validate
+	proxy
+	connect
+	tls
+	tls_truncated
+	send
+	read
+	redirect
+	timeout
+	cancelled
+	http_status
+	body_limit
+}
+
 // HttpError represents a structured HTTP client/transport failure with
 // lifecycle `stage` (`validate`, `proxy`, `connect`, `tls`, `send`, `read`,
-// `redirect`), redacted `url`, OS/transport error text, and optional
-// `status_code`.
+// `redirect`), origin-only sanitized `url` (scheme and host only), optional
+// `sensitive_url` (full raw URL; never included in `msg()`), OS/transport
+// error text, optional `status_code`, and optional non-2xx response context.
 pub struct HttpError {
 	Error
 pub:
-	stage       string
-	url         string
-	os_error    string
-	status_code int
-	code_num    int
+	stage            string
+	kind             HttpErrorKind
+	url              string
+	sensitive_url    string
+	os_error         string
+	status_code      int
+	code_num         int
+	response_headers map[string]string
+	response_body    string
 }
 
-// msg formats `[stage] <url>: <os_error>`.
+// msg formats `[stage] <scheme://host>: <os_error>` using only the sanitized
+// scheme and host (never leaking path secrets, query parameters, or credentials).
 pub fn (e HttpError) msg() string {
 	target := if e.url != '' { e.url } else { '<unknown>' }
 	if e.status_code > 0 {
@@ -69,14 +96,51 @@ pub fn (e HttpError) code() int {
 	return e.code_num
 }
 
-fn make_http_error(stage string, raw_url string, os_err string, status_code int, code_num int) IError {
+fn infer_http_error_kind(stage string, os_err string, code_num int) HttpErrorKind {
+	if code_num == err_code_tls_truncated || os_err.contains('without close_notify') {
+		return .tls_truncated
+	}
+	if os_err.contains('cancelled') {
+		return .cancelled
+	}
+	if code_num == -26624 || os_err.contains('timed out') {
+		return .timeout
+	}
+	if os_err.contains('exceeds max_bytes') || os_err.contains('exceeded max_bytes')
+		|| os_err.contains('exceeds limit') {
+		return .body_limit
+	}
+	return match stage {
+		'validate' { HttpErrorKind.validate }
+		'proxy' { HttpErrorKind.proxy }
+		'connect' { HttpErrorKind.connect }
+		'tls' { HttpErrorKind.tls }
+		'send' { HttpErrorKind.send }
+		'read' { HttpErrorKind.read }
+		'redirect' { HttpErrorKind.redirect }
+		else { HttpErrorKind.unknown }
+	}
+}
+
+fn make_http_error_kind(stage string, kind HttpErrorKind, raw_url string, os_err string, status_code int, code_num int) IError {
+	resolved_kind := if kind == .unknown {
+		infer_http_error_kind(stage, os_err, code_num)
+	} else {
+		kind
+	}
 	return IError(HttpError{
-		stage:       stage
-		url:         if raw_url != '' { redact_url(raw_url) } else { '' }
-		os_error:    redact_secrets(os_err)
-		status_code: status_code
-		code_num:    code_num
+		stage:         stage
+		kind:          resolved_kind
+		url:           if raw_url != '' { sanitize_url_for_error(raw_url) } else { '' }
+		sensitive_url: raw_url
+		os_error:      redact_secrets(os_err)
+		status_code:   status_code
+		code_num:      code_num
 	})
+}
+
+fn make_http_error(stage string, raw_url string, os_err string, status_code int, code_num int) IError {
+	return make_http_error_kind(stage, .unknown, raw_url, os_err, status_code, code_num)
 }
 
 // HttpMethod enumerates supported HTTP methods for `HttpClient.request`.
@@ -219,6 +283,13 @@ pub:
 	// http2 is a forward-compatible flag reserved for future HTTP/2 (`h2`)
 	// ALPN multiplexing support. Current transport uses HTTP/1.1.
 	http2 bool
+	// cancel_token optionally binds a caller-owned `StreamToken` so in-flight
+	// `request` or `stream` operations can be cancelled before or during I/O.
+	cancel_token &StreamToken = unsafe { nil }
+	// allow_unclean_tls_eof opts out of failing closed when a close-delimited
+	// TLS response closes without a peer `close_notify` alert. Responses that
+	// rely on this opt-out are marked `unverified_tls_eof: true`.
+	allow_unclean_tls_eof bool
 }
 
 // HttpResponse holds the status, headers, and body returned by `request`.
@@ -237,6 +308,9 @@ pub:
 	body string
 	// final_url records the effective URL after any validated redirects.
 	final_url string
+	// unverified_tls_eof is true when `allow_unclean_tls_eof` accepted a
+	// close-delimited TLS body that ended without a peer `close_notify` alert.
+	unverified_tls_eof bool
 }
 
 // ResolveHostFn resolves `host` into literal IP strings for SSRF inspection.
@@ -417,6 +491,9 @@ pub:
 	disable_keep_alive bool
 	// insecure_skip_tls_verify disables TLS certificate verification (tests only).
 	insecure_skip_tls_verify bool
+	// allow_unclean_tls_eof opts out of failing closed on close-delimited TLS
+	// responses terminated without `close_notify` (marks response unverified).
+	allow_unclean_tls_eof bool
 	// http2 is a forward-compatible option reserved for future HTTP/2 (`h2`)
 	// support; current transport speaks HTTP/1.1.
 	http2 bool
@@ -807,7 +884,7 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 					}
 				}
 				.error, .inherit {
-					return make_http_error('redirect', current_url, 'vulpi.plugins.http: redirect denied (${resp.status_code}) from "${redact_url(current_url)}"',
+					return make_http_error('redirect', current_url, 'vulpi.plugins.http: redirect denied (${resp.status_code}) from "${sanitize_url_for_error(current_url)}"',
 						resp.status_code, 0)
 				}
 				.follow {
@@ -885,10 +962,65 @@ pub fn (c HttpClient) request_v2(opts RequestOptions) !HttpResponse {
 		0, 0)
 }
 
-// redact_url replaces sensitive query parameter values and embedded URL
-// credentials with `[REDACTED]`.
-pub fn redact_url(raw_url string) string {
+// sanitize_url_for_error strips credentials, path, query string, and fragment,
+// returning only `scheme://host[:port]` so error messages, stream error events,
+// and logs never leak signed-URL query credentials or webhook path secrets.
+pub fn sanitize_url_for_error(raw_url string) string {
 	trimmed := raw_url.trim_space()
+	if trimmed == '' {
+		return ''
+	}
+	mut clean := strings.new_builder(trimmed.len)
+	for ch in trimmed {
+		if ch >= 0x20 && ch != 0x7f {
+			clean.write_u8(ch)
+		}
+	}
+	s := clean.str()
+	if sep := s.index('://') {
+		scheme := s[..sep].to_lower()
+		rest := s[sep + 3..]
+		mut auth_end := rest.len
+		for i, ch in rest {
+			if ch == `/` || ch == `?` || ch == `#` {
+				auth_end = i
+				break
+			}
+		}
+		mut authority := rest[..auth_end]
+		if at := authority.last_index('@') {
+			authority = authority[at + 1..]
+		}
+		if authority == '' {
+			return if scheme != '' { '${scheme}://<unknown>' } else { '<redacted-url>' }
+		}
+		return if scheme != '' { '${scheme}://${authority}' } else { authority }
+	}
+	// No scheme present: strip any userinfo, path, query, or fragment.
+	mut end := s.len
+	for i, ch in s {
+		if ch == `/` || ch == `?` || ch == `#` {
+			end = i
+			break
+		}
+	}
+	mut host_part := s[..end]
+	if at := host_part.last_index('@') {
+		host_part = host_part[at + 1..]
+	}
+	if host_part == '' {
+		return '<redacted-url>'
+	}
+	return host_part
+}
+
+// redact_url removes embedded credentials and fragments and redacts every query
+// parameter value with `[REDACTED]`.
+pub fn redact_url(raw_url string) string {
+	mut trimmed := raw_url.trim_space()
+	if hash_idx := trimmed.index('#') {
+		trimmed = trimmed[..hash_idx]
+	}
 	parsed := urllib.parse(trimmed) or {
 		mut cleaned := trimmed
 		if sep := cleaned.index('://') {
@@ -905,6 +1037,9 @@ pub fn redact_url(raw_url string) string {
 				cleaned = cleaned[..sep + 3] + '[REDACTED]@' + rest[at + 1..]
 			}
 		}
+		if q_idx := cleaned.index('?') {
+			return cleaned[..q_idx] + '?' + redact_query_string(cleaned[q_idx + 1..])
+		}
 		return redact_secrets(cleaned)
 	}
 	mut out := if parsed.scheme != '' { '${parsed.scheme}://' } else { '' }
@@ -913,23 +1048,25 @@ pub fn redact_url(raw_url string) string {
 	}
 	out += parsed.path
 	if parsed.raw_query != '' {
-		mut qparts := []string{}
-		for pair in parsed.raw_query.split('&') {
-			if eq := pair.index('=') {
-				key := pair[..eq]
-				val := pair[eq + 1..]
-				if is_sensitive_param(key) {
-					qparts << '${key}=[REDACTED]'
-				} else {
-					qparts << '${key}=${val}'
-				}
-			} else {
-				qparts << pair
-			}
-		}
-		out += '?' + qparts.join('&')
+		out += '?' + redact_query_string(parsed.raw_query)
 	}
 	return out
+}
+
+fn redact_query_string(raw_query string) string {
+	if raw_query == '' {
+		return ''
+	}
+	mut qparts := []string{}
+	for pair in raw_query.split('&') {
+		if eq := pair.index('=') {
+			key := pair[..eq]
+			qparts << '${key}=[REDACTED]'
+		} else if pair != '' {
+			qparts << '[REDACTED]'
+		}
+	}
+	return qparts.join('&')
 }
 
 // redact_headers returns a copy of `headers` with sensitive credential headers
@@ -946,18 +1083,62 @@ pub fn redact_headers(headers map[string]string) map[string]string {
 	return out
 }
 
-// redact_secrets redacts common bearer tokens, URL query secrets, and key=value
-// credentials from free-form text/error strings.
+// redact_secrets redacts embedded URL credentials/query values, bearer tokens,
+// cloud signed-URL signatures (AWS/GCP/Azure SAS), and key=value credentials
+// from free-form text/error strings.
 pub fn redact_secrets(text string) string {
-	mut out := text
-	for key in ['access_token', 'refresh_token', 'client_secret', 'api_key', 'apikey', 'password',
-		'secret', 'token'] {
+	mut out := redact_embedded_urls(text)
+	for key in ['x-amz-signature', 'x-amz-credential', 'x-amz-security-token', 'x-goog-signature',
+		'x-goog-credential', 'access_token', 'refresh_token', 'client_secret', 'api_key', 'apikey',
+		'password', 'secret', 'signature', 'credential', 'token', 'auth', 'sig', 'skoid', 'sktid',
+		'skt', 'ske', 'sks', 'skv'] {
 		out = redact_kv_pattern(out, '${key}=')
 	}
 	for prefix in ['Bearer ', 'bearer '] {
 		out = redact_bearer_prefix(out, prefix)
 	}
 	return out
+}
+
+fn redact_embedded_urls(src string) string {
+	mut out := strings.new_builder(src.len)
+	mut pos := 0
+	for pos < src.len {
+		idx := src.index_after('://', pos) or {
+			out.write_string(src[pos..])
+			break
+		}
+		// Walk backward to find the start of the scheme.
+		mut start := idx
+		for start > pos {
+			ch := src[start - 1]
+			is_scheme_ch := (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`)
+				|| (ch >= `0` && ch <= `9`) || ch == `+` || ch == `-` || ch == `.`
+			if !is_scheme_ch {
+				break
+			}
+			start--
+		}
+		// Walk forward to find the end of the URL token.
+		mut end := idx + 3
+		for end < src.len {
+			ch := src[end]
+			if ch == ` ` || ch == `\t` || ch == `\r` || ch == `\n` || ch == `"` || ch == `'`
+				|| ch == `)` || ch == `>` || ch == `,` {
+				break
+			}
+			end++
+		}
+		out.write_string(src[pos..start])
+		token := src[start..end]
+		if token.contains('?') || token.contains('@') || token.contains('#') {
+			out.write_string(sanitize_url_for_error(token))
+		} else {
+			out.write_string(token)
+		}
+		pos = end
+	}
+	return out.str()
 }
 
 // is_private_or_reserved_ip reports whether `raw_ip` denotes a loopback,
@@ -1265,10 +1446,54 @@ fn header_value_ci(headers map[string]string, name string) string {
 	return ''
 }
 
+// remove_dot_segments_raw implements RFC 3986 §5.2.4 directly on raw
+// percent-encoded path strings without decoding `%XX` sequences.
+fn remove_dot_segments_raw(input string) string {
+	mut buf := input
+	mut out := []string{}
+	for buf.len > 0 {
+		if buf.starts_with('../') {
+			buf = buf[3..]
+		} else if buf.starts_with('./') {
+			buf = buf[2..]
+		} else if buf.starts_with('/./') {
+			buf = '/' + buf[3..]
+		} else if buf == '/.' {
+			buf = '/'
+		} else if buf.starts_with('/../') {
+			buf = '/' + buf[4..]
+			if out.len > 0 {
+				out.pop()
+			}
+		} else if buf == '/..' {
+			buf = '/'
+			if out.len > 0 {
+				out.pop()
+			}
+		} else if buf == '.' || buf == '..' {
+			buf = ''
+		} else {
+			mut end := buf.len
+			start_search := if buf.starts_with('/') { 1 } else { 0 }
+			if next_slash := buf.index_after('/', start_search) {
+				end = next_slash
+			}
+			out << buf[..end]
+			buf = buf[end..]
+		}
+	}
+	return out.join('')
+}
+
 fn resolve_redirect_url(base_url string, location string) !string {
 	loc := location.trim_space()
 	if loc == '' {
 		return error('vulpi.plugins.http: empty redirect location')
+	}
+	for ch in loc {
+		if ch < 0x20 || ch == 0x7f {
+			return error('vulpi.plugins.http: redirect location contains control character')
+		}
 	}
 	loc_lower := loc.to_lower()
 	if loc_lower.starts_with('http://') || loc_lower.starts_with('https://') {
@@ -1285,7 +1510,9 @@ fn resolve_redirect_url(base_url string, location string) !string {
 		'${base.scheme}://${base.bracketed_host}:${base.port}'
 	}
 	if loc.starts_with('/') {
-		return '${origin_prefix}${loc}'
+		rel_path := loc.all_before('?')
+		rel_query := if loc.contains('?') { '?' + loc.all_after('?') } else { '' }
+		return '${origin_prefix}${remove_dot_segments_raw(rel_path)}${rel_query}'
 	}
 	base_path := base.request_target.all_before('?')
 	if loc.starts_with('?') {
@@ -1295,19 +1522,12 @@ fn resolve_redirect_url(base_url string, location string) !string {
 	if slash := base_path.last_index('/') {
 		dir = base_path[..slash + 1]
 	}
-	// Resolve relative path while preserving raw query string verbatim.
+	// Join raw paths and normalize dot-segments without decoding percent-encoding.
 	rel_path := loc.all_before('?')
 	rel_query := if loc.contains('?') { '?' + loc.all_after('?') } else { '' }
-	base_dummy := urllib.parse('http://dummy${dir}') or {
-		return error('vulpi.plugins.http: invalid base url')
-	}
-	rel_dummy := urllib.parse(rel_path) or {
-		return error('vulpi.plugins.http: invalid redirect location')
-	}
-	resolved := base_dummy.resolve_reference(rel_dummy) or {
-		return error('vulpi.plugins.http: invalid redirect target: ${err.msg()}')
-	}
-	return '${origin_prefix}${resolved.path}${rel_query}'
+	resolved_path := remove_dot_segments_raw('${dir}${rel_path}')
+	norm_path := if resolved_path.starts_with('/') { resolved_path } else { '/${resolved_path}' }
+	return '${origin_prefix}${norm_path}${rel_query}'
 }
 
 fn same_origin(a string, b string) bool {

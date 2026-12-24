@@ -62,6 +62,14 @@ $if !linux && !macos && !windows {
 		return error('vulpi.plugins.sidecar: unsupported host OS')
 	}
 
+	fn platform_wait_child_nowait(_child &SpawnedChild) ! {
+		return error('vulpi.plugins.sidecar: unsupported host OS')
+	}
+
+	fn platform_reap_child(_child &SpawnedChild) !ChildWaitOutcome {
+		return error('vulpi.plugins.sidecar: unsupported host OS')
+	}
+
 	fn platform_terminate_tree(_child &SpawnedChild) ! {}
 
 	fn platform_release_child(mut _child SpawnedChild) {}

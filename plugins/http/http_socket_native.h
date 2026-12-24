@@ -103,6 +103,50 @@ static int32_t vulpi_http_connect_poll(int32_t fd, int32_t timeout_ms, int32_t *
 	return 0;
 }
 
+static int32_t vulpi_http_connect_poll_many(const int32_t *fds, int32_t count, int32_t timeout_ms, int32_t *out_states, int32_t *out_errnos) {
+	if (!fds || !out_states || !out_errnos || count <= 0) {
+		return -1;
+	}
+	int32_t n = count > FD_SETSIZE ? (int32_t)FD_SETSIZE : count;
+	fd_set wfds, efds;
+	FD_ZERO(&wfds);
+	FD_ZERO(&efds);
+	for (int32_t i = 0; i < n; i++) {
+		out_states[i] = 0;
+		out_errnos[i] = 0;
+		if (fds[i] >= 0) {
+			FD_SET((SOCKET)fds[i], &wfds);
+			FD_SET((SOCKET)fds[i], &efds);
+		}
+	}
+	struct timeval tv;
+	tv.tv_sec = timeout_ms > 0 ? timeout_ms / 1000 : 0;
+	tv.tv_usec = timeout_ms > 0 ? (timeout_ms % 1000) * 1000 : 0;
+	int sel = select(0, NULL, &wfds, &efds, timeout_ms >= 0 ? &tv : NULL);
+	if (sel <= 0) {
+		return sel;
+	}
+	int32_t ready = 0;
+	for (int32_t i = 0; i < n; i++) {
+		if (fds[i] < 0) continue;
+		if (FD_ISSET((SOCKET)fds[i], &wfds) || FD_ISSET((SOCKET)fds[i], &efds)) {
+			int so_err = 0;
+			int optlen = sizeof(so_err);
+			if (getsockopt((SOCKET)fds[i], SOL_SOCKET, SO_ERROR, (char *)&so_err, &optlen) != 0) {
+				out_states[i] = -1;
+				out_errnos[i] = (int32_t)WSAGetLastError();
+			} else if (so_err != 0) {
+				out_states[i] = -1;
+				out_errnos[i] = (int32_t)so_err;
+			} else {
+				out_states[i] = 1;
+			}
+			ready++;
+		}
+	}
+	return ready;
+}
+
 static int32_t vulpi_http_connect_fd(int32_t fd, const void *addr, uint32_t addrlen, int32_t timeout_ms, int32_t *out_errno) {
 	int32_t st = vulpi_http_connect_start(fd, addr, addrlen, out_errno);
 	if (st <= 0) {
@@ -150,6 +194,7 @@ static int32_t vulpi_http_socket_is_idle_alive(int32_t fd) {
 
 #else
 #include <errno.h>
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -284,6 +329,49 @@ static int32_t vulpi_http_connect_poll(int32_t fd, int32_t timeout_ms, int32_t *
 		}
 		return 0;
 	}
+}
+
+static int32_t vulpi_http_connect_poll_many(const int32_t *fds, int32_t count, int32_t timeout_ms, int32_t *out_states, int32_t *out_errnos) {
+	if (!fds || !out_states || !out_errnos || count <= 0) {
+		return -1;
+	}
+	int32_t n = count > 64 ? 64 : count;
+	struct pollfd pfds[64];
+	for (int32_t i = 0; i < n; i++) {
+		out_states[i] = 0;
+		out_errnos[i] = 0;
+		pfds[i].fd = fds[i];
+		pfds[i].events = POLLOUT;
+		pfds[i].revents = 0;
+	}
+	int pr = poll(pfds, (nfds_t)n, timeout_ms);
+	if (pr < 0) {
+		if (errno == EINTR) {
+			return 0;
+		}
+		return -1;
+	}
+	if (pr == 0) {
+		return 0;
+	}
+	int32_t ready = 0;
+	for (int32_t i = 0; i < n; i++) {
+		if (pfds[i].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)) {
+			int so_err = 0;
+			socklen_t optlen = sizeof(so_err);
+			if (getsockopt(fds[i], SOL_SOCKET, SO_ERROR, &so_err, &optlen) != 0) {
+				out_states[i] = -1;
+				out_errnos[i] = (int32_t)errno;
+			} else if (so_err != 0) {
+				out_states[i] = -1;
+				out_errnos[i] = (int32_t)so_err;
+			} else {
+				out_states[i] = 1;
+			}
+			ready++;
+		}
+	}
+	return ready;
 }
 
 static int32_t vulpi_http_connect_fd(int32_t fd, const void *addr, uint32_t addrlen, int32_t timeout_ms, int32_t *out_errno) {

@@ -87,6 +87,28 @@ typedef struct VulpiSidecarChildMsg {
 } VulpiSidecarChildMsg;
 
 static pthread_once_t g_vulpi_sidecar_sigpipe_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_vulpi_sidecar_fork_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int vulpi_sidecar_set_cloexec(int fd);
+
+static int vulpi_sidecar_pipe_cloexec(int fds[2]) {
+	fds[0] = -1;
+	fds[1] = -1;
+#if defined(__linux__) && defined(SYS_pipe2) && defined(O_CLOEXEC)
+	if (syscall(SYS_pipe2, fds, O_CLOEXEC) == 0) {
+		return 0;
+	}
+	if (errno != ENOSYS) {
+		return -1;
+	}
+#endif
+	if (pipe(fds) != 0) {
+		return -1;
+	}
+	vulpi_sidecar_set_cloexec(fds[0]);
+	vulpi_sidecar_set_cloexec(fds[1]);
+	return 0;
+}
 
 static void vulpi_sidecar_ignore_sigpipe_once(void) {
 	struct sigaction cur;
@@ -306,7 +328,7 @@ static int vulpi_sidecar_apply_seccomp_child(const VulpiSidecarNixSpawnCfg *cfg,
 }
 #endif
 
-static int32_t vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSidecarNixSpawnResult *out) {
+static int32_t vulpi_sidecar_spawn_nix_direct(const VulpiSidecarNixSpawnCfg *cfg, VulpiSidecarNixSpawnResult *out) {
 	pthread_once(&g_vulpi_sidecar_sigpipe_once, vulpi_sidecar_ignore_sigpipe_once);
 	memset(out, 0, sizeof(*out));
 	out->stdin_fd = -1;
@@ -321,26 +343,26 @@ static int32_t vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, Vulpi
 	int out_p[2] = {-1, -1};
 	int err_p[2] = {-1, -1};
 	int exec_p[2] = {-1, -1};
-	if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0 || pipe(exec_p) != 0) {
-		snprintf(out->err_msg, sizeof(out->err_msg), "sidecar: pipe creation failed (%d)", errno);
+	/* Serialize pipe creation + FD_CLOEXEC + fork so parallel spawns on macOS
+	   (which lacks pipe2) cannot inherit another thread's pipe ends. */
+	pthread_mutex_lock(&g_vulpi_sidecar_fork_mu);
+	if (vulpi_sidecar_pipe_cloexec(in_p) != 0 || vulpi_sidecar_pipe_cloexec(out_p) != 0 ||
+		vulpi_sidecar_pipe_cloexec(err_p) != 0 || vulpi_sidecar_pipe_cloexec(exec_p) != 0) {
+		int e = errno;
+		pthread_mutex_unlock(&g_vulpi_sidecar_fork_mu);
+		snprintf(out->err_msg, sizeof(out->err_msg), "sidecar: pipe creation failed (%d)", e);
 		if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
 		if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }
 		if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }
 		if (exec_p[0] >= 0) { close(exec_p[0]); close(exec_p[1]); }
 		return -1;
 	}
-	/* Mark all pipe ends CLOEXEC immediately before fork() to prevent leaks in concurrent threads (V-4). */
-	vulpi_sidecar_set_cloexec(in_p[0]);
-	vulpi_sidecar_set_cloexec(in_p[1]);
-	vulpi_sidecar_set_cloexec(out_p[0]);
-	vulpi_sidecar_set_cloexec(out_p[1]);
-	vulpi_sidecar_set_cloexec(err_p[0]);
-	vulpi_sidecar_set_cloexec(err_p[1]);
-	vulpi_sidecar_set_cloexec(exec_p[0]);
-	vulpi_sidecar_set_cloexec(exec_p[1]);
 
 	pid_t parent_pid = getpid();
 	pid_t pid = fork();
+	if (pid != 0) {
+		pthread_mutex_unlock(&g_vulpi_sidecar_fork_mu);
+	}
 	if (pid < 0) {
 		snprintf(out->err_msg, sizeof(out->err_msg), "sidecar: fork failed (%d)", errno);
 		close(in_p[0]); close(in_p[1]);
@@ -544,6 +566,112 @@ static int32_t vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, Vulpi
 	return 0;
 }
 
+#if defined(__linux__)
+typedef struct VulpiSidecarLauncherReq {
+	const VulpiSidecarNixSpawnCfg *cfg;
+	VulpiSidecarNixSpawnResult *out;
+	int32_t rc;
+	int done;
+	pthread_cond_t done_cond;
+	struct VulpiSidecarLauncherReq *next;
+} VulpiSidecarLauncherReq;
+
+static pthread_once_t g_vulpi_launcher_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_vulpi_launcher_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_vulpi_launcher_cond = PTHREAD_COND_INITIALIZER;
+static VulpiSidecarLauncherReq *g_vulpi_launcher_head = NULL;
+static VulpiSidecarLauncherReq *g_vulpi_launcher_tail = NULL;
+static int g_vulpi_launcher_started = 0;
+
+static void *vulpi_sidecar_launcher_loop(void *arg) {
+	(void)arg;
+	for (;;) {
+		pthread_mutex_lock(&g_vulpi_launcher_mu);
+		while (g_vulpi_launcher_head == NULL) {
+			pthread_cond_wait(&g_vulpi_launcher_cond, &g_vulpi_launcher_mu);
+		}
+		VulpiSidecarLauncherReq *req = g_vulpi_launcher_head;
+		g_vulpi_launcher_head = req->next;
+		if (g_vulpi_launcher_head == NULL) {
+			g_vulpi_launcher_tail = NULL;
+		}
+		pthread_mutex_unlock(&g_vulpi_launcher_mu);
+
+		int32_t rc = vulpi_sidecar_spawn_nix_direct(req->cfg, req->out);
+
+		pthread_mutex_lock(&g_vulpi_launcher_mu);
+		req->rc = rc;
+		req->done = 1;
+		pthread_cond_signal(&req->done_cond);
+		pthread_mutex_unlock(&g_vulpi_launcher_mu);
+	}
+	return NULL;
+}
+
+static void vulpi_sidecar_launcher_init(void) {
+	pthread_t tid;
+	if (pthread_create(&tid, NULL, vulpi_sidecar_launcher_loop, NULL) == 0) {
+		pthread_detach(tid);
+		g_vulpi_launcher_started = 1;
+	}
+}
+#endif
+
+static int32_t vulpi_sidecar_spawn_nix(const VulpiSidecarNixSpawnCfg *cfg, VulpiSidecarNixSpawnResult *out) {
+#if defined(__linux__)
+	if (cfg != NULL && cfg->kill_on_parent_exit != 0) {
+		/* On Linux, PR_SET_PDEATHSIG tracks the forking thread. Fork from a
+		   dedicated process-lifetime launcher thread so sidecars started from
+		   short-lived worker threads keep running until the parent process exits. */
+		pthread_once(&g_vulpi_launcher_once, vulpi_sidecar_launcher_init);
+		if (!g_vulpi_launcher_started) {
+			memset(out, 0, sizeof(*out));
+			out->stdin_fd = -1;
+			out->stdout_fd = -1;
+			out->stderr_fd = -1;
+			snprintf(out->err_msg, sizeof(out->err_msg), "sidecar: failed to start launcher thread for kill_on_parent_exit");
+			return -1;
+		}
+		VulpiSidecarLauncherReq req;
+		memset(&req, 0, sizeof(req));
+		req.cfg = cfg;
+		req.out = out;
+		pthread_cond_init(&req.done_cond, NULL);
+
+		pthread_mutex_lock(&g_vulpi_launcher_mu);
+		if (g_vulpi_launcher_tail != NULL) {
+			g_vulpi_launcher_tail->next = &req;
+		} else {
+			g_vulpi_launcher_head = &req;
+		}
+		g_vulpi_launcher_tail = &req;
+		pthread_cond_signal(&g_vulpi_launcher_cond);
+		while (!req.done) {
+			pthread_cond_wait(&req.done_cond, &g_vulpi_launcher_mu);
+		}
+		pthread_mutex_unlock(&g_vulpi_launcher_mu);
+		pthread_cond_destroy(&req.done_cond);
+		return req.rc;
+	}
+#endif
+	return vulpi_sidecar_spawn_nix_direct(cfg, out);
+}
+
+static int32_t vulpi_sidecar_wait_pid_nowait(int32_t pid) {
+	if (pid <= 0) {
+		return -1;
+	}
+	for (;;) {
+		siginfo_t si;
+		memset(&si, 0, sizeof(si));
+		int r = waitid(P_PID, (id_t)pid, &si, WEXITED | WNOWAIT);
+		if (r < 0 && errno == EINTR) {
+			continue;
+		}
+		return r == 0 ? 0 : -1;
+	}
+}
+
 static int32_t vulpi_sidecar_wait_pid(int32_t pid, int32_t *exit_code, int32_t *term_signal) {
 	int status = 0;
 	for (;;) {
@@ -576,13 +704,16 @@ static int32_t vulpi_sidecar_run_inherit_nix(const char *exec_path, char *const 
 		return -1;
 	}
 	int exec_p[2] = {-1, -1};
-	if (pipe(exec_p) != 0) {
+	pthread_mutex_lock(&g_vulpi_sidecar_fork_mu);
+	if (vulpi_sidecar_pipe_cloexec(exec_p) != 0) {
+		pthread_mutex_unlock(&g_vulpi_sidecar_fork_mu);
 		return -1;
 	}
-	vulpi_sidecar_set_cloexec(exec_p[0]);
-	vulpi_sidecar_set_cloexec(exec_p[1]);
 
 	pid_t pid = fork();
+	if (pid != 0) {
+		pthread_mutex_unlock(&g_vulpi_sidecar_fork_mu);
+	}
 	if (pid < 0) {
 		close(exec_p[0]);
 		close(exec_p[1]);

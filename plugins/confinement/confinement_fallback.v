@@ -18,6 +18,9 @@ $if !linux && !macos && !windows {
 		}
 	}
 
+	// platform_validate_policy performs fallback platform policy validation.
+	fn platform_validate_policy(_policy ConfinementPolicy) ! {}
+
 	// platform_check_policy_support fails closed when mandatory confinement is requested on mobile targets.
 	fn platform_check_policy_support(policy ConfinementPolicy, _caps ConfinementCapabilities) ! {
 		if policy.mandatory {
