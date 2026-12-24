@@ -2,16 +2,89 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
-## [Unreleased]
+## [0.24.0] - 2026-12-24
+
+### Added
+
+- **Custom title bars, window events/theme, taskbar, attributes, and desktop runtime plugins
+  (`#302`, `#262`, `#263`, `#264`, `#265`, `#271`):**
+  - Added custom title bars with `data-vulpi-drag-region` bridge handling (double-click maximize
+    and interactive child exclusion), native move/resize dragging across Linux (X11/Wayland),
+    macOS, and Windows, plus macOS `title_bar_style`, `hidden_title`, and
+    `traffic_light_position` (`#262`).
+  - Added native window events (`window:focus_changed`, `window:close_requested` with bounded
+    timeout veto handshake, `window:destroyed`, `window:scale_changed`, `window:theme_changed`)
+    and `window.theme` / `window.set_theme` updating native title bars and
+    `prefers-color-scheme` (`#263`).
+  - Added taskbar and dock integration (`set_progress_bar`, `set_badge_count`, `set_badge_label`,
+    `set_overlay_icon`, `request_user_attention`, `set_skip_taskbar`) with automatic cleanup on
+    window close and documented unsupported platform combinations in `docs/KNOWN_LIMITS.md`
+    (`#264`).
+  - Added advanced window attributes (`set_effects`, `set_content_protected`,
+    `set_background_color` before first paint, cursor icon/visibility/position/grab,
+    `set_ignore_cursor_events`, `set_visible_on_all_workspaces`, `set_shadow`,
+    `set_simple_fullscreen`) returning typed `UnsupportedError` where unsupported (`#265`).
+  - Wired `plugins/global_shortcut` (main-thread callback + `global_shortcut:triggered` event
+    without polling), `plugins/autostart`, persistent `plugins/window_state` (with disconnected
+    monitor clamping), and monitor/tray-relative `plugins/positioner` presets alongside 40
+    capability-gated IPC adapters (`#271`).
+- **Core data and productivity plugins: SQL, native WebSocket, file uploads, FS watch/handles/lines,
+  JSON store, and rich clipboard (`#303`, `#273`, `#274`, `#275`, `#276`, `#279`):**
+  - Added `plugins/sql` with typed `Value` (null, exact 64-bit integer, real, text, blob)
+    distinguishing `NULL` from empty text, atomic ordered transactional migrations
+    (`_vulpi_migrations`), and opt-in host-declared named statements (`sql.query`, `sql.execute`,
+    `sql.list_statements`, `sql.migrations`) (`#273`).
+  - Added RFC 6455 `plugins/websocket` reusing `plugins/http` URL scope, SSRF/private-address
+    policy, HTTP/HTTPS CONNECT and SOCKS5 proxy tunnels, and OS TLS roots (`websocket.connect`,
+    `websocket.send`, `websocket.close`), plus streaming file-backed `http.upload` with bounded
+    64 KiB chunks, multipart support, granted-path enforcement, and progress channel events
+    (`#274`).
+  - Added descriptor-relative `fs.append` / `fs.append_bytes`, native cross-platform watchers
+    (Linux inotify, macOS FSEvents, Windows `ReadDirectoryChangesW`) with debounce and strict
+    symlink/scope containment (`fs.watch`, `fs.unwatch`), per-window bounded `FileHandle`
+    operations (`fs.open`, `fs.handle_read`, `fs.handle_write`, `fs.handle_seek`,
+    `fs.handle_stat`, `fs.handle_truncate`, `fs.handle_close`), and bounded line streaming
+    (`fs.read_lines`) (`#275`).
+  - Added `JsonStore` and `JsonStoreManager` in `plugins/storage` with named stores, nested JSON
+    round-trip, defaults and `reset`, debounced atomic autosave flushed on normal exit,
+    corruption policies, and capability-gated cross-window `storage:change` events (`store.*`)
+    (`#276`).
+  - Added `plugins/clipboard` and native HTML (with plain-text fallback), bounded PNG/RGBA image,
+    and clear support across GTK3, `NSPasteboard`, and Win32 (`clipboard.read_html`,
+    `clipboard.write_html`, `clipboard.read_image`, `clipboard.write_image`, `clipboard.clear`),
+    reaching `259` total commands (`258` adapter + `1` builtin) (`#279`).
+- **Per-platform capabilities, CSP hashing/headers, Windows installers, file associations,
+  universal macOS, and Windows arm64 CLI (`#301`, `#285`, `#284`, `#239`, `#240`, `#241`):**
+  - Added per-platform capability filtering (`platforms`), reusable named `permission_sets`,
+    curated non-destructive plugin defaults (`fs:default`, `dialog:allow-open`, etc.), build-time
+    validation on unknown set names, and resolved per-window permission reporting in `vulpi check`
+    (`#285`).
+  - Added build-time SHA-256 CSP hashing for bundled inline `<script>` / `<style>` blocks without
+    `'unsafe-inline'`, optional per-response cryptographic CSP nonces, `security.freeze_prototype`,
+    validated configurable response headers (`security.headers`, COOP/COEP for
+    `crossOriginIsolated`), and ADR 0013 (`docs/adr/0013-ipc-isolation-pattern.md`) (`#284`).
+  - Added `bundle.windows.nsis`, `bundle.windows.wix`, and `bundle.windows.webview_install_mode`
+    (`skip`, `downloadBootstrapper`, `embedBootstrapper`, `offlineInstaller`, `fixedRuntime` with
+    startup `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` wiring), custom templates, WiX fragments, schema
+    updates, `docs/windows_packaging.md`, and `vulpi migrate` coverage (`#239`).
+  - Added `bundle.file_associations` across Linux (`.desktop` + shared-mime-info XML), macOS
+    (`CFBundleDocumentTypes` + `UTExportedTypeDeclarations`), Windows (app-owned ProgID +
+    `OpenWithProgids`), and Android (`AndroidManifest.xml` intent filters), plus unified open-file
+    host delivery (`webview/open_file.v`, `runtime/open_file.v`) with second-instance forwarding
+    and automatic scoped read-grant minting (`#240`).
+  - Added `--target macos-universal` (and `darwin-universal` / `universal-apple-darwin`) merging
+    both slices and sidecars via `lipo` before signing, `--target windows-arm64` selecting
+    `arm64/WebView2Loader.dll`, and `windows-arm64` release artifacts in
+    `.github/workflows/release.yml` (`#241`).
 
 ### Fixed
 
-- **`webview` builds again with current V 0.5.3:** `lookup_bridge_context` returned a null
-  `&BridgeContext` from a function that is not `@[unsafe]`, which recent V compilers reject
+- **`webview` builds again with current V 0.5.3 (`#300`):** `lookup_bridge_context` returned a
+  null `&BridgeContext` from a function that is not `@[unsafe]`, which recent V compilers reject
   (`a function that is not @[unsafe] cannot return a null &webview.BridgeContext`); every app
   importing `vulpi` failed to compile since 0.22.3. It now returns `?&BridgeContext`; the two
   Linux callers keep their nil checks.
-- **Closures in `WebviewBackend` `mut`-receiver methods captured a copy of the backend:**
+- **Closures in `WebviewBackend` `mut`-receiver methods captured a copy of the backend (`#205`):**
   `create_window_with` (called by `create_window`), `ensure_darwin_terminate_hook`, and
   `bind_window_adapters` have `mut` receivers, so `mut b_ref := b` / `mut b_ref := unsafe { b }` /
   `mut self_ptr := b` copied the struct, causing the `on_webview_ready`, `on_page_load`,
@@ -21,6 +94,11 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   lifecycle callback comes from the new `WebviewBackend.mobile_lifecycle_handler()`, covered by
   `test_mobile_lifecycle_handler_updates_this_backend` and
   `test_bind_window_adapters_closures_capture_backend_ref`.
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.23.1`
+  to `0.24.0`.
 
 ## [0.23.1] - 2026-12-24
 
