@@ -316,11 +316,11 @@ mut:
 	updater_mgr              &updater_plugin.Manager        = unsafe { nil }
 	process_mgr              &process_plugin.ProcessManager = unsafe { nil }
 	process_mgr_wired        bool
-	cli_mgr                  &cli_plugin.CliManager = unsafe { nil }
-	sql_mgr                  &sql_plugin.SqlManager = unsafe { nil }
-	ws_mgr                   &ws_plugin.WsManager   = unsafe { nil }
-	fs_handle_reg            &fs.HandleRegistry     = unsafe { nil }
-	fs_watch_mgr             &fs.WatchManager       = unsafe { nil }
+	cli_mgr                  &cli_plugin.CliManager    = unsafe { nil }
+	sql_mgr                  &sql_plugin.SqlManager    = unsafe { nil }
+	ws_mgr                   &ws_plugin.WsManager      = unsafe { nil }
+	fs_handle_reg            &fs.HandleRegistry        = unsafe { nil }
+	fs_watch_mgr             &fs.WatchManager          = unsafe { nil }
 	json_store_mgr           &storage.JsonStoreManager = unsafe { nil }
 	json_store_wired         bool
 	clipboard_mgr            &clipboard_plugin.ClipboardManager = unsafe { nil }

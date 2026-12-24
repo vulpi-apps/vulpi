@@ -31,11 +31,10 @@ struct Win32ByHandleFileInfo {
 fn C.WriteFile(voidptr, voidptr, u32, &u32, voidptr) int
 fn C.SetFilePointerEx(voidptr, i64, &i64, u32) int
 fn C.SetEndOfFile(voidptr) int
-fn C.FlushFileBuffers(voidptr) int
 fn C.GetFileInformationByHandle(voidptr, voidptr) int
 
 fn win_is_invalid_handle(h voidptr) bool {
-	return h == unsafe { nil } || usize(h) == usize(-1)
+	return h == unsafe { nil } || h == unsafe { voidptr(-1) }
 }
 
 fn platform_open_handle(root string, _cleaned string, orig_path string, opts OpenOptions) !&FileHandle {
@@ -198,7 +197,7 @@ fn platform_handle_truncate(mut h FileHandle, size u64) ! {
 }
 
 fn platform_handle_sync(mut h FileHandle) ! {
-	if C.FlushFileBuffers(h.win_h) == 0 {
+	if !C.FlushFileBuffers(h.win_h) {
 		return error('vulpi.plugins.fs: FlushFileBuffers failed (win32 error ${C.GetLastError()})')
 	}
 }

@@ -52,10 +52,22 @@ fn test_clipboard_rgba_png_encode_html_fallback_and_clear() {
 
 	// RGBA 2x2 image encodes to valid PNG and round-trips.
 	rgba := [
-		u8(255), 0, 0, 255,
-		0, 255, 0, 255,
-		0, 0, 255, 255,
-		255, 255, 0, 255,
+		u8(255),
+		0,
+		0,
+		255,
+		0,
+		255,
+		0,
+		255,
+		0,
+		0,
+		255,
+		255,
+		255,
+		255,
+		0,
+		255,
 	]
 	mgr.write_image(ClipboardImage{
 		width:  2

@@ -186,6 +186,7 @@ pub fn new_native_clipboard_backend() NativeClipboardBackend {
 	return NativeClipboardBackend{}
 }
 
+// read_text reads plain text from the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) read_text() !clip.ClipboardText {
 	got := read_clipboard_text()!
 	return clip.ClipboardText{
@@ -194,10 +195,12 @@ pub fn (mut _b NativeClipboardBackend) read_text() !clip.ClipboardText {
 	}
 }
 
+// write_text writes plain text to the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) write_text(text string) ! {
 	write_clipboard_text(text)!
 }
 
+// read_html reads HTML content from the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) read_html() !clip.ClipboardHtml {
 	got := read_clipboard_html()!
 	return clip.ClipboardHtml{
@@ -206,10 +209,12 @@ pub fn (mut _b NativeClipboardBackend) read_html() !clip.ClipboardHtml {
 	}
 }
 
+// write_html writes HTML with plain-text fallback to the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) write_html(html string, alt_text string) ! {
 	write_clipboard_html(html, alt_text)!
 }
 
+// read_image reads a validated PNG image from the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) read_image() !clip.ClipboardImage {
 	got := read_clipboard_image()!
 	return clip.ClipboardImage{
@@ -221,6 +226,7 @@ pub fn (mut _b NativeClipboardBackend) read_image() !clip.ClipboardImage {
 	}
 }
 
+// write_image writes a validated PNG or RGBA image to the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) write_image(img clip.ClipboardImage) ! {
 	write_clipboard_image(ClipboardImage{
 		has_image: img.has_image
@@ -231,6 +237,7 @@ pub fn (mut _b NativeClipboardBackend) write_image(img clip.ClipboardImage) ! {
 	})!
 }
 
+// clear clears all contents from the native OS clipboard.
 pub fn (mut _b NativeClipboardBackend) clear() ! {
 	clear_clipboard()!
 }

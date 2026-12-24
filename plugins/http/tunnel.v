@@ -114,7 +114,11 @@ pub fn (c HttpClient) dial_tunnel(raw_url string, opts TunnelOptions) !&RawTrans
 	}
 
 	mut conn := TransportConn{}
-	max_hdr_bytes := if c.max_header_bytes > 0 { c.max_header_bytes } else { default_max_header_bytes }
+	max_hdr_bytes := if c.max_header_bytes > 0 {
+		c.max_header_bytes
+	} else {
+		default_max_header_bytes
+	}
 
 	if proxy.enabled {
 		proxy_addr := if proxy.host.contains(':') {

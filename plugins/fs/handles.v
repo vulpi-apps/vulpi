@@ -37,13 +37,13 @@ pub:
 	path   string
 	window string
 mut:
-	mu        sync.Mutex
-	fd        i32 = -1
-	win_h     voidptr
-	readable  bool
-	writable  bool
-	append    bool
-	open      bool
+	mu       sync.Mutex
+	fd       i32 = -1
+	win_h    voidptr
+	readable bool
+	writable bool
+	append   bool
+	open     bool
 }
 
 // open_handle opens a scoped regular file descriptor inside `s` according to `opts`.
@@ -167,11 +167,11 @@ struct TrackedHandle {
 @[heap]
 pub struct HandleRegistry {
 mut:
-	mu                 sync.Mutex
-	handles            map[string]TrackedHandle
-	next_seq           u64 = 1
-	max_per_window     int = default_max_handles_per_window
-	max_total          int = default_max_total_handles
+	mu             sync.Mutex
+	handles        map[string]TrackedHandle
+	next_seq       u64 = 1
+	max_per_window int = default_max_handles_per_window
+	max_total      int = default_max_total_handles
 }
 
 // new_handle_registry allocates a `HandleRegistry` with default resource limits.

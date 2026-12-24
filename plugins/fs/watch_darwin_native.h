@@ -59,8 +59,7 @@ static void vulpi_darwin_fsevents_cb(ConstFSEventStreamRef stream_ref,
 				ctx->count++;
 			}
 			ctx->events[idx].kind = kind;
-			strncpy(ctx->events[idx].path, paths[i], sizeof(ctx->events[idx].path) - 1);
-			ctx->events[idx].path[sizeof(ctx->events[idx].path) - 1] = '\0';
+			strlcpy(ctx->events[idx].path, paths[i], sizeof(ctx->events[idx].path));
 		}
 	}
 	pthread_mutex_unlock(&ctx->mu);
@@ -131,8 +130,7 @@ static int vulpi_darwin_watch_pop(void *handle, int *out_kind, char *out_path, i
 	pthread_mutex_unlock(&ctx->mu);
 
 	*out_kind = ev.kind;
-	strncpy(out_path, ev.path, (size_t)(out_path_len - 1));
-	out_path[out_path_len - 1] = '\0';
+	strlcpy(out_path, ev.path, (size_t)out_path_len);
 	return 1;
 }
 

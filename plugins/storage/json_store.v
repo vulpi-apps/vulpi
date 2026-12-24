@@ -103,7 +103,7 @@ pub fn encode_any_canonical(val json2.Any) string {
 			for item in val {
 				items << encode_any_canonical(item)
 			}
-			'[${items.join(",")}]'
+			'[${items.join(',')}]'
 		}
 		map[string]json2.Any {
 			mut ks := val.keys()
@@ -113,7 +113,7 @@ pub fn encode_any_canonical(val json2.Any) string {
 				v := val[k] or { json2.Any(json2.null) }
 				pairs << '${json2.encode(k)}:${encode_any_canonical(v)}'
 			}
-			'{${pairs.join(",")}}'
+			'{${pairs.join(',')}}'
 		}
 		else {
 			json2.encode(val.str())

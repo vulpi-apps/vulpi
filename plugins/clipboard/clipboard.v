@@ -249,6 +249,7 @@ pub fn new_memory_backend() &MemoryClipboardBackend {
 	return &MemoryClipboardBackend{}
 }
 
+// read_text returns the plain text currently stored in memory.
 pub fn (mut b MemoryClipboardBackend) read_text() !ClipboardText {
 	b.mu.lock()
 	defer { b.mu.unlock() }
@@ -258,6 +259,7 @@ pub fn (mut b MemoryClipboardBackend) read_text() !ClipboardText {
 	}
 }
 
+// write_text stores validated UTF-8 plain text in memory.
 pub fn (mut b MemoryClipboardBackend) write_text(text string) ! {
 	validate_text(text)!
 	b.mu.lock()
@@ -269,6 +271,7 @@ pub fn (mut b MemoryClipboardBackend) write_text(text string) ! {
 	b.image = ClipboardImage{}
 }
 
+// read_html returns the HTML payload currently stored in memory.
 pub fn (mut b MemoryClipboardBackend) read_html() !ClipboardHtml {
 	b.mu.lock()
 	defer { b.mu.unlock() }
@@ -278,6 +281,7 @@ pub fn (mut b MemoryClipboardBackend) read_html() !ClipboardHtml {
 	}
 }
 
+// write_html stores HTML together with its plain-text fallback in memory.
 pub fn (mut b MemoryClipboardBackend) write_html(html string, alt_text string) ! {
 	validate_html(html, alt_text)!
 	b.mu.lock()
@@ -289,6 +293,7 @@ pub fn (mut b MemoryClipboardBackend) write_html(html string, alt_text string) !
 	b.image = ClipboardImage{}
 }
 
+// read_image returns the image payload currently stored in memory.
 pub fn (mut b MemoryClipboardBackend) read_image() !ClipboardImage {
 	b.mu.lock()
 	defer { b.mu.unlock() }
@@ -304,6 +309,7 @@ pub fn (mut b MemoryClipboardBackend) read_image() !ClipboardImage {
 	}
 }
 
+// write_image validates and stores a PNG or RGBA image in memory.
 pub fn (mut b MemoryClipboardBackend) write_image(img ClipboardImage) ! {
 	mut png := img.png.clone()
 	mut w := img.width
@@ -333,6 +339,7 @@ pub fn (mut b MemoryClipboardBackend) write_image(img ClipboardImage) ! {
 	}
 }
 
+// clear empties all formats stored in memory.
 pub fn (mut b MemoryClipboardBackend) clear() ! {
 	b.mu.lock()
 	defer { b.mu.unlock() }
@@ -365,6 +372,7 @@ pub fn (mut m ClipboardManager) set_backend(backend ClipboardBackend) {
 	m.backend = backend
 }
 
+// read_text reads plain text from the active clipboard backend.
 pub fn (mut m ClipboardManager) read_text() !ClipboardText {
 	m.mu.lock()
 	mut b := m.backend
@@ -372,6 +380,7 @@ pub fn (mut m ClipboardManager) read_text() !ClipboardText {
 	return b.read_text()
 }
 
+// write_text validates and writes plain text to the active clipboard backend.
 pub fn (mut m ClipboardManager) write_text(text string) ! {
 	validate_text(text)!
 	m.mu.lock()
@@ -380,6 +389,7 @@ pub fn (mut m ClipboardManager) write_text(text string) ! {
 	b.write_text(text)!
 }
 
+// read_html reads HTML from the active clipboard backend.
 pub fn (mut m ClipboardManager) read_html() !ClipboardHtml {
 	m.mu.lock()
 	mut b := m.backend
@@ -387,6 +397,7 @@ pub fn (mut m ClipboardManager) read_html() !ClipboardHtml {
 	return b.read_html()
 }
 
+// write_html validates and writes HTML with a plain-text fallback to the backend.
 pub fn (mut m ClipboardManager) write_html(html string, alt_text string) ! {
 	validate_html(html, alt_text)!
 	m.mu.lock()
@@ -395,6 +406,7 @@ pub fn (mut m ClipboardManager) write_html(html string, alt_text string) ! {
 	b.write_html(html, alt_text)!
 }
 
+// read_image reads a bounds-checked image from the active clipboard backend.
 pub fn (mut m ClipboardManager) read_image() !ClipboardImage {
 	m.mu.lock()
 	mut b := m.backend
@@ -406,6 +418,7 @@ pub fn (mut m ClipboardManager) read_image() !ClipboardImage {
 	return img
 }
 
+// write_image validates image dimensions before encoding and writes to the backend.
 pub fn (mut m ClipboardManager) write_image(img ClipboardImage) ! {
 	mut normalized := img
 	if img.png.len > 0 {
@@ -436,6 +449,7 @@ pub fn (mut m ClipboardManager) write_image(img ClipboardImage) ! {
 	b.write_image(normalized)!
 }
 
+// clear clears all contents from the active clipboard backend.
 pub fn (mut m ClipboardManager) clear() ! {
 	m.mu.lock()
 	mut b := m.backend

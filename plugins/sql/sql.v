@@ -155,11 +155,11 @@ fn (v Value) to_legacy_string() string {
 // beyond Number.MAX_SAFE_INTEGER, and blobs are base64-encoded.
 pub struct WireValue {
 pub:
-	kind      string @[json: 'type']
-	int_str   string @[json: 'int_str'; omitempty]
-	real_val  f64    @[json: 'real_val'; omitempty]
-	text_val  string @[json: 'text_val'; omitempty]
-	blob_b64  string @[json: 'blob_b64'; omitempty]
+	kind     string @[json: 'type']
+	int_str  string @[json: 'int_str'; omitempty]
+	real_val f64    @[json: 'real_val'; omitempty]
+	text_val string @[json: 'text_val'; omitempty]
+	blob_b64 string @[json: 'blob_b64'; omitempty]
 }
 
 // encode_value_json encodes a `Value` into a lossless JSON object:
@@ -337,9 +337,9 @@ pub fn encode_typed_rows_json(rows []TypedRow) string {
 		for v in row.values {
 			vals << encode_value_json(v)
 		}
-		row_strs << '[${vals.join(",")}]'
+		row_strs << '[${vals.join(',')}]'
 	}
-	return '{"columns":${json2.encode(cols)},"rows":[${row_strs.join(",")}]}'
+	return '{"columns":${json2.encode(cols)},"rows":[${row_strs.join(',')}]}'
 }
 
 // ExecResult summarizes a non-query SQL statement execution.
@@ -466,7 +466,7 @@ fn (db &Database) exec_single_internal(statement string, params []Value) !([]Typ
 		if !isnil(stmt) {
 			C.sqlite3_finalize(stmt)
 		}
-		return error('sql: prepare failed: ${db.last_error_msg("sqlite error")}')
+		return error('sql: prepare failed: ${db.last_error_msg('sqlite error')}')
 	}
 	if isnil(stmt) {
 		return error('sql: empty SQL statement')
@@ -500,7 +500,7 @@ fn (db &Database) exec_single_internal(statement string, params []Value) !([]Typ
 			}
 		}
 		if bind_rc != sqlite.sqlite_ok {
-			return error('sql: bind parameter ${idx} failed: ${db.last_error_msg("bind error")}')
+			return error('sql: bind parameter ${idx} failed: ${db.last_error_msg('bind error')}')
 		}
 	}
 
@@ -560,7 +560,7 @@ fn (db &Database) exec_single_internal(statement string, params []Value) !([]Typ
 		} else if step_rc == sqlite.sqlite_done {
 			break
 		} else {
-			return error('sql: step failed: ${db.last_error_msg("step error")}')
+			return error('sql: step failed: ${db.last_error_msg('step error')}')
 		}
 	}
 
@@ -593,7 +593,7 @@ fn (db &Database) exec_script_internal(script string) ! {
 			if !isnil(stmt) {
 				C.sqlite3_finalize(stmt)
 			}
-			return error('sql: migration prepare failed: ${db.last_error_msg("prepare error")}')
+			return error('sql: migration prepare failed: ${db.last_error_msg('prepare error')}')
 		}
 		if !isnil(stmt) {
 			executed_any = true
@@ -707,10 +707,10 @@ pub fn (mut db Database) migrate(migrations []Migration) ![]i64 {
 		}
 		db.exec_single_internal('INSERT INTO _vulpi_migrations (version, description, applied_at) VALUES (?, ?, ?)',
 			[
-			int_value(m.version),
-			text_value(m.description),
-			int_value(time.now().unix_milli()),
-		]) or {
+				int_value(m.version),
+				text_value(m.description),
+				int_value(time.now().unix_milli()),
+			]) or {
 			db.exec_single_internal('ROLLBACK', []) or {}
 			return error('sql: recording migration v${m.version} failed: ${err.msg()}')
 		}
@@ -804,7 +804,7 @@ pub fn (mut db Database) close() ! {
 	if !isnil(db.raw_db) {
 		rc := C.sqlite3_close_v2(db.raw_db)
 		if rc != sqlite.sqlite_ok {
-			return error('sql: close failed: ${db.last_error_msg("close error")}')
+			return error('sql: close failed: ${db.last_error_msg('close error')}')
 		}
 		db.raw_db = unsafe { nil }
 	}

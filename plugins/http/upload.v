@@ -288,7 +288,11 @@ pub fn (c HttpClient) upload(scoped fs.ScopedFs, opts UploadOptions) !UploadResu
 			0, 0)
 	}
 
-	max_hdr_bytes := if c.max_header_bytes > 0 { c.max_header_bytes } else { default_max_header_bytes }
+	max_hdr_bytes := if c.max_header_bytes > 0 {
+		c.max_header_bytes
+	} else {
+		default_max_header_bytes
+	}
 	max_hdrs := if c.max_response_headers > 0 {
 		c.max_response_headers
 	} else {

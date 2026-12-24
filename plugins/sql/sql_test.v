@@ -69,13 +69,13 @@ fn test_sql_typed_values_null_empty_i64_real_and_blobs_round_trip() {
 
 	res1 := db.execute_typed('INSERT INTO typed (n, e, i, r, b, eb) VALUES (?, ?, ?, ?, ?, ?)',
 		[
-		null_value(),
-		text_value(''),
-		int_value(big_pos),
-		real_value(3.141592653589793),
-		blob_value(raw_blob),
-		blob_value(empty_blob),
-	])!
+			null_value(),
+			text_value(''),
+			int_value(big_pos),
+			real_value(3.141592653589793),
+			blob_value(raw_blob),
+			blob_value(empty_blob),
+		])!
 	assert res1.rows_affected == 1
 	assert res1.last_insert_rowid == 1
 
@@ -111,17 +111,27 @@ fn test_sql_typed_values_null_empty_i64_real_and_blobs_round_trip() {
 	assert rows[1].get('eb')!.as_blob()! == [u8(42)]
 
 	// Lossless JSON wire round-trip (including 64-bit integer beyond JS MAX_SAFE_INTEGER).
-	for v in [null_value(), text_value(''), int_value(big_pos), int_value(big_neg),
-		real_value(1.25), blob_value(raw_blob), blob_value(empty_blob)] {
+	for v in [null_value(), text_value(''), int_value(big_pos), int_value(big_neg), real_value(1.25),
+		blob_value(raw_blob), blob_value(empty_blob)] {
 		encoded := encode_value_json(v)
 		decoded := decode_value_any(json2.decode[json2.Any](encoded)!)!
 		assert decoded.kind == v.kind
 		match v.kind {
-			.null_val { assert decoded.is_null() }
-			.integer { assert decoded.integer == v.integer }
-			.real { assert decoded.real == v.real }
-			.text { assert decoded.text == v.text }
-			.blob { assert decoded.blob == v.blob }
+			.null_val {
+				assert decoded.is_null()
+			}
+			.integer {
+				assert decoded.integer == v.integer
+			}
+			.real {
+				assert decoded.real == v.real
+			}
+			.text {
+				assert decoded.text == v.text
+			}
+			.blob {
+				assert decoded.blob == v.blob
+			}
 		}
 	}
 }
@@ -145,12 +155,12 @@ fn test_sql_ordered_migrations_and_atomic_rollback() {
 		Migration{
 			version:     2
 			description: 'add seed row'
-			sql_text:         "INSERT INTO items (name) VALUES ('first'); INSERT INTO items (name) VALUES ('second');"
+			sql_text:    "INSERT INTO items (name) VALUES ('first'); INSERT INTO items (name) VALUES ('second');"
 		},
 		Migration{
 			version:     1
 			description: 'create items'
-			sql_text:         'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);'
+			sql_text:    'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);'
 		},
 	])!
 	assert applied == [i64(1), i64(2)]
@@ -160,12 +170,12 @@ fn test_sql_ordered_migrations_and_atomic_rollback() {
 		Migration{
 			version:     1
 			description: 'create items'
-			sql_text:         'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);'
+			sql_text:    'CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);'
 		},
 		Migration{
 			version:     2
 			description: 'add seed row'
-			sql_text:         "INSERT INTO items (name) VALUES ('first');"
+			sql_text:    "INSERT INTO items (name) VALUES ('first');"
 		},
 	])!
 	assert applied_again.len == 0
@@ -176,7 +186,7 @@ fn test_sql_ordered_migrations_and_atomic_rollback() {
 		Migration{
 			version:     3
 			description: 'failing multi-statement migration'
-			sql_text:         "INSERT INTO items (name) VALUES ('should-rollback'); INSERT INTO items (name) VALUES ('first');"
+			sql_text:    "INSERT INTO items (name) VALUES ('should-rollback'); INSERT INTO items (name) VALUES ('first');"
 		},
 	]) or { failed = true }
 	assert failed
@@ -200,7 +210,7 @@ fn test_sql_manager_named_statements_and_manifest_policy() {
 		Migration{
 			version:     1
 			description: 'init'
-			sql_text:         'CREATE TABLE kv (k TEXT PRIMARY KEY, v BLOB);'
+			sql_text:    'CREATE TABLE kv (k TEXT PRIMARY KEY, v BLOB);'
 		},
 	])!
 
@@ -208,19 +218,19 @@ fn test_sql_manager_named_statements_and_manifest_policy() {
 	mgr.register_database('app', db)!
 	mgr.register_statement('app', NamedStatement{
 		name:            'put'
-		sql_text:             'INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)'
+		sql_text:        'INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)'
 		kind:            .execute
 		allow_from_page: true
 	})!
 	mgr.register_statement('app', NamedStatement{
 		name:            'get'
-		sql_text:             'SELECT v FROM kv WHERE k = ?'
+		sql_text:        'SELECT v FROM kv WHERE k = ?'
 		kind:            .query
 		allow_from_page: true
 	})!
 	mgr.register_statement('app', NamedStatement{
 		name:            'secret_delete'
-		sql_text:             'DELETE FROM kv'
+		sql_text:        'DELETE FROM kv'
 		kind:            .execute
 		allow_from_page: false
 	})!

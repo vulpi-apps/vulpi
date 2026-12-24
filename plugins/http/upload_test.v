@@ -95,11 +95,11 @@ fn test_http_streaming_file_upload_with_progress_and_bounded_chunks() {
 		allowed_hosts: ['127.0.0.1']
 	}
 	res := client.upload(scoped, UploadOptions{
-		url:        'http://127.0.0.1:${port}/upload'
-		method:     .put
-		file_path:  'big.bin'
-		chunk_size: 16 * 1024
-		headers:    {
+		url:         'http://127.0.0.1:${port}/upload'
+		method:      .put
+		file_path:   'big.bin'
+		chunk_size:  16 * 1024
+		headers:     {
 			'Authorization': 'Bearer upload-secret'
 		}
 		on_progress: fn [mut mu, ev_ptr] (sent u64, _total u64) {

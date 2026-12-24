@@ -73,12 +73,12 @@ pub:
 	rel_path  string
 	recursive bool
 mut:
-	mu        sync.Mutex
-	stopped   bool
-	done_ch   chan bool
-	on_event  WatchEventFn = noop_watch_event
-	native    voidptr
-	delay_ms  int
+	mu       sync.Mutex
+	stopped  bool
+	done_ch  chan bool
+	on_event WatchEventFn = noop_watch_event
+	native   voidptr
+	delay_ms int
 }
 
 fn noop_watch_event(_ev WatchEvent) {}
@@ -103,8 +103,10 @@ pub fn (mut w Watcher) stop() {
 
 	platform_watch_signal_stop(native)
 	select {
-		_ := <-w.done_ch {}
-		2000 * time.millisecond {}
+		_ := <-w.done_ch {
+		}
+		2000 * time.millisecond {
+		}
 	}
 }
 

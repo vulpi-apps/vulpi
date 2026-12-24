@@ -23,51 +23,115 @@ import vulpi.plugins.sql as sql_plugin
 import vulpi.plugins.storage
 import vulpi.plugins.websocket as ws_plugin
 
-// SQL IPC commands (#273)
+// command_sql_query is the IPC command and capability name for named SQL read queries.
 pub const command_sql_query = 'sql.query'
+
+// command_sql_execute is the IPC command and capability name for named SQL write statements.
 pub const command_sql_execute = 'sql.execute'
+
+// command_sql_list_statements is the IPC command and capability name for listing allowed SQL statements.
 pub const command_sql_list_statements = 'sql.list_statements'
+
+// command_sql_migrations is the IPC command and capability name for listing applied SQL migrations.
 pub const command_sql_migrations = 'sql.migrations'
 
-// WebSocket and HTTP upload IPC commands (#274)
+// command_websocket_connect is the IPC command and capability name for opening a native WebSocket.
 pub const command_websocket_connect = 'websocket.connect'
+
+// command_websocket_send is the IPC command and capability name for sending WebSocket frames.
 pub const command_websocket_send = 'websocket.send'
+
+// command_websocket_close is the IPC command and capability name for closing a native WebSocket.
 pub const command_websocket_close = 'websocket.close'
+
+// command_http_upload is the IPC command and capability name for streaming file-backed HTTP uploads.
 pub const command_http_upload = 'http.upload'
 
-// FS watch, append, handle, and line-streaming IPC commands (#275)
+// command_fs_append is the IPC command and capability name for appending to a scoped file.
 pub const command_fs_append = 'fs.append'
+
+// command_fs_watch is the IPC command and capability name for watching scoped paths.
 pub const command_fs_watch = 'fs.watch'
+
+// command_fs_unwatch is the IPC command and capability name for stopping a filesystem watch.
 pub const command_fs_unwatch = 'fs.unwatch'
+
+// command_fs_open is the IPC command and capability name for opening a scoped file handle.
 pub const command_fs_open = 'fs.open'
+
+// command_fs_handle_read is the IPC command and capability name for reading from a file handle.
 pub const command_fs_handle_read = 'fs.handle_read'
+
+// command_fs_handle_write is the IPC command and capability name for writing to a file handle.
 pub const command_fs_handle_write = 'fs.handle_write'
+
+// command_fs_handle_seek is the IPC command and capability name for seeking a file handle.
 pub const command_fs_handle_seek = 'fs.handle_seek'
+
+// command_fs_handle_stat is the IPC command and capability name for inspecting file handle metadata.
 pub const command_fs_handle_stat = 'fs.handle_stat'
+
+// command_fs_handle_truncate is the IPC command and capability name for truncating a file handle.
 pub const command_fs_handle_truncate = 'fs.handle_truncate'
+
+// command_fs_handle_close is the IPC command and capability name for closing a file handle.
 pub const command_fs_handle_close = 'fs.handle_close'
+
+// command_fs_read_lines is the IPC command and capability name for streaming lines from a scoped file.
 pub const command_fs_read_lines = 'fs.read_lines'
 
-// JSON store IPC commands (#276)
+// command_store_load is the IPC command and capability name for loading a named JSON store.
 pub const command_store_load = 'store.load'
+
+// command_store_get is the IPC command and capability name for reading a JSON store key.
 pub const command_store_get = 'store.get'
+
+// command_store_set is the IPC command and capability name for setting a JSON store key.
 pub const command_store_set = 'store.set'
+
+// command_store_delete is the IPC command and capability name for deleting a JSON store key.
 pub const command_store_delete = 'store.delete'
+
+// command_store_has is the IPC command and capability name for checking key existence in a JSON store.
 pub const command_store_has = 'store.has'
+
+// command_store_keys is the IPC command and capability name for listing keys in a JSON store.
 pub const command_store_keys = 'store.keys'
+
+// command_store_values is the IPC command and capability name for listing values in a JSON store.
 pub const command_store_values = 'store.values'
+
+// command_store_entries is the IPC command and capability name for listing entries in a JSON store.
 pub const command_store_entries = 'store.entries'
+
+// command_store_length is the IPC command and capability name for querying JSON store entry count.
 pub const command_store_length = 'store.length'
+
+// command_store_clear is the IPC command and capability name for clearing all keys in a JSON store.
 pub const command_store_clear = 'store.clear'
+
+// command_store_reset is the IPC command and capability name for resetting a JSON store to defaults.
 pub const command_store_reset = 'store.reset'
+
+// command_store_save is the IPC command and capability name for saving a JSON store immediately.
 pub const command_store_save = 'store.save'
+
+// command_store_reload is the IPC command and capability name for reloading a JSON store from disk.
 pub const command_store_reload = 'store.reload'
 
-// Clipboard image, HTML, and clear IPC commands (#279)
+// command_clipboard_read_html is the IPC command and capability name for reading clipboard HTML.
 pub const command_clipboard_read_html = 'clipboard.read_html'
+
+// command_clipboard_write_html is the IPC command and capability name for writing clipboard HTML with text fallback.
 pub const command_clipboard_write_html = 'clipboard.write_html'
+
+// command_clipboard_read_image is the IPC command and capability name for reading clipboard images.
 pub const command_clipboard_read_image = 'clipboard.read_image'
+
+// command_clipboard_write_image is the IPC command and capability name for writing clipboard images.
 pub const command_clipboard_write_image = 'clipboard.write_image'
+
+// command_clipboard_clear is the IPC command and capability name for clearing the clipboard.
 pub const command_clipboard_clear = 'clipboard.clear'
 
 // set_sql_manager attaches a host `sql_plugin.SqlManager` to `a`.
@@ -1202,7 +1266,7 @@ fn (a Adapters) handle_store_values(msg ipc.Message) !string {
 	mut mgr := a.json_store_manager()!
 	mut st := mgr.get_store(name)!
 	vals := st.values_json()
-	return '[${vals.join(",")}]'
+	return '[${vals.join(',')}]'
 }
 
 fn (a Adapters) handle_store_entries(msg ipc.Message) !string {
@@ -1388,26 +1452,26 @@ pub fn wave4_track2_command_specs() []ipc.CommandSpec {
 			]
 		},
 		ipc.CommandSpec{
-			command:          command_sql_list_statements
-			description:      'List named SQL statements permitted for the calling window.'
-			capability:       command_sql_list_statements
-			payload_format:   'json'
-			input_type_name:  'SqlListStatementsInput'
-			input_fields:     [
+			command:         command_sql_list_statements
+			description:     'List named SQL statements permitted for the calling window.'
+			capability:      command_sql_list_statements
+			payload_format:  'json'
+			input_type_name: 'SqlListStatementsInput'
+			input_fields:    [
 				ipc.FieldSpec{ name: 'db', kind: .string_type, required: false },
 			]
-			output_kind:      .array_type
+			output_kind:     .array_type
 		},
 		ipc.CommandSpec{
-			command:          command_sql_migrations
-			description:      'Return applied schema migration records for a permitted SQL database.'
-			capability:       command_sql_migrations
-			payload_format:   'json'
-			input_type_name:  'SqlMigrationsInput'
-			input_fields:     [
+			command:         command_sql_migrations
+			description:     'Return applied schema migration records for a permitted SQL database.'
+			capability:      command_sql_migrations
+			payload_format:  'json'
+			input_type_name: 'SqlMigrationsInput'
+			input_fields:    [
 				ipc.FieldSpec{ name: 'db', kind: .string_type },
 			]
-			output_kind:      .array_type
+			output_kind:     .array_type
 		},
 		// WebSocket & Upload (#274)
 		ipc.CommandSpec{

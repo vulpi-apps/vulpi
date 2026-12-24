@@ -156,7 +156,7 @@ fn build_handshake_request(host_header string, request_target string, ws_key str
 	sb.write_string('Sec-WebSocket-Key: ${ws_key}\r\n')
 	sb.write_string('Sec-WebSocket-Version: 13\r\n')
 	if opts.protocols.len > 0 && !has_origin_proto {
-		sb.write_string('Sec-WebSocket-Protocol: ${opts.protocols.join(", ")}\r\n')
+		sb.write_string('Sec-WebSocket-Protocol: ${opts.protocols.join(', ')}\r\n')
 	}
 	sb.write_string('\r\n')
 	return sb.str().bytes()
@@ -510,8 +510,10 @@ fn (mut c Client) deliver_message(msg Message) {
 	// Backpressure: bounded inbox blocks reader loop if consumer falls behind,
 	// naturally propagating TCP flow control to the remote peer.
 	select {
-		c.inbox <- msg {}
-		5000 * time.millisecond {}
+		c.inbox <- msg {
+		}
+		5000 * time.millisecond {
+		}
 	}
 }
 
