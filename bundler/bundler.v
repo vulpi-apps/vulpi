@@ -1256,11 +1256,10 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 				if rb.canonical_name == eb_name {
 					if c.architecture == 'universal' || c.universal_binary != '' {
 						$if macos {
-							if merged := try_merge_macos_universal_sidecar(source_dir, rb.declared,
-								dest)! {
-								if !merged {
-									os.cp(rb.src_abs, dest)!
-								}
+							merged := try_merge_macos_universal_sidecar(source_dir, rb.declared,
+								dest)!
+							if !merged {
+								os.cp(rb.src_abs, dest)!
 							}
 						} $else {
 							os.cp(rb.src_abs, dest)!

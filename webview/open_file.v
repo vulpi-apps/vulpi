@@ -211,10 +211,16 @@ pub fn open_open_file_listener(app_id string, filter OpenFileFilter) !&OpenFileL
 	validate_instance_id(app_id)!
 	$if linux || windows {
 		handle := native_deep_link_listen(deep_link_channel_dir(), open_file_channel_name(app_id))!
-		return &OpenFileListener{
+		mut listener := &OpenFileListener{
 			filter: filter
 			handle: handle
 		}
+		$if windows {
+			// Arm the initial overlapped ConnectNamedPipe so an immediate
+			// second-instance sender connects without waiting for the first poll.
+			_ = listener.take()
+		}
+		return listener
 	} $else {
 		return error('open file: use open_open_file_inbox on this platform')
 	}
