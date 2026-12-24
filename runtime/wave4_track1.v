@@ -174,7 +174,7 @@ pub fn (mut b WebviewBackend) handle_window_close_requested(id int, label string
 	})
 	b.emit_event(id, webview.window_close_requested_event, payload) or {}
 
-	mut b_ref := b
+	mut b_ref := &b
 	spawn fn [mut b_ref, req_id, id, timeout_ms] () {
 		time.sleep(time.Duration(timeout_ms) * time.millisecond)
 		b_ref.expire_close_request(req_id, id)
@@ -215,7 +215,7 @@ fn (mut b WebviewBackend) expire_close_request(req_id string, window_id int) {
 		cb(window_id)
 		return
 	}
-	mut b_ref := b
+	mut b_ref := &b
 	webview.dispatch_main(fn [mut b_ref, window_id] () {
 		b_ref.destroy_window(window_id) or {}
 	}) or {
@@ -263,7 +263,7 @@ pub fn (mut b WebviewBackend) respond_window_close_request(window_id int, reques
 		cb(target_id)
 		return
 	}
-	mut b_ref := b
+	mut b_ref := &b
 	webview.dispatch_main(fn [mut b_ref, target_id] () {
 		b_ref.destroy_window(target_id) or {}
 	}) or {
