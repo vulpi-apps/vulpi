@@ -26,7 +26,9 @@ static inline int vulpi_idle_connect_unix_socket(const char *socket_path) {
 		return -1;
 	}
 	addr.sun_family = AF_UNIX;
-	memcpy(addr.sun_path, socket_path, path_len + 1);
+	for (size_t i = 0; i <= path_len; ++i) {
+		addr.sun_path[i] = socket_path[i];
+	}
 	if (connect(fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) != 0) {
 		close(fd);
 		return -1;

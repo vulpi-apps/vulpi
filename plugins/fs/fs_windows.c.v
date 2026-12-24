@@ -43,7 +43,7 @@ fn C.MoveFileExW(&u16, &u16, u32) int
 fn C.CreateFileW(&u16, u32, u32, voidptr, u32, u32, voidptr) voidptr
 fn C.GetFileType(voidptr) u32
 fn C.ReadFile(voidptr, voidptr, u32, &u32, voidptr) int
-fn C.CloseHandle(voidptr) int
+fn C.CloseHandle(voidptr) bool
 fn C.GetLastError() u32
 
 // win_filetime_to_unix_ms converts a Win32 `FILETIME` pair to Unix epoch milliseconds.

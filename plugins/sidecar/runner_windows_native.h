@@ -19,11 +19,17 @@ static volatile LONG g_vulpi_win_pipe_seq = 0;
 
 static int vulpi_sidecar_win_create_stdin_pipe(HANDLE *out_read, HANDLE *out_write, SECURITY_ATTRIBUTES *sa) {
 	LONG seq = InterlockedIncrement(&g_vulpi_win_pipe_seq);
-	wchar_t pipe_name[128];
-	_snwprintf(pipe_name, sizeof(pipe_name) / sizeof(pipe_name[0]),
-		L"\\\\.\\pipe\\vulpi-sidecar-in-%lu-%ld",
+	char ascii_name[128];
+	int n = snprintf(ascii_name, sizeof(ascii_name),
+		"\\\\.\\pipe\\vulpi-sidecar-in-%lu-%ld",
 		(unsigned long)GetCurrentProcessId(), (long)seq);
-	pipe_name[(sizeof(pipe_name) / sizeof(pipe_name[0])) - 1] = L'\0';
+	if (n <= 0 || (size_t)n >= sizeof(ascii_name)) {
+		return 0;
+	}
+	wchar_t pipe_name[128];
+	for (int i = 0; i <= n; ++i) {
+		pipe_name[i] = (wchar_t)(unsigned char)ascii_name[i];
+	}
 
 	HANDLE w = CreateNamedPipeW(
 		pipe_name,

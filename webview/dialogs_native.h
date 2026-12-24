@@ -208,7 +208,9 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
                     if (dlen > 0) {
                         split_dir = (char *)calloc(dlen + 1, 1);
                         if (split_dir) {
-                            memcpy(split_dir, default_path, dlen);
+                            for (size_t m = 0; m < dlen; ++m) {
+                                split_dir[m] = default_path[m];
+                            }
                             free(wide_dir);
                             wide_dir = vulpi_dialog_wide(split_dir);
                         }
