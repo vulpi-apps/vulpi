@@ -4,8 +4,33 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.3] - 2026-12-24
+
+### Security
+
+- **Runtime, WebView, and IPC hardening (`#291`):** Hardened custom-scheme file serving with
+  no-follow descriptor validation and safe range/cancellation lifecycle handling, tightened
+  WebView security guard verification (`disable_link_preconnect`, `disable_webrtc`, and
+  `content_rules_json` reporting across Linux and macOS), and hardened IPC/async dispatch
+  memory lifecycle.
+- **HTTP transport, error sanitization, confinement, and sidecar hardening (`#290`):**
+  Sanitized HTTP error messages to avoid including sensitive URL paths or query values by
+  default, enforced TLS close-delimiter truncation checks across request, stream, and download
+  paths, enforced fail-closed architecture verification in Linux seccomp confinement policies,
+  and fixed sidecar process lifecycle and cleanup edge cases.
+- **Embedded `vulpi.config.json` security wiring (`#289`):** Wired parsed `vulpi.config.json`
+  security and runtime settings (`strict_guards`, `disable_webrtc`, `disable_link_preconnect`,
+  `require_sandbox`, `engine_policy`, `webview.csp`) into generated runtime config embedding,
+  and hardened Linux and Windows bundler staging, signing, and packaging checks.
+
 ### Fixed
 
+- **JS SDK command parity and streaming channels (`#288`):** Registered missing adapter
+  commands (`app.info`, plugin parity commands, and `channel.ack` / `channel.cancel` / event
+  adapters) aligned with `@vulpi-apps/*` `0.22.3`.
+- **CLI dev workflow, asset generation, and updater conformance (`#289`):** Fixed `vulpi dev`
+  crash and asset staging edge cases, ensured generated config files are emitted only for
+  projects importing `vulpi.runtime`, and added ADR-0008 v2 updater conformance tests.
 - **Android camera/gallery permission never requested (`#204`, thanks `@Gako91`):**
   `VulpiBridge.capturePhoto`, `pickImages` and `scanBarcode` (plus the pre-call JNI guard in
   `plugins/camera/camera_android.h`) only called `checkPermission`, so on a fresh install
@@ -15,6 +40,13 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
   when the permission is undecided and returns the current state otherwise. Covered by
   `test_android_media_requests_runtime_permission` and
   `test_android_camera_header_requests_runtime_permission`.
+
+### Changed
+
+- Rewrote `tools/audit_public_docs` in V (`.vsh`) using vlib `flag` parsing (`#206`, `#207`)
+  and resolved static analysis findings in Windows shim and CI configs (`#202`, `#203`).
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.22.2`
+  to `0.22.3`.
 
 ## [0.22.2] - 2026-12-23
 
