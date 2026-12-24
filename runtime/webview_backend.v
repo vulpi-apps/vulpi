@@ -1280,7 +1280,6 @@ pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !w
 		graceful_signal_quit:       b.cfg.graceful_signal_quit
 		graceful_webdriver_quit:    b.cfg.graceful_webdriver_quit
 	}
-	wv_cfg.validate()!
 	return wv_cfg
 }
 

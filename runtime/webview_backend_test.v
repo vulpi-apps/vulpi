@@ -1391,7 +1391,9 @@ fn test_multi_window_identity_permissions_routes_parent_close_and_label_events()
 	wb.destroy_window(1)!
 	assert main_st.closed
 	assert settings_st.closed
-	assert wb.window_id_by_label('main') == none
-	assert wb.window_id_by_label('settings') == none
+	main_after := wb.window_id_by_label('main')
+	settings_after := wb.window_id_by_label('settings')
+	assert main_after == none
+	assert settings_after == none
 	wb.destroy_window(3)!
 }
