@@ -99,6 +99,44 @@ static inline int vulpi_clipboard_write(const char *text) {
 	vulpi_clip_android_release(attached);
 	return ok;
 }
+
+static inline void vulpi_clipboard_free_bytes(unsigned char *buf) {
+	if (buf != NULL) free(buf);
+}
+
+static inline int vulpi_clipboard_clear(void) {
+	return vulpi_clipboard_write("");
+}
+
+static inline char *vulpi_clipboard_read_html(int limit, int *status) {
+	(void)limit;
+	if (status != NULL) *status = 0;
+	return NULL;
+}
+
+static inline int vulpi_clipboard_write_html(const char *html, const char *alt_text) {
+	(void)html;
+	return vulpi_clipboard_write(alt_text ? alt_text : "");
+}
+
+static inline unsigned char *vulpi_clipboard_read_image(int max_bytes, int max_w, int max_h,
+                                                        unsigned long long max_pixels,
+                                                        int *out_len, int *out_w, int *out_h,
+                                                        int *status) {
+	(void)max_bytes; (void)max_w; (void)max_h; (void)max_pixels;
+	if (out_len) *out_len = 0;
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+	if (status) *status = 0;
+	return NULL;
+}
+
+static inline int vulpi_clipboard_write_image_png(const unsigned char *png, int png_len,
+                                                  int max_bytes, int max_w, int max_h,
+                                                  unsigned long long max_pixels) {
+	(void)png; (void)png_len; (void)max_bytes; (void)max_w; (void)max_h; (void)max_pixels;
+	return 0;
+}
 #endif
 
 #endif

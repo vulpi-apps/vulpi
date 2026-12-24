@@ -21,6 +21,7 @@ import time
 import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.cli as cli_plugin
+import vulpi.plugins.clipboard as clipboard_plugin
 import vulpi.plugins.confinement
 import vulpi.plugins.connectivity
 import vulpi.plugins.deep_link
@@ -40,9 +41,11 @@ import vulpi.plugins.printing
 import vulpi.plugins.process as process_plugin
 import vulpi.plugins.process_info
 import vulpi.plugins.single_instance
+import vulpi.plugins.sql as sql_plugin
 import vulpi.plugins.storage
 import vulpi.plugins.tray
 import vulpi.plugins.updater as updater_plugin
+import vulpi.plugins.websocket as ws_plugin
 
 // command_fs_read is the capability and IPC command name for reading a file.
 pub const command_fs_read = 'fs.read'
@@ -314,6 +317,13 @@ mut:
 	process_mgr              &process_plugin.ProcessManager = unsafe { nil }
 	process_mgr_wired        bool
 	cli_mgr                  &cli_plugin.CliManager = unsafe { nil }
+	sql_mgr                  &sql_plugin.SqlManager = unsafe { nil }
+	ws_mgr                   &ws_plugin.WsManager   = unsafe { nil }
+	fs_handle_reg            &fs.HandleRegistry     = unsafe { nil }
+	fs_watch_mgr             &fs.WatchManager       = unsafe { nil }
+	json_store_mgr           &storage.JsonStoreManager = unsafe { nil }
+	json_store_wired         bool
+	clipboard_mgr            &clipboard_plugin.ClipboardManager = unsafe { nil }
 }
 
 // AdaptersOptions configures selective or partial `Adapters` construction (`IPC-12`, `IPC-11`).
@@ -557,6 +567,7 @@ pub fn (a Adapters) close_resources() {
 	}
 	a.close_sidecar_resources()
 	a.close_single_instance_resources()
+	a.close_wave4_track2_resources()
 }
 
 // require_capability returns an error unless the permission set allows
@@ -661,6 +672,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 	register_parity_adapters(mut router, a)
 	register_wave2_track2_adapters(mut router, a)
 	register_wave3_track3_adapters(mut router, a)
+	register_wave4_track2_adapters(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {

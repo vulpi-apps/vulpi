@@ -1086,12 +1086,13 @@ pub fn parity_command_specs() []ipc.CommandSpec {
 
 // all_command_specs returns the complete canonical list of all adapter `ipc.CommandSpec`s
 // (core `command_specs()`, `parity_command_specs()`, `wave2_track2_command_specs()`,
-// and `wave3_track3_command_specs()`).
+// `wave3_track3_command_specs()`, and `wave4_track2_command_specs()`).
 pub fn all_command_specs() []ipc.CommandSpec {
 	mut specs := command_specs()
 	specs << parity_command_specs()
 	specs << wave2_track2_command_specs()
 	specs << wave3_track3_command_specs()
+	specs << wave4_track2_command_specs()
 	return specs
 }
 

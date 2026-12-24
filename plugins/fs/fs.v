@@ -255,6 +255,32 @@ pub fn (s ScopedFs) write_bytes(path string, data []u8) ! {
 	platform_write_bytes(s.root, cleaned, path, data)!
 }
 
+// append appends UTF-8 `content` to the file at the relative `path`, creating
+// missing parent directories and the file if it does not exist.
+pub fn (s ScopedFs) append(path string, content string) ! {
+	s.append_bytes(path, content.bytes())!
+}
+
+// append_bytes appends raw `data` to the file at the relative `path`, creating
+// missing parent directories and the file if needed, while enforcing symlink
+// containment and rejecting non-regular files.
+pub fn (s ScopedFs) append_bytes(path string, data []u8) ! {
+	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		mut existing := []u8{}
+		if s.exists(path) {
+			existing = s.read_bytes(path)!
+		}
+		existing << data
+		s.write_bytes(path, existing)!
+		return
+	}
+	if cleaned == '' {
+		return error('vulpi.plugins.fs: cannot append to root directory')
+	}
+	platform_append_bytes(s.root, cleaned, path, data)!
+}
+
 // list returns the sorted entry names inside the directory at the
 // relative `path`. An empty path lists the root itself. It returns an
 // error when the path escapes the root or cannot be listed.
