@@ -45,6 +45,7 @@ const write_chunk_bytes = 65536
 const default_write_inactivity_ms = 30_000
 const happy_eyeballs_delay_ms = 250
 const early_response_read_ms = 500
+const err_code_early_response = -29999
 
 const mbedtls_err_ssl_want_read = i32(-0x6900)
 const mbedtls_err_ssl_want_write = i32(-0x6880)
@@ -314,6 +315,13 @@ fn (mut c TransportConn) write_all(data []u8, deadline time.Time, has_deadline b
 			if mt.is_cancelled() {
 				return error('vulpi.plugins.http: stream cancelled')
 			}
+		}
+		// Watch for an early server response (such as 413 or 401) between chunks
+		// on plain HTTP/1.1 connections so we stop uploading and read the server's
+		// response before additional writes trigger TCP RST.
+		if !c.is_tls && total > 0 && c.fd >= 0 && C.vulpi_http_wait_readable(i32(c.fd), 0) > 0 {
+			return error_with_code('vulpi.plugins.http: early server response readable during write',
+				err_code_early_response)
 		}
 		mut chunk_timeout := inactivity
 		if has_deadline {
@@ -2055,8 +2063,10 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 			cancelled := !isnil(tok) && tok.is_cancelled()
 			is_write_timeout := write_err_code == -26624 || write_err_msg.contains('timed out')
 			// If a server replied early (e.g. 413/401) and closed before reading the
-			// whole body, try briefly to read that response before failing with `send`.
-			mut try_early := !cancelled && (!is_write_timeout
+			// whole body, or became readable mid-upload, try briefly to read that
+			// response before failing with `send`.
+			mut try_early := !cancelled && (write_err_code == err_code_early_response
+				|| !is_write_timeout
 				|| (conn.fd >= 0 && C.vulpi_http_wait_readable(i32(conn.fd), 0) > 0))
 			if try_early {
 				mut early_dl := time.now().add(i64(early_response_read_ms) * time.millisecond)

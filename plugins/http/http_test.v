@@ -1885,8 +1885,10 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 			}
 			first := hdr[..n].bytestr().all_before('\r\n')
 			if first.contains('/early-413') {
-				// Reply 413 immediately and close without reading the rest of the large body!
+				// Reply 413 immediately without reading the rest of the large body,
+				// lingering briefly (RFC 7230 §6.6) so Winsock does not RST before delivery.
 				c.write_string('HTTP/1.1 413 Payload Too Large\r\nX-Limit: 1024\r\nContent-Length: 16\r\nConnection: close\r\n\r\nbody too massive') or {}
+				time.sleep(40 * time.millisecond)
 				c.close() or {}
 			} else if first.contains('/post-once') {
 				count++
@@ -1994,6 +1996,7 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 					if first.contains('/tls-early-413') {
 						c.write_string('HTTP/1.1 413 Payload Too Large\r\nX-Reason: quota\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo-large') or {}
 						unsafe { C.vulpi_http_tls_close_notify(voidptr(&c.ssl)) }
+						time.sleep(40 * time.millisecond)
 						c.shutdown() or {}
 					} else if first.contains('/tls-slow-upload') {
 						// Read 6 MiB steadily across > 700ms while client uses 500ms idle_timeout_ms;
