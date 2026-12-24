@@ -25,6 +25,20 @@ static char *vulpi_clipboard_copy(const char *text, int limit, int *status) {
 static void vulpi_clipboard_free(char *text) { free(text); }
 static void vulpi_clipboard_free_bytes(unsigned char *buf) { free(buf); }
 
+static void vulpi_copy_bytes(unsigned char *dst, const unsigned char *src, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        dst[i] = src[i];
+    }
+}
+
+static unsigned char *vulpi_alloc_copy_bytes(const unsigned char *src, size_t n) {
+    if (!src || n == 0) return NULL;
+    unsigned char *out = (unsigned char *)calloc(n, 1);
+    if (!out) return NULL;
+    vulpi_copy_bytes(out, src, n);
+    return out;
+}
+
 static uint32_t vulpi_be32(const unsigned char *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
@@ -149,7 +163,7 @@ static char *vulpi_clipboard_read_html(int limit, int *status) {
             if (len <= (size_t)limit) {
                 out = (char *)calloc(len + 1, 1);
                 if (out) {
-                    memcpy(out, raw, len);
+                    vulpi_copy_bytes((unsigned char *)out, (const unsigned char *)raw, len);
                     *status = 1;
                 }
             }
@@ -165,12 +179,12 @@ static int vulpi_clipboard_write_html(const char *cf_html, const char *alt_text)
     UINT fmt = RegisterClipboardFormatW(L"HTML Format");
     if (!fmt) return 0;
 
-    size_t html_len = strlen(cf_html);
+    size_t html_len = strnlen(cf_html, 16 * 1024 * 1024 + 1024);
     HGLOBAL h_html = GlobalAlloc(GMEM_MOVEABLE, html_len + 1);
     if (!h_html) return 0;
     char *dst = (char *)GlobalLock(h_html);
     if (!dst) { GlobalFree(h_html); return 0; }
-    memcpy(dst, cf_html, html_len + 1);
+    vulpi_copy_bytes((unsigned char *)dst, (const unsigned char *)cf_html, html_len + 1);
     GlobalUnlock(h_html);
 
     int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, alt_text, -1, NULL, 0);
@@ -219,9 +233,8 @@ static unsigned char *vulpi_clipboard_read_image(int max_bytes, int max_w, int m
                 int w = 0, h = 0;
                 if (vulpi_validate_png_ihdr(raw, (size_t)bytes, max_bytes, max_w, max_h,
                                             max_pixels, &w, &h)) {
-                    out = (unsigned char *)malloc((size_t)bytes);
+                    out = vulpi_alloc_copy_bytes(raw, (size_t)bytes);
                     if (out) {
-                        memcpy(out, raw, (size_t)bytes);
                         *out_len = (int)bytes;
                         *out_w = w;
                         *out_h = h;
@@ -253,7 +266,7 @@ static int vulpi_clipboard_write_image_png(const unsigned char *png, int png_len
     if (!h_png) return 0;
     unsigned char *dst = (unsigned char *)GlobalLock(h_png);
     if (!dst) { GlobalFree(h_png); return 0; }
-    memcpy(dst, png, (size_t)png_len);
+    vulpi_copy_bytes(dst, png, (size_t)png_len);
     GlobalUnlock(h_png);
 
     HWND owner = vulpi_win_clip_owner();
@@ -359,9 +372,8 @@ static unsigned char *vulpi_clipboard_read_image(int max_bytes, int max_w, int m
                                          max_pixels, &w, &h)) {
                 return NULL;
             }
-            unsigned char *out = (unsigned char *)malloc((size_t)png_data.length);
+            unsigned char *out = vulpi_alloc_copy_bytes((const unsigned char *)png_data.bytes, (size_t)png_data.length);
             if (!out) return NULL;
-            memcpy(out, png_data.bytes, (size_t)png_data.length);
             *out_len = (int)png_data.length;
             *out_w = w;
             *out_h = h;
@@ -385,9 +397,8 @@ static unsigned char *vulpi_clipboard_read_image(int max_bytes, int max_w, int m
         if (!converted || converted.length == 0 || converted.length > (NSUInteger)max_bytes) {
             return NULL;
         }
-        unsigned char *out = (unsigned char *)malloc((size_t)converted.length);
+        unsigned char *out = vulpi_alloc_copy_bytes((const unsigned char *)converted.bytes, (size_t)converted.length);
         if (!out) return NULL;
-        memcpy(out, converted.bytes, (size_t)converted.length);
         *out_len = (int)converted.length;
         *out_w = (int)pw;
         *out_h = (int)ph;
@@ -510,7 +521,7 @@ static char *vulpi_clipboard_read_html(int limit, int *status) {
         } else if (g_utf8_validate((const gchar *)raw, (gssize)len, NULL)) {
             out = (char *)calloc((size_t)len + 1, 1);
             if (out) {
-                memcpy(out, raw, (size_t)len);
+                vulpi_copy_bytes((unsigned char *)out, (const unsigned char *)raw, (size_t)len);
                 *status = 1;
             }
         }
@@ -527,8 +538,8 @@ static int vulpi_clipboard_write_html(const char *html, const char *alt_text) {
     if (!board) return 0;
     VulpiGtkHtmlPayload *payload = (VulpiGtkHtmlPayload *)calloc(1, sizeof(VulpiGtkHtmlPayload));
     if (!payload) return 0;
-    payload->html_len = strlen(html);
-    payload->alt_len = strlen(alt_text);
+    payload->html_len = strnlen(html, 16 * 1024 * 1024 + 1);
+    payload->alt_len = strnlen(alt_text, 16 * 1024 * 1024 + 1);
     payload->html = (char *)calloc(payload->html_len + 1, 1);
     payload->alt_text = (char *)calloc(payload->alt_len + 1, 1);
     if (!payload->html || !payload->alt_text) {
@@ -537,8 +548,8 @@ static int vulpi_clipboard_write_html(const char *html, const char *alt_text) {
         free(payload);
         return 0;
     }
-    memcpy(payload->html, html, payload->html_len);
-    memcpy(payload->alt_text, alt_text, payload->alt_len);
+    vulpi_copy_bytes((unsigned char *)payload->html, (const unsigned char *)html, payload->html_len);
+    vulpi_copy_bytes((unsigned char *)payload->alt_text, (const unsigned char *)alt_text, payload->alt_len);
 
     GtkTargetEntry targets[4] = {
         { (gchar *)"text/html", 0, 1 },
@@ -580,9 +591,8 @@ static unsigned char *vulpi_clipboard_read_image(int max_bytes, int max_w, int m
         int w = 0, h = 0;
         if (raw && len > 0 && vulpi_validate_png_ihdr(raw, (size_t)len, max_bytes,
                                                       max_w, max_h, max_pixels, &w, &h)) {
-            out = (unsigned char *)malloc((size_t)len);
+            out = vulpi_alloc_copy_bytes(raw, (size_t)len);
             if (out) {
-                memcpy(out, raw, (size_t)len);
                 *out_len = (int)len;
                 *out_w = w;
                 *out_h = h;
@@ -611,9 +621,8 @@ static unsigned char *vulpi_clipboard_read_image(int max_bytes, int max_w, int m
     unsigned char *out = NULL;
     if (gdk_pixbuf_save_to_buffer(pixbuf, &png_buf, &png_len, "png", NULL, NULL)) {
         if (png_buf && png_len > 0 && png_len <= (gsize)max_bytes) {
-            out = (unsigned char *)malloc(png_len);
+            out = vulpi_alloc_copy_bytes((const unsigned char *)png_buf, (size_t)png_len);
             if (out) {
-                memcpy(out, png_buf, png_len);
                 *out_len = (int)png_len;
                 *out_w = pw;
                 *out_h = ph;

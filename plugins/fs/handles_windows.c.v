@@ -3,6 +3,8 @@ module fs
 
 import os
 
+#include "@VMODROOT/fs/handles_windows_native.h"
+
 const generic_write = u32(0x40000000)
 const file_append_data = u32(0x0004)
 const open_always = u32(4)
@@ -29,7 +31,7 @@ struct Win32ByHandleFileInfo {
 }
 
 fn C.WriteFile(voidptr, voidptr, u32, &u32, voidptr) int
-fn C.SetFilePointerEx(voidptr, i64, &i64, u32) int
+fn C.vulpi_win_seek(voidptr, i64, u32, &i64) int
 fn C.SetEndOfFile(voidptr) int
 fn C.GetFileInformationByHandle(voidptr, voidptr) int
 
@@ -126,7 +128,7 @@ fn platform_handle_write(mut h FileHandle, data []u8) !int {
 	}
 	if h.append {
 		mut pos := i64(0)
-		_ = C.SetFilePointerEx(h.win_h, 0, &pos, win_file_end)
+		_ = C.vulpi_win_seek(h.win_h, 0, win_file_end, &pos)
 	}
 	mut offset := 0
 	for offset < data.len {
@@ -152,7 +154,7 @@ fn platform_handle_seek(mut h FileHandle, offset i64, whence SeekWhence) !i64 {
 		.end { win_file_end }
 	}
 	mut new_pos := i64(0)
-	if C.SetFilePointerEx(h.win_h, offset, &new_pos, method) == 0 {
+	if C.vulpi_win_seek(h.win_h, offset, method, &new_pos) == 0 {
 		return error('vulpi.plugins.fs: SetFilePointerEx failed for "${h.path}" (win32 error ${C.GetLastError()})')
 	}
 	return new_pos
@@ -184,16 +186,16 @@ fn platform_handle_truncate(mut h FileHandle, size u64) ! {
 		return error('vulpi.plugins.fs: truncate size out of range')
 	}
 	mut cur := i64(0)
-	_ = C.SetFilePointerEx(h.win_h, 0, &cur, win_file_current)
+	_ = C.vulpi_win_seek(h.win_h, 0, win_file_current, &cur)
 	mut target := i64(0)
-	if C.SetFilePointerEx(h.win_h, i64(size), &target, win_file_begin) == 0 {
+	if C.vulpi_win_seek(h.win_h, i64(size), win_file_begin, &target) == 0 {
 		return error('vulpi.plugins.fs: SetFilePointerEx failed during truncate (win32 error ${C.GetLastError()})')
 	}
 	if C.SetEndOfFile(h.win_h) == 0 {
 		return error('vulpi.plugins.fs: SetEndOfFile failed (win32 error ${C.GetLastError()})')
 	}
 	mut restore := i64(0)
-	_ = C.SetFilePointerEx(h.win_h, cur, &restore, win_file_begin)
+	_ = C.vulpi_win_seek(h.win_h, cur, win_file_begin, &restore)
 }
 
 fn platform_handle_sync(mut h FileHandle) ! {

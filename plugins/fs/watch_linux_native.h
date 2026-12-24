@@ -61,7 +61,9 @@ static int vulpi_inotify_read_batch(int fd, VulpiInotifyEvent *out, int max_even
 			if (copy_len >= sizeof(out[count].name)) {
 				copy_len = sizeof(out[count].name) - 1;
 			}
-			memcpy(out[count].name, ev->name, copy_len);
+			for (size_t k = 0; k < copy_len; ++k) {
+				out[count].name[k] = ev->name[k];
+			}
 			out[count].name[copy_len] = '\0';
 		}
 		count++;
