@@ -70,7 +70,7 @@ fn test_darwin_scheme_gate_hold_content_range_and_async_reply() ! {
 		assert resp.status == 206
 		assert resp.body.bytestr() == '4567'
 		assert resp.headers['Content-Range'] == 'bytes 4-7/16'
-		assert resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+		assert resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-Vulpi-Error-Code'
 		hdr_dict := darwin_scheme_headers(resp.mime_type, resp.headers)
 		assert hdr_dict != unsafe { nil }
 	}

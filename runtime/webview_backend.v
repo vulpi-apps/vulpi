@@ -19,7 +19,7 @@ import json2
 @[heap]
 struct UiCallResult[T] {
 mut:
-	val T
+	val ?T
 	err string
 	ok  bool
 }
@@ -37,21 +37,26 @@ pub fn call_on_main_thread[T](op fn () !T) !T {
 	}
 	ch := chan &UiCallResult[T]{cap: 1}
 	webview.dispatch_main(fn [op, ch] [T]() {
-		mut box := &UiCallResult[T]{}
 		if res := op() {
-			box.val = res
-			box.ok = true
+			ch <- &UiCallResult[T]{
+				val: res
+				ok:  true
+			}
 		} else {
-			box.err = err.msg()
-			box.ok = false
+			ch <- &UiCallResult[T]{
+				err: err.msg()
+				ok:  false
+			}
 		}
-		ch <- box
 	})!
 	got := <-ch
 	if !got.ok {
 		return error(got.err)
 	}
-	return got.val
+	if v := got.val {
+		return v
+	}
+	return error('vulpi.runtime: main-thread call produced no value')
 }
 
 // run_on_main_thread runs `op` synchronously on the native UI main thread (`DESK-7`).
@@ -228,6 +233,9 @@ pub:
 	on_notification_activated ?fn (ev webview.NotificationActivatedEvent)
 	// on_notification_closed receives desktop notification close events (`DESK-2`).
 	on_notification_closed ?fn (ev webview.NotificationClosedEvent)
+	// on_emit_error receives asynchronous `emit_event` / `emit_event_raw` failures
+	// marshaled from background worker threads.
+	on_emit_error ?fn (window_id int, event string, err_msg string)
 }
 
 // WebviewBackend implements `runtime.Backend` on top of real native
@@ -237,40 +245,41 @@ pub:
 @[heap]
 pub struct WebviewBackend {
 mut:
-	mu                           &sync.Mutex = sync.new_mutex()
-	cfg                          WebviewBackendConfig
-	embedded_cfg                 EmbeddedAppConfig
-	manifest_cfg                 capabilities.ManifestConfig
-	has_manifest                 bool
-	perms                        capabilities.PermissionSet
-	router                       ipc.Router
-	queue                        &ipc.DispatchQueue = unsafe { nil }
-	binary_store                 ipc.BinaryStore
-	grants                       &capabilities.GrantRegistry = capabilities.new_grant_registry()
-	asset_registry               &webview.AssetRegistry      = webview.new_asset_registry()
-	bound_adapters               []hosts.Bindings
-	cleanup_hooks                []CleanupHook
-	notification_tickets         []webview.NotificationTicket
-	next_id                      int = 1
-	channel_seqs                 map[string]u64
-	channel_windows              map[string]int
-	channel_generations          map[string]u64
-	channel_runs                 map[string]ChannelRun
-	next_channel_run_token       u64
-	stale_channels               map[string]bool
-	stale_channel_order          []string
-	page_generations             map[int]u64
-	views                        map[int]webview.WebView
-	view_ids                     map[int]u64
-	windows                      map[int]window.Window
-	min_widths                   map[int]int
-	min_heights                  map[int]int
-	dropped_paths                map[string][]string
-	lifecycle_app                &App = unsafe { nil }
-	mobile_paused                bool
-	notification_wired           bool
-	notification_focus_window_id int
-	ipc_bin_frame_token          string
+	mu                               &sync.Mutex = sync.new_mutex()
+	cfg                              WebviewBackendConfig
+	embedded_cfg                     EmbeddedAppConfig
+	manifest_cfg                     capabilities.ManifestConfig
+	has_manifest                     bool
+	perms                            capabilities.PermissionSet
+	router                           ipc.Router
+	queue                            &ipc.DispatchQueue = unsafe { nil }
+	binary_store                     ipc.BinaryStore
+	grants                           &capabilities.GrantRegistry = capabilities.new_grant_registry()
+	asset_registry                   &webview.AssetRegistry      = webview.new_asset_registry()
+	bound_adapters                   []hosts.Bindings
+	cleanup_hooks                    []CleanupHook
+	notification_tickets             []webview.NotificationTicket
+	next_id                          int = 1
+	channel_seqs                     map[string]u64
+	channel_windows                  map[string]int
+	channel_generations              map[string]u64
+	channel_runs                     map[string]ChannelRun
+	next_channel_run_token           u64
+	stale_channels                   map[string]bool
+	stale_channel_order              []string
+	page_generations                 map[int]u64
+	views                            map[int]webview.WebView
+	view_ids                         map[int]u64
+	windows                          map[int]window.Window
+	min_widths                       map[int]int
+	min_heights                      map[int]int
+	dropped_paths                    map[string][]string
+	lifecycle_app                    &App = unsafe { nil }
+	mobile_paused                    bool
+	notification_wired               bool
+	notification_focus_window_id     int
+	ipc_bin_frame_token              string
+	darwin_terminate_hook_registered bool
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -403,6 +412,7 @@ pub fn new_webview_backend(raw_cfg WebviewBackendConfig) !&WebviewBackend {
 	}
 	reg.attach_binary_store(&b.binary_store)
 	reg.set_ipc_bin_consume_on_fetch(true)
+	b.router.set_max_payload_bytes(cfg.max_payload_bytes)
 	workers := if cfg.async_workers > 0 {
 		cfg.async_workers
 	} else {
@@ -422,6 +432,7 @@ pub fn new_webview_backend(raw_cfg WebviewBackendConfig) !&WebviewBackend {
 			return b_ref.handle_ipc_bin_invoke(req)
 		})
 	}
+	b.ensure_darwin_terminate_hook()
 	return b
 }
 
@@ -568,6 +579,19 @@ fn ipc_bin_ok_response(raw_bytes []u8) webview.ProtocolResponse {
 	}
 }
 
+fn on_backend_ipc_bin_reply(user_data voidptr, raw_bytes []u8, err_msg string) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	mut responder := &webview.SchemeResponder(user_data)
+	if err_msg != '' {
+		responder.reply(ipc_bin_error_response(500, 'Internal Server Error', err_msg,
+			'handler_error'))
+		return
+	}
+	responder.reply(ipc_bin_ok_response(raw_bytes))
+}
+
 // dispatch_ipc_bin_async handles `vulpi://ipc-bin/__invoke/<cmd>` asynchronously
 // using `b.queue` when `async_workers > 0` so native scheme callbacks never
 // block the UI thread (`IPC-3`).
@@ -583,14 +607,8 @@ pub fn (mut b WebviewBackend) dispatch_ipc_bin_async(req webview.ProtocolRequest
 	}
 	args_json := req.header('X-Vulpi-Args')
 	if b.queue != unsafe { nil } {
-		b.queue.submit_binary(cmd, msg_id, req.body, req.headers, args_json, fn [mut responder] (raw_bytes []u8, err_msg string) {
-			if err_msg != '' {
-				responder.reply(ipc_bin_error_response(500, 'Internal Server Error',
-					err_msg, 'handler_error'))
-				return
-			}
-			responder.reply(ipc_bin_ok_response(raw_bytes))
-		}) or {
+		b.queue.submit_binary_with_data(cmd, msg_id, req.body, req.headers, args_json,
+			voidptr(responder), on_backend_ipc_bin_reply) or {
 			responder.reply(ipc_bin_error_response(503, 'Service Unavailable', err.msg(),
 				'queue_full'))
 		}
@@ -1024,29 +1042,129 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	}
 }
 
+@[heap]
+struct EmitDispatchData {
+mut:
+	backend   &WebviewBackend = unsafe { nil }
+	window_id int
+	view      webview.WebView
+	event     string
+	payload   string
+	raw       bool
+	wait      bool
+	done_ch   chan string
+}
+
+fn run_dispatched_emit(ptr voidptr) {
+	if ptr == unsafe { nil } {
+		return
+	}
+	mut d := &EmitDispatchData(ptr)
+	backend := d.backend
+	window_id := d.window_id
+	view := d.view
+	event := d.event
+	payload := d.payload
+	raw := d.raw
+	wait := d.wait
+	done_ch := d.done_ch
+	// Clear references immediately so payload strings cannot remain pinned.
+	d.backend = unsafe { nil }
+	d.event = ''
+	d.payload = ''
+	mut err_msg := ''
+	if raw {
+		webview.emit_event_raw(view, event, payload) or { err_msg = err.msg() }
+	} else {
+		webview.emit_event(view, event, payload) or { err_msg = err.msg() }
+	}
+	if wait {
+		done_ch <- err_msg
+		return
+	}
+	if err_msg != '' && backend != unsafe { nil } {
+		mut b := unsafe { backend }
+		b.mu.lock()
+		cb := b.cfg.on_emit_error
+		b.mu.unlock()
+		if on_err := cb {
+			on_err(window_id, event, err_msg)
+		}
+	}
+}
+
+// set_on_emit_error registers a callback notified when an off-thread
+// `emit_event` or `emit_event_raw` call fails on the main thread.
+pub fn (mut b WebviewBackend) set_on_emit_error(cb fn (window_id int, event string, err_msg string)) {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	b.cfg = WebviewBackendConfig{
+		...b.cfg
+		on_emit_error: cb
+	}
+}
+
 // emit_event pushes a native-to-JS event to `window_id` (`0` = primary window)
-// via `window.__vulpi__.emit`, marshaling through `webview.dispatch_main` if
-// called from a worker thread.
+// via `window.__vulpi__.emit`, marshaling through `webview.dispatch_main_with_data`
+// if called from a worker thread without allocating a capturing closure.
 pub fn (mut b WebviewBackend) emit_event(window_id int, event string, payload_json string) ! {
-	_, view := b.get_view(window_id)!
+	resolved_id, view := b.get_view(window_id)!
 	if webview.is_main_thread() {
 		webview.emit_event(view, event, payload_json)!
 		return
 	}
-	webview.dispatch_main(fn [view, event, payload_json] () {
-		webview.emit_event(view, event, payload_json) or {}
-	})!
+	data := &EmitDispatchData{
+		backend:   b
+		window_id: resolved_id
+		view:      view
+		event:     event
+		payload:   payload_json
+		raw:       false
+	}
+	webview.dispatch_main_with_data(run_dispatched_emit, voidptr(data))!
+}
+
+// emit_event_sync pushes a native-to-JS event to `window_id` (`0` = primary window)
+// and waits for the main-thread delivery result when called from a worker thread.
+pub fn (mut b WebviewBackend) emit_event_sync(window_id int, event string, payload_json string) ! {
+	resolved_id, view := b.get_view(window_id)!
+	if webview.is_main_thread() {
+		webview.emit_event(view, event, payload_json)!
+		return
+	}
+	ch := chan string{cap: 1}
+	data := &EmitDispatchData{
+		backend:   b
+		window_id: resolved_id
+		view:      view
+		event:     event
+		payload:   payload_json
+		raw:       false
+		wait:      true
+		done_ch:   ch
+	}
+	webview.dispatch_main_with_data(run_dispatched_emit, voidptr(data))!
+	err_msg := <-ch
+	if err_msg != '' {
+		return error(err_msg)
+	}
 }
 
 fn (mut b WebviewBackend) emit_event_raw(window_id int, event string, raw_json string) ! {
-	_, view := b.get_view(window_id)!
+	resolved_id, view := b.get_view(window_id)!
 	if webview.is_main_thread() {
 		webview.emit_event_raw(view, event, raw_json)!
 		return
 	}
-	webview.dispatch_main(fn [view, event, raw_json] () {
-		webview.emit_event_raw(view, event, raw_json) or {}
-	})!
+	data := &EmitDispatchData{
+		backend:   b
+		window_id: resolved_id
+		view:      view
+		event:     event
+		payload:   raw_json
+		raw:       true
+	}
+	webview.dispatch_main_with_data(run_dispatched_emit, voidptr(data))!
 }
 
 // emit_all pushes a native-to-JS event to every currently open window.
@@ -2502,13 +2620,33 @@ pub fn (mut b WebviewBackend) on_cleanup(hook CleanupHook) {
 	b.cleanup_hooks << hook
 }
 
+// ensure_darwin_terminate_hook registers `b.run_cleanup_hooks` with macOS
+// `NSApplicationWillTerminateNotification` once so Cmd+Q, Dock > Quit, and
+// logout execute cleanup hooks and stop running sidecars cleanly.
+fn (mut b WebviewBackend) ensure_darwin_terminate_hook() {
+	b.mu.lock()
+	if b.darwin_terminate_hook_registered {
+		b.mu.unlock()
+		return
+	}
+	b.darwin_terminate_hook_registered = true
+	b.mu.unlock()
+	$if darwin {
+		mut b_ref := unsafe { b }
+		webview.register_darwin_terminate_hook(fn [mut b_ref] () {
+			b_ref.run_cleanup_hooks()
+		})
+	}
+}
+
 // run_cleanup_hooks stops bound adapter background services, prunes grants,
-// revokes scoped assets, and executes registered cleanup callbacks.
+// revokes scoped assets, and executes registered cleanup callbacks once.
 pub fn (mut b WebviewBackend) run_cleanup_hooks() {
 	b.mu.lock()
 	ads_list := b.bound_adapters.clone()
 	hooks := b.cleanup_hooks.clone()
 	mut tickets := b.notification_tickets.clone()
+	b.bound_adapters.clear()
 	b.cleanup_hooks.clear()
 	b.notification_tickets.clear()
 	mut gr := b.grants
@@ -2883,6 +3021,7 @@ pub fn (mut b WebviewBackend) run() ! {
 		return error('vulpi.runtime: missing primary view')
 	}
 	b.mu.unlock()
+	b.ensure_darwin_terminate_hook()
 	defer {
 		b.run_cleanup_hooks()
 	}

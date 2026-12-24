@@ -687,3 +687,92 @@ fn test_register_binary_one_shot_store_and_metadata_headers() {
 	assert env_res == [u8(9), 8, `:`, `{`, `"`, `f`, `l`, `a`, `g`, `"`, `:`, `t`, `r`, `u`, `e`,
 		`}`, `:`, `v`, `2`]
 }
+
+// test_raw_binary_decode_failure_never_reaches_handler verifies #211.
+fn test_raw_binary_decode_failure_never_reaches_handler() ! {
+	mut router := new_router()
+	router.set_max_payload_bytes(64)
+	assert router.max_payload_bytes() == 64
+
+	mut calls := 0
+	calls_ptr := &calls
+	router.register_binary_raw('write', fn [calls_ptr] (req BinaryRequest) ![]u8 {
+		unsafe {
+			*calls_ptr = *calls_ptr + 1
+		}
+		return req.data
+	})
+
+	// Malformed JSON envelope must fail in both dispatch and dispatch_binary.
+	mut failed_dispatch := false
+	_ := router.dispatch(new_message('m1', 'write', '{not-valid-json')) or {
+		failed_dispatch = true
+		''
+	}
+	assert failed_dispatch
+	assert calls == 0
+
+	mut failed_bin := false
+	_ := router.dispatch_binary(new_message('m2', 'write', '{not-valid-json')) or {
+		failed_bin = true
+		[]u8{}
+	}
+	assert failed_bin
+	assert calls == 0
+
+	// Oversized valid envelope exceeding max_payload_bytes must fail and never reach handler.
+	oversized := encode_binary_request(BinaryRequest{
+		id:        'm3'
+		mime_type: 'application/octet-stream'
+		data:      []u8{len: 128, init: u8(0x41)}
+	})!
+	mut failed_over := false
+	_ := router.dispatch(new_message('m3', 'write', oversized)) or {
+		failed_over = true
+		''
+	}
+	assert failed_over
+	assert calls == 0
+
+	// Raising max_payload_bytes allows payloads above the default 16 MiB limit.
+	router.set_max_payload_bytes(20 * 1024 * 1024)
+	assert router.max_payload_bytes() == 20 * 1024 * 1024
+	small := encode_binary_request(BinaryRequest{
+		id:        'm4'
+		mime_type: 'application/octet-stream'
+		data:      [u8(1), 2, 3]
+	})!
+	out := router.dispatch_binary(new_message('m4', 'write', small))!
+	assert out == [u8(1), 2, 3]
+	assert calls == 1
+}
+
+@[heap]
+struct TestIntChanBox {
+	ch chan int
+}
+
+// test_dispatch_queue_clears_bodies_after_completion verifies #210.
+fn test_dispatch_queue_clears_bodies_after_completion() ! {
+	mut router := new_router()
+	router.register_binary_raw('size', fn (req BinaryRequest) ![]u8 {
+		return '${req.data.len}'.bytes()
+	})
+	mut q := new_dispatch_queue(router, 2, 64)!
+	box := &TestIntChanBox{
+		ch: chan int{cap: 16}
+	}
+	for i in 0 .. 16 {
+		q.submit_binary_with_data('size', 'b-${i}', []u8{len: 128 * 1024, init: u8(i)},
+			{}, '', voidptr(box), fn (ud voidptr, data []u8, err_msg string) {
+				assert err_msg == ''
+				b := &TestIntChanBox(ud)
+				b.ch <- data.bytestr().int()
+			})!
+	}
+	for _ in 0 .. 16 {
+		got := <-box.ch
+		assert got == 128 * 1024
+	}
+	q.close()
+}

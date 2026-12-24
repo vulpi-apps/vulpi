@@ -420,8 +420,9 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 		} else {
 			mime_type_for_path(entry.file_path)
 		}
-		return file_response_with_policy(entry.file_path, mime,
-			req.method.trim_space().to_upper() == 'HEAD', req.effective_range(), mut hdrs, true)
+		return file_response_with_identity(entry.file_path, mime,
+			req.method.trim_space().to_upper() == 'HEAD', req.effective_range(), mut hdrs, true,
+			true, entry.dev, entry.inode)
 	}
 
 	// Fallback: check dynamic directory/file grant when GrantRegistry is attached.
@@ -469,9 +470,9 @@ pub fn (mut a AssetRegistry) resolve_request_at(req ProtocolRequest, now_unix i6
 				} else {
 					mime_type_for_path(real_fp)
 				}
-				return file_response_with_policy(real_fp, mime,
+				return file_response_with_identity(real_fp, mime,
 					req.method.trim_space().to_upper() == 'HEAD', req.effective_range(), mut hdrs,
-					true)
+					true, true, info.dev, info.inode)
 			}
 		}
 	}

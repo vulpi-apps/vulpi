@@ -24,10 +24,13 @@ $if darwin {
 	fn C.vulpi_darwin_scheme_request_frame_info(task_ptr voidptr, out_frame_kind &i32, origin_buf &char, origin_cap i32)
 
 	// vulpi_darwin_scheme_request_body copies incoming request body bytes (`vulpi_darwin_free_bytes`).
-	fn C.vulpi_darwin_scheme_request_body(task_ptr voidptr, max_body_bytes i32, out_len &i32, out_too_large &i32) voidptr
+	fn C.vulpi_darwin_scheme_request_body(task_ptr voidptr, max_body_bytes i32, out_len &i32, out_too_large &i32, out_read_error &i32) voidptr
 
 	// vulpi_darwin_scheme_reply completes a WKURLSchemeTask (sync or async).
 	fn C.vulpi_darwin_scheme_reply(task_ptr voidptr, status i32, headers voidptr, file_path &char, range_start u64, range_end u64, is_partial i32, body voidptr, body_len i32)
+
+	// vulpi_darwin_scheme_reply_ex completes a WKURLSchemeTask with descriptor and nofollow/dev/ino support.
+	fn C.vulpi_darwin_scheme_reply_ex(task_ptr voidptr, status i32, headers voidptr, file_path &char, file_fd i32, file_nofollow i32, file_dev u64, file_inode u64, range_start u64, range_end u64, is_partial i32, body voidptr, body_len i32)
 
 	// vulpi_darwin_scheme_fail fails a WKURLSchemeTask with an error message.
 	fn C.vulpi_darwin_scheme_fail(task_ptr voidptr, err_msg &char)

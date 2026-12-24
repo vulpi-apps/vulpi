@@ -133,22 +133,35 @@ pub type CustomProtocolHandler = fn (ProtocolRequest) !ProtocolResponse
 // the request later via `responder.reply(...)` or `responder.fail(...)`.
 pub type AsyncSchemeHandler = fn (ProtocolRequest, mut SchemeResponder)
 
+// SchemeReplyRawFn is a non-capturing callback invoked when an async scheme
+// request produces a finalized `ProtocolResponse`.
+type SchemeReplyRawFn = fn (user_data voidptr, resp ProtocolResponse)
+
+// SchemeFailRawFn is a non-capturing callback invoked when an async scheme
+// request fails with an error reason.
+type SchemeFailRawFn = fn (user_data voidptr, reason string)
+
 // SchemeResponder completes an asynchronous custom URI scheme request once
 // deferred or background work finishes.
 @[heap]
 pub struct SchemeResponder {
 mut:
-	mu        &sync.Mutex = sync.new_mutex()
-	done      bool
-	method    string = 'GET'
-	range_hdr string
-	cors      string = '*'
-	has_resp  bool
-	resp      ProtocolResponse
-	err_msg   string
-	done_ch   chan bool = chan bool{}
-	on_reply  ?fn (ProtocolResponse)
-	on_fail   ?fn (string)
+	mu                      &sync.Mutex = sync.new_mutex()
+	done                    bool
+	method                  string = 'GET'
+	range_hdr               string
+	cors                    string = '*'
+	has_resp                bool
+	resp                    ProtocolResponse
+	err_msg                 string
+	has_done_ch             bool
+	done_ch                 chan bool
+	on_reply                ?fn (ProtocolResponse)
+	on_fail                 ?fn (string)
+	on_reply_raw            SchemeReplyRawFn = unsafe { nil }
+	on_fail_raw             SchemeFailRawFn  = unsafe { nil }
+	user_data               voidptr          = unsafe { nil }
+	add_unknown_command_404 bool
 }
 
 // new_scheme_responder allocates a `SchemeResponder` that invokes `on_reply`
@@ -156,21 +169,38 @@ mut:
 pub fn new_scheme_responder(on_reply fn (ProtocolResponse), on_fail fn (string)) &SchemeResponder {
 	return &SchemeResponder{
 		mu:       sync.new_mutex()
-		done_ch:  chan bool{}
 		on_reply: on_reply
 		on_fail:  on_fail
 	}
 }
 
 fn new_internal_scheme_responder(method string, range_hdr string, cors string, on_reply ?fn (ProtocolResponse), on_fail ?fn (string)) &SchemeResponder {
+	need_ch := on_reply == none && on_fail == none
+	mut sr := &SchemeResponder{
+		mu:          sync.new_mutex()
+		method:      method
+		range_hdr:   range_hdr
+		cors:        cors
+		has_done_ch: need_ch
+		on_reply:    on_reply
+		on_fail:     on_fail
+	}
+	if need_ch {
+		sr.done_ch = chan bool{}
+	}
+	return sr
+}
+
+fn new_internal_scheme_responder_raw(method string, range_hdr string, cors string, user_data voidptr, on_reply_raw SchemeReplyRawFn, on_fail_raw SchemeFailRawFn, add_unknown_command_404 bool) &SchemeResponder {
 	return &SchemeResponder{
-		mu:        sync.new_mutex()
-		method:    method
-		range_hdr: range_hdr
-		cors:      cors
-		done_ch:   chan bool{}
-		on_reply:  on_reply
-		on_fail:   on_fail
+		mu:                      sync.new_mutex()
+		method:                  method
+		range_hdr:               range_hdr
+		cors:                    cors
+		on_reply_raw:            on_reply_raw
+		on_fail_raw:             on_fail_raw
+		user_data:               user_data
+		add_unknown_command_404: add_unknown_command_404
 	}
 }
 
@@ -180,35 +210,64 @@ pub fn (mut sr SchemeResponder) reply(resp ProtocolResponse) {
 	sr.mu.lock()
 	if sr.done {
 		sr.mu.unlock()
+		close_protocol_fd(resp.file_fd)
 		return
 	}
 	sr.done = true
 	method := sr.method
 	range_hdr := sr.range_hdr
 	cors := sr.cors
+	has_done_ch := sr.has_done_ch
 	on_reply := sr.on_reply
 	on_fail := sr.on_fail
+	on_reply_raw := sr.on_reply_raw
+	on_fail_raw := sr.on_fail_raw
+	user_data := sr.user_data
+	add_404_code := sr.add_unknown_command_404
+	sr.on_reply = none
+	sr.on_fail = none
+	sr.on_reply_raw = unsafe { nil }
+	sr.on_fail_raw = unsafe { nil }
+	sr.user_data = unsafe { nil }
 	sr.mu.unlock()
 
-	finalized := finalize_protocol_response(resp, method, range_hdr, cors) or {
+	mut finalized := finalize_protocol_response(resp, method, range_hdr, cors) or {
 		sr.mu.lock()
 		sr.has_resp = false
 		sr.err_msg = err.msg()
-		sr.done_ch.close()
+		if has_done_ch {
+			sr.done_ch.close()
+		}
 		sr.mu.unlock()
-		if cb := on_fail {
+		if on_fail_raw != unsafe { nil } {
+			on_fail_raw(user_data, err.msg())
+		} else if cb := on_fail {
 			cb(err.msg())
 		}
 		return
 	}
 
-	sr.mu.lock()
-	sr.has_resp = true
-	sr.resp = finalized
-	sr.done_ch.close()
-	sr.mu.unlock()
+	if add_404_code && finalized.status == 404
+		&& !has_header_ci(finalized.headers, 'X-Vulpi-Error-Code') {
+		mut hdrs := finalized.headers.clone()
+		hdrs['X-Vulpi-Error-Code'] = 'unknown_command'
+		finalized = ProtocolResponse{
+			...finalized
+			headers: hdrs
+		}
+	}
 
-	if cb := on_reply {
+	if has_done_ch {
+		sr.mu.lock()
+		sr.has_resp = true
+		sr.resp = finalized
+		sr.done_ch.close()
+		sr.mu.unlock()
+	}
+
+	if on_reply_raw != unsafe { nil } {
+		on_reply_raw(user_data, finalized)
+	} else if cb := on_reply {
 		cb(finalized)
 	}
 }
@@ -225,21 +284,37 @@ pub fn (mut sr SchemeResponder) fail(reason string) {
 	sr.done = true
 	sr.has_resp = false
 	sr.err_msg = msg
+	has_done_ch := sr.has_done_ch
 	on_fail := sr.on_fail
-	sr.done_ch.close()
+	on_fail_raw := sr.on_fail_raw
+	user_data := sr.user_data
+	sr.on_reply = none
+	sr.on_fail = none
+	sr.on_reply_raw = unsafe { nil }
+	sr.on_fail_raw = unsafe { nil }
+	sr.user_data = unsafe { nil }
+	if has_done_ch {
+		sr.done_ch.close()
+	}
 	sr.mu.unlock()
 
-	if cb := on_fail {
+	if on_fail_raw != unsafe { nil } {
+		on_fail_raw(user_data, msg)
+	} else if cb := on_fail {
 		cb(msg)
 	}
 }
 
 fn (mut sr SchemeResponder) wait_result() !ProtocolResponse {
-	_ := <-sr.done_ch
+	if sr.has_done_ch {
+		_ := <-sr.done_ch
+	}
 	sr.mu.lock()
 	defer { sr.mu.unlock() }
 	if sr.has_resp {
-		return sr.resp
+		resp := sr.resp
+		sr.resp = ProtocolResponse{}
+		return resp
 	}
 	return error(if sr.err_msg != '' { sr.err_msg } else { 'scheme request failed' })
 }
@@ -272,6 +347,18 @@ pub:
 	headers map[string]string
 	// file_path optionally points to a disk file to stream directly `[range_start..range_end]`.
 	file_path string
+	// file_fd optionally holds an already-open read-only POSIX file descriptor
+	// (`>= 0`) validated by the handler (`-1` when unset). Vulpi owns and closes
+	// it exactly once, including on HEAD, 416, error, or request cancellation.
+	file_fd int = -1
+	// file_nofollow refuses to follow a symlink when opening `file_path` and,
+	// when `file_dev` or `file_inode` is non-zero, requires the opened file to
+	// match that identity before serving bytes.
+	file_nofollow bool
+	// file_dev optionally pins the expected device ID when `file_nofollow` is true.
+	file_dev u64
+	// file_inode optionally pins the expected inode when `file_nofollow` is true.
+	file_inode u64
 	// total_size records the full resource byte size for ranged/streamed responses.
 	total_size u64
 	// range_start is the inclusive starting byte offset when `is_partial` or streaming.
@@ -285,6 +372,18 @@ pub:
 	range_handled bool
 }
 
+// close_file_fd closes `resp.file_fd` if valid (`>= 0`) and resets it to `-1`.
+pub fn (mut resp ProtocolResponse) close_file_fd() {
+	if resp.file_fd >= 0 {
+		fd := resp.file_fd
+		resp = ProtocolResponse{
+			...resp
+			file_fd: -1
+		}
+		close_protocol_fd(fd)
+	}
+}
+
 // SchemeWorkerPoolConfig configures a bounded worker pool for custom URI scheme
 // handlers (`WEB-10`).
 pub struct SchemeWorkerPoolConfig {
@@ -295,9 +394,16 @@ pub:
 	queue_cap int = 1024
 }
 
+@[heap]
 struct SchemePoolJob {
+mut:
 	req       ProtocolRequest
 	responder &SchemeResponder = unsafe { nil }
+}
+
+fn (mut j SchemePoolJob) clear() {
+	j.req = ProtocolRequest{}
+	j.responder = unsafe { nil }
 }
 
 // SchemeWorkerPool dispatches custom scheme requests onto a fixed number of
@@ -309,7 +415,7 @@ pub:
 	queue_cap int
 mut:
 	mu      &sync.Mutex = sync.new_mutex()
-	jobs    chan SchemePoolJob
+	jobs    chan &SchemePoolJob
 	handler CustomProtocolHandler = unsafe { nil }
 	closed  bool
 }
@@ -329,7 +435,7 @@ pub fn new_scheme_worker_pool(handler CustomProtocolHandler, cfg SchemeWorkerPoo
 		workers:   w
 		queue_cap: qcap
 		mu:        sync.new_mutex()
-		jobs:      chan SchemePoolJob{cap: qcap}
+		jobs:      chan &SchemePoolJob{cap: qcap}
 		handler:   handler
 	}
 	for _ in 0 .. w {
@@ -340,9 +446,17 @@ pub fn new_scheme_worker_pool(handler CustomProtocolHandler, cfg SchemeWorkerPoo
 
 fn (mut p SchemeWorkerPool) worker_loop() {
 	for {
-		job := <-p.jobs or { return }
+		mut job := <-p.jobs or { return }
+		if job == unsafe { nil } {
+			continue
+		}
+		req := job.req
 		mut responder := unsafe { job.responder }
-		resp := p.handler(job.req) or {
+		job.clear()
+		if responder == unsafe { nil } {
+			continue
+		}
+		resp := p.handler(req) or {
 			responder.fail(err.msg())
 			continue
 		}
@@ -360,7 +474,7 @@ pub fn (mut p SchemeWorkerPool) submit(req ProtocolRequest, mut responder Scheme
 		responder.reply(scheme_backpressure_503_response())
 		return
 	}
-	job := SchemePoolJob{
+	job := &SchemePoolJob{
 		req:       req
 		responder: unsafe { responder }
 	}
@@ -404,7 +518,7 @@ fn scheme_backpressure_503_response() ProtocolResponse {
 // rules compile for a webview before failing closed with HTTP `503`.
 pub const default_scheme_gate_timeout_ms = 5000
 
-const default_exposed_cors_headers = 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+const default_exposed_cors_headers = 'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-Vulpi-Error-Code'
 
 // SchemeGate holds a thread-safe fail-closed readiness lock for a custom scheme
 // so requests queue briefly while content rule lists compile and return
@@ -1564,6 +1678,80 @@ fn resolve_native_protocol_request_async(req ProtocolRequest, on_reply fn (Proto
 	reg.resolve_with_responder_mode(req, .native_copy, on_reply, on_fail)
 }
 
+// resolve_native_protocol_request_async_raw resolves `req` using non-capturing
+// callbacks paired with `user_data` so native backends do not allocate a V
+// capturing closure per request.
+fn resolve_native_protocol_request_async_raw(req ProtocolRequest, user_data voidptr, on_reply SchemeReplyRawFn, on_fail SchemeFailRawFn) {
+	mut reg := default_protocol_registry()
+	reg.resolve_with_responder_mode_raw(req, .native_copy, user_data, on_reply, on_fail)
+}
+
+// finalize_native_body_error builds a CORS-aware error response for request-body
+// rejections (413 Payload Too Large, 400 body read failure, 400 Content-Length
+// mismatch) so `fetch()` on cross-origin pages can inspect status and message.
+fn finalize_native_body_error(req ProtocolRequest, status int, reason string, msg string, error_code string) ProtocolResponse {
+	mut reg := default_protocol_registry()
+	reg.mu.rlock()
+	cors_origin := effective_request_cors_origin(req, reg.cors_origin, reg.dev_origins)
+	reg.mu.runlock()
+	mut hdrs := {
+		'X-Content-Type-Options': 'nosniff'
+		'Cache-Control':          'no-store'
+	}
+	if error_code != '' {
+		hdrs['X-Vulpi-Error-Code'] = error_code
+	}
+	raw_resp := ProtocolResponse{
+		status:    status
+		reason:    reason
+		mime_type: 'text/plain; charset=utf-8'
+		body:      msg.bytes()
+		headers:   hdrs
+	}
+	return finalize_protocol_response(raw_resp, req.method, '', cors_origin) or { raw_resp }
+}
+
+// validate_request_body_length checks that `req.body.len` matches the declared
+// `Content-Length` header when present, failing closed with HTTP `400` on
+// truncated or invalid lengths.
+pub fn validate_request_body_length(req ProtocolRequest) ?ProtocolResponse {
+	cl := req.header('Content-Length').trim_space()
+	if cl == '' {
+		return none
+	}
+	for ch in cl.bytes() {
+		if ch < `0` || ch > `9` {
+			return finalize_native_body_error(req, 400, 'Bad Request', 'invalid Content-Length header "${cl}"',
+				'content_length_mismatch')
+		}
+	}
+	declared := cl.u64()
+	if u64(req.body.len) != declared {
+		return finalize_native_body_error(req, 400, 'Bad Request', 'request body length ${req.body.len} does not match Content-Length ${declared}',
+			'content_length_mismatch')
+	}
+	return none
+}
+
+// format_payload_too_large_message returns a human-readable 413 message
+// including the declared body size when `Content-Length` was sent alongside `limit`.
+fn format_payload_too_large_message(req ProtocolRequest, limit int) string {
+	cl := req.header('Content-Length').trim_space()
+	if cl != '' {
+		mut all_digits := true
+		for ch in cl.bytes() {
+			if ch < `0` || ch > `9` {
+				all_digits = false
+				break
+			}
+		}
+		if all_digits {
+			return 'payload_too_large: request body of ${cl} bytes exceeds max_payload_bytes ${limit}'
+		}
+	}
+	return 'payload_too_large: request body exceeds max_payload_bytes ${limit}'
+}
+
 // resolve_request_async resolves `req` asynchronously (supporting both
 // `AsyncSchemeHandler` and compiling `SchemeGate` holds) and invokes
 // `responder.reply(...)` or `responder.fail(...)` upon completion.
@@ -1642,6 +1830,262 @@ fn effective_request_cors_origin(req ProtocolRequest, cors_origin string, dev_or
 		}
 	}
 	return cors_origin
+}
+
+fn (mut r ProtocolRegistry) resolve_with_responder_mode_raw(req ProtocolRequest, mode ResponseBodyMode, user_data voidptr, on_reply SchemeReplyRawFn, on_fail SchemeFailRawFn) {
+	trimmed := req.uri.trim_space()
+	if trimmed == '' || trimmed.contains('\0') {
+		on_fail(user_data, 'webview.protocol: empty or null URI')
+		return
+	}
+	parsed := parse_protocol_uri(trimmed) or {
+		on_fail(user_data, 'webview.protocol: invalid URI "${req.uri}"')
+		return
+	}
+	scheme := protocol_component(req.scheme, parsed.scheme)
+	r.mu.rlock()
+	gate := r.gates[scheme] or { unsafe { nil } }
+	view_gate := if req.webview_id != 0 {
+		r.view_gates[webview_scheme_key(req.webview_id, scheme)] or { unsafe { nil } }
+	} else {
+		unsafe { nil }
+	}
+	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
+	r.mu.runlock()
+
+	active_gate := if view_gate != unsafe { nil } { view_gate } else { gate }
+	if active_gate != unsafe { nil } && !active_gate.is_ready() {
+		if active_gate.is_compiling() {
+			timeout := active_gate.timeout_ms()
+			mut state := &GateWaitState{}
+			active_gate.on_complete(fn [mut r, req, mode, user_data, on_reply, on_fail, mut state, cors_origin] (ok bool, _reason string) {
+				state.mu.lock()
+				if state.done {
+					state.mu.unlock()
+					return
+				}
+				state.done = true
+				state.mu.unlock()
+				if !ok {
+					on_reply(user_data, scheme_unavailable_response(cors_origin))
+					return
+				}
+				r.dispatch_resolved_async_raw(req, mode, user_data, on_reply, on_fail)
+			})
+			spawn fn [timeout, active_gate, mut state, user_data, on_reply, cors_origin] () {
+				time.sleep(i64(timeout) * time.millisecond)
+				if active_gate.is_ready() {
+					return
+				}
+				state.mu.lock()
+				if state.done {
+					state.mu.unlock()
+					return
+				}
+				state.done = true
+				state.mu.unlock()
+				on_reply(user_data, scheme_unavailable_response(cors_origin))
+			}()
+			return
+		}
+		on_reply(user_data, scheme_unavailable_response(cors_origin))
+		return
+	}
+	r.dispatch_resolved_async_raw(req, mode, user_data, on_reply, on_fail)
+}
+
+fn (mut r ProtocolRegistry) dispatch_resolved_async_raw(req ProtocolRequest, mode ResponseBodyMode, user_data voidptr, on_reply SchemeReplyRawFn, on_fail SchemeFailRawFn) {
+	trimmed := req.uri.trim_space()
+	parsed := parse_protocol_uri(trimmed) or {
+		on_fail(user_data, 'webview.protocol: invalid URI "${req.uri}"')
+		return
+	}
+	scheme := protocol_component(req.scheme, parsed.scheme)
+	host := protocol_component(req.host, parsed.host)
+	raw_host := if req.raw_host != '' { req.raw_host } else { parsed.raw_host }
+	raw_path := if req.raw_path != '' {
+		req.raw_path
+	} else if req.path != '' {
+		req.path
+	} else {
+		parsed.raw_path
+	}
+	src_path := if req.path != '' { req.path } else { parsed.path }
+	method := if req.method == 'GET' || req.method.trim_space() == '' {
+		'GET'
+	} else {
+		req.method.trim_space().to_upper()
+	}
+	raw_range := if req.raw_range != '' {
+		req.raw_range
+	} else if req.range != '' {
+		req.range
+	} else {
+		req.header('Range')
+	}
+	range_hdr := req.effective_range()
+	vkey := if req.webview_id != 0 { webview_scheme_key(req.webview_id, scheme) } else { '' }
+
+	r.mu.rlock()
+	mut async_handler := if vkey != '' {
+		r.view_async_schemes[vkey] or { r.async_schemes[scheme] or { unsafe { nil } } }
+	} else {
+		r.async_schemes[scheme] or { unsafe { nil } }
+	}
+	custom_opts := if vkey != '' {
+		r.view_scheme_opts[vkey] or { r.scheme_opts[scheme] or { CustomSchemeOptions{} } }
+	} else {
+		r.scheme_opts[scheme] or { CustomSchemeOptions{} }
+	}
+	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
+	allow_child_app := r.allow_child_frame_app
+	base_cors := r.cors_origin
+	allowed_origins := r.ipc_bin_allowed_origins.clone()
+	dev_origins := r.dev_origins.clone()
+	invoke_async_handler := if req.webview_id != 0
+		&& req.webview_id in r.view_ipc_invoke_async_handlers {
+		r.view_ipc_invoke_async_handlers[req.webview_id] or { r.ipc_invoke_async_handler }
+	} else {
+		r.ipc_invoke_async_handler
+	}
+	win_name := if req.window_name != '' {
+		req.window_name
+	} else if req.webview_id != 0 {
+		r.window_names[req.webview_id] or { '' }
+	} else {
+		''
+	}
+	r.mu.runlock()
+
+	if scheme == 'vulpi' && host == 'ipc-bin' {
+		if is_child_frame_request(req) {
+			on_reply(user_data, ipc_bin_forbidden_child_frame_response(cors_origin))
+			return
+		}
+		if method in ['POST', 'PUT'] && invoke_async_handler != unsafe { nil } {
+			if parsed.malformed_pct {
+				on_reply(user_data, bad_request_response('Malformed percent-encoding in URI',
+					cors_origin))
+				return
+			}
+			cleaned_ipc := clean_protocol_path(raw_path) or {
+				on_fail(user_data, err.msg())
+				return
+			}
+			if cleaned_ipc.starts_with('__invoke/') {
+				cmd := cleaned_ipc['__invoke/'.len..].trim_space()
+				if cmd == '' || cmd.contains('..') || cmd.contains('\0') || cmd.contains('\\')
+					|| cmd.contains('/') {
+					on_fail(user_data, 'webview.protocol: invalid ipc-bin invoke command "${cleaned_ipc['__invoke/'.len..]}"')
+					return
+				}
+				if req.request_origin.trim_space().to_lower() == 'null' {
+					on_reply(user_data, ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
+						cors_origin))
+					return
+				}
+				caller_origin := if req.header('Origin').trim_space() != '' {
+					req.header('Origin').trim_space()
+				} else {
+					req.request_origin.trim_space()
+				}
+				if !is_ipc_bin_origin_trusted(caller_origin, base_cors, allowed_origins,
+					dev_origins) {
+					on_reply(user_data, ipc_bin_forbidden_response('Forbidden: missing or untrusted Origin for ipc-bin invoke',
+						cors_origin))
+					return
+				}
+				invoke_req := ProtocolRequest{
+					uri:            trimmed
+					scheme:         scheme
+					host:           host
+					path:           cmd
+					method:         method
+					headers:        req.headers
+					raw_headers:    req.raw_headers
+					body:           req.body
+					range:          range_hdr
+					webview_id:     req.webview_id
+					raw_range:      raw_range
+					raw_host:       raw_host
+					raw_path:       raw_path
+					frame_kind:     req.frame_kind
+					request_origin: req.request_origin
+					window_name:    win_name
+				}
+				mut responder := new_internal_scheme_responder_raw(method, '', cors_origin,
+					user_data, on_reply, on_fail, true)
+				invoke_async_handler(invoke_req, mut responder)
+				return
+			}
+		}
+	}
+
+	if scheme == 'vulpi' && (host == 'app' || host == 'localhost') && !allow_child_app {
+		if is_child_frame_request(req) || req.request_origin.trim_space().to_lower() == 'null' {
+			on_reply(user_data, ProtocolResponse{
+				status:    403
+				reason:    'Forbidden'
+				mime_type: 'text/plain; charset=utf-8'
+				body:      'Child frame access to vulpi://app denied'.bytes()
+				headers:   {
+					'X-Content-Type-Options': 'nosniff'
+					'Cache-Control':          'no-store'
+				}
+			})
+			return
+		}
+	}
+
+	if async_handler != unsafe { nil } {
+		if method == 'OPTIONS' && !custom_opts.pass_options_to_handler {
+			on_reply(user_data, default_options_response(cors_origin, false))
+			return
+		}
+		if parsed.malformed_pct && !custom_opts.allow_raw_uri {
+			on_reply(user_data, bad_request_response('Malformed percent-encoding in URI',
+				cors_origin))
+			return
+		}
+		mut custom_path := ''
+		if !parsed.malformed_pct {
+			if cleaned_custom := clean_protocol_path(src_path) {
+				custom_path = cleaned_custom
+			} else if !custom_opts.allow_raw_uri {
+				on_reply(user_data, bad_request_response('Invalid path', cors_origin))
+				return
+			}
+		}
+		norm_req := ProtocolRequest{
+			uri:            trimmed
+			scheme:         scheme
+			host:           host
+			path:           custom_path
+			method:         method
+			headers:        req.headers
+			raw_headers:    req.raw_headers
+			body:           req.body
+			range:          range_hdr
+			webview_id:     req.webview_id
+			raw_range:      raw_range
+			raw_host:       raw_host
+			raw_path:       raw_path
+			frame_kind:     req.frame_kind
+			request_origin: req.request_origin
+			window_name:    win_name
+		}
+		mut responder := new_internal_scheme_responder_raw(method, range_hdr, cors_origin,
+			user_data, on_reply, on_fail, false)
+		async_handler(norm_req, mut responder)
+		return
+	}
+
+	resp := r.resolve_with_body_mode_parsed(req, parsed, scheme, host, src_path, raw_host,
+		raw_path, raw_range, method, range_hdr, mode, false) or {
+		on_fail(user_data, err.msg())
+		return
+	}
+	on_reply(user_data, resp)
 }
 
 fn (mut r ProtocolRegistry) resolve_with_responder_mode(req ProtocolRequest, mode ResponseBodyMode, on_reply fn (ProtocolResponse), on_fail fn (string)) {
@@ -1824,20 +2268,9 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async(req ProtocolRequest, mode Re
 					request_origin: req.request_origin
 					window_name:    win_name
 				}
-				wrapped_reply := fn [on_reply] (resp ProtocolResponse) {
-					if resp.status == 404 && !has_header_ci(resp.headers, 'X-Vulpi-Error-Code') {
-						mut hdrs := resp.headers.clone()
-						hdrs['X-Vulpi-Error-Code'] = 'unknown_command'
-						on_reply(ProtocolResponse{
-							...resp
-							headers: hdrs
-						})
-						return
-					}
-					on_reply(resp)
-				}
 				mut responder := new_internal_scheme_responder(method, '', cors_origin,
-					wrapped_reply, on_fail)
+					on_reply, on_fail)
+				responder.add_unknown_command_404 = true
 				invoke_async_handler(invoke_req, mut responder)
 				return
 			}
@@ -2541,17 +2974,21 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 	if resp.mime_type.trim_space() != '' && !has_header_ci(headers, 'Content-Type') {
 		headers['Content-Type'] = resp.mime_type.trim_space()
 	}
+	if resp.file_fd >= 0 && resp.status == 200 && !resp.is_partial && !resp.range_handled {
+		return fd_response_with_policy(resp.file_fd, resp.mime_type, method == 'HEAD',
+			range_hdr, mut headers, true)
+	}
 	if resp.file_path != '' && resp.status == 200 && !resp.is_partial && !resp.range_handled {
 		mime := if resp.mime_type != '' {
 			resp.mime_type
 		} else {
 			sniff_mime_type_for_file(resp.file_path)
 		}
-		return file_response_with_policy(resp.file_path, mime, method == 'HEAD', range_hdr, mut
-			headers, true)
+		return file_response_with_identity(resp.file_path, mime, method == 'HEAD', range_hdr, mut
+			headers, true, resp.file_nofollow, resp.file_dev, resp.file_inode)
 	}
 	if !resp.is_partial && !resp.range_handled && range_hdr != '' && resp.status == 200
-		&& resp.file_path == '' {
+		&& resp.file_path == '' && resp.file_fd < 0 {
 		mime := if resp.mime_type != '' {
 			resp.mime_type
 		} else {
@@ -2561,7 +2998,7 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 			true)
 	}
 	if !has_header_ci(headers, 'Content-Length') && resp.status !in [204, 304] {
-		if resp.file_path == '' {
+		if resp.file_path == '' && resp.file_fd < 0 {
 			headers['Content-Length'] = '${resp.body.len}'
 		} else if resp.total_size > 0 {
 			len_val := if resp.is_partial && resp.range_end >= resp.range_start {
@@ -2572,11 +3009,16 @@ fn finalize_protocol_response(resp ProtocolResponse, method string, range_hdr st
 			headers['Content-Length'] = '${len_val}'
 		}
 	}
-	if method == 'HEAD' && resp.body.len > 0 {
+	if method == 'HEAD' && (resp.body.len > 0 || resp.file_fd >= 0 || resp.file_path != '') {
+		if resp.file_fd >= 0 {
+			close_protocol_fd(resp.file_fd)
+		}
 		return ProtocolResponse{
 			...resp
-			body:    []u8{}
-			headers: headers
+			body:      []u8{}
+			file_path: ''
+			file_fd:   -1
+			headers:   headers
 		}
 	}
 	return ProtocolResponse{
@@ -2954,6 +3396,142 @@ pub fn stream_protocol_file_with_method(file_path string, mime_type string, meth
 		range_header, mut headers)
 }
 
+// stream_protocol_fd prepares a streaming `ProtocolResponse` backed by an
+// already-open read-only POSIX file descriptor `fd` without re-opening any path.
+// Ownership of `fd` transfers to the returned `ProtocolResponse` (or `fd` is
+// closed immediately on HEAD, 416, empty file, or validation failure).
+pub fn stream_protocol_fd(fd int, mime_type string, method string, range_header string, extra_headers map[string]string) !ProtocolResponse {
+	if fd < 0 {
+		return error('webview.protocol: invalid file descriptor ${fd}')
+	}
+	mut headers := extra_headers.clone()
+	return fd_response_with_policy(fd, mime_type, method.trim_space().to_upper() == 'HEAD',
+		range_header, mut headers, false)
+}
+
+fn sniff_mime_type_for_fd(fd int) string {
+	$if linux || macos {
+		mut head := []u8{len: 512}
+		n := read_protocol_at(fd, head.data, head.len, 0) or { return 'application/octet-stream' }
+		if n <= 0 {
+			return 'application/octet-stream'
+		}
+		return sniff_mime_type(head[..n], '')
+	} $else {
+		return 'application/octet-stream'
+	}
+}
+
+fn fd_response_with_policy(fd int, mime_type string, head bool, range_header string, mut headers map[string]string, ignore_malformed_range bool) ProtocolResponse {
+	info := stat_protocol_fd(fd) or {
+		close_protocol_fd(fd)
+		return missing_protocol_file(head)
+	}
+	resolved_mime := if mime_type.trim_space() != '' {
+		mime_type.trim_space()
+	} else {
+		sniff_mime_type_for_fd(fd)
+	}
+	headers['Content-Type'] = resolved_mime
+	if 'X-Content-Type-Options' !in headers {
+		headers['X-Content-Type-Options'] = 'nosniff'
+	}
+	if 'Cache-Control' !in headers {
+		headers['Cache-Control'] = 'no-store'
+	}
+	if 'Accept-Ranges' !in headers {
+		headers['Accept-Ranges'] = 'bytes'
+	}
+	if 'Access-Control-Expose-Headers' !in headers && 'Access-Control-Allow-Origin' in headers {
+		headers['Access-Control-Expose-Headers'] = default_exposed_cors_headers
+	}
+	size := info.size
+	if range_header.trim_space() != '' {
+		if ignore_malformed_range {
+			rr := parse_http_range(range_header, size)
+			match rr.disposition {
+				.satisfiable {
+					slice_len := rr.end - rr.start + 1
+					headers['Content-Range'] = 'bytes ${rr.start}-${rr.end}/${size}'
+					headers['Content-Length'] = '${slice_len}'
+					if head {
+						close_protocol_fd(fd)
+					}
+					return ProtocolResponse{
+						status:      206
+						reason:      'Partial Content'
+						mime_type:   resolved_mime
+						headers:     headers
+						file_fd:     if head { -1 } else { fd }
+						total_size:  size
+						range_start: rr.start
+						range_end:   rr.end
+						is_partial:  true
+					}
+				}
+				.unsatisfiable {
+					close_protocol_fd(fd)
+					headers['Content-Range'] = 'bytes */${size}'
+					headers['Content-Length'] = '0'
+					return ProtocolResponse{
+						status:     416
+						reason:     'Range Not Satisfiable'
+						mime_type:  'text/plain; charset=utf-8'
+						headers:    headers
+						total_size: size
+					}
+				}
+				.none, .ignore {}
+			}
+		} else {
+			start, end := parse_byte_range(range_header, size) or {
+				close_protocol_fd(fd)
+				headers['Content-Range'] = 'bytes */${size}'
+				headers['Content-Length'] = '0'
+				return ProtocolResponse{
+					status:     416
+					reason:     'Range Not Satisfiable'
+					mime_type:  'text/plain; charset=utf-8'
+					headers:    headers
+					total_size: size
+				}
+			}
+			slice_len := end - start + 1
+			headers['Content-Range'] = 'bytes ${start}-${end}/${size}'
+			headers['Content-Length'] = '${slice_len}'
+			if head {
+				close_protocol_fd(fd)
+			}
+			return ProtocolResponse{
+				status:      206
+				reason:      'Partial Content'
+				mime_type:   resolved_mime
+				headers:     headers
+				file_fd:     if head { -1 } else { fd }
+				total_size:  size
+				range_start: start
+				range_end:   end
+				is_partial:  true
+			}
+		}
+	}
+	headers['Content-Length'] = '${size}'
+	end_off := if size > 0 { size - 1 } else { u64(0) }
+	if head || size == 0 {
+		close_protocol_fd(fd)
+	}
+	return ProtocolResponse{
+		status:      200
+		reason:      'OK'
+		mime_type:   resolved_mime
+		headers:     headers
+		file_fd:     if head || size == 0 { -1 } else { fd }
+		total_size:  size
+		range_start: 0
+		range_end:   end_off
+	}
+}
+
 // Internal callers already own a fresh response header map for each request.
 fn file_response(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string) ProtocolResponse {
 	return file_response_with_policy(file_path, mime_type, head, range_header, mut headers,
@@ -2961,6 +3539,11 @@ fn file_response(file_path string, mime_type string, head bool, range_header str
 }
 
 fn file_response_with_policy(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string, ignore_malformed_range bool) ProtocolResponse {
+	return file_response_with_identity(file_path, mime_type, head, range_header, mut headers,
+		ignore_malformed_range, false, 0, 0)
+}
+
+fn file_response_with_identity(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string, ignore_malformed_range bool, nofollow bool, expected_dev u64, expected_inode u64) ProtocolResponse {
 	resolved_mime := if mime_type.trim_space() != '' {
 		mime_type.trim_space()
 	} else {
@@ -2979,8 +3562,8 @@ fn file_response_with_policy(file_path string, mime_type string, head bool, rang
 	if 'Access-Control-Expose-Headers' !in headers && 'Access-Control-Allow-Origin' in headers {
 		headers['Access-Control-Expose-Headers'] = default_exposed_cors_headers
 	}
-	return finish_file_response_with_policy(file_path, resolved_mime, head, range_header, mut
-		headers, ignore_malformed_range)
+	return finish_file_response_with_identity(file_path, resolved_mime, head, range_header, mut
+		headers, ignore_malformed_range, nofollow, expected_dev, expected_inode)
 }
 
 // Registered assets already have a normalized MIME type and default headers.
@@ -2990,13 +3573,42 @@ fn finish_file_response(file_path string, mime_type string, head bool, range_hea
 }
 
 fn finish_file_response_with_policy(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string, ignore_malformed_range bool) ProtocolResponse {
-	// Read type and size from the same snapshot on every request. A registered
-	// file can be resized, removed or replaced between range requests.
-	info := os.stat(file_path) or { return missing_protocol_file(head) }
-	if info.get_filetype() == .directory {
-		return missing_protocol_file(head)
+	return finish_file_response_with_identity(file_path, mime_type, head, range_header, mut
+		headers, ignore_malformed_range, false, 0, 0)
+}
+
+fn finish_file_response_with_identity(file_path string, mime_type string, head bool, range_header string, mut headers map[string]string, ignore_malformed_range bool, nofollow bool, expected_dev u64, expected_inode u64) ProtocolResponse {
+	// Read type and size from the same snapshot on every request. When `nofollow`
+	// is set, open with `O_NOFOLLOW` and verify `fstat` dev/ino atomically.
+	mut size := u64(0)
+	if nofollow {
+		$if linux || macos {
+			fd := open_verified_protocol_fd(file_path, expected_dev, expected_inode) or {
+				return missing_protocol_file(head)
+			}
+			finfo := stat_protocol_fd(fd) or {
+				close_protocol_fd(fd)
+				return missing_protocol_file(head)
+			}
+			close_protocol_fd(fd)
+			size = finfo.size
+		} $else {
+			verify_file_identity(file_path, expected_dev, expected_inode) or {
+				return missing_protocol_file(head)
+			}
+			info := os.stat(file_path) or { return missing_protocol_file(head) }
+			if info.get_filetype() == .directory {
+				return missing_protocol_file(head)
+			}
+			size = info.size
+		}
+	} else {
+		info := os.stat(file_path) or { return missing_protocol_file(head) }
+		if info.get_filetype() == .directory {
+			return missing_protocol_file(head)
+		}
+		size = info.size
 	}
-	size := info.size
 	if range_header.trim_space() != '' {
 		if ignore_malformed_range {
 			rr := parse_http_range(range_header, size)
@@ -3006,15 +3618,18 @@ fn finish_file_response_with_policy(file_path string, mime_type string, head boo
 					headers['Content-Range'] = 'bytes ${rr.start}-${rr.end}/${size}'
 					headers['Content-Length'] = '${slice_len}'
 					return ProtocolResponse{
-						status:      206
-						reason:      'Partial Content'
-						mime_type:   mime_type
-						headers:     headers
-						file_path:   if head { '' } else { file_path }
-						total_size:  size
-						range_start: rr.start
-						range_end:   rr.end
-						is_partial:  true
+						status:        206
+						reason:        'Partial Content'
+						mime_type:     mime_type
+						headers:       headers
+						file_path:     if head { '' } else { file_path }
+						file_nofollow: nofollow
+						file_dev:      expected_dev
+						file_inode:    expected_inode
+						total_size:    size
+						range_start:   rr.start
+						range_end:     rr.end
+						is_partial:    true
 					}
 				}
 				.unsatisfiable {
@@ -3046,30 +3661,77 @@ fn finish_file_response_with_policy(file_path string, mime_type string, head boo
 			headers['Content-Range'] = 'bytes ${start}-${end}/${size}'
 			headers['Content-Length'] = '${slice_len}'
 			return ProtocolResponse{
-				status:      206
-				reason:      'Partial Content'
-				mime_type:   mime_type
-				headers:     headers
-				file_path:   if head { '' } else { file_path }
-				total_size:  size
-				range_start: start
-				range_end:   end
-				is_partial:  true
+				status:        206
+				reason:        'Partial Content'
+				mime_type:     mime_type
+				headers:       headers
+				file_path:     if head { '' } else { file_path }
+				file_nofollow: nofollow
+				file_dev:      expected_dev
+				file_inode:    expected_inode
+				total_size:    size
+				range_start:   start
+				range_end:     end
+				is_partial:    true
 			}
 		}
 	}
 	headers['Content-Length'] = '${size}'
 	end_off := if size > 0 { size - 1 } else { u64(0) }
 	return ProtocolResponse{
-		status:      200
-		reason:      'OK'
-		mime_type:   mime_type
-		headers:     headers
-		file_path:   if head || size == 0 { '' } else { file_path }
-		total_size:  size
-		range_start: 0
-		range_end:   end_off
+		status:        200
+		reason:        'OK'
+		mime_type:     mime_type
+		headers:       headers
+		file_path:     if head || size == 0 { '' } else { file_path }
+		file_nofollow: nofollow
+		file_dev:      expected_dev
+		file_inode:    expected_inode
+		total_size:    size
+		range_start:   0
+		range_end:     end_off
 	}
+}
+
+// read_protocol_fd_slice reads the inclusive range `[start..end]` directly from
+// an open POSIX descriptor `fd` without re-opening any path or closing `fd`.
+pub fn read_protocol_fd_slice(fd int, start u64, end u64) ![]u8 {
+	count := protocol_slice_length(start, end)!
+	if count == 0 {
+		return []u8{}
+	}
+	$if linux || macos {
+		data := unsafe { malloc_noscan(count) }
+		n := read_protocol_at(fd, data, count, start) or {
+			unsafe { free(data) }
+			return err
+		}
+		return unsafe { data.vbytes(n) }
+	} $else {
+		return error('webview.protocol: descriptor reads are unsupported on this platform')
+	}
+}
+
+// read_protocol_response_slice reads the resolved byte range from `resp`,
+// honoring `file_fd` and `file_nofollow` / `file_dev` / `file_inode` checks.
+pub fn read_protocol_response_slice(resp ProtocolResponse) ![]u8 {
+	if resp.file_fd >= 0 {
+		return read_protocol_fd_slice(resp.file_fd, resp.range_start, resp.range_end)
+	}
+	if resp.file_path != '' {
+		if resp.file_nofollow {
+			$if linux || macos {
+				fd := open_verified_protocol_fd(resp.file_path, resp.file_dev, resp.file_inode)!
+				defer { close_protocol_fd(fd) }
+				return read_protocol_fd_slice(fd, resp.range_start, resp.range_end)
+			} $else {
+				verify_file_identity(resp.file_path, resp.file_dev, resp.file_inode)!
+				return read_protocol_file_slice(resp.file_path, resp.range_start, resp.range_end)
+			}
+		}
+		return read_protocol_file_slice(resp.file_path, resp.range_start, resp.range_end)
+	}
+	return resp.body.clone()
 }
 
 // read_protocol_file_slice reads the inclusive range into an independent byte
@@ -3296,6 +3958,8 @@ pub fn mime_type_for_path(path string) string {
 		'json', 'map' { return 'application/json; charset=utf-8' }
 		'ico' { return 'image/x-icon' }
 		'bmp' { return 'image/bmp' }
+		'heic' { return 'image/heic' }
+		'heif' { return 'image/heif' }
 		'jfif' { return 'image/jpeg' }
 		'opus' { return 'audio/opus' }
 		'm4a' { return 'audio/mp4' }
@@ -3379,11 +4043,49 @@ fn sniff_media_magic_bytes(head []u8) string {
 		if brand == 'avif' || brand == 'avis' {
 			return 'image/avif'
 		}
-		if brand == 'M4A ' {
+		if brand == 'heic' || brand == 'heix' || brand == 'hevc' || brand == 'hevx' {
+			return 'image/heic'
+		}
+		if brand == 'M4A ' || brand == 'M4B ' {
 			return 'audio/mp4'
 		}
 		if brand == 'qt  ' {
 			return 'video/quicktime'
+		}
+		// Generic ISO BMFF major brands (`mif1`, `msf1`, `isom`, `iso2`, `mp41`, `mp42`)
+		// may wrap AVIF, HEIC, HEIF, or M4A; inspect compatible brands inside the ftyp box.
+		box_size := (u64(head[0]) << 24) | (u64(head[1]) << 16) | (u64(head[2]) << 8) | u64(head[3])
+		mut limit := head.len
+		if box_size >= 16 && box_size < u64(limit) {
+			limit = int(box_size)
+		}
+		if brand == 'mif1' || brand == 'msf1' {
+			mut has_heic := false
+			for pos := 16; pos + 4 <= limit; pos += 4 {
+				compat := head[pos..pos + 4].bytestr()
+				if compat == 'avif' || compat == 'avis' {
+					return 'image/avif'
+				}
+				if compat == 'heic' || compat == 'heix' || compat == 'hevc' || compat == 'hevx' {
+					has_heic = true
+				}
+			}
+			if has_heic {
+				return 'image/heic'
+			}
+			return 'image/heif'
+		}
+		for pos := 16; pos + 4 <= limit; pos += 4 {
+			compat := head[pos..pos + 4].bytestr()
+			if compat == 'avif' || compat == 'avis' {
+				return 'image/avif'
+			}
+			if compat == 'heic' || compat == 'heix' || compat == 'hevc' || compat == 'hevx' {
+				return 'image/heic'
+			}
+			if compat == 'M4A ' || compat == 'M4B ' {
+				return 'audio/mp4'
+			}
 		}
 		return 'video/mp4'
 	}

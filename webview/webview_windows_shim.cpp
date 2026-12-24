@@ -559,6 +559,8 @@ struct VulpiWv2SchemeRequestCtx {
     ICoreWebView2Deferral *deferral = nullptr;
     DWORD ui_tid = 0;
     int resource_ctx = 0;
+    bool body_too_large = false;
+    bool body_read_error = false;
     std::vector<std::pair<std::string, std::string>> headers;
     std::vector<unsigned char> body;
 };
@@ -1332,6 +1334,7 @@ struct WebResourceHandler final : ICoreWebView2WebResourceRequestedEventHandler 
         }
         std::vector<unsigned char> req_body;
         bool too_large = false;
+        bool read_error = false;
         const size_t max_body = owner->max_payload_bytes > 0
             ? static_cast<size_t>(owner->max_payload_bytes)
             : (16U * 1024U * 1024U);
@@ -1342,7 +1345,11 @@ struct WebResourceHandler final : ICoreWebView2WebResourceRequestedEventHandler 
                 ULONG n_read = 0;
                 ULONG cap = static_cast<ULONG>(std::min<size_t>(sizeof(tmp), (max_body + 1U) - req_body.size()));
                 HRESULT rhr = content_stream->Read(tmp, cap, &n_read);
-                if (FAILED(rhr) || n_read == 0) break;
+                if (FAILED(rhr)) {
+                    read_error = true;
+                    break;
+                }
+                if (n_read == 0) break;
                 req_body.insert(req_body.end(), tmp, tmp + n_read);
                 if (req_body.size() > max_body) {
                     too_large = true;
@@ -1357,13 +1364,6 @@ struct WebResourceHandler final : ICoreWebView2WebResourceRequestedEventHandler 
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT res_ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
         args->get_ResourceContext(&res_ctx);
         if (is_registered_custom_scheme(owner, uri_utf8)) {
-            if (too_large) {
-                finish_wv2_scheme_sync(owner->env, args, 413, "Payload Too Large",
-                    "text/plain; charset=utf-8",
-                    "X-Content-Type-Options: nosniff\r\nCache-Control: no-store",
-                    nullptr, 0, 0, 0, "payload too large", 17);
-                return S_OK;
-            }
             if (owner->scheme_cb != nullptr) {
                 auto *req_ctx = new VulpiWv2SchemeRequestCtx();
                 owner->env->AddRef();
@@ -1372,8 +1372,12 @@ struct WebResourceHandler final : ICoreWebView2WebResourceRequestedEventHandler 
                 req_ctx->args = args;
                 req_ctx->ui_tid = owner->ui_tid;
                 req_ctx->resource_ctx = static_cast<int>(res_ctx);
+                req_ctx->body_too_large = too_large;
+                req_ctx->body_read_error = read_error;
                 req_ctx->headers = std::move(all_headers);
-                req_ctx->body = std::move(req_body);
+                if (!too_large && !read_error) {
+                    req_ctx->body = std::move(req_body);
+                }
                 args->GetDeferral(&req_ctx->deferral);
                 owner->scheme_cb(owner->ctx, req_ctx, uri_utf8.c_str(),
                     method_utf8.c_str(), range_utf8.c_str());
@@ -2254,6 +2258,16 @@ extern "C" void *vulpi_wv2_scheme_request_body(void *req_ctx_ptr, int *out_len) 
     memcpy(buf, req_ctx->body.data(), req_ctx->body.size()); // DevSkim: ignore DS121708 (exact body.size() copy)
     *out_len = static_cast<int>(req_ctx->body.size());
     return buf;
+}
+
+extern "C" void vulpi_wv2_scheme_request_body_status(void *req_ctx_ptr, int *out_too_large,
+    int *out_read_error) {
+    if (out_too_large != nullptr) *out_too_large = 0;
+    if (out_read_error != nullptr) *out_read_error = 0;
+    auto *req_ctx = static_cast<VulpiWv2SchemeRequestCtx *>(req_ctx_ptr);
+    if (req_ctx == nullptr) return;
+    if (out_too_large != nullptr) *out_too_large = req_ctx->body_too_large ? 1 : 0;
+    if (out_read_error != nullptr) *out_read_error = req_ctx->body_read_error ? 1 : 0;
 }
 
 extern "C" void vulpi_wv2_scheme_reply(void *req_ctx_ptr, int status, const char *reason,

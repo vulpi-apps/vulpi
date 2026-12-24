@@ -398,33 +398,7 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 	}
 	if ctx.dispatch_queue != unsafe { nil } && ctx.eval_script_fn != unsafe { nil } {
 		mut q := unsafe { ctx.dispatch_queue }
-		view_ptr := ctx.view
-		view_id := ctx.view_id
-		eval_fn := ctx.eval_script_fn
-		router_ptr := ctx.router
-		q.submit(msg, 0, fn [view_ptr, view_id, eval_fn, router_ptr] (id string, result string, err_msg string) {
-			if router_ptr != unsafe { nil } {
-				mut rt := unsafe { router_ptr }
-				rt.clear_cancelled(id)
-			}
-			script := if err_msg == '' {
-				bridge_resolve_script(id, result)
-			} else {
-				bridge_reject_script(id, err_msg)
-			}
-			dispatch_main(fn [view_ptr, view_id, eval_fn, script] () {
-				if view_id != 0 {
-					mut mgr := unsafe { g_window_manager }
-					mgr.mu.lock()
-					still_open := view_id in mgr.open_windows
-					mgr.mu.unlock()
-					if !still_open {
-						return
-					}
-				}
-				eval_fn(view_ptr, script)
-			}) or {}
-		}) or {
+		q.submit_with_data(msg, 0, voidptr(ctx), on_bridge_queue_reply) or {
 			return BridgeOutcome{
 				id:        msg.id
 				error_msg: err.msg()
@@ -952,10 +926,81 @@ fn handle_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) Protoco
 	return bridge_ipc_bin_ok_response(raw_bytes)
 }
 
+@[heap]
+struct BridgeEvalDispatchData {
+mut:
+	view_ptr voidptr = unsafe { nil }
+	view_id  u64
+	eval_fn  fn (voidptr, string) = unsafe { nil }
+	script   string
+}
+
+fn run_bridge_eval_dispatch(ptr voidptr) {
+	if ptr == unsafe { nil } {
+		return
+	}
+	mut d := &BridgeEvalDispatchData(ptr)
+	view_ptr := d.view_ptr
+	view_id := d.view_id
+	eval_fn := d.eval_fn
+	script := d.script
+	d.view_ptr = unsafe { nil }
+	d.eval_fn = unsafe { nil }
+	d.script = ''
+	if view_id != 0 {
+		mut mgr := unsafe { g_window_manager }
+		mgr.mu.lock()
+		still_open := view_id in mgr.open_windows
+		mgr.mu.unlock()
+		if !still_open {
+			return
+		}
+	}
+	if eval_fn != unsafe { nil } {
+		eval_fn(view_ptr, script)
+	}
+}
+
+fn on_bridge_queue_reply(user_data voidptr, id string, result string, err_msg string) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	ctx := &BridgeContext(user_data)
+	if ctx.router != unsafe { nil } {
+		mut rt := unsafe { ctx.router }
+		rt.clear_cancelled(id)
+	}
+	script := if err_msg == '' {
+		bridge_resolve_script(id, result)
+	} else {
+		bridge_reject_script(id, err_msg)
+	}
+	data := &BridgeEvalDispatchData{
+		view_ptr: ctx.view
+		view_id:  ctx.view_id
+		eval_fn:  ctx.eval_script_fn
+		script:   script
+	}
+	dispatch_main_with_data(run_bridge_eval_dispatch, voidptr(data)) or {}
+}
+
+fn on_bridge_ipc_bin_reply(user_data voidptr, raw_bytes []u8, err_msg string) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	mut resp_ptr := &SchemeResponder(user_data)
+	if err_msg != '' {
+		resp_ptr.reply(bridge_ipc_bin_error(500, 'Internal Server Error', err_msg,
+			'handler_error'))
+		return
+	}
+	resp_ptr.reply(bridge_ipc_bin_ok_response(raw_bytes))
+}
+
 // handle_bridge_ipc_bin_invoke_async enforces per-view Origin, child-frame policy,
 // `X-Vulpi-Frame-Token`, `max_payload_bytes`, and `PermissionSet` gates, then
-// offloads execution onto `ctx.dispatch_queue.submit_binary(...)` when configured
-// (`IPC-3`) before replying via `responder`.
+// offloads execution onto `ctx.dispatch_queue.submit_binary_with_data(...)` when
+// configured (`IPC-3`) before replying via `responder` without capturing closures.
 pub fn handle_bridge_ipc_bin_invoke_async(ctx &BridgeContext, req ProtocolRequest, mut responder SchemeResponder) {
 	if err_resp := validate_bridge_ipc_bin_invoke(ctx, req) {
 		responder.reply(err_resp)
@@ -969,15 +1014,8 @@ pub fn handle_bridge_ipc_bin_invoke_async(ctx &BridgeContext, req ProtocolReques
 	args_json := req.header('X-Vulpi-Args')
 	if ctx.dispatch_queue != unsafe { nil } {
 		mut queue := unsafe { ctx.dispatch_queue }
-		mut resp_ptr := unsafe { &responder }
-		queue.submit_binary(cmd, msg_id, req.body, req.headers, args_json, fn [mut resp_ptr] (raw_bytes []u8, err_msg string) {
-			if err_msg != '' {
-				resp_ptr.reply(bridge_ipc_bin_error(500, 'Internal Server Error',
-					err_msg, 'handler_error'))
-				return
-			}
-			resp_ptr.reply(bridge_ipc_bin_ok_response(raw_bytes))
-		}) or {
+		queue.submit_binary_with_data(cmd, msg_id, req.body, req.headers, args_json,
+			voidptr(&responder), on_bridge_ipc_bin_reply) or {
 			responder.reply(bridge_ipc_bin_error(503, 'Service Unavailable', err.msg(),
 				'queue_unavailable'))
 		}

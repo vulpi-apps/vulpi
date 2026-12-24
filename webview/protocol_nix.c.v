@@ -56,18 +56,57 @@ fn open_protocol_fd_nofollow(path string) !int {
 // the descriptor it actually opened, that it is a regular file whose device and
 // inode equal `dev` and `inode`. Fails closed on any mismatch or error.
 fn verify_file_identity(path string, dev u64, inode u64) ! {
+	fd := open_verified_protocol_fd(path, dev, inode)!
+	os.fd_close(fd)
+}
+
+struct ProtocolFdStat {
+	size  u64
+	dev   u64
+	inode u64
+}
+
+// stat_protocol_fd verifies `fd` refers to a regular file and returns its size,
+// device, and inode without touching the filesystem path.
+fn stat_protocol_fd(fd int) !ProtocolFdStat {
+	if fd < 0 {
+		return error('webview.protocol: invalid file descriptor ${fd}')
+	}
+	mut st := C.stat{}
+	if C.fstat(i32(fd), &st) != 0 {
+		return os.error_posix()
+	}
+	if (u32(st.st_mode) & u32(C.S_IFMT)) != u32(C.S_IFREG) {
+		return error('webview.protocol: file descriptor is not a regular file')
+	}
+	return ProtocolFdStat{
+		size:  u64(st.st_size)
+		dev:   u64(st.st_dev)
+		inode: u64(st.st_ino)
+	}
+}
+
+// open_verified_protocol_fd opens `path` read-only with `O_NOFOLLOW | O_CLOEXEC`,
+// verifies it is a regular file, and when `dev` or `inode` is non-zero checks
+// that the opened descriptor matches the expected device and inode.
+fn open_verified_protocol_fd(path string, dev u64, inode u64) !int {
 	fd := open_protocol_fd_nofollow(path) or {
 		return error('webview.asset: cannot open target without following links')
 	}
-	defer { os.fd_close(fd) }
-	mut st := C.stat{}
-	if C.fstat(i32(fd), &st) != 0 {
-		return error('webview.asset: cannot stat opened target')
-	}
-	if (u32(st.st_mode) & u32(C.S_IFMT)) != u32(C.S_IFREG) {
+	info := stat_protocol_fd(fd) or {
+		os.fd_close(fd)
 		return error('webview.asset: opened target is not a regular file')
 	}
-	if u64(st.st_dev) != dev || u64(st.st_ino) != inode {
+	if (dev != 0 || inode != 0) && (info.dev != dev || info.inode != inode) {
+		os.fd_close(fd)
 		return error('webview.asset: opened target identity changed since registration')
+	}
+	return fd
+}
+
+// close_protocol_fd closes `fd` when valid (`>= 0`).
+fn close_protocol_fd(fd int) {
+	if fd >= 0 {
+		os.fd_close(fd)
 	}
 }

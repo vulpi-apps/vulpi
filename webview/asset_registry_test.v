@@ -223,7 +223,7 @@ fn test_asset_registry_posix_backslash_missing_404_and_dotfiles_symlinks() ! {
 	assert bs_url.contains('foo%5Cbar.txt')
 	bs_resp := asset_get(mut reg, bs_url)!
 	assert bs_resp.status == 200
-	assert bs_resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+	assert bs_resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-Vulpi-Error-Code'
 
 	// SCH-16: dotfiles & symlinks parameterized by AssetRegistryConfig.
 	dot_path := os.join_path(tmp, '.hidden.txt')

@@ -325,6 +325,22 @@ fn C.g_main_context_iteration(context voidptr, may_block bool) bool
 // vulpi_gtk_open_bounded_file_stream opens a bounded stream at a byte offset.
 fn C.vulpi_gtk_open_bounded_file_stream(file_path &char, start u64, length u64) voidptr
 
+// vulpi_gtk_open_bounded_file_stream_ex opens a bounded stream with optional
+// `O_NOFOLLOW` and `dev`/`ino` verification.
+fn C.vulpi_gtk_open_bounded_file_stream_ex(file_path &char, start u64, length u64, nofollow i32, expected_dev u64, expected_ino u64) voidptr
+
+// vulpi_gtk_open_bounded_fd_stream takes ownership of `fd` and returns a bounded stream.
+fn C.vulpi_gtk_open_bounded_fd_stream(fd i32, start u64, length u64) voidptr
+
+// vulpi_gtk_event_stream_new allocates a pollable event GInputStream.
+fn C.vulpi_gtk_event_stream_new() voidptr
+
+// vulpi_gtk_event_stream_push appends bytes to an active event stream (1=ok, 0=closed/full).
+fn C.vulpi_gtk_event_stream_push(stream voidptr, data &char, len u64) i32
+
+// vulpi_gtk_event_stream_close_and_unref closes and releases an event stream handle.
+fn C.vulpi_gtk_event_stream_close_and_unref(stream voidptr)
+
 // vulpi_gtk_scheme_request_method returns the HTTP method string for `request`.
 fn C.vulpi_gtk_scheme_request_method(request voidptr) &char
 
@@ -334,8 +350,12 @@ fn C.vulpi_gtk_scheme_request_header(request voidptr, name &char) &char
 // vulpi_gtk_scheme_request_headers iterates all incoming headers via `fn_cb`.
 fn C.vulpi_gtk_scheme_request_headers(request voidptr, fn_cb voidptr, user_data voidptr)
 
+// vulpi_gtk_read_bounded_stream reads a GInputStream into a GLib buffer (`g_free`),
+// distinguishing size overflow and read errors from normal EOF.
+fn C.vulpi_gtk_read_bounded_stream(stream voidptr, max_body_bytes u64, out_len &i32, out_too_large &i32, out_read_error &i32) voidptr
+
 // vulpi_gtk_scheme_request_body reads the HTTP request body stream into a GLib buffer (`g_free`).
-fn C.vulpi_gtk_scheme_request_body(request voidptr, max_body_bytes u64, out_len &i32, out_too_large &i32) voidptr
+fn C.vulpi_gtk_scheme_request_body(request voidptr, max_body_bytes u64, out_len &i32, out_too_large &i32, out_read_error &i32) voidptr
 
 // vulpi_gtk_scheme_request_view returns the borrowed WebKitWebView for `request`.
 fn C.vulpi_gtk_scheme_request_view(request voidptr) voidptr
@@ -382,6 +402,10 @@ fn C.vulpi_gtk_is_controlled_by_automation(view voidptr) i32
 // vulpi_gtk_settings_harden applies LinkPreconnect and WebRTC hardening toggles
 // and returns a bitmask (`1` = preconnect disabled, `2` = webrtc disabled).
 fn C.vulpi_gtk_settings_harden(settings voidptr, disable_preconnect i32, disable_webrtc i32) i32
+
+// vulpi_gtk_settings_harden_with_features applies hardening toggles with explicit
+// feature identifiers (for verifying missing/renamed feature detection).
+fn C.vulpi_gtk_settings_harden_with_features(settings voidptr, disable_preconnect i32, disable_webrtc i32, preconnect_feature &char, webrtc_feature &char) i32
 
 // vulpi_gtk_feature_enabled queries a WebKitSettings feature toggle (1=on, 0=off, -1=unavailable).
 fn C.vulpi_gtk_feature_enabled(settings voidptr, feature_name &char) i32

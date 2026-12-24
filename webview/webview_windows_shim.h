@@ -73,6 +73,9 @@ void vulpi_wv2_scheme_request_frame_info(void *req_ctx, int *out_frame_kind, cha
 // vulpi_wv2_scheme_request_body copies incoming HTTP request body bytes (`vulpi_wv2_free_bytes`).
 void *vulpi_wv2_scheme_request_body(void *req_ctx, int *out_len);
 
+// vulpi_wv2_scheme_request_body_status reports body overflow or stream read errors.
+void vulpi_wv2_scheme_request_body_status(void *req_ctx, int *out_too_large, int *out_read_error);
+
 // vulpi_wv2_scheme_reply completes a WebResourceRequested callback (sync or async).
 void vulpi_wv2_scheme_reply(void *req_ctx, int status, const char *reason,
     const char *mime_type, const char *headers_block, const char *file_path,

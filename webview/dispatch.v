@@ -9,13 +9,20 @@ import vulpi.platform
 // DispatchFn is a zero-argument callback executed on the GUI main thread.
 pub type DispatchFn = fn ()
 
+// DispatchDataFn is a non-capturing callback executed on the GUI main thread
+// with an explicit opaque `data` pointer (avoiding V capturing-closure retention).
+pub type DispatchDataFn = fn (data voidptr)
+
 // EvalCallback receives the result (or error message) of `eval_result`.
 pub type EvalCallback = fn (result string, err_msg string)
 
-// DispatchTask wraps a queued `DispatchFn` pinned in the registry until it runs.
+// DispatchTask wraps a queued main-thread callback pinned until it runs.
 @[heap]
 struct DispatchTask {
-	cb DispatchFn = unsafe { nil }
+mut:
+	cb      DispatchFn     = unsafe { nil }
+	data_cb DispatchDataFn = unsafe { nil }
+	data    voidptr        = unsafe { nil }
 }
 
 // EvalTask wraps a queued `EvalCallback` pinned in the registry until it completes.
@@ -97,18 +104,42 @@ fn enqueue_dispatch_task(cb DispatchFn) u64 {
 	return id
 }
 
+// enqueue_dispatch_data_task pins `(cb, data)` and returns its task ID.
+fn enqueue_dispatch_data_task(cb DispatchDataFn, data voidptr) u64 {
+	mut st := unsafe { g_dispatcher }
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	id := st.next_task_id
+	st.next_task_id++
+	st.tasks[id] = &DispatchTask{
+		data_cb: cb
+		data:    data
+	}
+	return id
+}
+
 // run_dispatched_task pops and invokes the queued task for `task_id`.
 fn run_dispatched_task(task_id u64) {
 	mut st := unsafe { g_dispatcher }
 	st.mu.lock()
-	task := st.tasks[task_id] or {
+	mut task := st.tasks[task_id] or {
 		st.mu.unlock()
 		return
 	}
 	st.tasks.delete(task_id)
 	st.mu.unlock()
-	if task.cb != unsafe { nil } {
-		task.cb()
+	data_cb := task.data_cb
+	data := task.data
+	cb := task.cb
+	task.cb = unsafe { nil }
+	task.data_cb = unsafe { nil }
+	task.data = unsafe { nil }
+	if data_cb != unsafe { nil } {
+		data_cb(data)
+		return
+	}
+	if cb != unsafe { nil } {
+		cb()
 	}
 }
 
@@ -167,16 +198,7 @@ pub fn flush_pending_dispatches() int {
 	return ran
 }
 
-// dispatch_main schedules `cb` to run asynchronously on the GUI main thread
-// (`g_idle_add` on Linux, `dispatch_async_f(dispatch_get_main_queue())` on
-// Darwin, `PostMessageW` on Windows). Returns `InvalidConfigError` if `cb` is nil.
-pub fn dispatch_main(cb DispatchFn) ! {
-	if cb == unsafe { nil } {
-		return InvalidConfigError{
-			message: 'webview: dispatch_main requires a non-nil callback'
-		}
-	}
-	task_id := enqueue_dispatch_task(cb)
+fn schedule_dispatched_task(task_id u64) {
 	$if linux {
 		unsafe {
 			C.g_idle_add(voidptr(on_linux_idle_dispatch), voidptr(task_id))
@@ -209,6 +231,32 @@ pub fn dispatch_main(cb DispatchFn) ! {
 	} $else {
 		run_dispatched_task(task_id)
 	}
+}
+
+// dispatch_main schedules `cb` to run asynchronously on the GUI main thread
+// (`g_idle_add` on Linux, `dispatch_async_f(dispatch_get_main_queue())` on
+// Darwin, `PostMessageW` on Windows). Returns `InvalidConfigError` if `cb` is nil.
+pub fn dispatch_main(cb DispatchFn) ! {
+	if cb == unsafe { nil } {
+		return InvalidConfigError{
+			message: 'webview: dispatch_main requires a non-nil callback'
+		}
+	}
+	task_id := enqueue_dispatch_task(cb)
+	schedule_dispatched_task(task_id)
+}
+
+// dispatch_main_with_data schedules non-capturing `cb(data)` to run
+// asynchronously on the GUI main thread without allocating a capturing closure.
+// Returns `InvalidConfigError` if `cb` is nil.
+pub fn dispatch_main_with_data(cb DispatchDataFn, data voidptr) ! {
+	if cb == unsafe { nil } {
+		return InvalidConfigError{
+			message: 'webview: dispatch_main_with_data requires a non-nil callback'
+		}
+	}
+	task_id := enqueue_dispatch_data_task(cb, data)
+	schedule_dispatched_task(task_id)
 }
 
 // reset_dispatcher clears recorded main thread and queued tasks (tests only).

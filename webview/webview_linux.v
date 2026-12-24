@@ -17,16 +17,18 @@ import vulpi.capabilities
 import vulpi.ipc
 
 // LinuxViewState pins per-view navigation policy, lifecycle hooks, page generation,
-// and content filter store path for one LinuxWebView.
+// live guard status, event stream, and content filter store path for one LinuxWebView.
 @[heap]
 struct LinuxViewState {
 mut:
-	cfg              Config
-	window           voidptr
-	view             voidptr
-	page_generation  u64 = 1
-	has_committed    bool
-	filter_store_dir string
+	cfg                  Config
+	window               voidptr
+	view                 voidptr
+	page_generation      u64 = 1
+	has_committed        bool
+	filter_store_dir     string
+	content_rules_active bool
+	event_stream         voidptr
 }
 
 // LinuxGuardRegistry pins per-view navigation guards, scheme registrations, and states.
@@ -209,22 +211,24 @@ fn on_linux_collect_scheme_header(user_data voidptr, name_c &char, val_c &char) 
 @[heap]
 struct LinuxAsyncSchemeState {
 mut:
-	mu          &sync.Mutex = sync.new_mutex()
-	request     voidptr
-	in_dispatch bool = true
-	resolved    bool
-	succeeded   bool
-	resp        ProtocolResponse
-	err_msg     string
-	finished    bool
+	mu           &sync.Mutex = sync.new_mutex()
+	request      voidptr
+	dispatch_tid u64
+	resolved     bool
+	succeeded    bool
+	resp         ProtocolResponse
+	err_msg      string
+	finished     bool
 }
 
 fn finish_linux_scheme_request(request voidptr, ok bool, resp ProtocolResponse, err_msg string) {
 	unsafe {
 		if request == nil {
+			close_protocol_fd(resp.file_fd)
 			return
 		}
 		if !ok {
+			close_protocol_fd(resp.file_fd)
 			quark := C.g_quark_from_static_string(c'vulpi-protocol')
 			gerr := C.g_error_new_literal(quark, 400, err_msg.str)
 			C.webkit_uri_scheme_request_finish_error(request, gerr)
@@ -233,14 +237,31 @@ fn finish_linux_scheme_request(request voidptr, ok bool, resp ProtocolResponse, 
 		}
 		mut stream := voidptr(nil)
 		mut stream_len := i64(0)
-		if resp.file_path != '' {
+		if resp.file_fd >= 0 {
 			byte_len := if resp.is_partial {
 				resp.range_end - resp.range_start + 1
 			} else {
 				resp.total_size
 			}
-			stream = C.vulpi_gtk_open_bounded_file_stream(resp.file_path.str,
-				resp.range_start, byte_len)
+			stream = C.vulpi_gtk_open_bounded_fd_stream(i32(resp.file_fd), resp.range_start,
+				byte_len)
+			if stream == nil {
+				quark := C.g_quark_from_static_string(c'vulpi-protocol')
+				gerr := C.g_error_new_literal(quark, 404, c'failed to open protocol descriptor')
+				C.webkit_uri_scheme_request_finish_error(request, gerr)
+				C.g_error_free(gerr)
+				return
+			}
+			stream_len = i64(byte_len)
+		} else if resp.file_path != '' {
+			byte_len := if resp.is_partial {
+				resp.range_end - resp.range_start + 1
+			} else {
+				resp.total_size
+			}
+			stream = C.vulpi_gtk_open_bounded_file_stream_ex(resp.file_path.str,
+				resp.range_start, byte_len, if resp.file_nofollow { i32(1) } else { i32(0) },
+				resp.file_dev, resp.file_inode)
 			if stream == nil {
 				quark := C.g_quark_from_static_string(c'vulpi-protocol')
 				gerr := C.g_error_new_literal(quark, 404, c'failed to open protocol file')
@@ -322,6 +343,9 @@ fn on_linux_scheme_idle_finish(user_data voidptr) i32 {
 	ok := st.succeeded
 	resp := st.resp
 	err_msg := st.err_msg
+	st.request = unsafe { nil }
+	st.resp = ProtocolResponse{}
+	st.err_msg = ''
 	st.mu.unlock()
 	mut reg := unsafe { g_linux_registry }
 	reg.mu.lock()
@@ -334,6 +358,193 @@ fn on_linux_scheme_idle_finish(user_data voidptr) i32 {
 		}
 	}
 	return 0
+}
+
+fn on_linux_scheme_reply(user_data voidptr, resp ProtocolResponse) {
+	if user_data == unsafe { nil } {
+		close_protocol_fd(resp.file_fd)
+		return
+	}
+	mut st := &LinuxAsyncSchemeState(user_data)
+	st.mu.lock()
+	if st.finished || st.resolved {
+		st.mu.unlock()
+		close_protocol_fd(resp.file_fd)
+		return
+	}
+	st.resolved = true
+	st.succeeded = true
+	sync_now := st.dispatch_tid == current_thread_id()
+	mut req := unsafe { nil }
+	if sync_now {
+		st.finished = true
+		req = st.request
+		st.request = unsafe { nil }
+		st.resp = ProtocolResponse{}
+		st.err_msg = ''
+	} else {
+		st.resp = resp
+	}
+	st.mu.unlock()
+	if sync_now {
+		mut r2 := unsafe { g_linux_registry }
+		r2.mu.lock()
+		r2.pending_scheme_states.delete(u64(user_data))
+		r2.mu.unlock()
+		finish_linux_scheme_request(req, true, resp, '')
+		unsafe {
+			if req != nil {
+				C.g_object_unref(req)
+			}
+		}
+	} else {
+		unsafe {
+			C.vulpi_gtk_idle_add(voidptr(on_linux_scheme_idle_finish), user_data)
+		}
+	}
+}
+
+fn on_linux_scheme_fail(user_data voidptr, reason string) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	mut st := &LinuxAsyncSchemeState(user_data)
+	st.mu.lock()
+	if st.finished || st.resolved {
+		st.mu.unlock()
+		return
+	}
+	st.resolved = true
+	st.succeeded = false
+	sync_now := st.dispatch_tid == current_thread_id()
+	mut req := unsafe { nil }
+	if sync_now {
+		st.finished = true
+		req = st.request
+		st.request = unsafe { nil }
+		st.resp = ProtocolResponse{}
+		st.err_msg = ''
+	} else {
+		st.err_msg = reason
+	}
+	st.mu.unlock()
+	if sync_now {
+		mut r2 := unsafe { g_linux_registry }
+		r2.mu.lock()
+		r2.pending_scheme_states.delete(u64(user_data))
+		r2.mu.unlock()
+		finish_linux_scheme_request(req, false, ProtocolResponse{}, reason)
+		unsafe {
+			if req != nil {
+				C.g_object_unref(req)
+			}
+		}
+	} else {
+		unsafe {
+			C.vulpi_gtk_idle_add(voidptr(on_linux_scheme_idle_finish), user_data)
+		}
+	}
+}
+
+// handle_linux_event_stream opens a long-lived non-script `vulpi://ipc-bin/__events`
+// stream for `webview_id` so native-to-JS events never invoke host JS evaluation
+// and never consume transient user activation.
+fn handle_linux_event_stream(request voidptr, req ProtocolRequest, webview_id u64) bool {
+	if webview_id == 0 || req.method.to_upper() != 'GET' {
+		return false
+	}
+	parsed := parse_protocol_uri(req.uri) or { return false }
+	if parsed.scheme != 'vulpi' || parsed.host != 'ipc-bin' || parsed.path != '__events' {
+		return false
+	}
+	if is_child_frame_request(req) {
+		finish_linux_scheme_request(request, true, finalize_native_body_error(req, 403,
+			'Forbidden', 'Child frame event stream denied', 'ipc_bin_forbidden_child_frame'),
+			'')
+		return true
+	}
+	mut bctx := lookup_bridge_context(webview_id)
+	if bctx == unsafe { nil } || bctx.frame_token.trim_space() == '' {
+		finish_linux_scheme_request(request, true, finalize_native_body_error(req, 403,
+			'Forbidden', 'Event stream unavailable', 'capability_denied'), '')
+		return true
+	}
+	req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
+	if req_tok == '' || !bridge_token_match(req_tok, bctx.frame_token) {
+		finish_linux_scheme_request(request, true, finalize_native_body_error(req, 403,
+			'Forbidden', 'Missing or invalid frame token for event stream', 'capability_denied'),
+			'')
+		return true
+	}
+	mut preg := default_protocol_registry()
+	preg.mu.rlock()
+	cors_origin := effective_request_cors_origin(req, preg.cors_origin, preg.dev_origins)
+	base_cors := preg.cors_origin
+	allowed_origins := preg.ipc_bin_allowed_origins.clone()
+	dev_origins := preg.dev_origins.clone()
+	preg.mu.runlock()
+	caller_origin := if req.header('Origin').trim_space() != '' {
+		req.header('Origin').trim_space()
+	} else {
+		req.request_origin.trim_space()
+	}
+	if req.request_origin.trim_space().to_lower() == 'null'
+		|| !is_ipc_bin_origin_trusted(caller_origin, base_cors, allowed_origins, dev_origins) {
+		finish_linux_scheme_request(request, true, finalize_native_body_error(req, 403,
+			'Forbidden', 'Untrusted origin for event stream', 'capability_denied'), '')
+		return true
+	}
+	unsafe {
+		stream := C.vulpi_gtk_event_stream_new()
+		if stream == nil {
+			finish_linux_scheme_request(request, false, ProtocolResponse{},
+				'failed to allocate event stream')
+			return true
+		}
+		// Flush an empty NDJSON separator immediately so WebKit resolves fetch()
+		// headers without waiting for the first application event.
+		C.vulpi_gtk_event_stream_push(stream, c'\n', 1)
+		mut old_stream := voidptr(nil)
+		mut reg := g_linux_registry
+		reg.mu.lock()
+		if mut st := reg.guards[webview_id] {
+			old_stream = st.event_stream
+			C.g_object_ref(stream)
+			st.event_stream = stream
+		}
+		reg.mu.unlock()
+		if old_stream != nil {
+			C.vulpi_gtk_event_stream_close_and_unref(old_stream)
+		}
+		scheme_resp := C.webkit_uri_scheme_response_new(stream, -1)
+		if scheme_resp == nil {
+			C.g_object_unref(stream)
+			finish_linux_scheme_request(request, false, ProtocolResponse{},
+				'failed to create event stream response')
+			return true
+		}
+		C.webkit_uri_scheme_response_set_status(scheme_resp, u32(200), c'OK')
+		C.webkit_uri_scheme_response_set_content_type(scheme_resp,
+			c'application/x-ndjson; charset=utf-8')
+		headers := C.soup_message_headers_new(1)
+		if headers != nil {
+			C.soup_message_headers_append(headers, c'Content-Type',
+				c'application/x-ndjson; charset=utf-8')
+			C.soup_message_headers_append(headers, c'Cache-Control', c'no-store')
+			C.soup_message_headers_append(headers, c'X-Content-Type-Options', c'nosniff')
+			if cors_origin != '' {
+				C.soup_message_headers_append(headers, c'Access-Control-Allow-Origin',
+					cors_origin.str)
+				C.soup_message_headers_append(headers, c'Access-Control-Expose-Headers',
+					default_exposed_cors_headers.str)
+			}
+			C.webkit_uri_scheme_response_set_http_headers(scheme_resp, headers)
+		}
+		C.webkit_uri_scheme_request_finish_with_response(request, scheme_resp)
+		C.g_object_unref(scheme_resp)
+		C.g_object_unref(stream)
+	}
+	return true
 }
 
 // on_linux_uri_scheme handles `vulpi://` and custom scheme requests through `ProtocolRegistry`.
@@ -371,25 +582,51 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 			}
 			reg.mu.unlock()
 		}
+		fk := match C.vulpi_gtk_scheme_request_frame_kind(request) {
+			1 { FrameKind.main }
+			2 { FrameKind.child }
+			else { FrameKind.unknown }
+		}
+		c_orig := C.vulpi_gtk_scheme_request_header(request, c'Origin')
+		req_origin := if c_orig != nil { c_orig.vstring().clone() } else { '' }
+		_, raw_host, raw_path, _ := split_uri_raw(raw_uri) or { '', '', '', '' }
+		base_req := ProtocolRequest{
+			uri:            raw_uri
+			method:         method
+			headers:        col.headers
+			raw_headers:    col.raw_headers
+			range:          range_hdr
+			raw_range:      range_hdr
+			raw_host:       raw_host
+			raw_path:       raw_path
+			frame_kind:     fk
+			request_origin: req_origin
+			webview_id:     webview_id
+		}
+		if handle_linux_event_stream(request, base_req, webview_id) {
+			return
+		}
 		mut body_bytes := []u8{}
 		mut body_len := i32(0)
 		mut too_large := i32(0)
+		mut read_error := i32(0)
 		raw_body := C.vulpi_gtk_scheme_request_body(request, u64(max_body), &body_len,
-			&too_large)
+			&too_large, &read_error)
+		if read_error != 0 {
+			if raw_body != nil {
+				C.g_free(raw_body)
+			}
+			finish_linux_scheme_request(request, true, finalize_native_body_error(base_req,
+				400, 'Bad Request', 'request body read failed', 'body_read_error'), '')
+			return
+		}
 		if too_large != 0 {
 			if raw_body != nil {
 				C.g_free(raw_body)
 			}
-			finish_linux_scheme_request(request, true, ProtocolResponse{
-				status:    413
-				reason:    'Payload Too Large'
-				mime_type: 'text/plain; charset=utf-8'
-				body:      'payload too large'.bytes()
-				headers:   {
-					'X-Content-Type-Options': 'nosniff'
-					'Cache-Control':          'no-store'
-				}
-			}, '')
+			msg := format_payload_too_large_message(base_req, max_body)
+			finish_linux_scheme_request(request, true, finalize_native_body_error(base_req,
+				413, 'Payload Too Large', msg, 'payload_too_large'), '')
 			return
 		}
 		if raw_body != nil && body_len > 0 {
@@ -399,81 +636,26 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 		if raw_body != nil {
 			C.g_free(raw_body)
 		}
-		fk := match C.vulpi_gtk_scheme_request_frame_kind(request) {
-			1 { FrameKind.main }
-			2 { FrameKind.child }
-			else { FrameKind.unknown }
+		full_req := ProtocolRequest{
+			...base_req
+			body: body_bytes
 		}
-		c_orig := C.vulpi_gtk_scheme_request_header(request, c'Origin')
-		req_origin := if c_orig != nil { c_orig.vstring().clone() } else { '' }
-		_, raw_host, raw_path, _ := split_uri_raw(raw_uri) or { '', '', '', '' }
+		if len_err := validate_request_body_length(full_req) {
+			finish_linux_scheme_request(request, true, len_err, '')
+			return
+		}
 
 		C.g_object_ref(request)
 		mut st := &LinuxAsyncSchemeState{
-			request:     request
-			in_dispatch: true
+			request:      request
+			dispatch_tid: current_thread_id()
 		}
 		mut reg := g_linux_registry
 		reg.mu.lock()
 		reg.pending_scheme_states[u64(voidptr(st))] = st
 		reg.mu.unlock()
-		resolve_native_protocol_request_async(ProtocolRequest{
-			uri:            raw_uri
-			method:         method
-			headers:        col.headers
-			raw_headers:    col.raw_headers
-			body:           body_bytes
-			range:          range_hdr
-			raw_range:      range_hdr
-			raw_host:       raw_host
-			raw_path:       raw_path
-			frame_kind:     fk
-			request_origin: req_origin
-			webview_id:     webview_id
-		}, fn [mut st] (resp ProtocolResponse) {
-			st.mu.lock()
-			st.resolved = true
-			st.succeeded = true
-			st.resp = resp
-			sync_now := st.in_dispatch
-			if sync_now {
-				st.finished = true
-			}
-			st.mu.unlock()
-			if sync_now {
-				mut r2 := g_linux_registry
-				r2.mu.lock()
-				r2.pending_scheme_states.delete(u64(voidptr(st)))
-				r2.mu.unlock()
-				finish_linux_scheme_request(st.request, true, resp, '')
-				C.g_object_unref(st.request)
-			} else {
-				C.vulpi_gtk_idle_add(voidptr(on_linux_scheme_idle_finish), voidptr(st))
-			}
-		}, fn [mut st] (reason string) {
-			st.mu.lock()
-			st.resolved = true
-			st.succeeded = false
-			st.err_msg = reason
-			sync_now := st.in_dispatch
-			if sync_now {
-				st.finished = true
-			}
-			st.mu.unlock()
-			if sync_now {
-				mut r2 := g_linux_registry
-				r2.mu.lock()
-				r2.pending_scheme_states.delete(u64(voidptr(st)))
-				r2.mu.unlock()
-				finish_linux_scheme_request(st.request, false, ProtocolResponse{}, reason)
-				C.g_object_unref(st.request)
-			} else {
-				C.vulpi_gtk_idle_add(voidptr(on_linux_scheme_idle_finish), voidptr(st))
-			}
-		})
-		st.mu.lock()
-		st.in_dispatch = false
-		st.mu.unlock()
+		resolve_native_protocol_request_async_raw(full_req, voidptr(st),
+			on_linux_scheme_reply, on_linux_scheme_fail)
 	}
 }
 
@@ -667,7 +849,11 @@ fn on_linux_filter_ready(user_data voidptr, ok i32, err_c &char) {
 	mut reg := unsafe { g_linux_registry }
 	reg.mu.lock()
 	reg.pending_filters.delete(u64(user_data))
-	guard_opt := reg.guards[fctx.view_id] or { &LinuxViewState{} }
+	mut guard_opt := &LinuxViewState{}
+	if mut guard_state := reg.guards[fctx.view_id] {
+		guard_state.content_rules_active = fctx.ok
+		guard_opt = guard_state
+	}
 	view_ptr := guard_opt.view
 	rules_cb := guard_opt.cfg.on_content_rules_compiled
 	reg.mu.unlock()
@@ -834,11 +1020,17 @@ fn cleanup_linux_view_state(view_id u64) {
 	reg.mu.lock()
 	state := reg.guards[view_id] or { &LinuxViewState{} }
 	view_ptr := state.view
+	ev_stream := state.event_stream
 	reg.guards.delete(view_id)
 	if view_ptr != unsafe { nil } {
 		reg.view_ptr_to_id.delete(u64(view_ptr))
 	}
 	reg.mu.unlock()
+	if ev_stream != unsafe { nil } {
+		unsafe {
+			C.vulpi_gtk_event_stream_close_and_unref(ev_stream)
+		}
+	}
 	default_protocol_registry().unregister_webview_schemes(view_id)
 }
 
@@ -942,6 +1134,46 @@ fn ensure_private_cache_dir(dir_path string) ! {
 	os.chmod(dir_path, 0o700) or {
 		return error('webview: failed to chmod content filter dir "${dir_path}": ${err.msg()}')
 	}
+}
+
+// install_linux_content_rules_async starts async WebKit content-rule compilation
+// without blocking the GTK main thread. Failures are reported through guard
+// status and `cfg.on_content_rules_compiled` without aborting window creation.
+fn install_linux_content_rules_async(manager voidptr, view_id u64, cfg Config, rules_json string, schemes []string) string {
+	if manager == unsafe { nil } || rules_json.trim_space() == '' {
+		return ''
+	}
+	mut p_reg := default_protocol_registry()
+	for s in schemes {
+		mut gate := p_reg.set_webview_scheme_gate(view_id, s, true)
+		gate.set_compiling(default_scheme_gate_timeout_ms)
+	}
+	store_dir := linux_content_rules_store_dir(cfg)
+	ensure_private_cache_dir(store_dir) or {
+		msg := err.msg()
+		for s in schemes {
+			p_reg.mark_webview_scheme_failed(view_id, s, msg)
+		}
+		if cb := cfg.on_content_rules_compiled {
+			cb(int(view_id), false, msg)
+		}
+		return ''
+	}
+	mut fctx := &LinuxFilterCtx{
+		view_id:   view_id
+		schemes:   schemes.clone()
+		rule_gate: new_scheme_gate()
+	}
+	mut lreg := g_linux_registry
+	lreg.mu.lock()
+	lreg.pending_filters[u64(voidptr(fctx))] = fctx
+	lreg.mu.unlock()
+	filter_id := 'vulpi-rules'
+	unsafe {
+		C.vulpi_gtk_install_content_rules(manager, store_dir.str, filter_id.str,
+			rules_json.str, voidptr(on_linux_filter_ready), voidptr(fctx))
+	}
+	return store_dir
 }
 
 // install_linux_content_rules_sync_wait installs `rules_json` on `manager` and
@@ -1090,26 +1322,20 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 				disable_webrtc_active:     (harden_mask & 2) != 0
 			}
 			if cfg.strict_guards {
-				if cfg.disable_link_preconnect && !guard_state.disable_preconnect_active {
+				enforce_webview_strict_guards(cfg, guard_state, 'WebKitGTK') or {
 					if custom_ctx != nil {
 						C.g_object_unref(custom_ctx)
 					}
 					C.gtk_widget_destroy(window)
-					return BackendError{
-						message: 'webview: strict_guards enabled but disable_link_preconnect is unsupported by WebKitGTK'
-					}
+					return err
+				}
+			} else {
+				if cfg.disable_link_preconnect && !guard_state.disable_preconnect_active {
+					eprintln('vulpi: warning: disable_link_preconnect requested but unsupported by WebKitGTK runtime')
 				}
 				if cfg.disable_webrtc && !guard_state.disable_webrtc_active {
-					if custom_ctx != nil {
-						C.g_object_unref(custom_ctx)
-					}
-					C.gtk_widget_destroy(window)
-					return BackendError{
-						message: 'webview: strict_guards enabled but disable_webrtc is unsupported by WebKitGTK'
-					}
+					eprintln('vulpi: warning: disable_webrtc requested but unsupported by WebKitGTK runtime')
 				}
-			} else if cfg.disable_webrtc && !guard_state.disable_webrtc_active {
-				eprintln('vulpi: warning: disable_webrtc requested but unsupported by WebKitGTK runtime')
 			}
 		}
 		C.vulpi_gtk_drag_drop_set(view, if cfg.drag_drop_enabled { i32(1) } else { i32(0) })
@@ -1159,50 +1385,74 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			C.gtk_widget_destroy(window)
 			return err
 		}
+		mut reg := g_linux_registry
+		reg.mu.lock()
+		reg.guards[view_id] = &LinuxViewState{
+			cfg:    cfg
+			window: window
+			view:   view
+		}
+		reg.view_ptr_to_id[u64(view)] = view_id
+		reg.mu.unlock()
 		rules_json := effective_content_rules_json(cfg)
 		rule_schemes := effective_content_rules_schemes(cfg)
 		mut filter_dir := ''
 		if rules_json.trim_space() != '' {
-			dir_path, compiled_ok := install_linux_content_rules_sync_wait(manager, view_id,
-				cfg, rules_json, rule_schemes) or {
-				release_bridge_context(view_id)
-				mark_window_closed(view_id)
-				if custom_ctx != nil {
-					C.g_object_unref(custom_ctx)
+			if cfg.strict_guards {
+				dir_path, compiled_ok := install_linux_content_rules_sync_wait(manager,
+					view_id, cfg, rules_json, rule_schemes) or {
+					cleanup_linux_view_state(view_id)
+					release_bridge_context(view_id)
+					mark_window_closed(view_id)
+					if custom_ctx != nil {
+						C.g_object_unref(custom_ctx)
+					}
+					C.gtk_widget_destroy(window)
+					return BackendError{
+						message: err.msg()
+					}
 				}
-				C.gtk_widget_destroy(window)
-				return BackendError{
-					message: err.msg()
+				filter_dir = dir_path
+				guard_state = GuardStatus{
+					disable_webrtc_active:     guard_state.disable_webrtc_active
+					disable_preconnect_active: guard_state.disable_preconnect_active
+					content_rules_active:      compiled_ok
+				}
+				if !compiled_ok {
+					cleanup_linux_view_state(view_id)
+					release_bridge_context(view_id)
+					mark_window_closed(view_id)
+					if custom_ctx != nil {
+						C.g_object_unref(custom_ctx)
+					}
+					C.gtk_widget_destroy(window)
+					return BackendError{
+						message: 'webview: strict_guards enabled but content rule list did not compile cleanly'
+					}
+				}
+			} else {
+				filter_dir = install_linux_content_rules_async(manager, view_id, cfg,
+					rules_json, rule_schemes)
+				reg.mu.lock()
+				live_rules_ok := if st := reg.guards[view_id] {
+					st.content_rules_active
+				} else {
+					false
+				}
+				reg.mu.unlock()
+				guard_state = GuardStatus{
+					disable_webrtc_active:     guard_state.disable_webrtc_active
+					disable_preconnect_active: guard_state.disable_preconnect_active
+					content_rules_active:      live_rules_ok
 				}
 			}
-			filter_dir = dir_path
-			guard_state = GuardStatus{
-				disable_webrtc_active:     guard_state.disable_webrtc_active
-				disable_preconnect_active: guard_state.disable_preconnect_active
-				content_rules_active:      compiled_ok
+			reg.mu.lock()
+			if mut st := reg.guards[view_id] {
+				st.filter_store_dir = filter_dir
+				st.content_rules_active = guard_state.content_rules_active
 			}
-			if cfg.strict_guards && !compiled_ok {
-				release_bridge_context(view_id)
-				mark_window_closed(view_id)
-				if custom_ctx != nil {
-					C.g_object_unref(custom_ctx)
-				}
-				C.gtk_widget_destroy(window)
-				return BackendError{
-					message: 'webview: strict_guards enabled but content rule list did not compile cleanly'
-				}
-			}
+			reg.mu.unlock()
 		}
-		mut reg := g_linux_registry
-		reg.mu.lock()
-		reg.guards[view_id] = &LinuxViewState{
-			cfg:              cfg
-			window:           window
-			view:             view
-			filter_store_dir: filter_dir
-		}
-		reg.view_ptr_to_id[u64(view)] = view_id
-		reg.mu.unlock()
 		policy_id := C.g_signal_connect_data(view, c'decide-policy',
 			voidptr(on_linux_decide_policy), voidptr(view_id), nil, 0)
 		permission_id := C.g_signal_connect_data(view, c'permission-request',
@@ -1491,7 +1741,8 @@ fn install_bridge(view voidptr, ctx &BridgeContext, cfg Config) !(voidptr, u64) 
 				message: 'webview: failed to register script message handler "${bridge_handler_name}"'
 			}
 		}
-		top_source := linux_frame_token_script(ctx.frame_token, false) +
+		top_source := 'window.__vulpi_event_stream__=true;\n' +
+			linux_frame_token_script(ctx.frame_token, false) +
 			wrap_linux_bridge_script(bridge_script_for_config(cfg), ctx.frame_token) +
 			trusted_origin_csp_script(cfg)
 		// 1 = WEBKIT_USER_CONTENT_INJECT_TOP_FRAME (always confine top-frame bridge).
@@ -1624,8 +1875,65 @@ pub fn (wv LinuxWebView) eval_result(js string, cb EvalCallback) ! {
 	}
 }
 
-// emit pushes a native-to-JS event via `window.__vulpi__.emit`.
+// try_emit_stream delivers one native-to-JS event over the non-script
+// `vulpi://ipc-bin/__events` stream when connected, preserving transient
+// user activation on WebKitGTK. Returns false if no stream is open.
+pub fn (wv LinuxWebView) try_emit_stream(event string, payload_json string, raw bool) !bool {
+	assert_main_thread()!
+	if wv.closed || wv.view == unsafe { nil }
+		|| (wv.bridge_ctx != unsafe { nil } && wv.bridge_ctx.native_closed) {
+		return BackendError{
+			message: 'webview: emit called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut stream := unsafe { nil }
+	if st := reg.guards[wv.view_id] {
+		stream = st.event_stream
+		if stream != unsafe { nil } {
+			unsafe {
+				C.g_object_ref(stream)
+			}
+		}
+	}
+	reg.mu.unlock()
+	if stream == unsafe { nil } {
+		return false
+	}
+	line := format_event_stream_line(event, payload_json, raw)
+	pushed := unsafe {
+		C.vulpi_gtk_event_stream_push(stream, line.str, u64(line.len)) != 0
+	}
+	unsafe {
+		C.g_object_unref(stream)
+	}
+	if !pushed {
+		mut stale := unsafe { nil }
+		reg.mu.lock()
+		if mut st := reg.guards[wv.view_id] {
+			if st.event_stream == stream {
+				stale = st.event_stream
+				st.event_stream = unsafe { nil }
+			}
+		}
+		reg.mu.unlock()
+		if stale != unsafe { nil } {
+			unsafe {
+				C.vulpi_gtk_event_stream_close_and_unref(stale)
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// emit pushes a native-to-JS event via the non-script event stream when
+// connected, falling back to `window.__vulpi__.emit` via `eval`.
 pub fn (wv LinuxWebView) emit(event string, payload_json string) ! {
+	if wv.try_emit_stream(event, payload_json, false)! {
+		return
+	}
 	wv.eval(bridge_emit_script(event, payload_json))!
 }
 
@@ -2020,9 +2328,20 @@ pub fn (wv LinuxWebView) native_webview_handle() voidptr {
 	return wv.view
 }
 
-// guard_status returns the runtime hardening guard status probed for this view.
+// guard_status returns the live runtime hardening guard status for this view.
 pub fn (wv LinuxWebView) guard_status() GuardStatus {
-	return wv.guards
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut rules_active := wv.guards.content_rules_active
+	if st := reg.guards[wv.view_id] {
+		rules_active = st.content_rules_active
+	}
+	reg.mu.unlock()
+	return GuardStatus{
+		disable_webrtc_active:     wv.guards.disable_webrtc_active
+		disable_preconnect_active: wv.guards.disable_preconnect_active
+		content_rules_active:      rules_active
+	}
 }
 
 // is_visible reports whether the underlying GTK window is currently visible.

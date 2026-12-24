@@ -15,14 +15,15 @@ import vulpi.capabilities
 import vulpi.ipc
 
 $if darwin {
-	// DarwinNavGuard holds pinned navigation config, lifecycle hooks, and page generation per view ID.
+	// DarwinNavGuard holds pinned navigation config, lifecycle hooks, guard state, and page generation per view ID.
 	@[heap]
 	struct DarwinNavGuard {
 	mut:
-		cfg             Config
-		handle          voidptr
-		page_generation u64 = 1
-		has_committed   bool
+		cfg                  Config
+		handle               voidptr
+		page_generation      u64 = 1
+		has_committed        bool
+		content_rules_active bool
 	}
 
 	@[heap]
@@ -261,9 +262,13 @@ $if darwin {
 		}
 		mut reg := unsafe { g_darwin_registry }
 		reg.mu.lock()
-		guard := reg.guards[fctx.view_id] or { &DarwinNavGuard{} }
-		handle := guard.handle
-		rules_cb := guard.cfg.on_content_rules_compiled
+		mut guard_opt := &DarwinNavGuard{}
+		if mut guard := reg.guards[fctx.view_id] {
+			guard.content_rules_active = fctx.ok
+			guard_opt = guard
+		}
+		handle := guard_opt.handle
+		rules_cb := guard_opt.cfg.on_content_rules_compiled
 		reg.mu.unlock()
 		if handle != unsafe { nil } {
 			darwin_eval_script_raw(handle, bridge_content_rules_status_script(ContentRulesStatusEvent{
@@ -320,6 +325,27 @@ $if darwin {
 
 	// on_darwin_scheme_request serves `vulpi://` and custom schemes via `ProtocolRegistry`
 	// (supporting async completion & compiling `SchemeGate` holds without blocking Cocoa).
+	fn on_darwin_scheme_reply(task_ptr voidptr, resp ProtocolResponse) {
+		unsafe {
+			headers := darwin_scheme_headers(resp.mime_type, resp.headers)
+			body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
+			C.vulpi_darwin_scheme_reply_ex(task_ptr, i32(resp.status), headers,
+				resp.file_path.str, i32(resp.file_fd), if resp.file_nofollow {
+					i32(1)
+				} else {
+					i32(0)
+				}, resp.file_dev, resp.file_inode, resp.range_start, resp.range_end,
+				if resp.is_partial { i32(1) } else { i32(0) }, body_ptr, i32(resp.body.len))
+			C.vulpi_darwin_release_headers(headers)
+		}
+	}
+
+	fn on_darwin_scheme_fail(task_ptr voidptr, reason string) {
+		unsafe {
+			C.vulpi_darwin_scheme_fail(task_ptr, reason.str)
+		}
+	}
+
 	fn on_darwin_scheme_request(ctx_ptr voidptr, task_ptr voidptr, c_uri &char, c_method &char, c_range &char) {
 		unsafe {
 			if task_ptr == nil || c_uri == nil {
@@ -343,29 +369,6 @@ $if darwin {
 					max_body = bctx.max_payload_bytes
 				}
 			}
-			mut body_bytes := []u8{}
-			mut body_len := i32(0)
-			mut too_large := i32(0)
-			raw_body := C.vulpi_darwin_scheme_request_body(task_ptr, i32(max_body), &body_len,
-				&too_large)
-			if too_large != 0 {
-				if raw_body != nil {
-					C.vulpi_darwin_free_bytes(raw_body)
-				}
-				err_body := 'payload too large'
-				headers := darwin_scheme_headers('text/plain; charset=utf-8', map[string]string{})
-				C.vulpi_darwin_scheme_reply(task_ptr, i32(413), headers, c'', 0, 0,
-					i32(0), voidptr(err_body.str), i32(err_body.len))
-				C.vulpi_darwin_release_headers(headers)
-				return
-			}
-			if raw_body != nil && body_len > 0 {
-				body_bytes = []u8{len: int(body_len)}
-				C.memcpy(body_bytes.data, raw_body, int(body_len))
-			}
-			if raw_body != nil {
-				C.vulpi_darwin_free_bytes(raw_body)
-			}
 			mut fk_code := i32(0)
 			mut orig_buf := [512]u8{}
 			C.vulpi_darwin_scheme_request_frame_info(task_ptr, &fk_code,
@@ -377,12 +380,11 @@ $if darwin {
 				else { FrameKind.unknown }
 			}
 			_, raw_host, raw_path, _ := split_uri_raw(raw_uri) or { '', '', '', '' }
-			resolve_native_protocol_request_async(ProtocolRequest{
+			base_req := ProtocolRequest{
 				uri:            raw_uri
 				method:         method
 				headers:        col.headers
 				raw_headers:    col.raw_headers
-				body:           body_bytes
 				range:          range_hdr
 				raw_range:      range_hdr
 				raw_host:       raw_host
@@ -390,17 +392,47 @@ $if darwin {
 				frame_kind:     fk
 				request_origin: req_origin
 				webview_id:     webview_id
-			}, fn [task_ptr] (resp ProtocolResponse) {
-				headers := darwin_scheme_headers(resp.mime_type, resp.headers)
-				body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
-				C.vulpi_darwin_scheme_reply(task_ptr, i32(resp.status), headers,
-					resp.file_path.str, resp.range_start, resp.range_end,
-					if resp.is_partial { i32(1) } else { i32(0) }, body_ptr,
-					i32(resp.body.len))
-				C.vulpi_darwin_release_headers(headers)
-			}, fn [task_ptr] (reason string) {
-				C.vulpi_darwin_scheme_fail(task_ptr, reason.str)
-			})
+			}
+			mut body_bytes := []u8{}
+			mut body_len := i32(0)
+			mut too_large := i32(0)
+			mut read_error := i32(0)
+			raw_body := C.vulpi_darwin_scheme_request_body(task_ptr, i32(max_body), &body_len,
+				&too_large, &read_error)
+			if read_error != 0 {
+				if raw_body != nil {
+					C.vulpi_darwin_free_bytes(raw_body)
+				}
+				on_darwin_scheme_reply(task_ptr, finalize_native_body_error(base_req,
+					400, 'Bad Request', 'request body read failed', 'body_read_error'))
+				return
+			}
+			if too_large != 0 {
+				if raw_body != nil {
+					C.vulpi_darwin_free_bytes(raw_body)
+				}
+				msg := format_payload_too_large_message(base_req, max_body)
+				on_darwin_scheme_reply(task_ptr, finalize_native_body_error(base_req,
+					413, 'Payload Too Large', msg, 'payload_too_large'))
+				return
+			}
+			if raw_body != nil && body_len > 0 {
+				body_bytes = []u8{len: int(body_len)}
+				C.memcpy(body_bytes.data, raw_body, int(body_len))
+			}
+			if raw_body != nil {
+				C.vulpi_darwin_free_bytes(raw_body)
+			}
+			full_req := ProtocolRequest{
+				...base_req
+				body: body_bytes
+			}
+			if len_err := validate_request_body_length(full_req) {
+				on_darwin_scheme_reply(task_ptr, len_err)
+				return
+			}
+			resolve_native_protocol_request_async_raw(full_req, task_ptr,
+				on_darwin_scheme_reply, on_darwin_scheme_fail)
 		}
 	}
 
@@ -715,20 +747,24 @@ $if darwin {
 			mut guard_state := GuardStatus{
 				disable_preconnect_active: (harden_mask & 1) != 0
 				disable_webrtc_active:     (harden_mask & 2) != 0
-				content_rules_active:      rules_json.trim_space() != ''
+				content_rules_active:      false
 			}
 			if cfg.strict_guards {
-				if (cfg.disable_link_preconnect && !guard_state.disable_preconnect_active)
-					|| (cfg.disable_webrtc && !guard_state.disable_webrtc_active) {
+				enforce_webview_strict_guards(cfg, guard_state, 'WKWebView') or {
 					reg.mu.lock()
 					reg.guards.delete(view_id)
 					reg.mu.unlock()
 					release_bridge_context(view_id)
 					C.vulpi_darwin_destroy(handle)
 					mark_window_closed(view_id)
-					return BackendError{
-						message: 'webview: strict_guards enabled and WKWebView hardening toggles failed'
-					}
+					return err
+				}
+			} else {
+				if cfg.disable_link_preconnect && !guard_state.disable_preconnect_active {
+					eprintln('vulpi: warning: disable_link_preconnect requested but unsupported by WKWebView runtime')
+				}
+				if cfg.disable_webrtc && !guard_state.disable_webrtc_active {
+					eprintln('vulpi: warning: disable_webrtc requested but unsupported by WKWebView runtime')
 				}
 			}
 			if rules_json.trim_space() != '' {
@@ -934,6 +970,9 @@ $if darwin {
 	}
 
 	// emit pushes a native-to-JS event via `window.__vulpi__.emit`.
+	// Note: unlike WebKitGTK's `webkit_web_view_evaluate_javascript`, macOS
+	// `WKWebView.evaluateJavaScript:completionHandler:` does not grant or consume
+	// transient user activation, so host evaluation preserves click activation.
 	pub fn (wv DarwinWebView) emit(event string, payload_json string) ! {
 		wv.eval(bridge_emit_script(event, payload_json))!
 	}
@@ -1299,9 +1338,20 @@ $if darwin {
 		return unsafe { C.vulpi_darwin_native_webview(wv.handle) }
 	}
 
-	// guard_status returns the runtime hardening guard status probed for this view.
+	// guard_status returns the live runtime hardening guard status for this view.
 	pub fn (wv DarwinWebView) guard_status() GuardStatus {
-		return wv.guards
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		mut rules_active := wv.guards.content_rules_active
+		if g := reg.guards[wv.view_id] {
+			rules_active = g.content_rules_active
+		}
+		reg.mu.unlock()
+		return GuardStatus{
+			disable_webrtc_active:     wv.guards.disable_webrtc_active
+			disable_preconnect_active: wv.guards.disable_preconnect_active
+			content_rules_active:      rules_active
+		}
 	}
 
 	// is_visible reports whether the underlying Cocoa window is currently visible.

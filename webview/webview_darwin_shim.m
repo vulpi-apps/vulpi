@@ -437,9 +437,10 @@ void vulpi_darwin_scheme_request_frame_info(void *task_ptr, int *out_frame_kind,
 }
 
 void *vulpi_darwin_scheme_request_body(void *task_ptr, int max_body_bytes,
-    int *out_len, int *out_too_large) {
+    int *out_len, int *out_too_large, int *out_read_error) {
 	if (out_len != NULL) *out_len = 0;
 	if (out_too_large != NULL) *out_too_large = 0;
+	if (out_read_error != NULL) *out_read_error = 0;
 	if (task_ptr == NULL || out_len == NULL) return NULL;
 	const NSUInteger maxBody = max_body_bytes > 0
 	    ? (NSUInteger)max_body_bytes
@@ -464,18 +465,31 @@ void *vulpi_darwin_scheme_request_body(void *task_ptr, int max_body_bytes,
 	NSMutableData *acc = [[NSMutableData alloc] init];
 	uint8_t tmp[8192];
 	BOOL tooLarge = NO;
+	BOOL readError = NO;
 	while ([acc length] <= maxBody) {
 		NSUInteger remaining = (maxBody + 1U) - [acc length];
 		NSUInteger cap = MIN(sizeof(tmp), remaining);
 		NSInteger n = [stream read:tmp maxLength:cap];
-		if (n <= 0) break;
+		if (n < 0) {
+			readError = YES;
+			break;
+		}
+		if (n == 0) break;
 		[acc appendBytes:tmp length:(NSUInteger)n];
 		if ([acc length] > maxBody) {
 			tooLarge = YES;
 			break;
 		}
 	}
+	if (!readError && [stream streamStatus] == NSStreamStatusError) {
+		readError = YES;
+	}
 	[stream close];
+	if (readError) {
+		if (out_read_error != NULL) *out_read_error = 1;
+		[acc release];
+		return NULL;
+	}
 	if (tooLarge) {
 		if (out_too_large != NULL) *out_too_large = 1;
 		[acc release];
@@ -493,14 +507,25 @@ void *vulpi_darwin_scheme_request_body(void *task_ptr, int max_body_bytes,
 	return buf;
 }
 
-// Read one bounded chunk at a time. Each NSData owns its buffer so WebKit
-// can retain a chunk after didReceiveData returns. Return a POSIX error if
-// the file cannot supply the full range already advertised in the response.
-static int vulpi_darwin_stream_range(id<WKURLSchemeTask> task, const char *path,
+// Read one bounded chunk at a time from an already-open descriptor, always
+// closing `fd` exactly once before returning.
+static int vulpi_darwin_stream_range_fd(id<WKURLSchemeTask> task, int fd,
     unsigned long long start, unsigned long long end) {
-	if (end < start || end > INT64_MAX) return EINVAL;
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0) return errno;
+	if (fd < 0) return EBADF;
+	if (end < start || end > INT64_MAX) {
+		close(fd);
+		return EINVAL;
+	}
+	struct stat info;
+	if (fstat(fd, &info) != 0) {
+		int err = errno;
+		close(fd);
+		return err;
+	}
+	if (!S_ISREG(info.st_mode)) {
+		close(fd);
+		return EACCES;
+	}
 	int error = 0;
 	while (start <= end) {
 		@autoreleasepool {
@@ -526,6 +551,44 @@ static int vulpi_darwin_stream_range(id<WKURLSchemeTask> task, const char *path,
 	}
 	close(fd);
 	return error;
+}
+
+// Open `path` (refusing symlinks and verifying device/inode when `nofollow` is
+// non-zero) and stream `[start..end]` via `vulpi_darwin_stream_range_fd`.
+static int vulpi_darwin_stream_range_nofollow(id<WKURLSchemeTask> task, const char *path,
+    int nofollow, unsigned long long expected_dev, unsigned long long expected_ino,
+    unsigned long long start, unsigned long long end) {
+	if (path == NULL || path[0] == '\0') return ENOENT;
+	if (end < start || end > INT64_MAX) return EINVAL;
+	int flags = O_RDONLY | O_CLOEXEC;
+	if (nofollow != 0) {
+		flags |= O_NOFOLLOW;
+	}
+	int fd = open(path, flags);
+	if (fd < 0) return errno;
+	struct stat info;
+	if (fstat(fd, &info) != 0) {
+		int err = errno;
+		close(fd);
+		return err;
+	}
+	if (!S_ISREG(info.st_mode)) {
+		close(fd);
+		return EACCES;
+	}
+	if (nofollow != 0 && (expected_dev != 0 || expected_ino != 0)) {
+		if ((unsigned long long)info.st_dev != expected_dev ||
+		    (unsigned long long)info.st_ino != expected_ino) {
+			close(fd);
+			return EACCES;
+		}
+	}
+	return vulpi_darwin_stream_range_fd(task, fd, start, end);
+}
+
+static int vulpi_darwin_stream_range(id<WKURLSchemeTask> task, const char *path,
+    unsigned long long start, unsigned long long end) {
+	return vulpi_darwin_stream_range_nofollow(task, path, 0, 0, 0, start, end);
 }
 
 typedef struct VulpiDarwinHandle VulpiDarwinHandle;
@@ -816,68 +879,154 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 }
 @end
 
-static int vulpi_darwin_harden_preferences(WKWebViewConfiguration *config,
-    int disable_preconnect, int disable_webrtc) {
+static int vulpi_darwin_read_bool_selector(id target, SEL sel, BOOL *out_val) {
+	if (target == nil || sel == NULL || ![target respondsToSelector:sel]) return 0;
+	NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+	if (sig == nil || [sig methodReturnLength] < sizeof(BOOL)) return 0;
+	NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+	[inv setTarget:target];
+	[inv setSelector:sel];
+	[inv invoke];
+	BOOL val = YES;
+	[inv getReturnValue:&val];
+	if (out_val != NULL) *out_val = val;
+	return 1;
+}
+
+static int vulpi_darwin_disable_and_verify_feature(WKPreferences *prefs, SEL setFeatSel,
+    SEL getFeatSel, id feat) {
+	if (prefs == nil || feat == nil) return 0;
+	NSMethodSignature *setSig = [prefs methodSignatureForSelector:setFeatSel];
+	NSMethodSignature *getSig = [prefs methodSignatureForSelector:getFeatSel];
+	if (setSig == nil || getSig == nil || [getSig methodReturnLength] < sizeof(BOOL)) return 0;
+	NSInvocation *setInv = [NSInvocation invocationWithMethodSignature:setSig];
+	[setInv setTarget:prefs];
+	[setInv setSelector:setFeatSel];
+	BOOL val = NO;
+	[setInv setArgument:&val atIndex:2];
+	[setInv setArgument:&feat atIndex:3];
+	[setInv invoke];
+
+	NSInvocation *getInv = [NSInvocation invocationWithMethodSignature:getSig];
+	[getInv setTarget:prefs];
+	[getInv setSelector:getFeatSel];
+	[getInv setArgument:&feat atIndex:2];
+	[getInv invoke];
+	BOOL enabled = YES;
+	[getInv getReturnValue:&enabled];
+	return enabled ? 0 : 1;
+}
+
+static int vulpi_darwin_harden_preferences_with_features(WKWebViewConfiguration *config,
+    int disable_preconnect, int disable_webrtc,
+    const char *preconnect_key, const char *webrtc_key) {
 	if (config == nil || config.preferences == nil) return 0;
 	int preconnect_ok = 0;
 	int webrtc_ok = 0;
+	NSString *reqPreconnect = (preconnect_key != NULL && preconnect_key[0] != '\0')
+	    ? [NSString stringWithUTF8String:preconnect_key]
+	    : @"LinkPreconnect";
+	NSString *reqWebrtc = (webrtc_key != NULL && webrtc_key[0] != '\0')
+	    ? [NSString stringWithUTF8String:webrtc_key]
+	    : @"PeerConnectionEnabled";
 	@try {
+		int webrtc_setter_found = 0;
+		int webrtc_setter_ok = 0;
 		if (disable_webrtc) {
-			SEL sel = NSSelectorFromString(@"_setPeerConnectionEnabled:");
-			if ([config.preferences respondsToSelector:sel]) {
-				NSMethodSignature *sig = [config.preferences methodSignatureForSelector:sel];
+			SEL setSel = NSSelectorFromString(@"_setPeerConnectionEnabled:");
+			SEL getSel = NSSelectorFromString(@"_isPeerConnectionEnabled");
+			if (![config.preferences respondsToSelector:getSel]) {
+				getSel = NSSelectorFromString(@"_peerConnectionEnabled");
+			}
+			if ([config.preferences respondsToSelector:setSel] &&
+			    [config.preferences respondsToSelector:getSel]) {
+				NSMethodSignature *sig = [config.preferences methodSignatureForSelector:setSel];
 				if (sig != nil) {
+					webrtc_setter_found = 1;
 					NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
 					[inv setTarget:config.preferences];
-					[inv setSelector:sel];
+					[inv setSelector:setSel];
 					BOOL val = NO;
 					[inv setArgument:&val atIndex:2];
 					[inv invoke];
-					webrtc_ok = 1;
-				}
-			}
-		}
-		SEL featListSel = NSSelectorFromString(@"_features");
-		SEL setFeatSel = NSSelectorFromString(@"_setEnabled:forFeature:");
-		Class wkPrefClass = [WKPreferences class];
-		if ([wkPrefClass respondsToSelector:featListSel] &&
-		    [config.preferences respondsToSelector:setFeatSel]) {
-			NSArray *features = [wkPrefClass performSelector:featListSel];
-			for (id feat in features) {
-				NSString *ident = [feat valueForKey:@"key"];
-				if (ident == nil && [feat respondsToSelector:NSSelectorFromString(@"identifier")]) {
-					ident = [feat performSelector:NSSelectorFromString(@"identifier")];
-				}
-				if (ident == nil) continue;
-				BOOL disable = NO;
-				if (disable_preconnect && ([ident isEqualToString:@"LinkPreconnect"] ||
-				    [ident isEqualToString:@"LinkPreconnectEarlyHintsEnabled"])) {
-					disable = YES;
-					preconnect_ok = 1;
-				}
-				if (disable_webrtc && ([ident isEqualToString:@"PeerConnectionEnabled"] ||
-				    [ident isEqualToString:@"WebRTC"])) {
-					disable = YES;
-					webrtc_ok = 1;
-				}
-				if (disable) {
-					NSMethodSignature *sig = [config.preferences methodSignatureForSelector:setFeatSel];
-					if (sig != nil) {
-						NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-						[inv setTarget:config.preferences];
-						[inv setSelector:setFeatSel];
-						BOOL val = NO;
-						[inv setArgument:&val atIndex:2];
-						[inv setArgument:&feat atIndex:3];
-						[inv invoke];
+					BOOL enabled = YES;
+					if (vulpi_darwin_read_bool_selector(config.preferences, getSel, &enabled) && !enabled) {
+						webrtc_setter_ok = 1;
 					}
 				}
 			}
 		}
+		int has_feature_api = 0;
+		int preconnect_found = 0;
+		int preconnect_all_off = 1;
+		int webrtc_feat_found = 0;
+		int webrtc_feats_all_off = 1;
+		SEL featListSel = NSSelectorFromString(@"_features");
+		SEL setFeatSel = NSSelectorFromString(@"_setEnabled:forFeature:");
+		SEL getFeatSel = NSSelectorFromString(@"_isEnabledForFeature:");
+		Class wkPrefClass = [WKPreferences class];
+		if ([wkPrefClass respondsToSelector:featListSel] &&
+		    [config.preferences respondsToSelector:setFeatSel] &&
+		    [config.preferences respondsToSelector:getFeatSel]) {
+			NSArray *features = [wkPrefClass performSelector:featListSel];
+			if (features != nil) {
+				has_feature_api = 1;
+				for (id feat in features) {
+					NSString *ident = [feat valueForKey:@"key"];
+					if (ident == nil && [feat respondsToSelector:NSSelectorFromString(@"identifier")]) {
+						ident = [feat performSelector:NSSelectorFromString(@"identifier")];
+					}
+					if (ident == nil) continue;
+					if (disable_preconnect) {
+						BOOL isPrimary = [ident isEqualToString:reqPreconnect];
+						BOOL isSecondary = [ident isEqualToString:@"LinkPreconnectEarlyHintsEnabled"] ||
+						    [ident isEqualToString:@"LinkPreconnectEarlyHints"];
+						if (isPrimary || isSecondary) {
+							if (!vulpi_darwin_disable_and_verify_feature(config.preferences,
+							    setFeatSel, getFeatSel, feat)) {
+								preconnect_all_off = 0;
+							} else if (isPrimary) {
+								preconnect_found = 1;
+							}
+						}
+					}
+					if (disable_webrtc) {
+						BOOL isPrimary = [ident isEqualToString:reqWebrtc];
+						BOOL isSecondary = [ident isEqualToString:@"WebRTC"] ||
+						    [ident isEqualToString:@"WebRTCEncodedTransformEnabled"];
+						if (isPrimary || isSecondary) {
+							if (!vulpi_darwin_disable_and_verify_feature(config.preferences,
+							    setFeatSel, getFeatSel, feat)) {
+								webrtc_feats_all_off = 0;
+							} else if (isPrimary) {
+								webrtc_feat_found = 1;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (disable_preconnect && has_feature_api && preconnect_found && preconnect_all_off) {
+			preconnect_ok = 1;
+		}
+		if (disable_webrtc) {
+			int setter_pass = !webrtc_setter_found || webrtc_setter_ok;
+			if ((webrtc_setter_ok || webrtc_feat_found) && setter_pass && webrtc_feats_all_off) {
+				webrtc_ok = 1;
+			}
+		}
 	} @catch (NSException *ex) {
 		(void)ex;
+		preconnect_ok = 0;
+		webrtc_ok = 0;
 	}
 	return (preconnect_ok ? 1 : 0) | (webrtc_ok ? 2 : 0);
+}
+
+static int vulpi_darwin_harden_preferences(WKWebViewConfiguration *config,
+    int disable_preconnect, int disable_webrtc) {
+	return vulpi_darwin_harden_preferences_with_features(config, disable_preconnect,
+	    disable_webrtc, "LinkPreconnect", "PeerConnectionEnabled");
 }
 
 // vulpi_darwin_os_version writes the macOS major/minor/patch version used by
@@ -948,28 +1097,31 @@ static void vulpi_darwin_add_header(void *headers, const char *name, size_t name
 	if (key != nil) [key release];
 }
 
-// vulpi_darwin_scheme_reply completes a WKURLSchemeTask (sync or async),
-// marshaling back to the main thread if invoked off-thread, guarding against
-// `stopURLSchemeTask:` cancellation, and balancing `startURLSchemeTask:` retain.
-void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const char *file_path,
+// vulpi_darwin_scheme_reply_ex completes a WKURLSchemeTask (sync or async),
+// supporting already-open descriptors (`file_fd`), `O_NOFOLLOW` + dev/ino
+// checks, and exact single-close descriptor ownership including on cancel.
+void vulpi_darwin_scheme_reply_ex(void *task_ptr, int status, void *headers, const char *file_path,
+    int file_fd, int file_nofollow, unsigned long long file_dev, unsigned long long file_inode,
     unsigned long long range_start, unsigned long long range_end, int is_partial,
     const void *body, int body_len) {
 	(void)is_partial;
 	if (task_ptr == NULL) {
+		if (file_fd >= 0) {
+			close(file_fd);
+		}
 		return;
 	}
 	@autoreleasepool {
 		vulpi_darwin_ensure_globals();
 		id<WKURLSchemeTask> task = (id<WKURLSchemeTask>)task_ptr;
-		// `headers` arrives autoreleased from vulpi_darwin_scheme_headers; copy/retain
-		// it so `done_release:` balances ownership without over-releasing the pool.
 		NSDictionary *hdrs = headers != NULL ? [(NSDictionary *)headers copy] : nil;
-		NSString *fpCopy = (file_path != NULL && file_path[0] != '\0')
+		NSString *fpCopy = (file_fd < 0 && file_path != NULL && file_path[0] != '\0')
 		    ? [[NSString alloc] initWithUTF8String:file_path]
 		    : nil;
-		NSData *bodyCopy = (fpCopy == nil && body != NULL && body_len > 0)
+		NSData *bodyCopy = (file_fd < 0 && fpCopy == nil && body != NULL && body_len > 0)
 		    ? [[NSData alloc] initWithBytes:body length:(NSUInteger)body_len]
 		    : nil;
+		__block int ownedFd = file_fd;
 
 		void (^finishBlock)(void) = ^{
 			@autoreleasepool {
@@ -992,9 +1144,20 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const 
 					[task didReceiveResponse:resp];
 					[resp release];
 
-					if (fpCopy != nil) {
+					if (ownedFd >= 0) {
+						int fd = ownedFd;
+						ownedFd = -1;
+						int error = vulpi_darwin_stream_range_fd(task, fd, range_start, range_end);
+						if (error != 0) {
+							[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
+							goto done_release;
+						}
+					} else if (fpCopy != nil) {
 						const char *fpUtf8 = [fpCopy UTF8String];
-						int error = fpUtf8 != NULL ? vulpi_darwin_stream_range(task, fpUtf8, range_start, range_end) : ENOENT;
+						int error = fpUtf8 != NULL
+						    ? vulpi_darwin_stream_range_nofollow(task, fpUtf8, file_nofollow,
+						        file_dev, file_inode, range_start, range_end)
+						    : ENOENT;
 						if (error != 0) {
 							[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
 							goto done_release;
@@ -1006,6 +1169,10 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const 
 					[task didFinish];
 				}
 			done_release:
+				if (ownedFd >= 0) {
+					close(ownedFd);
+					ownedFd = -1;
+				}
 				if (hdrs != nil) [hdrs release];
 				if (fpCopy != nil) [fpCopy release];
 				if (bodyCopy != nil) [bodyCopy release];
@@ -1019,6 +1186,16 @@ void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const 
 			dispatch_async(dispatch_get_main_queue(), finishBlock);
 		}
 	}
+}
+
+// vulpi_darwin_scheme_reply completes a WKURLSchemeTask (sync or async),
+// marshaling back to the main thread if invoked off-thread, guarding against
+// `stopURLSchemeTask:` cancellation, and balancing `startURLSchemeTask:` retain.
+void vulpi_darwin_scheme_reply(void *task_ptr, int status, void *headers, const char *file_path,
+    unsigned long long range_start, unsigned long long range_end, int is_partial,
+    const void *body, int body_len) {
+	vulpi_darwin_scheme_reply_ex(task_ptr, status, headers, file_path, -1, 0, 0, 0,
+	    range_start, range_end, is_partial, body, body_len);
 }
 
 // vulpi_darwin_scheme_fail fails a WKURLSchemeTask with an NSError safely.

@@ -66,8 +66,16 @@ pub type RawBinaryHandler = fn (req BinaryRequest) ![]u8
 // When `err_msg` is empty, `result` holds the handler return value.
 pub type AsyncCallback = fn (id string, result string, err_msg string)
 
+// AsyncUserCallback receives the outcome of an asynchronous dispatch along
+// with an opaque `user_data` pointer so callers can avoid capturing closures.
+pub type AsyncUserCallback = fn (user_data voidptr, id string, result string, err_msg string)
+
 // RawBinaryCallback receives the raw bytes or error of an asynchronous binary dispatch.
 pub type RawBinaryCallback = fn (data []u8, err_msg string)
+
+// RawBinaryUserCallback receives the raw bytes or error of an asynchronous
+// binary dispatch along with an opaque `user_data` pointer.
+pub type RawBinaryUserCallback = fn (user_data voidptr, data []u8, err_msg string)
 
 // CancelHook is invoked when `Router.cancel(id)` runs so attached runtimes
 // can cancel active stream runs and emit a single terminal frame (`IPC-8`).
@@ -95,6 +103,7 @@ struct DispatchTarget {
 	raw_binary_handler RawBinaryHandler = unsafe { nil }
 	binary_store       &BinaryStore     = unsafe { nil }
 	binary_seq         u64
+	max_binary_bytes   int
 }
 
 @[heap]
@@ -127,15 +136,34 @@ struct DispatchResult {
 	err_msg string
 }
 
-// DispatchJob is a single queued item for `DispatchQueue`.
+// DispatchJob is a single heap-allocated queued item for `DispatchQueue`.
+// Passing a pointer through the channel lets workers clear payload slices
+// immediately on completion so consumed channel slots never pin large bodies.
+@[heap]
 struct DispatchJob {
-	msg        Message
-	timeout_ms i64
-	cb         AsyncCallback = unsafe { nil }
-	is_bin     bool
-	bin_req    BinaryRequest
-	bin_cb     RawBinaryCallback = unsafe { nil }
-	stop       bool
+mut:
+	msg           Message
+	timeout_ms    i64
+	cb            AsyncCallback     = unsafe { nil }
+	user_data     voidptr           = unsafe { nil }
+	user_cb       AsyncUserCallback = unsafe { nil }
+	is_bin        bool
+	bin_req       BinaryRequest
+	bin_cb        RawBinaryCallback     = unsafe { nil }
+	bin_user_data voidptr               = unsafe { nil }
+	bin_user_cb   RawBinaryUserCallback = unsafe { nil }
+	stop          bool
+}
+
+fn (mut j DispatchJob) clear() {
+	j.msg = Message{}
+	j.cb = unsafe { nil }
+	j.user_data = unsafe { nil }
+	j.user_cb = unsafe { nil }
+	j.bin_req = BinaryRequest{}
+	j.bin_cb = unsafe { nil }
+	j.bin_user_data = unsafe { nil }
+	j.bin_user_cb = unsafe { nil }
 }
 
 // RouterState holds the heap-allocated, mutex-protected state shared
@@ -150,6 +178,7 @@ mut:
 	raw_binary_handlers map[string]RawBinaryHandler
 	binary_store        &BinaryStore = unsafe { nil }
 	binary_seq          u64
+	max_payload_bytes   int
 	pending             map[string]Message
 	pending_meta        map[string]PendingMeta
 	active_requests     map[string]bool
@@ -187,7 +216,7 @@ mut:
 pub struct DispatchQueue {
 mut:
 	router      Router
-	jobs        chan DispatchJob
+	jobs        chan &DispatchJob
 	workers     []thread
 	worker_tids []u64
 	worker_num  int
@@ -377,6 +406,24 @@ pub fn (r Router) copy_handlers(commands []string, mut dst Router) ! {
 	}
 }
 
+// set_max_payload_bytes configures the maximum binary envelope decode size for
+// `r` (`<= 0` resets to `default_max_binary_bytes`).
+pub fn (mut r Router) set_max_payload_bytes(max_bytes int) {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.max_payload_bytes = if max_bytes > 0 { max_bytes } else { 0 }
+}
+
+// max_payload_bytes returns the configured binary envelope decode limit for `r`
+// (falling back to `default_max_binary_bytes` when unset).
+pub fn (r Router) max_payload_bytes() int {
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	return if st.max_payload_bytes > 0 { st.max_payload_bytes } else { default_max_binary_bytes }
+}
+
 // lookup_dispatch_target resolves the handler kind and metadata for `command`
 // while verifying `id` is not cancelled, releasing the lock before invocation.
 fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget {
@@ -401,13 +448,19 @@ fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget 
 			async_handler: ah
 		}
 	}
+	max_bin := if st.max_payload_bytes > 0 {
+		st.max_payload_bytes
+	} else {
+		default_max_binary_bytes
+	}
 	if bh := st.binary_handlers[command] {
 		st.binary_seq++
 		return DispatchTarget{
-			kind:           .binary
-			binary_handler: bh
-			binary_store:   st.binary_store
-			binary_seq:     st.binary_seq
+			kind:             .binary
+			binary_handler:   bh
+			binary_store:     st.binary_store
+			binary_seq:       st.binary_seq
+			max_binary_bytes: max_bin
 		}
 	}
 	if rbh := st.raw_binary_handlers[command] {
@@ -417,6 +470,7 @@ fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget 
 			raw_binary_handler: rbh
 			binary_store:       st.binary_store
 			binary_seq:         st.binary_seq
+			max_binary_bytes:   max_bin
 		}
 	}
 	return error('ipc: unknown command "${command}"')
@@ -424,13 +478,12 @@ fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget 
 
 fn invoke_binary_target(target DispatchTarget, msg Message) !string {
 	bytes := if target.kind == .raw_binary {
-		req := decode_binary_request(msg.payload, default_max_binary_bytes) or {
-			BinaryRequest{
-				id:        msg.id
-				mime_type: 'application/octet-stream'
-				data:      msg.payload.bytes()
-			}
+		limit := if target.max_binary_bytes > 0 {
+			target.max_binary_bytes
+		} else {
+			default_max_binary_bytes
 		}
+		req := decode_binary_request(msg.payload, limit)!
 		target.raw_binary_handler(req)!
 	} else {
 		target.binary_handler(msg)!
@@ -554,13 +607,12 @@ pub fn (r Router) dispatch_binary_raw(command string, msg_id string, data []u8, 
 pub fn (r Router) dispatch_binary(msg Message) ![]u8 {
 	target := r.lookup_dispatch_target(msg.id, msg.command)!
 	if target.kind == .raw_binary {
-		req := decode_binary_request(msg.payload, default_max_binary_bytes) or {
-			BinaryRequest{
-				id:        msg.id
-				mime_type: 'application/octet-stream'
-				data:      msg.payload.bytes()
-			}
+		limit := if target.max_binary_bytes > 0 {
+			target.max_binary_bytes
+		} else {
+			default_max_binary_bytes
 		}
+		req := decode_binary_request(msg.payload, limit)!
 		return target.raw_binary_handler(req)
 	}
 	if target.kind != .binary {
@@ -714,7 +766,7 @@ pub fn new_dispatch_queue(router Router, workers int, queue_cap int) !&DispatchQ
 	}
 	mut q := &DispatchQueue{
 		router:      router
-		jobs:        chan DispatchJob{cap: queue_cap}
+		jobs:        chan &DispatchJob{cap: queue_cap}
 		worker_tids: []u64{len: workers, init: 0}
 		worker_num:  workers
 		queue_cap:   queue_cap
@@ -751,52 +803,65 @@ fn (mut q DispatchQueue) finish_in_flight() {
 	q.mu.unlock()
 }
 
-fn run_dispatch_job(mut q DispatchQueue, router Router, job DispatchJob) {
+fn notify_dispatch_reply(cb AsyncCallback, user_cb AsyncUserCallback, user_data voidptr, id string, result string, err_msg string) {
+	if user_cb != unsafe { nil } {
+		user_cb(user_data, id, result, err_msg)
+	} else if cb != unsafe { nil } {
+		cb(id, result, err_msg)
+	}
+}
+
+fn run_dispatch_job(mut q DispatchQueue, router Router, mut job DispatchJob) {
 	q.mu.lock()
 	q.in_flight++
 	q.mu.unlock()
+	msg_id := job.msg.id
 	defer {
+		job.clear()
 		q.finish_in_flight()
-		router.mark_active_request(job.msg.id, false)
+		router.mark_active_request(msg_id, false)
 	}
 	if job.is_bin {
-		bytes := router.dispatch_binary_raw(job.msg.command, job.msg.id, job.bin_req.data,
+		bin_cb := job.bin_cb
+		bin_user_cb := job.bin_user_cb
+		bin_user_data := job.bin_user_data
+		bytes := router.dispatch_binary_raw(job.msg.command, msg_id, job.bin_req.data,
 			job.bin_req.headers, job.bin_req.args_json) or {
-			if job.bin_cb != unsafe { nil } {
-				job.bin_cb([]u8{}, err.msg())
+			if bin_user_cb != unsafe { nil } {
+				bin_user_cb(bin_user_data, []u8{}, err.msg())
+			} else if bin_cb != unsafe { nil } {
+				bin_cb([]u8{}, err.msg())
 			}
 			return
 		}
-		if job.bin_cb != unsafe { nil } {
-			job.bin_cb(bytes, '')
+		if bin_user_cb != unsafe { nil } {
+			bin_user_cb(bin_user_data, bytes, '')
+		} else if bin_cb != unsafe { nil } {
+			bin_cb(bytes, '')
 		}
 		return
 	}
-	target := router.lookup_dispatch_target(job.msg.id, job.msg.command) or {
-		if job.cb != unsafe { nil } {
-			job.cb(job.msg.id, '', err.msg())
-		}
+	cb := job.cb
+	user_cb := job.user_cb
+	user_data := job.user_data
+	target := router.lookup_dispatch_target(msg_id, job.msg.command) or {
+		notify_dispatch_reply(cb, user_cb, user_data, msg_id, '', err.msg())
 		return
 	}
 	if target.kind == .async {
 		mut once := &AsyncReplyOnce{}
-		cb := job.cb
-		msg_id := job.msg.id
 		if job.timeout_ms <= 0 {
-			target.async_handler(job.msg, fn [mut once, cb, msg_id, router] (result string, err_msg string) {
+			target.async_handler(job.msg, fn [mut once, cb, user_cb, user_data, msg_id, router] (result string, err_msg string) {
 				if !once.try_claim() {
 					return
 				}
 				if msg_id != '' && router.is_cancelled(msg_id) {
 					router.evict_pending(msg_id)
-					if cb != unsafe { nil } {
-						cb(msg_id, '', 'ipc: request "${msg_id}" was cancelled')
-					}
+					notify_dispatch_reply(cb, user_cb, user_data, msg_id, '',
+						'ipc: request "${msg_id}" was cancelled')
 					return
 				}
-				if cb != unsafe { nil } {
-					cb(msg_id, result, err_msg)
-				}
+				notify_dispatch_reply(cb, user_cb, user_data, msg_id, result, err_msg)
 			})
 			return
 		}
@@ -812,7 +877,7 @@ fn run_dispatch_job(mut q DispatchQueue, router Router, job DispatchJob) {
 				err_msg: err_msg
 			}
 		})
-		spawn fn [mut once, ch, cb, msg_id, router, t_ms] () {
+		spawn fn [mut once, ch, cb, user_cb, user_data, msg_id, router, t_ms] () {
 			mut timed_out := false
 			mut outcome := DispatchResult{}
 			select {
@@ -826,37 +891,29 @@ fn run_dispatch_job(mut q DispatchQueue, router Router, job DispatchJob) {
 			if timed_out {
 				once.try_claim()
 				router.evict_pending(msg_id)
-				if cb != unsafe { nil } {
-					cb(msg_id, '', 'ipc: request "${msg_id}" timed out after ${t_ms}ms')
-				}
+				notify_dispatch_reply(cb, user_cb, user_data, msg_id, '',
+					'ipc: request "${msg_id}" timed out after ${t_ms}ms')
 				return
 			}
 			if msg_id != '' && router.is_cancelled(msg_id) {
 				router.evict_pending(msg_id)
-				if cb != unsafe { nil } {
-					cb(msg_id, '', 'ipc: request "${msg_id}" was cancelled')
-				}
+				notify_dispatch_reply(cb, user_cb, user_data, msg_id, '',
+					'ipc: request "${msg_id}" was cancelled')
 				return
 			}
-			if cb != unsafe { nil } {
-				if outcome.ok {
-					cb(msg_id, outcome.result, '')
-				} else {
-					cb(msg_id, '', outcome.err_msg)
-				}
+			if outcome.ok {
+				notify_dispatch_reply(cb, user_cb, user_data, msg_id, outcome.result, '')
+			} else {
+				notify_dispatch_reply(cb, user_cb, user_data, msg_id, '', outcome.err_msg)
 			}
 		}()
 		return
 	}
 	res := router.dispatch_with_timeout(job.msg, job.timeout_ms) or {
-		if job.cb != unsafe { nil } {
-			job.cb(job.msg.id, '', err.msg())
-		}
+		notify_dispatch_reply(cb, user_cb, user_data, msg_id, '', err.msg())
 		return
 	}
-	if job.cb != unsafe { nil } {
-		job.cb(job.msg.id, res, '')
-	}
+	notify_dispatch_reply(cb, user_cb, user_data, msg_id, res, '')
 }
 
 // dispatch_worker consumes queued IPC jobs until `jobs` closes or a stop sentinel arrives.
@@ -870,11 +927,11 @@ fn dispatch_worker(mut q DispatchQueue, worker_idx int) {
 	jobs := q.jobs
 	q.mu.unlock()
 	for {
-		job := <-jobs or { return }
-		if job.stop {
+		mut job := <-jobs or { return }
+		if job == unsafe { nil } || job.stop {
 			return
 		}
-		run_dispatch_job(mut q, router, job)
+		run_dispatch_job(mut q, router, mut job)
 	}
 }
 
@@ -887,10 +944,38 @@ pub fn (mut q DispatchQueue) submit(msg Message, timeout_ms i64, cb AsyncCallbac
 		return error('ipc: dispatch queue is closed')
 	}
 	q.router.mark_active_request(msg.id, true)
-	job := DispatchJob{
+	job := &DispatchJob{
 		msg:        msg
 		timeout_ms: timeout_ms
 		cb:         cb
+	}
+	select {
+		q.jobs <- job {
+			q.mu.unlock()
+			return
+		}
+		else {
+			q.mu.unlock()
+			q.router.mark_active_request(msg.id, false)
+			return error('ipc: dispatch queue is full')
+		}
+	}
+}
+
+// submit_with_data enqueues `msg` onto the worker pool and delivers the result
+// through a non-capturing `AsyncUserCallback` paired with `user_data`.
+pub fn (mut q DispatchQueue) submit_with_data(msg Message, timeout_ms i64, user_data voidptr, cb AsyncUserCallback) ! {
+	q.mu.lock()
+	if q.closed {
+		q.mu.unlock()
+		return error('ipc: dispatch queue is closed')
+	}
+	q.router.mark_active_request(msg.id, true)
+	job := &DispatchJob{
+		msg:        msg
+		timeout_ms: timeout_ms
+		user_data:  user_data
+		user_cb:    cb
 	}
 	select {
 		q.jobs <- job {
@@ -913,7 +998,7 @@ pub fn (mut q DispatchQueue) submit_binary(command string, msg_id string, data [
 		return error('ipc: dispatch queue is closed')
 	}
 	q.router.mark_active_request(msg_id, true)
-	job := DispatchJob{
+	job := &DispatchJob{
 		msg:     Message{
 			id:      msg_id
 			command: command
@@ -926,6 +1011,43 @@ pub fn (mut q DispatchQueue) submit_binary(command string, msg_id string, data [
 			data:      data
 		}
 		bin_cb:  cb
+	}
+	select {
+		q.jobs <- job {
+			q.mu.unlock()
+			return
+		}
+		else {
+			q.mu.unlock()
+			q.router.mark_active_request(msg_id, false)
+			return error('ipc: dispatch queue is full')
+		}
+	}
+}
+
+// submit_binary_with_data enqueues a raw binary command execution and delivers
+// the outcome through a non-capturing `RawBinaryUserCallback` paired with `user_data`.
+pub fn (mut q DispatchQueue) submit_binary_with_data(command string, msg_id string, data []u8, headers map[string]string, args_json string, user_data voidptr, cb RawBinaryUserCallback) ! {
+	q.mu.lock()
+	if q.closed {
+		q.mu.unlock()
+		return error('ipc: dispatch queue is closed')
+	}
+	q.router.mark_active_request(msg_id, true)
+	job := &DispatchJob{
+		msg:           Message{
+			id:      msg_id
+			command: command
+		}
+		is_bin:        true
+		bin_req:       BinaryRequest{
+			id:        msg_id
+			headers:   headers
+			args_json: args_json
+			data:      data
+		}
+		bin_user_data: user_data
+		bin_user_cb:   cb
 	}
 	select {
 		q.jobs <- job {

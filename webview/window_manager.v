@@ -92,6 +92,17 @@ fn release_bridge_context(view_id u64) {
 	mgr.bridge_ctxs.delete(view_id)
 }
 
+// lookup_bridge_context returns the pinned `BridgeContext` for `view_id`, or nil.
+fn lookup_bridge_context(view_id u64) &BridgeContext {
+	if view_id == 0 {
+		return unsafe { nil }
+	}
+	mut mgr := unsafe { g_window_manager }
+	mgr.mu.lock()
+	defer { mgr.mu.unlock() }
+	return mgr.bridge_ctxs[view_id] or { unsafe { nil } }
+}
+
 // retained_bridge_count returns the number of currently pinned BridgeContexts.
 pub fn retained_bridge_count() int {
 	mut mgr := unsafe { g_window_manager }

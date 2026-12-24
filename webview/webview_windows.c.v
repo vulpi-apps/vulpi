@@ -25,6 +25,9 @@ $if windows {
 	// vulpi_wv2_scheme_request_body copies incoming request body bytes (`vulpi_wv2_free_bytes`).
 	fn C.vulpi_wv2_scheme_request_body(req_ctx voidptr, out_len &i32) voidptr
 
+	// vulpi_wv2_scheme_request_body_status reports body overflow or stream read errors.
+	fn C.vulpi_wv2_scheme_request_body_status(req_ctx voidptr, out_too_large &i32, out_read_error &i32)
+
 	// vulpi_wv2_scheme_reply completes a WebResourceRequested event (sync or async deferral).
 	fn C.vulpi_wv2_scheme_reply(req_ctx voidptr, status i32, reason &char, mime_type &char, headers_block &char, file_path &char, range_start u64, range_end u64, is_partial i32, body voidptr, body_len i32)
 

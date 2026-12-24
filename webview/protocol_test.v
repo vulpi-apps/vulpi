@@ -291,7 +291,7 @@ fn test_binary_response_headers_follow_current_origin_without_asset_csp() ! {
 	assert 'Access-Control-Allow-Origin' !in second.headers
 	assert 'Access-Control-Expose-Headers' !in second.headers
 	assert first.headers['Access-Control-Allow-Origin'] == 'https://app.example'
-	assert first.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+	assert first.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-Vulpi-Error-Code'
 	assert first.headers['Content-Type'] == 'image/png'
 	assert 'Content-Security-Policy' !in first.headers
 }
@@ -973,7 +973,7 @@ fn test_http_range_rfc9110_and_mime_sniffing_and_cors_expose() ! {
 		r := reg.resolve_request(ProtocolRequest{ uri: 'vulpi://app/data.bin', range: ignored })!
 		assert r.status == 200, 'expected 200 for "${ignored}", got ${r.status}'
 		assert r.body.bytestr() == '0123456789'
-		assert r.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+		assert r.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-Vulpi-Error-Code'
 	}
 
 	// Valid single range beyond EOF returns 416.
@@ -1023,7 +1023,7 @@ fn test_async_scheme_handler_and_request_headers_body_options() ! {
 	})!
 	assert post_resp.status == 200
 	assert post_resp.body.bytestr() == 'POST:v42:payload-body'
-	assert post_resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type'
+	assert post_resp.headers['Access-Control-Expose-Headers'] == 'Content-Range, Accept-Ranges, Content-Length, Content-Type, X-Vulpi-Error-Code'
 
 	opt_resp := reg.resolve_request(ProtocolRequest{
 		uri:     'api://localhost/submit'

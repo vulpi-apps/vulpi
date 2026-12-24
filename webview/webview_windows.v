@@ -134,6 +134,27 @@ $if windows {
 
 	// on_windows_scheme_request serves `vulpi://` and custom schemes via `ProtocolRegistry`
 	// with async `ICoreWebView2Deferral` support.
+	fn on_windows_scheme_reply(req_ctx voidptr, resp ProtocolResponse) {
+		unsafe {
+			hdr_block := format_http_headers_block(resp.headers)
+			body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
+			C.vulpi_wv2_scheme_reply(req_ctx, i32(resp.status), resp.reason.str,
+				resp.mime_type.str, hdr_block.str, resp.file_path.str,
+				resp.range_start, resp.range_end,
+				if resp.is_partial { i32(1) } else { i32(0) }, body_ptr,
+				i32(resp.body.len))
+		}
+	}
+
+	fn on_windows_scheme_fail(req_ctx voidptr, reason string) {
+		unsafe {
+			msg := reason.bytes()
+			C.vulpi_wv2_scheme_reply(req_ctx, i32(400), c'Bad Request',
+				c'text/plain; charset=utf-8', c'', c'', 0, 0, i32(0),
+				voidptr(msg.data), i32(msg.len))
+		}
+	}
+
 	fn on_windows_scheme_request(ctx_ptr voidptr, req_ctx voidptr, c_uri &char, c_method &char, c_range &char) {
 		unsafe {
 			if req_ctx == nil || c_uri == nil {
@@ -148,16 +169,6 @@ $if windows {
 			if range_hdr != '' && 'Range' !in col.headers {
 				col.headers['Range'] = range_hdr
 			}
-			mut body_bytes := []u8{}
-			mut body_len := i32(0)
-			raw_body := C.vulpi_wv2_scheme_request_body(req_ctx, &body_len)
-			if raw_body != nil && body_len > 0 {
-				body_bytes = []u8{len: int(body_len)}
-				C.memcpy(body_bytes.data, raw_body, int(body_len))
-			}
-			if raw_body != nil {
-				C.vulpi_wv2_free_bytes(raw_body)
-			}
 			mut fk_code := i32(0)
 			mut orig_buf := [512]u8{}
 			C.vulpi_wv2_scheme_request_frame_info(req_ctx, &fk_code,
@@ -170,16 +181,19 @@ $if windows {
 			}
 			_, raw_host, raw_path, _ := split_uri_raw(raw_uri) or { '', '', '', '' }
 			mut webview_id := u64(0)
+			mut max_body := ipc.default_max_message_bytes
 			if ctx_ptr != nil {
 				bctx := &BridgeContext(ctx_ptr)
 				webview_id = bctx.view_id
+				if bctx.max_payload_bytes > 0 {
+					max_body = bctx.max_payload_bytes
+				}
 			}
-			resolve_native_protocol_request_async(ProtocolRequest{
+			base_req := ProtocolRequest{
 				uri:            raw_uri
 				method:         method
 				headers:        col.headers
 				raw_headers:    col.raw_headers
-				body:           body_bytes
 				range:          range_hdr
 				raw_range:      range_hdr
 				raw_host:       raw_host
@@ -187,20 +201,41 @@ $if windows {
 				frame_kind:     fk
 				request_origin: req_origin
 				webview_id:     webview_id
-			}, fn [req_ctx] (resp ProtocolResponse) {
-				hdr_block := format_http_headers_block(resp.headers)
-				body_ptr := if resp.body.len > 0 { voidptr(resp.body.data) } else { nil }
-				C.vulpi_wv2_scheme_reply(req_ctx, i32(resp.status), resp.reason.str,
-					resp.mime_type.str, hdr_block.str, resp.file_path.str,
-					resp.range_start, resp.range_end,
-					if resp.is_partial { i32(1) } else { i32(0) }, body_ptr,
-					i32(resp.body.len))
-			}, fn [req_ctx] (reason string) {
-				msg := reason.bytes()
-				C.vulpi_wv2_scheme_reply(req_ctx, i32(400), c'Bad Request',
-					c'text/plain; charset=utf-8', c'', c'', 0, 0, i32(0),
-					voidptr(msg.data), i32(msg.len))
-			})
+			}
+			mut too_large := i32(0)
+			mut read_error := i32(0)
+			C.vulpi_wv2_scheme_request_body_status(req_ctx, &too_large, &read_error)
+			if read_error != 0 {
+				on_windows_scheme_reply(req_ctx, finalize_native_body_error(base_req,
+					400, 'Bad Request', 'request body read failed', 'body_read_error'))
+				return
+			}
+			if too_large != 0 {
+				msg := format_payload_too_large_message(base_req, max_body)
+				on_windows_scheme_reply(req_ctx, finalize_native_body_error(base_req,
+					413, 'Payload Too Large', msg, 'payload_too_large'))
+				return
+			}
+			mut body_bytes := []u8{}
+			mut body_len := i32(0)
+			raw_body := C.vulpi_wv2_scheme_request_body(req_ctx, &body_len)
+			if raw_body != nil && body_len > 0 {
+				body_bytes = []u8{len: int(body_len)}
+				C.memcpy(body_bytes.data, raw_body, int(body_len))
+			}
+			if raw_body != nil {
+				C.vulpi_wv2_free_bytes(raw_body)
+			}
+			full_req := ProtocolRequest{
+				...base_req
+				body: body_bytes
+			}
+			if len_err := validate_request_body_length(full_req) {
+				on_windows_scheme_reply(req_ctx, len_err)
+				return
+			}
+			resolve_native_protocol_request_async_raw(full_req, req_ctx,
+				on_windows_scheme_reply, on_windows_scheme_fail)
 		}
 	}
 

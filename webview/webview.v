@@ -630,17 +630,14 @@ pub const bridge_script_source = '(function () {
         fetchInit.signal = opts.signal;
       }
       return fetch("vulpi://ipc-bin/__invoke/" + encodeURIComponent(command), fetchInit).then(function (resp) {
+        var errCode = (resp.headers && resp.headers.get("X-Vulpi-Error-Code")) || "";
+        if (resp.status === 501 && errCode === "not_binary_handler") {
+          return fallbackInvoke();
+        }
         if (resp.status === 404) {
-          var errCode = (resp.headers && resp.headers.get("X-Vulpi-Error-Code")) || "";
-          if (errCode !== "unknown_command") {
-            return fallbackInvoke();
-          }
           return resp.text().then(function (msg) {
             throw new Error(msg || "vulpi: unknown binary command");
           });
-        }
-        if (resp.status === 405 || resp.status === 501) {
-          return fallbackInvoke();
         }
         if (!resp.ok) {
           return resp.text().then(function (msg) {
@@ -654,11 +651,6 @@ pub const bridge_script_source = '(function () {
         return resp.arrayBuffer().then(function (buf) {
           return new Uint8Array(buf);
         });
-      }, function (_err) {
-        if (opts.signal && opts.signal.aborted) {
-          throw _err;
-        }
-        return fallbackInvoke();
       });
     }
     return fallbackInvoke();
@@ -803,6 +795,66 @@ pub const bridge_script_source = '(function () {
     }
     return list.length;
   }
+  function startEventStream() {
+    if (typeof window === "undefined" || window.__vulpi_event_stream__ !== true) {
+      return;
+    }
+    if (typeof fetch !== "function" || typeof TextDecoder !== "function") {
+      return;
+    }
+    var hasTok = typeof window.__vulpi_frame_token__ === "string" && window.__vulpi_frame_token__.length > 0;
+    var proto = (window.location && window.location.protocol) ? window.location.protocol : "";
+    var okOrigin = proto === "vulpi:" || (hasTok && (proto === "http:" || proto === "https:"));
+    if (!okOrigin || !hasTok) {
+      return;
+    }
+    var hdrs = { "X-Vulpi-Frame-Token": window.__vulpi_frame_token__ };
+    fetch("vulpi://ipc-bin/__events", { method: "GET", headers: hdrs }).then(function (resp) {
+      if (!resp.ok || !resp.body || typeof resp.body.getReader !== "function") {
+        return;
+      }
+      var reader = resp.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = "";
+      function dispatchLine(line) {
+        if (!line) return;
+        try {
+          var frame = JSON.parse(line);
+          if (frame && typeof frame.e === "string") {
+            emit(frame.e, frame.p);
+          }
+        } catch (_parseErr) {
+          // Ignore malformed event stream line.
+        }
+      }
+      function pump() {
+        return reader.read().then(function (chunk) {
+          if (chunk.value) {
+            buf += decoder.decode(chunk.value, { stream: !chunk.done });
+            var nl = buf.indexOf("\\n");
+            while (nl !== -1) {
+              var line = buf.slice(0, nl);
+              buf = buf.slice(nl + 1);
+              dispatchLine(line);
+              nl = buf.indexOf("\\n");
+            }
+          }
+          if (chunk.done) {
+            buf += decoder.decode();
+            if (buf.length > 0) {
+              dispatchLine(buf);
+              buf = "";
+            }
+            return;
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function (_streamErr) {
+      // Fall back silently to eval-based delivery if the stream closes.
+    });
+  }
   window.__vulpi__ = Object.freeze({
     invoke: invoke,
     invokeBinary: invokeBinary,
@@ -815,6 +867,7 @@ pub const bridge_script_source = '(function () {
     _resolve: _resolve,
     _reject: _reject
   });
+  startEventStream();
 })();
 '
 
@@ -1560,11 +1613,26 @@ pub fn eval_result(view WebView, js string, cb EvalCallback) ! {
 	}
 }
 
-// emit_event pushes a native-to-JS event via `window.__vulpi__.emit`.
+// EventStreamHost is an optional interface implemented by backends that can
+// deliver native-to-JS events over a non-script streaming channel (avoiding
+// host script execution that consumes transient user activation).
+pub interface EventStreamHost {
+	// try_emit_stream writes one event frame over the active stream, returning
+	// true if delivered and false if the caller should fall back to `eval`.
+	try_emit_stream(event string, payload_json string, raw bool) !bool
+}
+
+// emit_event pushes a native-to-JS event via `window.__vulpi__.emit` (using
+// `EventStreamHost` when connected to preserve transient user activation).
 pub fn emit_event(view WebView, event string, payload_json string) ! {
 	if event.trim_space() == '' {
 		return InvalidConfigError{
 			message: 'webview: emit_event requires a non-empty event name'
+		}
+	}
+	if view is EventStreamHost {
+		if view.try_emit_stream(event, payload_json, false)! {
+			return
 		}
 	}
 	view.eval(bridge_emit_script(event, payload_json))!
@@ -1578,7 +1646,55 @@ pub fn emit_event_raw(view WebView, event string, raw_json string) ! {
 			message: 'webview: emit_event_raw requires a non-empty event name'
 		}
 	}
+	if view is EventStreamHost {
+		if view.try_emit_stream(event, raw_json, true)! {
+			return
+		}
+	}
 	view.eval(bridge_emit_raw_script(event, raw_json))!
+}
+
+// format_event_stream_line encodes one NDJSON event frame (`{"e":...,"p":...}\n`)
+// for the `vulpi://ipc-bin/__events` non-script delivery stream.
+pub fn format_event_stream_line(event string, payload_json string, raw bool) string {
+	safe_event := sanitize_utf8_lossy(event)
+	safe_payload := sanitize_utf8_lossy(payload_json)
+	ev_json := json2.encode(safe_event)
+	mut p_json := 'null'
+	if raw {
+		trimmed := safe_payload.trim_space()
+		if trimmed != '' {
+			p_json = trimmed
+		}
+	} else {
+		trimmed := safe_payload.trim_space()
+		if trimmed != '' {
+			if decoded := json2.decode[json2.Any](trimmed) {
+				p_json = json2.encode(decoded)
+			} else {
+				p_json = json2.encode(safe_payload)
+			}
+		}
+	}
+	return '{"e":${ev_json},"p":${p_json}}\n'
+}
+
+// enforce_webview_strict_guards verifies that all requested security guards in
+// `cfg` are active in `guards` when `cfg.strict_guards` is true.
+pub fn enforce_webview_strict_guards(cfg Config, guards GuardStatus, engine string) ! {
+	if !cfg.strict_guards {
+		return
+	}
+	if cfg.disable_link_preconnect && !guards.disable_preconnect_active {
+		return BackendError{
+			message: 'webview: strict_guards enabled but disable_link_preconnect is unsupported by ${engine}'
+		}
+	}
+	if cfg.disable_webrtc && !guards.disable_webrtc_active {
+		return BackendError{
+			message: 'webview: strict_guards enabled but disable_webrtc is unsupported by ${engine}'
+		}
+	}
 }
 
 // set_view_title updates the native window title for `view`.

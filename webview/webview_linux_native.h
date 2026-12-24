@@ -210,21 +210,17 @@ static void vulpi_bounded_stream_class_init(VulpiBoundedStreamClass *klass) {
     istream_class->close_fn = vulpi_bounded_stream_close;
 }
 
-static void *vulpi_gtk_open_bounded_file_stream(const char *file_path, guint64 start, guint64 length) {
-    if (file_path == NULL || file_path[0] == '\0') {
-        return g_memory_input_stream_new_from_data(NULL, 0, NULL);
-    }
-    if (length == 0) {
-        return g_memory_input_stream_new_from_data(NULL, 0, NULL);
-    }
-    // Every requested byte must have a representable positional offset.
-    const guint64 max_offset = sizeof(off_t) >= 8 ? G_MAXINT64 : G_MAXINT32;
-    if (start > max_offset || length - 1 > max_offset - start) return NULL;
-    int fd;
-    do {
-        fd = open(file_path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    } while (fd < 0 && errno == EINTR);
+static void *vulpi_gtk_open_bounded_fd_stream(int fd, guint64 start, guint64 length) {
     if (fd < 0) return NULL;
+    if (length == 0) {
+        close(fd);
+        return g_memory_input_stream_new_from_data(NULL, 0, NULL);
+    }
+    const guint64 max_offset = sizeof(off_t) >= 8 ? G_MAXINT64 : G_MAXINT32;
+    if (start > max_offset || length - 1 > max_offset - start) {
+        close(fd);
+        return NULL;
+    }
     struct stat info;
     if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
         close(fd);
@@ -235,6 +231,287 @@ static void *vulpi_gtk_open_bounded_file_stream(const char *file_path, guint64 s
     wrapped->offset = start;
     wrapped->remaining = length;
     return (void *)wrapped;
+}
+
+static void *vulpi_gtk_open_bounded_file_stream_ex(const char *file_path, guint64 start,
+    guint64 length, int nofollow, guint64 expected_dev, guint64 expected_ino) {
+    if (file_path == NULL || file_path[0] == '\0') {
+        return g_memory_input_stream_new_from_data(NULL, 0, NULL);
+    }
+    if (length == 0) {
+        return g_memory_input_stream_new_from_data(NULL, 0, NULL);
+    }
+    // Every requested byte must have a representable positional offset.
+    const guint64 max_offset = sizeof(off_t) >= 8 ? G_MAXINT64 : G_MAXINT32;
+    if (start > max_offset || length - 1 > max_offset - start) return NULL;
+    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+    if (nofollow != 0) {
+        flags |= O_NOFOLLOW;
+    }
+    int fd;
+    do {
+        fd = open(file_path, flags);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return NULL;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        close(fd);
+        return NULL;
+    }
+    if (nofollow != 0 && (expected_dev != 0 || expected_ino != 0)) {
+        if ((guint64)info.st_dev != expected_dev || (guint64)info.st_ino != expected_ino) {
+            close(fd);
+            return NULL;
+        }
+    }
+    VulpiBoundedStream *wrapped = (VulpiBoundedStream *)g_object_new(vulpi_bounded_stream_get_type(), NULL);
+    wrapped->fd = fd;
+    wrapped->offset = start;
+    wrapped->remaining = length;
+    return (void *)wrapped;
+}
+
+static void *vulpi_gtk_open_bounded_file_stream(const char *file_path, guint64 start, guint64 length) {
+    return vulpi_gtk_open_bounded_file_stream_ex(file_path, start, length, 0, 0, 0);
+}
+
+// --- Pollable GInputStream for non-script native-to-JS event delivery ---
+#define VULPI_EVENT_STREAM_MAX_BUFFERED (8U * 1024U * 1024U)
+
+typedef struct _VulpiEventStream {
+    GInputStream parent_instance;
+    GMutex lock;
+    GCond cond;
+    GByteArray *buf;
+    GList *sources;
+    gboolean closed;
+} VulpiEventStream;
+
+typedef struct _VulpiEventStreamClass {
+    GInputStreamClass parent_class;
+} VulpiEventStreamClass;
+
+typedef struct _VulpiEventPollSource {
+    GSource base;
+    VulpiEventStream *stream;
+} VulpiEventPollSource;
+
+static void vulpi_event_stream_pollable_iface_init(GPollableInputStreamInterface *iface);
+
+G_DEFINE_TYPE_WITH_CODE(VulpiEventStream, vulpi_event_stream, G_TYPE_INPUT_STREAM,
+    G_IMPLEMENT_INTERFACE(G_TYPE_POLLABLE_INPUT_STREAM, vulpi_event_stream_pollable_iface_init))
+
+static gboolean vulpi_event_poll_prepare(GSource *source, gint *timeout) {
+    VulpiEventPollSource *ps = (VulpiEventPollSource *)source;
+    VulpiEventStream *s = ps->stream;
+    g_mutex_lock(&s->lock);
+    gboolean ready = (s->buf != NULL && s->buf->len > 0) || s->closed;
+    g_mutex_unlock(&s->lock);
+    if (timeout != NULL) *timeout = ready ? 0 : -1;
+    return ready;
+}
+
+static gboolean vulpi_event_poll_check(GSource *source) {
+    VulpiEventPollSource *ps = (VulpiEventPollSource *)source;
+    VulpiEventStream *s = ps->stream;
+    g_mutex_lock(&s->lock);
+    gboolean ready = (s->buf != NULL && s->buf->len > 0) || s->closed;
+    g_mutex_unlock(&s->lock);
+    return ready;
+}
+
+static gboolean vulpi_event_poll_dispatch(GSource *source, GSourceFunc callback, gpointer user_data) {
+    (void)source;
+    if (callback != NULL) {
+        return callback(user_data);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static void vulpi_event_poll_finalize(GSource *source) {
+    VulpiEventPollSource *ps = (VulpiEventPollSource *)source;
+    VulpiEventStream *s = ps->stream;
+    if (s != NULL) {
+        g_mutex_lock(&s->lock);
+        s->sources = g_list_remove(s->sources, source);
+        g_mutex_unlock(&s->lock);
+        g_object_unref(s);
+        ps->stream = NULL;
+    }
+}
+
+static GSourceFuncs g_vulpi_event_poll_funcs = {
+    vulpi_event_poll_prepare,
+    vulpi_event_poll_check,
+    vulpi_event_poll_dispatch,
+    vulpi_event_poll_finalize,
+    NULL,
+    NULL
+};
+
+static gboolean vulpi_event_stream_can_poll(GPollableInputStream *stream) {
+    (void)stream;
+    return TRUE;
+}
+
+static gboolean vulpi_event_stream_is_readable(GPollableInputStream *stream) {
+    VulpiEventStream *self = (VulpiEventStream *)stream;
+    g_mutex_lock(&self->lock);
+    gboolean ready = (self->buf != NULL && self->buf->len > 0) || self->closed;
+    g_mutex_unlock(&self->lock);
+    return ready;
+}
+
+static GSource *vulpi_event_stream_create_source(GPollableInputStream *stream,
+    GCancellable *cancellable) {
+    VulpiEventStream *self = (VulpiEventStream *)stream;
+    VulpiEventPollSource *ps = (VulpiEventPollSource *)g_source_new(&g_vulpi_event_poll_funcs,
+        sizeof(VulpiEventPollSource));
+    ps->stream = (VulpiEventStream *)g_object_ref(self);
+    g_mutex_lock(&self->lock);
+    self->sources = g_list_prepend(self->sources, (GSource *)ps);
+    gboolean ready = (self->buf != NULL && self->buf->len > 0) || self->closed;
+    g_source_set_ready_time((GSource *)ps, ready ? 0 : -1);
+    g_mutex_unlock(&self->lock);
+    GSource *base = g_pollable_source_new_full(stream, (GSource *)ps, cancellable);
+    g_source_unref((GSource *)ps);
+    return base;
+}
+
+static gssize vulpi_event_stream_read_nonblocking(GPollableInputStream *stream, void *buffer,
+    gsize count, GError **error) {
+    VulpiEventStream *self = (VulpiEventStream *)stream;
+    g_mutex_lock(&self->lock);
+    if (self->buf != NULL && self->buf->len > 0) {
+        gsize n = (gsize)MIN(count, (gsize)self->buf->len);
+        if (n > 0 && buffer != NULL) {
+            memcpy(buffer, self->buf->data, n); // DevSkim: ignore DS121708 (n <= count and n <= self->buf->len)
+            g_byte_array_remove_range(self->buf, 0, (guint)n);
+        }
+        if (self->buf->len == 0 && !self->closed) {
+            for (GList *l = self->sources; l != NULL; l = l->next) {
+                g_source_set_ready_time((GSource *)l->data, -1);
+            }
+        }
+        g_mutex_unlock(&self->lock);
+        return (gssize)n;
+    }
+    if (self->closed) {
+        g_mutex_unlock(&self->lock);
+        return 0;
+    }
+    g_mutex_unlock(&self->lock);
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK, "would block");
+    return -1;
+}
+
+static void vulpi_event_stream_pollable_iface_init(GPollableInputStreamInterface *iface) {
+    iface->can_poll = vulpi_event_stream_can_poll;
+    iface->is_readable = vulpi_event_stream_is_readable;
+    iface->create_source = vulpi_event_stream_create_source;
+    iface->read_nonblocking = vulpi_event_stream_read_nonblocking;
+}
+
+static gssize vulpi_event_stream_read(GInputStream *stream, void *buffer, gsize count,
+    GCancellable *cancellable, GError **error) {
+    VulpiEventStream *self = (VulpiEventStream *)stream;
+    g_mutex_lock(&self->lock);
+    while (!self->closed && (self->buf == NULL || self->buf->len == 0)) {
+        if (g_cancellable_set_error_if_cancelled(cancellable, error)) {
+            g_mutex_unlock(&self->lock);
+            return -1;
+        }
+        g_cond_wait_until(&self->cond, &self->lock, g_get_monotonic_time() + 50 * G_TIME_SPAN_MILLISECOND);
+    }
+    if (self->buf != NULL && self->buf->len > 0) {
+        gsize n = (gsize)MIN(count, (gsize)self->buf->len);
+        if (n > 0 && buffer != NULL) {
+            memcpy(buffer, self->buf->data, n); // DevSkim: ignore DS121708 (n <= count and n <= self->buf->len)
+            g_byte_array_remove_range(self->buf, 0, (guint)n);
+        }
+        g_mutex_unlock(&self->lock);
+        return (gssize)n;
+    }
+    g_mutex_unlock(&self->lock);
+    return 0;
+}
+
+static gboolean vulpi_event_stream_close(GInputStream *stream, GCancellable *cancellable,
+    GError **error) {
+    (void)cancellable;
+    (void)error;
+    VulpiEventStream *self = (VulpiEventStream *)stream;
+    g_mutex_lock(&self->lock);
+    self->closed = TRUE;
+    for (GList *l = self->sources; l != NULL; l = l->next) {
+        g_source_set_ready_time((GSource *)l->data, 0);
+    }
+    g_cond_broadcast(&self->cond);
+    g_mutex_unlock(&self->lock);
+    return TRUE;
+}
+
+static void vulpi_event_stream_finalize(GObject *obj) {
+    VulpiEventStream *self = (VulpiEventStream *)obj;
+    g_mutex_lock(&self->lock);
+    if (self->buf != NULL) {
+        g_byte_array_free(self->buf, TRUE);
+        self->buf = NULL;
+    }
+    g_mutex_unlock(&self->lock);
+    g_cond_clear(&self->cond);
+    g_mutex_clear(&self->lock);
+    G_OBJECT_CLASS(vulpi_event_stream_parent_class)->finalize(obj);
+}
+
+static void vulpi_event_stream_init(VulpiEventStream *self) {
+    g_mutex_init(&self->lock);
+    g_cond_init(&self->cond);
+    self->buf = g_byte_array_new();
+    self->sources = NULL;
+    self->closed = FALSE;
+}
+
+static void vulpi_event_stream_class_init(VulpiEventStreamClass *klass) {
+    GObjectClass *obj_class = G_OBJECT_CLASS(klass);
+    obj_class->finalize = vulpi_event_stream_finalize;
+    GInputStreamClass *istream_class = G_INPUT_STREAM_CLASS(klass);
+    istream_class->read_fn = vulpi_event_stream_read;
+    istream_class->close_fn = vulpi_event_stream_close;
+}
+
+static void *vulpi_gtk_event_stream_new(void) {
+    return g_object_new(vulpi_event_stream_get_type(), NULL);
+}
+
+static int vulpi_gtk_event_stream_push(void *stream_ptr, const char *data, gsize len) {
+    if (stream_ptr == NULL || data == NULL || len == 0) return 0;
+    VulpiEventStream *self = (VulpiEventStream *)stream_ptr;
+    g_mutex_lock(&self->lock);
+    if (self->closed || self->buf == NULL || self->buf->len + len > VULPI_EVENT_STREAM_MAX_BUFFERED) {
+        g_mutex_unlock(&self->lock);
+        return 0;
+    }
+    g_byte_array_append(self->buf, (const guint8 *)data, (guint)len);
+    for (GList *l = self->sources; l != NULL; l = l->next) {
+        g_source_set_ready_time((GSource *)l->data, 0);
+    }
+    g_cond_broadcast(&self->cond);
+    g_mutex_unlock(&self->lock);
+    return 1;
+}
+
+static void vulpi_gtk_event_stream_close_and_unref(void *stream_ptr) {
+    if (stream_ptr == NULL) return;
+    VulpiEventStream *self = (VulpiEventStream *)stream_ptr;
+    g_mutex_lock(&self->lock);
+    self->closed = TRUE;
+    for (GList *l = self->sources; l != NULL; l = l->next) {
+        g_source_set_ready_time((GSource *)l->data, 0);
+    }
+    g_cond_broadcast(&self->cond);
+    g_mutex_unlock(&self->lock);
+    g_object_unref(self);
 }
 
 // --- Web content permission requests ---
@@ -631,7 +908,8 @@ static int vulpi_gtk_dns_prefetch_enabled(void *settings_ptr) {
     return get_dns(settings_ptr) ? 1 : 0;
 }
 
-static int vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect, int disable_webrtc) {
+static int vulpi_gtk_settings_harden_with_features(void *settings_ptr, int disable_preconnect,
+    int disable_webrtc, const char *preconnect_feature, const char *webrtc_feature) {
     if (settings_ptr == NULL) return 0;
     typedef void (*SetEnableWebrtcFn)(void *, gboolean);
     typedef gboolean (*GetEnableWebrtcFn)(void *);
@@ -646,19 +924,26 @@ static int vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect,
     typedef gboolean (*GetFeatureEnabledFn)(void *, void *);
     void *wk = vulpi_gtk_webkit_dl_handle();
     if (wk == NULL) return 0;
-    int preconnect_ok = 0;
-    int webrtc_ok = 0;
+    const char *req_preconnect = (preconnect_feature != NULL && preconnect_feature[0] != '\0')
+        ? preconnect_feature
+        : "LinkPreconnect";
+    const char *req_webrtc = (webrtc_feature != NULL && webrtc_feature[0] != '\0')
+        ? webrtc_feature
+        : "PeerConnectionEnabled";
+    int dns_ok = 0;
+    int webrtc_setting_found = 0;
+    int webrtc_setting_ok = 0;
     if (disable_preconnect) {
         if (vulpi_gtk_dns_prefetch_deprecated()) {
-            preconnect_ok = 1;
+            dns_ok = 1;
         } else {
             SetEnableDnsPrefetchFn set_dns = NULL;
             GetEnableDnsPrefetchFn get_dns = NULL;
             *(void **)(&set_dns) = dlsym(wk, "webkit_settings_set_enable_dns_prefetching");
             *(void **)(&get_dns) = dlsym(wk, "webkit_settings_get_enable_dns_prefetching");
-            if (set_dns != NULL) {
+            if (set_dns != NULL && get_dns != NULL) {
                 set_dns(settings_ptr, FALSE);
-                preconnect_ok = (get_dns == NULL || !get_dns(settings_ptr)) ? 1 : 0;
+                dns_ok = !get_dns(settings_ptr) ? 1 : 0;
             }
         }
     }
@@ -667,11 +952,17 @@ static int vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect,
         GetEnableWebrtcFn get_webrtc = NULL;
         *(void **)(&set_webrtc) = dlsym(wk, "webkit_settings_set_enable_webrtc");
         *(void **)(&get_webrtc) = dlsym(wk, "webkit_settings_get_enable_webrtc");
-        if (set_webrtc != NULL) {
+        if (set_webrtc != NULL && get_webrtc != NULL) {
+            webrtc_setting_found = 1;
             set_webrtc(settings_ptr, FALSE);
-            webrtc_ok = (get_webrtc == NULL || !get_webrtc(settings_ptr)) ? 1 : 0;
+            webrtc_setting_ok = !get_webrtc(settings_ptr) ? 1 : 0;
         }
     }
+    int preconnect_feat_found = 0;
+    int preconnect_feats_all_off = 1;
+    int webrtc_feat_found = 0;
+    int webrtc_feats_all_off = 1;
+    int has_feature_api = 0;
     GetAllFeaturesFn get_all = NULL;
     FeatureListGetLengthFn list_len = NULL;
     FeatureListGetFn list_get = NULL;
@@ -687,52 +978,71 @@ static int vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect,
     *(void **)(&set_feat) = dlsym(wk, "webkit_settings_set_feature_enabled");
     *(void **)(&get_feat) = dlsym(wk, "webkit_settings_get_feature_enabled");
     if (get_all != NULL && list_len != NULL && list_get != NULL &&
-        feat_id != NULL && list_unref != NULL && set_feat != NULL) {
+        feat_id != NULL && list_unref != NULL && set_feat != NULL && get_feat != NULL) {
         void *all = get_all();
         if (all != NULL) {
+            has_feature_api = 1;
             gsize n = list_len(all);
             for (gsize i = 0; i < n; i++) {
                 void *f = list_get(all, i);
                 if (f == NULL) continue;
                 const char *id = feat_id(f);
                 if (id == NULL) continue;
-                if (disable_preconnect &&
-                    (strcmp(id, "LinkPreconnect") == 0 ||
-                     strcmp(id, "LinkPreconnectEarlyHints") == 0 ||
-                     strcmp(id, "LinkPreconnectEarlyHintsEnabled") == 0)) {
-                    set_feat(settings_ptr, f, FALSE);
-                    if (get_feat == NULL || !get_feat(settings_ptr, f)) {
-                        preconnect_ok = 1;
+                if (disable_preconnect) {
+                    int is_primary = (strcmp(id, req_preconnect) == 0);
+                    int is_secondary = (strcmp(id, "LinkPreconnectEarlyHints") == 0 ||
+                        strcmp(id, "LinkPreconnectEarlyHintsEnabled") == 0);
+                    if (is_primary || is_secondary) {
+                        set_feat(settings_ptr, f, FALSE);
+                        if (get_feat(settings_ptr, f)) {
+                            preconnect_feats_all_off = 0;
+                        } else if (is_primary) {
+                            preconnect_feat_found = 1;
+                        }
                     }
                 }
-                if (disable_webrtc &&
-                    (strcmp(id, "PeerConnectionEnabled") == 0 ||
-                     strcmp(id, "WebRTCEncodedTransformEnabled") == 0)) {
-                    set_feat(settings_ptr, f, FALSE);
-                    if (get_feat == NULL || !get_feat(settings_ptr, f)) {
-                        webrtc_ok = 1;
+                if (disable_webrtc) {
+                    int is_primary = (strcmp(id, req_webrtc) == 0);
+                    int is_secondary = (strcmp(id, "WebRTCEncodedTransformEnabled") == 0);
+                    if (is_primary || is_secondary) {
+                        set_feat(settings_ptr, f, FALSE);
+                        if (get_feat(settings_ptr, f)) {
+                            webrtc_feats_all_off = 0;
+                        } else if (is_primary) {
+                            webrtc_feat_found = 1;
+                        }
                     }
                 }
             }
             list_unref(all);
         }
     }
+    int preconnect_ok = 0;
+    if (disable_preconnect && dns_ok && has_feature_api &&
+        preconnect_feat_found && preconnect_feats_all_off) {
+        preconnect_ok = 1;
+    }
+    int webrtc_ok = 0;
+    if (disable_webrtc) {
+        int setting_pass = !webrtc_setting_found || webrtc_setting_ok;
+        if ((webrtc_setting_ok || webrtc_feat_found) && setting_pass && webrtc_feats_all_off) {
+            webrtc_ok = 1;
+        }
+    }
     return (preconnect_ok ? 1 : 0) | (webrtc_ok ? 2 : 0);
 }
 
-static void *vulpi_gtk_scheme_request_body(void *request, guint64 max_body_bytes,
-    int *out_len, int *out_too_large) {
+static int vulpi_gtk_settings_harden(void *settings_ptr, int disable_preconnect, int disable_webrtc) {
+    return vulpi_gtk_settings_harden_with_features(settings_ptr, disable_preconnect,
+        disable_webrtc, "LinkPreconnect", "PeerConnectionEnabled");
+}
+
+static void *vulpi_gtk_read_bounded_stream(GInputStream *stream, guint64 max_body_bytes,
+    int *out_len, int *out_too_large, int *out_read_error) {
     if (out_len != NULL) *out_len = 0;
     if (out_too_large != NULL) *out_too_large = 0;
-    if (request == NULL || out_len == NULL) return NULL;
-    typedef GInputStream *(*GetHttpBodyFn)(WebKitURISchemeRequest *);
-    void *wk = vulpi_gtk_webkit_dl_handle();
-    if (wk == NULL) return NULL;
-    GetHttpBodyFn get_body = NULL;
-    *(void **)(&get_body) = dlsym(wk, "webkit_uri_scheme_request_get_http_body");
-    if (get_body == NULL) return NULL;
-    GInputStream *stream = get_body(WEBKIT_URI_SCHEME_REQUEST(request));
-    if (stream == NULL) return NULL;
+    if (out_read_error != NULL) *out_read_error = 0;
+    if (stream == NULL || out_len == NULL) return NULL;
     gsize max_body = max_body_bytes > 0 ? (gsize)max_body_bytes : (16U * 1024U * 1024U);
     if (max_body > (gsize)G_MAXINT - 1U) {
         max_body = (gsize)G_MAXINT - 1U;
@@ -741,6 +1051,7 @@ static void *vulpi_gtk_scheme_request_body(void *request, guint64 max_body_bytes
     guint8 tmp[8192];
     GError *err = NULL;
     gboolean too_large = FALSE;
+    gboolean read_err = FALSE;
     while (buf->len <= max_body) {
         gsize remaining = (max_body + 1U) - buf->len;
         gsize cap = MIN(sizeof(tmp), remaining);
@@ -748,16 +1059,25 @@ static void *vulpi_gtk_scheme_request_body(void *request, guint64 max_body_bytes
         if (err != NULL) {
             g_error_free(err);
             err = NULL;
+            read_err = TRUE;
             break;
         }
-        if (n <= 0) break;
+        if (n < 0) {
+            read_err = TRUE;
+            break;
+        }
+        if (n == 0) break;
         g_byte_array_append(buf, tmp, (guint)n);
         if (buf->len > max_body) {
             too_large = TRUE;
             break;
         }
     }
-    g_object_unref(stream);
+    if (read_err) {
+        if (out_read_error != NULL) *out_read_error = 1;
+        g_byte_array_free(buf, TRUE);
+        return NULL;
+    }
     if (too_large) {
         if (out_too_large != NULL) *out_too_large = 1;
         g_byte_array_free(buf, TRUE);
@@ -769,6 +1089,26 @@ static void *vulpi_gtk_scheme_request_body(void *request, guint64 max_body_bytes
     }
     *out_len = (int)buf->len;
     return (void *)g_byte_array_free(buf, FALSE);
+}
+
+static void *vulpi_gtk_scheme_request_body(void *request, guint64 max_body_bytes,
+    int *out_len, int *out_too_large, int *out_read_error) {
+    if (out_len != NULL) *out_len = 0;
+    if (out_too_large != NULL) *out_too_large = 0;
+    if (out_read_error != NULL) *out_read_error = 0;
+    if (request == NULL || out_len == NULL) return NULL;
+    typedef GInputStream *(*GetHttpBodyFn)(WebKitURISchemeRequest *);
+    void *wk = vulpi_gtk_webkit_dl_handle();
+    if (wk == NULL) return NULL;
+    GetHttpBodyFn get_body = NULL;
+    *(void **)(&get_body) = dlsym(wk, "webkit_uri_scheme_request_get_http_body");
+    if (get_body == NULL) return NULL;
+    GInputStream *stream = get_body(WEBKIT_URI_SCHEME_REQUEST(request));
+    if (stream == NULL) return NULL;
+    void *res = vulpi_gtk_read_bounded_stream(stream, max_body_bytes, out_len,
+        out_too_large, out_read_error);
+    g_object_unref(stream);
+    return res;
 }
 
 static gboolean vulpi_gtk_on_devtools_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
