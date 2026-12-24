@@ -42,27 +42,29 @@ $if darwin {
 	// C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
 	pub struct C.VulpiWindowOptions {
 	pub mut:
-		min_width        i32
-		min_height       i32
-		max_width        i32
-		max_height       i32
-		x                i32
-		y                i32
-		has_position     i32
-		center           i32
-		resizable        i32
-		decorations      i32
-		transparent      i32
-		always_on_top    i32
-		always_on_bottom i32
-		maximized        i32
-		fullscreen       i32
-		focused          i32
-		closable         i32
-		minimizable      i32
-		maximizable      i32
-		custom_titlebar  i32
-		parent_window    voidptr
+		min_width          i32
+		min_height         i32
+		max_width          i32
+		max_height         i32
+		x                  i32
+		y                  i32
+		has_position       i32
+		center             i32
+		resizable          i32
+		decorations        i32
+		transparent        i32
+		always_on_top      i32
+		always_on_bottom   i32
+		maximized          i32
+		fullscreen         i32
+		focused            i32
+		closable           i32
+		minimizable        i32
+		maximizable        i32
+		custom_titlebar    i32
+		autoplay           i32
+		element_fullscreen i32
+		parent_window      voidptr
 	}
 
 	// vulpi_darwin_create_with_options builds the NSWindow/WKWebView pair with full window options.
@@ -73,6 +75,12 @@ $if darwin {
 
 	// vulpi_darwin_set_lifecycle_callbacks registers load-failed and web-process-terminated callbacks.
 	fn C.vulpi_darwin_set_lifecycle_callbacks(handle voidptr, load_failed_cb voidptr, process_term_cb voidptr)
+
+	// vulpi_darwin_set_open_panel_callback registers the child-frame file open panel policy callback.
+	fn C.vulpi_darwin_set_open_panel_callback(handle voidptr, cb voidptr)
+
+	// vulpi_darwin_set_max_payload_bytes updates the native bridge message ceiling (for higher per-command limits).
+	fn C.vulpi_darwin_set_max_payload_bytes(handle voidptr, max_payload_bytes i32)
 
 	// vulpi_darwin_set_devtools_shortcut toggles Cmd+Option+I devtools shortcut in non-release builds.
 	fn C.vulpi_darwin_set_devtools_shortcut(handle voidptr, enabled i32)

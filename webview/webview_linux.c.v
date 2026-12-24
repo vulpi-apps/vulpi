@@ -461,6 +461,18 @@ fn C.vulpi_gtk_set_window_icon_file(window voidptr, path &char) i32
 // vulpi_gtk_set_window_icon_rgba sets window icon from RGBA pixels.
 fn C.vulpi_gtk_set_window_icon_rgba(window voidptr, rgba &u8, w i32, h i32) i32
 
+// vulpi_gtk_new_view_with_options creates a WebKitWebView with optional WebContext, automation, and autoplay policy.
+fn C.vulpi_gtk_new_view_with_options(ctx voidptr, controlled_by_automation i32, autoplay i32) voidptr
+
+// vulpi_gtk_settings_set_element_fullscreen toggles DOM element.requestFullscreen() on WebKitSettings.
+fn C.vulpi_gtk_settings_set_element_fullscreen(settings voidptr, enabled i32)
+
+// vulpi_gtk_view_autoplay_policy returns the active WebKitAutoplayPolicy enum code (or -1).
+fn C.vulpi_gtk_view_autoplay_policy(view voidptr) i32
+
+// vulpi_gtk_settings_element_fullscreen_enabled reports whether enable-fullscreen is set (1/0/-1).
+fn C.vulpi_gtk_settings_element_fullscreen_enabled(settings voidptr) i32
+
 // vulpi_gtk_drag_drop_set toggles GTK drag destination acceptance on `view`.
 fn C.vulpi_gtk_drag_drop_set(view voidptr, enabled i32)
 
@@ -473,27 +485,29 @@ fn C.vulpi_gtk_install_content_rules(manager voidptr, store_dir &char, identifie
 // C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
 pub struct C.VulpiWindowOptions {
 pub mut:
-	min_width        i32
-	min_height       i32
-	max_width        i32
-	max_height       i32
-	x                i32
-	y                i32
-	has_position     i32
-	center           i32
-	resizable        i32
-	decorations      i32
-	transparent      i32
-	always_on_top    i32
-	always_on_bottom i32
-	maximized        i32
-	fullscreen       i32
-	focused          i32
-	closable         i32
-	minimizable      i32
-	maximizable      i32
-	custom_titlebar  i32
-	parent_window    voidptr
+	min_width          i32
+	min_height         i32
+	max_width          i32
+	max_height         i32
+	x                  i32
+	y                  i32
+	has_position       i32
+	center             i32
+	resizable          i32
+	decorations        i32
+	transparent        i32
+	always_on_top      i32
+	always_on_bottom   i32
+	maximized          i32
+	fullscreen         i32
+	focused            i32
+	closable           i32
+	minimizable        i32
+	maximizable        i32
+	custom_titlebar    i32
+	autoplay           i32
+	element_fullscreen i32
+	parent_window      voidptr
 }
 
 // vulpi_gtk_set_window_constraints configures min width/height and resizability.

@@ -27,6 +27,9 @@ typedef void (*VulpiWv2HeaderCallback)(void *ctx, const char *name, const char *
 // VulpiWv2OversizeCallback notifies V of an oversized WebMessage envelope prefix.
 typedef void (*VulpiWv2OversizeCallback)(void *ctx, const char *prefix);
 
+// VulpiWv2BodyLimitCallback returns a per-command request body limit in bytes (<= 0 = default).
+typedef int (*VulpiWv2BodyLimitCallback)(void *ctx, const char *uri);
+
 // VulpiWv2PageLoadCallback notifies V of main-frame navigation phases (0=started, 1=committed, 2=finished).
 typedef void (*VulpiWv2PageLoadCallback)(void *ctx, int phase, const char *url);
 
@@ -130,6 +133,9 @@ void vulpi_wv2_set_content_rules_active(void *handle, int active);
 
 // vulpi_wv2_set_lifecycle_callbacks registers navigation failure and process failed callbacks.
 void vulpi_wv2_set_lifecycle_callbacks(void *handle, VulpiWv2LoadFailedCallback load_failed_cb, VulpiWv2ProcessTermCallback process_term_cb);
+
+// vulpi_wv2_set_payload_limit_hooks updates the max payload ceiling and per-command URI body limit callback.
+void vulpi_wv2_set_payload_limit_hooks(void *handle, int max_payload_bytes, VulpiWv2BodyLimitCallback body_limit_cb);
 
 // vulpi_wv2_set_devtools_shortcut toggles Ctrl+Shift+I devtools shortcut in non-release builds.
 void vulpi_wv2_set_devtools_shortcut(void *handle, int enabled);

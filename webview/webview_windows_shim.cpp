@@ -479,6 +479,7 @@ struct VulpiWv2Handle {
     ICoreWebView2 *webview = nullptr;
     VulpiWv2MessageCallback callback = nullptr;
     VulpiWv2OversizeCallback oversize_cb = nullptr;
+    VulpiWv2BodyLimitCallback body_limit_cb = nullptr;
     VulpiWv2SchemeCallback scheme_cb = nullptr;
     VulpiWv2NavCallback nav_cb = nullptr;
     VulpiWv2PageLoadCallback page_load_cb = nullptr;
@@ -539,6 +540,8 @@ struct VulpiWv2Handle {
     int minimizable = 1;
     int maximizable = 1;
     int drag_drop_enabled = 1;
+    int autoplay = 0;
+    int element_fullscreen = 1;
     int debug_flag = 0;
     int allow_devtools_release = 0;
     int devtools_shortcut_enabled = 0;
@@ -553,6 +556,7 @@ struct VulpiWv2Handle {
     bool counted_closed = false;
     bool create_done = false;
     bool is_fullscreen = false;
+    bool element_fullscreen_active = false;
     LONG_PTR saved_style = 0;
     WINDOWPLACEMENT saved_placement{};
     HRESULT create_hr = S_OK;
@@ -1368,9 +1372,15 @@ struct WebResourceHandler final : ICoreWebView2WebResourceRequestedEventHandler 
         std::vector<unsigned char> req_body;
         bool too_large = false;
         bool read_error = false;
-        const size_t max_body = owner->max_payload_bytes > 0
+        size_t max_body = owner->max_payload_bytes > 0
             ? static_cast<size_t>(owner->max_payload_bytes)
             : (16U * 1024U * 1024U);
+        if (owner->body_limit_cb != nullptr && !uri_utf8.empty()) {
+            int per_cmd = owner->body_limit_cb(owner->ctx, uri_utf8.c_str());
+            if (per_cmd > 0) {
+                max_body = static_cast<size_t>(per_cmd);
+            }
+        }
         IStream *content_stream = nullptr;
         if (SUCCEEDED(req->get_Content(&content_stream)) && content_stream != nullptr) {
             unsigned char tmp[8192];
@@ -1918,6 +1928,54 @@ void attach_wv2_drop_target(VulpiWv2Handle *h) {
     }
 }
 
+struct ContainsFullScreenElementHandler final
+    : ICoreWebView2ContainsFullScreenElementChangedEventHandler {
+    std::atomic<long> ref{1};
+    VulpiWv2Handle *owner = nullptr;
+    explicit ContainsFullScreenElementHandler(VulpiWv2Handle *o) : owner(o) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) ||
+            IsEqualGUID(riid, IID_ICoreWebView2ContainsFullScreenElementChangedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2ContainsFullScreenElementChangedEventHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *sender, IUnknown *args) override {
+        (void)args;
+        if (owner == nullptr || owner->closed || sender == nullptr) return S_OK;
+        BOOL contains = FALSE;
+        if (FAILED(sender->get_ContainsFullScreenElement(&contains))) return S_OK;
+        if (!owner->element_fullscreen) {
+            if (contains) {
+                sender->ExecuteScript(
+                    L"if(document.fullscreenElement){document.exitFullscreen().catch(function(){});}",
+                    nullptr);
+            }
+            return S_OK;
+        }
+        if (contains) {
+            if (!owner->is_fullscreen) {
+                owner->element_fullscreen_active = true;
+                vulpi_wv2_set_fullscreen(owner, 1);
+            }
+        } else if (owner->element_fullscreen_active) {
+            owner->element_fullscreen_active = false;
+            vulpi_wv2_set_fullscreen(owner, 0);
+        }
+        return S_OK;
+    }
+};
+
 struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
     std::atomic<long> ref{1};
     VulpiWv2Handle *owner = nullptr;
@@ -1956,14 +2014,10 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
             return S_OK;
         }
         h->webview = webview;
-        if (!h->drag_drop_enabled) {
-            ICoreWebView2Controller4 *ctrl4 = nullptr;
-            if (SUCCEEDED(controller->QueryInterface(IID_ICoreWebView2Controller4,
-                    reinterpret_cast<void **>(&ctrl4))) && ctrl4 != nullptr) {
-                ctrl4->put_AllowExternalDrop(FALSE);
-                ctrl4->Release();
-            }
-        }
+        // Leave WebView2's default AllowExternalDrop = TRUE intact when
+        // `drag_drop_enabled` is false so standard HTML5 dragover/drop events
+        // with files reach the page (#228). Native OS file-drop interception is
+        // controlled solely by `attach_wv2_drop_target`.
         ICoreWebView2Settings *settings = nullptr;
         if (SUCCEEDED(webview->get_Settings(&settings)) && settings != nullptr) {
             BOOL enable_dev = (h->debug_flag || h->automation_flag) ? TRUE : FALSE;
@@ -2036,6 +2090,11 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
         EventRegistrationToken pf_token{};
         webview->add_ProcessFailed(pf_handler, &pf_token);
         pf_handler->Release();
+
+        auto *fs_handler = new ContainsFullScreenElementHandler(h);
+        EventRegistrationToken fs_token{};
+        webview->add_ContainsFullScreenElementChanged(fs_handler, &fs_token);
+        fs_handler->Release();
 
         auto *ak_handler = new AcceleratorKeyHandler(h);
         EventRegistrationToken ak_token{};
@@ -2436,6 +2495,7 @@ extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int
         opts.closable = 1;
         opts.minimizable = 1;
         opts.maximizable = 1;
+        opts.element_fullscreen = 1;
     }
     if (out_hresult != nullptr) *out_hresult = S_OK;
     if (graceful_signal_quit) {
@@ -2490,6 +2550,8 @@ extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int
     handle->minimizable = opts.minimizable ? 1 : 0;
     handle->maximizable = opts.maximizable ? 1 : 0;
     handle->drag_drop_enabled = drag_drop_enabled;
+    handle->autoplay = opts.autoplay ? 1 : 0;
+    handle->element_fullscreen = opts.element_fullscreen ? 1 : 0;
     handle->debug_flag = debug;
     handle->allow_devtools_release = allow_devtools_release;
     handle->visible_flag = visible;
@@ -2576,6 +2638,9 @@ extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int
     if (automation) {
         browser_args += L"--enable-automation ";
     }
+    if (handle->autoplay) {
+        browser_args += L"--autoplay-policy=no-user-gesture-required ";
+    }
     HRESULT arg_hr = S_OK;
     if (!browser_args.empty()) {
         arg_hr = env_opts->put_AdditionalBrowserArguments(browser_args.c_str());
@@ -2652,6 +2717,7 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     opts.closable = 1;
     opts.minimizable = 1;
     opts.maximizable = 1;
+    opts.element_fullscreen = 1;
     return vulpi_wv2_create_with_options(title, width, height, adapter_and_bridge_script,
         user_data_folder, app_id, custom_schemes_csv, &opts, drag_drop_enabled, debug,
         allow_devtools_release, visible, exit_on_last, automation, disable_preconnect,
@@ -2685,6 +2751,16 @@ extern "C" void vulpi_wv2_set_lifecycle_callbacks(void *handle_ptr,
     if (handle == nullptr || handle->closed) return;
     handle->load_failed_cb = load_failed_cb;
     handle->process_term_cb = process_term_cb;
+}
+
+extern "C" void vulpi_wv2_set_payload_limit_hooks(void *handle_ptr, int max_payload_bytes,
+    VulpiWv2BodyLimitCallback body_limit_cb) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed) return;
+    if (max_payload_bytes > 0) {
+        handle->max_payload_bytes = max_payload_bytes;
+    }
+    handle->body_limit_cb = body_limit_cb;
 }
 
 extern "C" void vulpi_wv2_set_devtools_shortcut(void *handle_ptr, int enabled) {

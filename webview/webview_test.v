@@ -188,9 +188,9 @@ fn test_bridge_script_posts_via_message_handlers() {
 // test_bridge_script_message_shape checks the JSON wire format fields.
 fn test_bridge_script_message_shape() {
 	script := bridge_script()
-	assert script.contains('id: id')
-	assert script.contains('command: command')
-	assert script.contains('payload: payload')
+	assert script.contains('\\"id\\":')
+	assert script.contains('\\"command\\":')
+	assert script.contains('\\"payload\\":')
 	assert script.contains('JSON.stringify')
 }
 
@@ -948,7 +948,8 @@ fn test_allow_devtools_release_allowed_schemes_filter_sweep_and_close_veto() ! {
 	}
 	assert bridge_script_source.contains('vulpi://ipc-bin/__invoke/')
 	assert bridge_script_source.contains('headers: hdrs')
-	assert bridge_script_source.contains('arr.length > maxPayloadBytes')
+	assert bridge_script_source.contains('arr.length > effectiveLimit')
+	assert bridge_script_source.contains('limitForCommand(command)')
 	hard := hardened_release_defaults(Config{
 		debug:                  true
 		allow_devtools_release: true
@@ -1190,4 +1191,82 @@ fn test_config_window_options_validation_and_icon() {
 	mut bad_icon := false
 	(WindowIcon{}).validate() or { bad_icon = err is InvalidConfigError }
 	assert bad_icon
+}
+
+// test_autoplay_element_fullscreen_and_open_panel_policy verifies #225, #226, #214, #228.
+fn test_autoplay_element_fullscreen_and_open_panel_policy() ! {
+	// Defaults: autoplay is false (block audible autoplay), element_fullscreen is true.
+	def_cfg := Config{}
+	assert !def_cfg.autoplay
+	assert def_cfg.element_fullscreen
+	def_cfg.validate()!
+
+	custom_cfg := Config{
+		url:                    'vulpi://app/index.html'
+		autoplay:               true
+		element_fullscreen:     false
+		drag_drop_enabled:      false
+		trusted_origins:        ['https://trusted.example']
+		allow_subframe_origins: ['https://widget.example']
+		bridge_main_frame_only: false
+	}
+	custom_cfg.validate()!
+
+	// #226: <input type="file"> open panel child-frame security policy.
+	assert should_allow_open_panel(true, '', custom_cfg)
+	assert should_allow_open_panel(true, 'null', custom_cfg)
+	assert should_allow_open_panel(false, 'vulpi://app', custom_cfg)
+	assert should_allow_open_panel(false, 'https://trusted.example', custom_cfg)
+	assert should_allow_open_panel(false, 'https://widget.example', custom_cfg)
+	assert !should_allow_open_panel(false, 'https://evil.example', custom_cfg)
+	assert !should_allow_open_panel(false, 'null', custom_cfg)
+	assert !should_allow_open_panel(false, '', custom_cfg)
+	// When bridge_main_frame_only is true (default), allow_subframe_origins does not permit child frames.
+	strict_cfg := Config{
+		url:                    'vulpi://app/index.html'
+		allow_subframe_origins: ['https://widget.example']
+		bridge_main_frame_only: true
+	}
+	assert !should_allow_open_panel(false, 'https://widget.example', strict_cfg)
+
+	// #214: inline JS bridge mirrors readResponseBytes using response.body.getReader().
+	assert bridge_script_source.contains('function readResponseBytes(resp, caller)')
+	assert bridge_script_source.contains('body.getReader()')
+	assert bridge_script_source.contains('parseExpectedContentLength')
+	assert bridge_script_source.contains('short binary response')
+	assert bridge_script_source.contains('readResponseBytes(resp, "invokeBinary(" + command + ")")')
+	assert bridge_script_source.contains('readResponseBytes: readResponseBytes')
+
+	// #225 live WebKitGTK check when display is available.
+	$if linux {
+		if has_display() {
+			mut v1 := new_linux_webview(Config{
+				visible:            false
+				autoplay:           true
+				element_fullscreen: false
+				drag_drop_enabled:  false
+			})!
+			defer { v1.close() }
+			unsafe {
+				settings := C.webkit_web_view_get_settings(v1.view)
+				assert C.vulpi_gtk_settings_element_fullscreen_enabled(settings) == 0
+				// WEBKIT_AUTOPLAY_ALLOW == 0 in WebKitGTK 2.30+
+				policy := C.vulpi_gtk_view_autoplay_policy(v1.view)
+				assert policy == 0 || policy == -1
+			}
+			mut v2 := new_linux_webview(Config{
+				visible:            false
+				autoplay:           false
+				element_fullscreen: true
+			})!
+			defer { v2.close() }
+			unsafe {
+				settings2 := C.webkit_web_view_get_settings(v2.view)
+				assert C.vulpi_gtk_settings_element_fullscreen_enabled(settings2) == 1
+				// WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND == 1 in WebKitGTK 2.30+
+				policy2 := C.vulpi_gtk_view_autoplay_policy(v2.view)
+				assert policy2 == 1 || policy2 == -1
+			}
+		}
+	}
 }

@@ -362,13 +362,15 @@ $if darwin {
 			}
 			mut webview_id := u64(0)
 			mut max_body := ipc.default_max_message_bytes
+			mut bctx := &BridgeContext(nil)
 			if ctx_ptr != nil {
-				bctx := &BridgeContext(ctx_ptr)
+				bctx = &BridgeContext(ctx_ptr)
 				webview_id = bctx.view_id
 				if bctx.max_payload_bytes > 0 {
 					max_body = bctx.max_payload_bytes
 				}
 			}
+			max_body = effective_scheme_body_limit(bctx, raw_uri, max_body)
 			mut fk_code := i32(0)
 			mut orig_buf := [512]u8{}
 			C.vulpi_darwin_scheme_request_frame_info(task_ptr, &fk_code,
@@ -551,6 +553,29 @@ $if darwin {
 		return 0
 	}
 
+	fn on_darwin_open_panel_policy(user_data voidptr, is_main_frame i32, c_origin &char) i32 {
+		if is_main_frame != 0 {
+			return 1
+		}
+		if user_data == unsafe { nil } {
+			return 0
+		}
+		ctx := &BridgeContext(user_data)
+		origin := if c_origin != unsafe { nil } {
+			unsafe { c_origin.vstring().clone() }
+		} else {
+			''
+		}
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		guard := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return 0
+		}
+		reg.mu.unlock()
+		return if should_allow_open_panel(false, origin, guard.cfg) { i32(1) } else { i32(0) }
+	}
+
 	// on_darwin_nav_policy enforces navigation allowlists, context filters, and popup denial.
 	fn on_darwin_nav_policy(user_data voidptr, phase_code i32, c_url &char, fk_code i32) i32 {
 		unsafe {
@@ -705,27 +730,29 @@ $if darwin {
 			}
 			mut harden_mask := i32(0)
 			native_opts := C.VulpiWindowOptions{
-				min_width:        i32(cfg.min_width)
-				min_height:       i32(cfg.min_height)
-				max_width:        i32(cfg.max_width)
-				max_height:       i32(cfg.max_height)
-				x:                i32(cfg.x)
-				y:                i32(cfg.y)
-				has_position:     if cfg.has_position { i32(1) } else { i32(0) }
-				center:           if cfg.center { i32(1) } else { i32(0) }
-				resizable:        resizable_flag
-				decorations:      if cfg.decorations { i32(1) } else { i32(0) }
-				transparent:      if cfg.transparent { i32(1) } else { i32(0) }
-				always_on_top:    if cfg.always_on_top { i32(1) } else { i32(0) }
-				always_on_bottom: if cfg.always_on_bottom { i32(1) } else { i32(0) }
-				maximized:        if cfg.maximized { i32(1) } else { i32(0) }
-				fullscreen:       if cfg.fullscreen { i32(1) } else { i32(0) }
-				focused:          if cfg.focused { i32(1) } else { i32(0) }
-				closable:         if cfg.closable { i32(1) } else { i32(0) }
-				minimizable:      if cfg.minimizable { i32(1) } else { i32(0) }
-				maximizable:      if cfg.maximizable { i32(1) } else { i32(0) }
-				custom_titlebar:  if cfg.custom_titlebar { i32(1) } else { i32(0) }
-				parent_window:    cfg.parent_window
+				min_width:          i32(cfg.min_width)
+				min_height:         i32(cfg.min_height)
+				max_width:          i32(cfg.max_width)
+				max_height:         i32(cfg.max_height)
+				x:                  i32(cfg.x)
+				y:                  i32(cfg.y)
+				has_position:       if cfg.has_position { i32(1) } else { i32(0) }
+				center:             if cfg.center { i32(1) } else { i32(0) }
+				resizable:          resizable_flag
+				decorations:        if cfg.decorations { i32(1) } else { i32(0) }
+				transparent:        if cfg.transparent { i32(1) } else { i32(0) }
+				always_on_top:      if cfg.always_on_top { i32(1) } else { i32(0) }
+				always_on_bottom:   if cfg.always_on_bottom { i32(1) } else { i32(0) }
+				maximized:          if cfg.maximized { i32(1) } else { i32(0) }
+				fullscreen:         if cfg.fullscreen { i32(1) } else { i32(0) }
+				focused:            if cfg.focused { i32(1) } else { i32(0) }
+				closable:           if cfg.closable { i32(1) } else { i32(0) }
+				minimizable:        if cfg.minimizable { i32(1) } else { i32(0) }
+				maximizable:        if cfg.maximizable { i32(1) } else { i32(0) }
+				custom_titlebar:    if cfg.custom_titlebar { i32(1) } else { i32(0) }
+				autoplay:           if cfg.autoplay { i32(1) } else { i32(0) }
+				element_fullscreen: if cfg.element_fullscreen { i32(1) } else { i32(0) }
+				parent_window:      cfg.parent_window
 			}
 			handle := C.vulpi_darwin_create_with_options(cfg.title.str, i32(cfg.width),
 				i32(cfg.height), source.str, bridge_handler_name.str, schemes_csv.str,
@@ -753,6 +780,7 @@ $if darwin {
 			reg.mu.unlock()
 			C.vulpi_darwin_set_lifecycle_callbacks(handle, voidptr(on_darwin_load_failed),
 				voidptr(on_darwin_process_terminated))
+			C.vulpi_darwin_set_open_panel_callback(handle, voidptr(on_darwin_open_panel_policy))
 			C.vulpi_darwin_set_devtools_shortcut(handle,
 				if effective_devtools_shortcut_enabled(cfg) { i32(1) } else { i32(0) })
 			C.vulpi_darwin_register_terminate_hook(voidptr(on_darwin_will_terminate))
@@ -835,6 +863,16 @@ $if darwin {
 		wv.bridge_ctx.window = window
 		wv.bridge_ctx.origin = origin
 		wv.bridge_ctx.enabled = true
+		max_limit := router.max_registered_payload_bytes(wv.bridge_ctx.max_payload_bytes)
+		if wv.handle != unsafe { nil } {
+			unsafe {
+				C.vulpi_darwin_set_max_payload_bytes(wv.handle, i32(max_limit))
+			}
+			cmd_limits := router.command_payload_limits()
+			if cmd_limits.len > 0 {
+				darwin_eval_script_raw(wv.handle, bridge_command_limits_script(cmd_limits))
+			}
+		}
 		ctx := wv.bridge_ctx
 		mut preg := default_protocol_registry()
 		preg.register_webview_ipc_bin_invoke_handler(wv.view_id, fn [ctx] (req ProtocolRequest) ProtocolResponse {

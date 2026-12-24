@@ -6,10 +6,26 @@ module ipc
 
 import json2
 import sync
+import time
 
 // default_channel_window is the default number of unacknowledged data
 // frames a producer may emit before backpressure blocks or fails.
 pub const default_channel_window = 64
+
+// default_backpressure_wait_ms is the default maximum wait duration in
+// milliseconds when `BackpressurePolicy.wait` blocks for consumer credits.
+pub const default_backpressure_wait_ms = i64(5000)
+
+// BackpressurePolicy selects how a producer reacts when a streaming channel's
+// credit window is exhausted.
+pub enum BackpressurePolicy {
+	// fail returns an error immediately when no credits remain.
+	fail
+	// drop silently drops the data frame when no credits remain.
+	drop
+	// wait blocks until a consumer `ack_credits` replenishes the window or timeout elapses.
+	wait
+}
 
 // ChannelEventKind identifies a streaming channel lifecycle event.
 pub enum ChannelEventKind {
@@ -50,12 +66,15 @@ pub:
 	// window_size is the maximum credit window allowed for this channel.
 	window_size int
 mut:
-	mu        &sync.RwMutex = sync.new_rwmutex()
-	credits   int
-	seq       u64
-	closed    bool
-	cancelled bool
-	frames    []ChannelFrame
+	mu            &sync.RwMutex = sync.new_rwmutex()
+	credit_signal chan bool     = chan bool{cap: 1}
+	owner_window  string
+	credits       int
+	seq           u64
+	dropped       u64
+	closed        bool
+	cancelled     bool
+	frames        []ChannelFrame
 	// Lazily initialized under mu. All frames of a kind share the same name.
 	data_event string
 	ack_event  string
@@ -104,16 +123,112 @@ pub fn decode_channel_frame(raw string, max_bytes int) !ChannelFrame {
 // new_channel creates a streaming Channel with initial credit window
 // `window_size` (`<= 0` defaults to `default_channel_window`).
 pub fn new_channel(id string, window_size int) !&Channel {
+	return new_channel_for_window(id, window_size, '')
+}
+
+// new_channel_for_window creates a streaming Channel owned by `owner_window`
+// (empty means unscoped) with initial credit window `window_size`.
+pub fn new_channel_for_window(id string, window_size int, owner_window string) !&Channel {
 	if id.trim_space() == '' {
 		return error('ipc: channel id must not be empty')
 	}
 	win := if window_size > 0 { window_size } else { default_channel_window }
 	return &Channel{
-		id:          id
-		window_size: win
-		credits:     win
-		mu:          sync.new_rwmutex()
+		id:            id
+		window_size:   win
+		credits:       win
+		owner_window:  owner_window.trim_space()
+		mu:            sync.new_rwmutex()
+		credit_signal: chan bool{cap: 1}
 	}
+}
+
+fn (mut c Channel) notify_waiters() {
+	select {
+		c.credit_signal <- true {
+		}
+		else {
+		}
+	}
+}
+
+// owner_window returns the window label that owns this channel, or `''` if unscoped.
+pub fn (c &Channel) owner_window() string {
+	mut ch := unsafe { c }
+	ch.mu.rlock()
+	defer { ch.mu.runlock() }
+	return ch.owner_window
+}
+
+// set_owner_window binds `window` as the channel owner if not already bound.
+pub fn (mut c Channel) set_owner_window(window string) {
+	trimmed := window.trim_space()
+	if trimmed == '' {
+		return
+	}
+	c.mu.lock()
+	defer { c.mu.unlock() }
+	if c.owner_window == '' {
+		c.owner_window = trimmed
+	}
+}
+
+// dropped_count returns how many data frames were dropped under `.drop` backpressure.
+pub fn (c &Channel) dropped_count() u64 {
+	mut ch := unsafe { c }
+	ch.mu.rlock()
+	defer { ch.mu.runlock() }
+	return ch.dropped
+}
+
+// consume_credit consumes one send credit from `c` according to `policy`
+// (`timeout_ms <= 0` uses `default_backpressure_wait_ms` for `.wait`).
+// Returns `true` when a credit was consumed, `false` when dropped under `.drop`,
+// or an error when closed, cancelled, exhausted under `.fail`, or timed out under `.wait`.
+pub fn (mut c Channel) consume_credit(policy BackpressurePolicy, timeout_ms i64) !bool {
+	wait_ms := if timeout_ms > 0 { timeout_ms } else { default_backpressure_wait_ms }
+	mut deadline_ms := i64(0)
+	if policy == .wait {
+		deadline_ms = time.now().unix_milli() + wait_ms
+	}
+	for {
+		c.mu.lock()
+		if c.cancelled {
+			c.mu.unlock()
+			return error('ipc: channel "${c.id}" is cancelled')
+		}
+		if c.closed {
+			c.mu.unlock()
+			return error('ipc: channel "${c.id}" is closed')
+		}
+		if c.credits > 0 {
+			c.credits--
+			c.mu.unlock()
+			return true
+		}
+		if policy == .drop {
+			c.dropped++
+			c.mu.unlock()
+			return false
+		}
+		if policy == .fail {
+			c.mu.unlock()
+			return error('ipc: channel "${c.id}" backpressure window exhausted')
+		}
+		c.mu.unlock()
+		remaining := deadline_ms - time.now().unix_milli()
+		if remaining <= 0 {
+			return error('ipc: channel "${c.id}" backpressure wait timed out after ${wait_ms}ms')
+		}
+		slice := if remaining < 50 { remaining } else { i64(50) }
+		select {
+			_ := <-c.credit_signal {
+			}
+			slice * time.millisecond {
+			}
+		}
+	}
+	return false
 }
 
 // available_credits returns the remaining send credits before
@@ -207,6 +322,7 @@ pub fn (mut c Channel) ack_credits(credits int) !ChannelFrame {
 		seq:        c.seq
 		credits:    credits
 	}
+	c.notify_waiters()
 	return frame
 }
 
@@ -226,6 +342,7 @@ pub fn (mut c Channel) end() !ChannelFrame {
 		seq:        c.seq
 	}
 	c.frames << frame
+	c.notify_waiters()
 	return frame
 }
 
@@ -246,21 +363,29 @@ pub fn (mut c Channel) fail(err_msg string) !ChannelFrame {
 		payload:    err_msg
 	}
 	c.frames << frame
+	c.notify_waiters()
 	return frame
 }
 
 // cancel marks the channel cancelled and closed so producers stop.
 pub fn (mut c Channel) cancel() {
 	c.mu.lock()
-	defer { c.mu.unlock() }
 	c.cancelled = true
 	c.closed = true
+	c.mu.unlock()
+	c.notify_waiters()
 }
 
 // open_channel creates and registers a streaming channel under `id` on
 // the router. Returns an error when `id` is empty or already open.
 pub fn (mut r Router) open_channel(id string, window_size int) !&Channel {
-	ch := new_channel(id, window_size)!
+	return r.open_channel_for_window(id, window_size, '')
+}
+
+// open_channel_for_window creates and registers a streaming channel owned by
+// `owner_window` under `id` on the router.
+pub fn (mut r Router) open_channel_for_window(id string, window_size int, owner_window string) !&Channel {
+	ch := new_channel_for_window(id, window_size, owner_window)!
 	mut st := r.ensure_state()
 	st.mu.lock()
 	defer { st.mu.unlock() }
@@ -285,6 +410,18 @@ pub fn (mut r Router) ack_channel(id string, credits int) !ChannelFrame {
 	return ch.ack_credits(credits)
 }
 
+// ack_channel_for_window verifies that `caller_window` owns channel `id`
+// (when ownership is recorded) before replenishing backpressure credits.
+pub fn (mut r Router) ack_channel_for_window(id string, credits int, caller_window string) !ChannelFrame {
+	mut ch := r.get_channel(id)!
+	owner := ch.owner_window()
+	caller := caller_window.trim_space()
+	if owner != '' && caller != '' && owner != caller {
+		return error('ipc: channel "${id}" is owned by window "${owner}", ack from "${caller}" denied')
+	}
+	return ch.ack_credits(credits)
+}
+
 // close_channel ends and unregisters channel `id`.
 pub fn (mut r Router) close_channel(id string) !ChannelFrame {
 	mut st := r.ensure_state()
@@ -296,6 +433,33 @@ pub fn (mut r Router) close_channel(id string) !ChannelFrame {
 	st.channels.delete(id)
 	st.mu.unlock()
 	return ch.end()
+}
+
+// fail_channel fails and unregisters channel `id`.
+pub fn (mut r Router) fail_channel(id string, err_msg string) !ChannelFrame {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	mut ch := st.channels[id] or {
+		st.mu.unlock()
+		return error('ipc: unknown channel "${id}"')
+	}
+	st.channels.delete(id)
+	st.mu.unlock()
+	return ch.fail(err_msg)
+}
+
+// cancel_channel cancels and unregisters channel `id`, waking any waiting producer.
+pub fn (mut r Router) cancel_channel(id string) bool {
+	mut st := r.ensure_state()
+	st.mu.lock()
+	mut ch := st.channels[id] or {
+		st.mu.unlock()
+		return false
+	}
+	st.channels.delete(id)
+	st.mu.unlock()
+	ch.cancel()
+	return true
 }
 
 // channel_count returns the number of active channels on the router.

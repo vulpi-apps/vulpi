@@ -182,13 +182,15 @@ $if windows {
 			_, raw_host, raw_path, _ := split_uri_raw(raw_uri) or { '', '', '', '' }
 			mut webview_id := u64(0)
 			mut max_body := ipc.default_max_message_bytes
+			mut bctx := &BridgeContext(nil)
 			if ctx_ptr != nil {
-				bctx := &BridgeContext(ctx_ptr)
+				bctx = &BridgeContext(ctx_ptr)
 				webview_id = bctx.view_id
 				if bctx.max_payload_bytes > 0 {
 					max_body = bctx.max_payload_bytes
 				}
 			}
+			max_body = effective_scheme_body_limit(bctx, raw_uri, max_body)
 			base_req := ProtocolRequest{
 				uri:            raw_uri
 				method:         method
@@ -237,6 +239,15 @@ $if windows {
 			resolve_native_protocol_request_async_raw(full_req, req_ctx,
 				on_windows_scheme_reply, on_windows_scheme_fail)
 		}
+	}
+
+	fn on_windows_body_limit(user_data voidptr, c_uri &char) i32 {
+		if user_data == unsafe { nil } || c_uri == unsafe { nil } {
+			return 0
+		}
+		ctx := &BridgeContext(user_data)
+		raw_uri := unsafe { c_uri.vstring().clone() }
+		return i32(effective_scheme_body_limit(ctx, raw_uri, ctx.max_payload_bytes))
 	}
 
 	fn on_windows_oversize_message(user_data voidptr, c_prefix &char) {
@@ -520,27 +531,29 @@ $if windows {
 			mut hresult := i32(0)
 			mut harden_mask := i32(0)
 			native_opts := C.VulpiWindowOptions{
-				min_width:        i32(cfg.min_width)
-				min_height:       i32(cfg.min_height)
-				max_width:        i32(cfg.max_width)
-				max_height:       i32(cfg.max_height)
-				x:                i32(cfg.x)
-				y:                i32(cfg.y)
-				has_position:     if cfg.has_position { i32(1) } else { i32(0) }
-				center:           if cfg.center { i32(1) } else { i32(0) }
-				resizable:        resizable_flag
-				decorations:      if cfg.decorations { i32(1) } else { i32(0) }
-				transparent:      if cfg.transparent { i32(1) } else { i32(0) }
-				always_on_top:    if cfg.always_on_top { i32(1) } else { i32(0) }
-				always_on_bottom: if cfg.always_on_bottom { i32(1) } else { i32(0) }
-				maximized:        if cfg.maximized { i32(1) } else { i32(0) }
-				fullscreen:       if cfg.fullscreen { i32(1) } else { i32(0) }
-				focused:          if cfg.focused { i32(1) } else { i32(0) }
-				closable:         if cfg.closable { i32(1) } else { i32(0) }
-				minimizable:      if cfg.minimizable { i32(1) } else { i32(0) }
-				maximizable:      if cfg.maximizable { i32(1) } else { i32(0) }
-				custom_titlebar:  if cfg.custom_titlebar { i32(1) } else { i32(0) }
-				parent_window:    cfg.parent_window
+				min_width:          i32(cfg.min_width)
+				min_height:         i32(cfg.min_height)
+				max_width:          i32(cfg.max_width)
+				max_height:         i32(cfg.max_height)
+				x:                  i32(cfg.x)
+				y:                  i32(cfg.y)
+				has_position:       if cfg.has_position { i32(1) } else { i32(0) }
+				center:             if cfg.center { i32(1) } else { i32(0) }
+				resizable:          resizable_flag
+				decorations:        if cfg.decorations { i32(1) } else { i32(0) }
+				transparent:        if cfg.transparent { i32(1) } else { i32(0) }
+				always_on_top:      if cfg.always_on_top { i32(1) } else { i32(0) }
+				always_on_bottom:   if cfg.always_on_bottom { i32(1) } else { i32(0) }
+				maximized:          if cfg.maximized { i32(1) } else { i32(0) }
+				fullscreen:         if cfg.fullscreen { i32(1) } else { i32(0) }
+				focused:            if cfg.focused { i32(1) } else { i32(0) }
+				closable:           if cfg.closable { i32(1) } else { i32(0) }
+				minimizable:        if cfg.minimizable { i32(1) } else { i32(0) }
+				maximizable:        if cfg.maximizable { i32(1) } else { i32(0) }
+				custom_titlebar:    if cfg.custom_titlebar { i32(1) } else { i32(0) }
+				autoplay:           if cfg.autoplay { i32(1) } else { i32(0) }
+				element_fullscreen: if cfg.element_fullscreen { i32(1) } else { i32(0) }
+				parent_window:      cfg.parent_window
 			}
 			handle := C.vulpi_wv2_create_with_options(cfg.title.str, i32(cfg.width),
 				i32(cfg.height), combined_script.str, eff_udf.str, cfg.app_id.str,
@@ -638,6 +651,17 @@ $if windows {
 		wv.bridge_ctx.window = window
 		wv.bridge_ctx.origin = origin
 		wv.bridge_ctx.enabled = true
+		max_limit := router.max_registered_payload_bytes(wv.bridge_ctx.max_payload_bytes)
+		if wv.handle != unsafe { nil } {
+			unsafe {
+				C.vulpi_wv2_set_payload_limit_hooks(wv.handle, i32(max_limit),
+					voidptr(on_windows_body_limit))
+			}
+			cmd_limits := router.command_payload_limits()
+			if cmd_limits.len > 0 {
+				windows_eval_script_raw(wv.handle, bridge_command_limits_script(cmd_limits))
+			}
+		}
 		ctx := wv.bridge_ctx
 		mut preg := default_protocol_registry()
 		preg.register_webview_ipc_bin_invoke_handler(wv.view_id, fn [ctx] (req ProtocolRequest) ProtocolResponse {

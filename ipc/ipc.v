@@ -177,25 +177,26 @@ fn (mut j DispatchJob) clear() {
 @[heap]
 struct RouterState {
 mut:
-	mu                  &sync.RwMutex = sync.new_rwmutex()
-	handlers            map[string]Handler
-	async_handlers      map[string]AsyncHandler
-	binary_handlers     map[string]BinaryHandler
-	raw_binary_handlers map[string]RawBinaryHandler
-	binary_store        &BinaryStore = unsafe { nil }
-	binary_seq          u64
-	max_payload_bytes   int
-	pending             map[string]Message
-	pending_meta        map[string]PendingMeta
-	active_requests     map[string]bool
-	cancelled           map[string]int
-	cancelled_order     []string
-	cancelled_head      int
-	channels            map[string]&Channel
-	stream_seq          u64
-	active_streams      map[string]u64
-	cancel_hooks        []CancelHook
-	schemas             map[string]CommandSpec
+	mu                        &sync.RwMutex = sync.new_rwmutex()
+	handlers                  map[string]Handler
+	async_handlers            map[string]AsyncHandler
+	binary_handlers           map[string]BinaryHandler
+	raw_binary_handlers       map[string]RawBinaryHandler
+	binary_store              &BinaryStore = unsafe { nil }
+	binary_seq                u64
+	max_payload_bytes         int
+	command_max_payload_bytes map[string]int
+	pending                   map[string]Message
+	pending_meta              map[string]PendingMeta
+	active_requests           map[string]bool
+	cancelled                 map[string]int
+	cancelled_order           []string
+	cancelled_head            int
+	channels                  map[string]&Channel
+	stream_seq                u64
+	active_streams            map[string]u64
+	cancel_hooks              []CancelHook
+	schemas                   map[string]CommandSpec
 }
 
 // new_router_state allocates a fresh RouterState with an initialized RwMutex.
@@ -330,6 +331,34 @@ pub fn (mut r Router) register_binary_raw(command string, handler RawBinaryHandl
 	st.binary_handlers.delete(command)
 }
 
+// register_with_limit registers `handler` for `command` with a per-command
+// `max_payload_bytes` override (`<= 0` inherits the global limit).
+pub fn (mut r Router) register_with_limit(command string, max_payload_bytes int, handler Handler) {
+	r.register(command, handler)
+	r.set_command_max_payload_bytes(command, max_payload_bytes)
+}
+
+// register_async_with_limit registers `handler` for `command` with a
+// per-command `max_payload_bytes` override (`<= 0` inherits the global limit).
+pub fn (mut r Router) register_async_with_limit(command string, max_payload_bytes int, handler AsyncHandler) {
+	r.register_async(command, handler)
+	r.set_command_max_payload_bytes(command, max_payload_bytes)
+}
+
+// register_binary_with_limit registers `handler` for `command` with a
+// per-command `max_payload_bytes` override (`<= 0` inherits the global limit).
+pub fn (mut r Router) register_binary_with_limit(command string, max_payload_bytes int, handler BinaryHandler) {
+	r.register_binary(command, handler)
+	r.set_command_max_payload_bytes(command, max_payload_bytes)
+}
+
+// register_binary_raw_with_limit registers `handler` for `command` with a
+// per-command `max_payload_bytes` override (`<= 0` inherits the global limit).
+pub fn (mut r Router) register_binary_raw_with_limit(command string, max_payload_bytes int, handler RawBinaryHandler) {
+	r.register_binary_raw(command, handler)
+	r.set_command_max_payload_bytes(command, max_payload_bytes)
+}
+
 // attach_binary_store attaches `store` to `r` so `register_binary` handlers
 // store results under one-shot `vulpi://ipc-bin/<token>` entries.
 pub fn (mut r Router) attach_binary_store(mut store BinaryStore) {
@@ -349,6 +378,7 @@ pub fn (mut r Router) unregister(command string) {
 	st.async_handlers.delete(command)
 	st.binary_handlers.delete(command)
 	st.raw_binary_handlers.delete(command)
+	st.command_max_payload_bytes.delete(command)
 }
 
 // has_handler reports whether a sync, async, or binary handler is registered for `command`.
@@ -409,6 +439,9 @@ pub fn (r Router) copy_handlers(commands []string, mut dst Router) ! {
 		} else {
 			return error('ipc: unknown command "${cmd}"')
 		}
+		if limit := st.command_max_payload_bytes[cmd] {
+			dst_st.command_max_payload_bytes[cmd] = limit
+		}
 	}
 }
 
@@ -428,6 +461,104 @@ pub fn (r Router) max_payload_bytes() int {
 	st.mu.rlock()
 	defer { st.mu.runlock() }
 	return if st.max_payload_bytes > 0 { st.max_payload_bytes } else { default_max_binary_bytes }
+}
+
+// set_command_max_payload_bytes sets a per-command payload byte ceiling for
+// `command` (`<= 0` clears the override and falls back to the global default).
+pub fn (mut r Router) set_command_max_payload_bytes(command string, max_bytes int) {
+	if command.trim_space() == '' {
+		return
+	}
+	mut st := r.ensure_state()
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	if max_bytes > 0 {
+		st.command_max_payload_bytes[command] = max_bytes
+	} else {
+		st.command_max_payload_bytes.delete(command)
+	}
+}
+
+// command_max_payload_bytes returns the explicit per-command payload byte limit
+// for `command`, or `0` if none is configured.
+pub fn (r Router) command_max_payload_bytes(command string) int {
+	if command == '' {
+		return 0
+	}
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	if limit := st.command_max_payload_bytes[command] {
+		if limit > 0 {
+			return limit
+		}
+	}
+	if spec := st.schemas[command] {
+		if spec.max_payload_bytes > 0 {
+			return spec.max_payload_bytes
+		}
+	}
+	return 0
+}
+
+// effective_max_payload_bytes resolves the payload byte limit for `command`,
+// preferring any per-command override over `fallback` (or `default_max_message_bytes`).
+pub fn (r Router) effective_max_payload_bytes(command string, fallback int) int {
+	if cmd_limit := r.command_limit_opt(command) {
+		return cmd_limit
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return default_max_message_bytes
+}
+
+fn (r Router) command_limit_opt(command string) ?int {
+	limit := r.command_max_payload_bytes(command)
+	if limit > 0 {
+		return limit
+	}
+	return none
+}
+
+// max_registered_payload_bytes returns the largest byte limit among
+// `default_limit` and all registered per-command limits.
+pub fn (r Router) max_registered_payload_bytes(default_limit int) int {
+	mut highest := if default_limit > 0 { default_limit } else { default_max_message_bytes }
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	for _, limit in st.command_max_payload_bytes {
+		if limit > highest {
+			highest = limit
+		}
+	}
+	for _, spec in st.schemas {
+		if spec.max_payload_bytes > highest {
+			highest = spec.max_payload_bytes
+		}
+	}
+	return highest
+}
+
+// command_payload_limits returns a snapshot map of all positive per-command
+// payload byte limits registered via handlers or `CommandSpec`s.
+pub fn (r Router) command_payload_limits() map[string]int {
+	mut out := map[string]int{}
+	mut st := r.ensure_state()
+	st.mu.rlock()
+	defer { st.mu.runlock() }
+	for cmd, spec in st.schemas {
+		if spec.max_payload_bytes > 0 {
+			out[cmd] = spec.max_payload_bytes
+		}
+	}
+	for cmd, limit in st.command_max_payload_bytes {
+		if limit > 0 {
+			out[cmd] = limit
+		}
+	}
+	return out
 }
 
 // lookup_dispatch_target resolves the handler kind and metadata for `command`
@@ -454,7 +585,10 @@ fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget 
 			async_handler: ah
 		}
 	}
-	max_bin := if st.max_payload_bytes > 0 {
+	cmd_limit := st.command_max_payload_bytes[command] or { 0 }
+	max_bin := if cmd_limit > 0 {
+		cmd_limit
+	} else if st.max_payload_bytes > 0 {
 		st.max_payload_bytes
 	} else {
 		default_max_binary_bytes

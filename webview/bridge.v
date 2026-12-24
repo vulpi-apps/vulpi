@@ -10,6 +10,8 @@ module webview
 
 import encoding.utf8
 import json2
+import net.urllib
+import strings
 import vulpi.capabilities
 import vulpi.ipc
 
@@ -130,6 +132,74 @@ pub fn parse_bridge_message(raw string) !ipc.Message {
 	return parse_bridge_message_with_limit(raw, ipc.default_max_message_bytes)
 }
 
+// Parse compact bridge messages whose payload is a raw JSON value (object,
+// array, boolean, null, or number) emitted by single-stringify `invoke()`,
+// extracting the exact JSON payload slice without decoding/re-encoding JSON.
+fn raw_payload_bridge_message(raw string) ?ipc.Message {
+	id_prefix := '{"id":"'
+	command_prefix := '","command":"'
+	payload_key := '","payload":'
+	if !raw.starts_with(id_prefix) {
+		return none
+	}
+	id_end := plain_field_end(raw, id_prefix.len, command_prefix)?
+	command_start := id_end + command_prefix.len
+	command_end := plain_field_end(raw, command_start, payload_key)?
+	payload_start := scan_json_ws(raw, command_end + payload_key.len)
+	if payload_start >= raw.len || raw[payload_start] == `"` {
+		return none
+	}
+	payload_end := scan_json_value(raw, payload_start, 0)
+	if payload_end < 0 {
+		return none
+	}
+	close_pos := scan_json_ws(raw, payload_end)
+	if close_pos >= raw.len || raw[close_pos] != `}` {
+		return none
+	}
+	if scan_json_ws(raw, close_pos + 1) != raw.len {
+		return none
+	}
+	return ipc.Message{
+		id:      raw.substr(id_prefix.len, id_end)
+		command: raw.substr(command_start, command_end)
+		payload: raw.substr(payload_start, payload_end)
+	}
+}
+
+// decode_bridge_message_any handles fallback decoding when `payload` is a raw
+// JSON value (object/array/bool/number/null) rather than a quoted string.
+fn decode_bridge_message_fallback(raw string) !ipc.Message {
+	if msg := json2.decode_standard[ipc.Message](raw) {
+		return validate_bridge_message(msg)
+	}
+	any_val := json2.decode_standard[json2.Any](raw) or {
+		return error('webview: bridge message is not valid JSON: ${err.msg()}')
+	}
+	if any_val !is map[string]json2.Any {
+		return error('webview: bridge message is not a JSON object')
+	}
+	obj := any_val.as_map()
+	id_val := obj['id'] or { return error('webview: bridge message has an empty id') }
+	cmd_val := obj['command'] or { return error('webview: bridge message has an empty command') }
+	id := if id_val is string { id_val } else { '' }
+	cmd := if cmd_val is string { cmd_val } else { '' }
+	payload := if p := obj['payload'] {
+		if p is string {
+			p
+		} else {
+			p.json_str()
+		}
+	} else {
+		''
+	}
+	return validate_bridge_message(ipc.Message{
+		id:      id
+		command: cmd
+		payload: payload
+	})
+}
+
 // parse_bridge_message_with_limit parses one raw bridge message after
 // verifying `raw.len <= max_bytes` (`<= 0` uses `ipc.default_max_message_bytes`).
 // It returns an error for oversized input, empty input, malformed JSON,
@@ -142,13 +212,13 @@ pub fn parse_bridge_message_with_limit(raw string, max_bytes int) !ipc.Message {
 	if msg := plain_bridge_message(raw) {
 		return validate_bridge_message(msg)
 	}
+	if msg := raw_payload_bridge_message(raw) {
+		return validate_bridge_message(msg)
+	}
 	if raw.trim_space() == '' {
 		return error('webview: bridge message is empty')
 	}
-	msg := json2.decode_standard[ipc.Message](raw) or {
-		return error('webview: bridge message is not valid JSON: ${err.msg()}')
-	}
-	return validate_bridge_message(msg)
+	return decode_bridge_message_fallback(raw)
 }
 
 fn validate_bridge_message(msg ipc.Message) !ipc.Message {
@@ -171,18 +241,96 @@ fn validate_bridge_message(msg ipc.Message) !ipc.Message {
 // of a raw or wrapped bridge message without decoding the full payload.
 // Returns `''` when no valid non-empty `"id"` field is found within the scan window.
 pub fn extract_bridge_message_id(raw string) string {
+	return extract_bridge_header_field(raw, 'id')
+}
+
+// extract_bridge_message_command extracts the `"command"` field from the leading
+// bytes of a raw or wrapped bridge message without decoding the full payload.
+// Returns `''` when no valid non-empty `"command"` field is found within the scan window.
+pub fn extract_bridge_message_command(raw string) string {
+	return extract_bridge_header_field(raw, 'command')
+}
+
+fn extract_bridge_header_field(raw string, field_name string) string {
 	if raw.len == 0 {
 		return ''
 	}
 	scan_len := if raw.len < 1024 { raw.len } else { 1024 }
 	head := raw[..scan_len]
-	if id := scan_json_id_field(head, '"id"', '"') {
-		return id
+	if val := scan_json_id_field(head, '"${field_name}"', '"') {
+		return val
 	}
-	if id := scan_json_id_field(head, r'\"id\"', r'\"') {
-		return id
+	if val := scan_json_id_field(head, '\\"${field_name}\\"', '\\"') {
+		return val
 	}
 	return ''
+}
+
+// resolve_bridge_command_limit returns the effective payload byte ceiling for
+// `command` by checking per-command overrides on `router` before `default_limit`.
+pub fn resolve_bridge_command_limit(router &ipc.Router, command string, default_limit int) int {
+	fallback := if default_limit > 0 { default_limit } else { ipc.default_max_message_bytes }
+	if router != unsafe { nil } && command != '' {
+		return router.effective_max_payload_bytes(command, fallback)
+	}
+	return fallback
+}
+
+// effective_scheme_body_limit resolves the maximum request body size in bytes
+// before buffering a native scheme request, honoring per-command payload limits
+// on `vulpi://ipc-bin/__invoke/<cmd>`.
+pub fn effective_scheme_body_limit(ctx &BridgeContext, raw_uri string, default_limit int) int {
+	base := if default_limit > 0 {
+		default_limit
+	} else if ctx != unsafe { nil } && ctx.max_payload_bytes > 0 {
+		ctx.max_payload_bytes
+	} else {
+		ipc.default_max_message_bytes
+	}
+	if ctx == unsafe { nil } || ctx.router == unsafe { nil } {
+		return base
+	}
+	scheme, host, path, _ := split_uri_raw(raw_uri) or { return base }
+	if scheme.to_lower() != 'vulpi' || host.to_lower() != 'ipc-bin' {
+		return base
+	}
+	clean_path := path.trim_left('/')
+	if !clean_path.starts_with('__invoke/') {
+		return base
+	}
+	raw_cmd := clean_path['__invoke/'.len..]
+	cmd := urllib.path_unescape(raw_cmd) or { raw_cmd }
+	return resolve_bridge_command_limit(ctx.router, cmd.trim_space(), base)
+}
+
+// encode_command_limits_json deterministically serializes positive per-command
+// payload limits into a compact JSON object literal.
+pub fn encode_command_limits_json(limits map[string]int) string {
+	mut keys := []string{}
+	for k, v in limits {
+		if k != '' && v > 0 {
+			keys << k
+		}
+	}
+	keys.sort()
+	mut b := strings.new_builder(keys.len * 24 + 2)
+	b.write_u8(`{`)
+	for i, k in keys {
+		if i > 0 {
+			b.write_u8(`,`)
+		}
+		b.write_string(js_string_literal(k))
+		b.write_u8(`:`)
+		b.write_string(limits[k].str())
+	}
+	b.write_u8(`}`)
+	return b.str()
+}
+
+// bridge_command_limits_script returns the JavaScript call that updates the
+// page-side per-command preflight limits map on `window.__vulpi__`.
+pub fn bridge_command_limits_script(limits map[string]int) string {
+	return 'window.__vulpi__ && window.__vulpi__._setCommandLimits(${encode_command_limits_json(limits)});'
 }
 
 fn scan_json_id_field(head string, key_token string, quote_token string) ?string {
@@ -313,13 +461,22 @@ fn capability_denied_error_msg(cmd string, router &ipc.Router) string {
 	return capability_denied_error_msg_with_release(cmd, is_reg, release_build())
 }
 
-// handle_bridge_message_with_limits enforces `max_payload_bytes` before
-// JSON decoding, verifies capability grants, handles `ipc.cancel`, and
-// dispatches through `router`.
+// handle_bridge_message_with_limits enforces `max_payload_bytes` (and any
+// per-command override registered on `router`) before JSON decoding, verifies
+// capability grants, handles `ipc.cancel`, and dispatches through `router`.
 pub fn handle_bridge_message_with_limits(raw string, router ipc.Router, perms capabilities.PermissionSet, window string, origin string, max_payload_bytes int) BridgeOutcome {
-	msg := parse_bridge_message_with_limit(raw, max_payload_bytes) or {
+	cmd_hint := extract_bridge_message_command(raw)
+	effective_limit := resolve_bridge_command_limit(&router, cmd_hint, max_payload_bytes)
+	msg := parse_bridge_message_with_limit(raw, effective_limit) or {
 		return BridgeOutcome{
 			error_msg: err.msg()
+		}
+	}
+	final_limit := resolve_bridge_command_limit(&router, msg.command, max_payload_bytes)
+	if raw.len > final_limit {
+		return BridgeOutcome{
+			id:        msg.id
+			error_msg: 'payload_too_large: message of ${raw.len} bytes exceeds max_payload_bytes ${final_limit}'
 		}
 	}
 	if msg.command == ipc.command_ipc_cancel {
@@ -371,11 +528,13 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 		|| ctx.router == unsafe { nil } {
 		return BridgeOutcome{}
 	}
-	limit := if ctx.max_payload_bytes > 0 {
+	default_limit := if ctx.max_payload_bytes > 0 {
 		ctx.max_payload_bytes
 	} else {
 		ipc.default_max_message_bytes
 	}
+	cmd_hint := extract_bridge_message_command(raw)
+	limit := resolve_bridge_command_limit(ctx.router, cmd_hint, default_limit)
 	if raw.len > limit {
 		id := extract_bridge_message_id(raw)
 		if id != '' {
@@ -387,6 +546,13 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 		return BridgeOutcome{}
 	}
 	msg := parse_bridge_message_with_limit(raw, limit) or { return BridgeOutcome{} }
+	final_limit := resolve_bridge_command_limit(ctx.router, msg.command, default_limit)
+	if raw.len > final_limit {
+		return BridgeOutcome{
+			id:        msg.id
+			error_msg: 'payload_too_large: message of ${raw.len} bytes exceeds max_payload_bytes ${final_limit}'
+		}
+	}
 	if !is_bridge_origin_allowed(sender_origin, ctx.origin, ctx.allow_subframe_origins) {
 		return BridgeOutcome{
 			id:        msg.id
@@ -522,36 +688,126 @@ fn escape_js_json_literal(encoded string) string {
 	return encoded.replace('</', '<\\/').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
 }
 
-// Short IDs and replies often need only the surrounding JSON quotes.
-// Bound the scan so large strings go straight to the JSON encoder.
+// json_string_literal encodes `value` as a JSON string literal in a single
+// allocation-light pass, matching `json2.encode(string)` output while also
+// sanitizing invalid UTF-8 and escaping `</`, U+2028, and U+2029 for inline JS.
+pub fn json_string_literal(value string) string {
+	return js_string_literal(value)
+}
+
+// Single-pass JSON/JS string literal encoder without `json2.encode` reflection
+// overhead, preserving byte-for-byte parity with `escape_js_json_literal(json2.encode(...))`.
 fn js_string_literal(value string) string {
 	clean := sanitize_utf8_lossy(value)
-	if clean.len <= 32 {
-		for b in clean {
-			if b < 0x20 || b > 0x7e || b in [`"`, `\\`, `<`] {
-				return escape_js_json_literal(json2.encode(clean))
-			}
+	// Fast scan: if no byte needs escaping, wrap in quotes directly.
+	mut needs_escape := false
+	mut i := 0
+	for i < clean.len {
+		b := clean[i]
+		if b < 0x20 || b == `"` || b == `\\` {
+			needs_escape = true
+			break
 		}
-		return '"${clean}"'
+		if b == `<` && i + 1 < clean.len && clean[i + 1] == `/` {
+			needs_escape = true
+			break
+		}
+		if b == 0xe2 && i + 2 < clean.len && clean[i + 1] == 0x80
+			&& (clean[i + 2] == 0xa8 || clean[i + 2] == 0xa9) {
+			needs_escape = true
+			break
+		}
+		i++
 	}
-	return escape_js_json_literal(json2.encode(clean))
+	if !needs_escape {
+		mut plain := strings.new_builder(clean.len + 2)
+		plain.write_u8(`"`)
+		plain.write_string(clean)
+		plain.write_u8(`"`)
+		return plain.str()
+	}
+	mut b := strings.new_builder(clean.len + 16)
+	b.write_u8(`"`)
+	mut seg_start := 0
+	i = 0
+	for i < clean.len {
+		ch := clean[i]
+		if ch == `"` {
+			if i > seg_start {
+				b.write_string(clean[seg_start..i])
+			}
+			b.write_string('\\"')
+			i++
+			seg_start = i
+		} else if ch == `\\` {
+			if i > seg_start {
+				b.write_string(clean[seg_start..i])
+			}
+			b.write_string('\\\\')
+			i++
+			seg_start = i
+		} else if ch == `<` && i + 1 < clean.len && clean[i + 1] == `/` {
+			if i > seg_start {
+				b.write_string(clean[seg_start..i])
+			}
+			b.write_string('<\\/')
+			i += 2
+			seg_start = i
+		} else if ch == 0xe2 && i + 2 < clean.len && clean[i + 1] == 0x80
+			&& (clean[i + 2] == 0xa8 || clean[i + 2] == 0xa9) {
+			if i > seg_start {
+				b.write_string(clean[seg_start..i])
+			}
+			if clean[i + 2] == 0xa8 {
+				b.write_string('\\u2028')
+			} else {
+				b.write_string('\\u2029')
+			}
+			i += 3
+			seg_start = i
+		} else if ch < 0x20 {
+			if i > seg_start {
+				b.write_string(clean[seg_start..i])
+			}
+			match ch {
+				`\b` { b.write_string('\\b') }
+				`\f` { b.write_string('\\f') }
+				`\n` { b.write_string('\\n') }
+				`\r` { b.write_string('\\r') }
+				`\t` { b.write_string('\\t') }
+				else {
+					hex := '0123456789abcdef'
+					b.write_string('\\u00')
+					b.write_u8(hex[ch >> 4])
+					b.write_u8(hex[ch & 0x0f])
+				}
+			}
+			i++
+			seg_start = i
+		} else {
+			i++
+		}
+	}
+	if seg_start < clean.len {
+		b.write_string(clean[seg_start..])
+	}
+	b.write_u8(`"`)
+	return b.str()
 }
 
 // serialize_emit_payload_js formats `payload` for `window.__vulpi__.emit(event, payload)`.
 // When `payload` is valid structured JSON (`{...}`, `[...]`, JSON string, number,
-// boolean, or `null`) with no trailing code, it is emitted as a validated JS
-// JSON literal so JS listeners receive objects directly (avoiding double-encoded
-// JSON strings). Plain non-JSON strings fall back to JSON-quoted string literals.
+// boolean, or `null`) with no trailing code, it is validated via the allocation-free
+// `is_valid_json_syntax` scanner and spliced directly without a `json2.decode` +
+// `json2.encode` roundtrip. Plain or invalid strings fall back to JSON-quoted
+// string literals so invalid JSON can never be injected into evaluated JS.
 fn serialize_emit_payload_js(payload string) string {
 	clean := sanitize_utf8_lossy(payload)
 	trimmed := clean.trim_space()
-	if trimmed == '' {
-		return js_string_literal(clean)
+	if trimmed != '' && is_valid_json_syntax(trimmed) {
+		return escape_js_json_literal(trimmed)
 	}
-	parsed := json2.decode_standard[json2.Any](trimmed) or {
-		return js_string_literal(clean)
-	}
-	return escape_js_json_literal(parsed.json_str())
+	return js_string_literal(clean)
 }
 
 // bridge_emit_script builds the JavaScript that delivers a native-to-JS
@@ -569,17 +825,12 @@ pub fn bridge_emit_script(event string, payload string) string {
 // safely fall back to a quoted JS string literal.
 pub fn bridge_emit_raw_script(event string, raw_json string) string {
 	safe_event := js_string_literal(event)
-	clean := sanitize_utf8_lossy(raw_json)
-	trimmed := clean.trim_space()
-	if trimmed != '' && is_valid_json_syntax(trimmed) {
-		return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${escape_js_json_literal(trimmed)});'
-	}
-	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${js_string_literal(clean)});'
+	return 'window.__vulpi__ && window.__vulpi__.emit(${safe_event}, ${serialize_emit_payload_js(raw_json)});'
 }
 
-// Single-pass JSON syntax verifier (no heap allocations for AST/maps) so
-// pre-serialized JSON payloads cannot smuggle trailing JS tokens.
-fn is_valid_json_syntax(s string) bool {
+// is_valid_json_syntax verifies RFC 8259 JSON syntax in a single pass with zero
+// heap allocations so pre-serialized JSON payloads cannot smuggle trailing JS tokens.
+pub fn is_valid_json_syntax(s string) bool {
 	end := scan_json_value(s, 0, 0)
 	if end < 0 {
 		return false
@@ -886,11 +1137,12 @@ fn validate_bridge_ipc_bin_invoke(ctx &BridgeContext, req ProtocolRequest) ?Prot
 		return bridge_ipc_bin_error(403, 'Forbidden', 'webview: invalid frame token for ipc-bin invoke',
 			'capability_denied')
 	}
-	limit := if ctx.max_payload_bytes > 0 {
+	default_limit := if ctx.max_payload_bytes > 0 {
 		ctx.max_payload_bytes
 	} else {
 		ipc.default_max_message_bytes
 	}
+	limit := resolve_bridge_command_limit(ctx.router, cmd, default_limit)
 	if req.body.len > limit {
 		return bridge_ipc_bin_error(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${limit}',
 			'payload_too_large')

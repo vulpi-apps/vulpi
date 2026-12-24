@@ -669,7 +669,41 @@ static void *vulpi_gtk_create_web_context(const char *data_dir, const char *cach
     return (void *)ctx;
 }
 
-static void *vulpi_gtk_new_view_with_context(void *ctx_ptr, int controlled_by_automation) {
+static void *vulpi_gtk_new_view_with_options(void *ctx_ptr, int controlled_by_automation,
+    int autoplay) {
+#if WEBKIT_CHECK_VERSION(2, 30, 0)
+    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies(
+        "autoplay",
+        autoplay != 0 ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND,
+        NULL);
+    void *view = NULL;
+    if (ctx_ptr != NULL && controlled_by_automation) {
+        view = g_object_new(WEBKIT_TYPE_WEB_VIEW,
+            "web-context", WEBKIT_WEB_CONTEXT(ctx_ptr),
+            "is-controlled-by-automation", TRUE,
+            "website-policies", policies,
+            NULL);
+    } else if (ctx_ptr != NULL) {
+        view = g_object_new(WEBKIT_TYPE_WEB_VIEW,
+            "web-context", WEBKIT_WEB_CONTEXT(ctx_ptr),
+            "website-policies", policies,
+            NULL);
+    } else if (controlled_by_automation) {
+        view = g_object_new(WEBKIT_TYPE_WEB_VIEW,
+            "is-controlled-by-automation", TRUE,
+            "website-policies", policies,
+            NULL);
+    } else {
+        view = g_object_new(WEBKIT_TYPE_WEB_VIEW,
+            "website-policies", policies,
+            NULL);
+    }
+    if (policies != NULL) {
+        g_object_unref(policies);
+    }
+    return view;
+#else
+    (void)autoplay;
     if (ctx_ptr == NULL && !controlled_by_automation) {
         return (void *)webkit_web_view_new();
     }
@@ -685,6 +719,33 @@ static void *vulpi_gtk_new_view_with_context(void *ctx_ptr, int controlled_by_au
     return g_object_new(WEBKIT_TYPE_WEB_VIEW,
         "is-controlled-by-automation", TRUE,
         NULL);
+#endif
+}
+
+static void *vulpi_gtk_new_view_with_context(void *ctx_ptr, int controlled_by_automation) {
+    return vulpi_gtk_new_view_with_options(ctx_ptr, controlled_by_automation, 0);
+}
+
+static void vulpi_gtk_settings_set_element_fullscreen(void *settings_ptr, int enabled) {
+    if (settings_ptr == NULL) return;
+    webkit_settings_set_enable_fullscreen(WEBKIT_SETTINGS(settings_ptr),
+        enabled != 0 ? TRUE : FALSE);
+}
+
+static int vulpi_gtk_view_autoplay_policy(void *view_ptr) {
+    if (view_ptr == NULL) return -1;
+#if WEBKIT_CHECK_VERSION(2, 30, 0)
+    WebKitWebsitePolicies *policies = webkit_web_view_get_website_policies(WEBKIT_WEB_VIEW(view_ptr));
+    if (policies == NULL) return -1;
+    return (int)webkit_website_policies_get_autoplay_policy(policies);
+#else
+    return -1;
+#endif
+}
+
+static int vulpi_gtk_settings_element_fullscreen_enabled(void *settings_ptr) {
+    if (settings_ptr == NULL) return -1;
+    return webkit_settings_get_enable_fullscreen(WEBKIT_SETTINGS(settings_ptr)) ? 1 : 0;
 }
 
 static gboolean vulpi_gtk_idle_trampoline(gpointer data) {
@@ -1390,11 +1451,13 @@ static int vulpi_gtk_set_window_icon_rgba(void *win_ptr, const unsigned char *rg
     return 1;
 }
 
+// Leave WebKitGTK's own drag destination intact when `drag_drop_enabled` is
+// false so standard HTML5 dragover/drop events with files still reach the page
+// (#228). Native OS file-drop interception is controlled solely by whether
+// `vulpi_gtk_connect_dnd` is attached.
 static void vulpi_gtk_drag_drop_set(void *view_ptr, int enabled) {
-    if (view_ptr == NULL) return;
-    if (!enabled) {
-        gtk_drag_dest_unset(GTK_WIDGET(view_ptr));
-    }
+    (void)view_ptr;
+    (void)enabled;
 }
 
 static void vulpi_gtk_add_user_script_allowlist(void *manager_ptr, const char *source,

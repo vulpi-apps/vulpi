@@ -174,8 +174,18 @@ pub:
 	maximizable bool = true
 	// custom_titlebar requests full-size client titlebar presentation where supported.
 	custom_titlebar bool
-	// drag_drop_enabled controls whether drag-and-drop on the webview is enabled.
+	// drag_drop_enabled controls whether native OS file drag-and-drop interception is active.
 	drag_drop_enabled bool = true
+	// autoplay permits audible media playback without a prior user gesture (default false).
+	autoplay bool
+	// element_fullscreen permits DOM `element.requestFullscreen()` (default true).
+	element_fullscreen bool = true
+	// channel_backpressure_policy selects how `emit_channel*` reacts when an
+	// `ipc.Channel`'s credit window is exhausted (`.wait`, `.fail`, or `.drop`).
+	channel_backpressure_policy ipc.BackpressurePolicy = .wait
+	// channel_backpressure_timeout_ms sets the wait timeout in milliseconds when
+	// `channel_backpressure_policy` is `.wait`.
+	channel_backpressure_timeout_ms i64 = ipc.default_backpressure_wait_ms
 	// automation enables WebDriver automation (`VULPI_WEBVIEW_AUTOMATION=1`).
 	automation bool
 	// custom_schemes lists additional custom URI schemes to register alongside `vulpi://`.
@@ -352,6 +362,10 @@ pub:
 	debug ?bool
 	// drag_drop_enabled optionally overrides drag-and-drop acceptance for this window.
 	drag_drop_enabled ?bool
+	// autoplay optionally overrides media autoplay policy for this window.
+	autoplay ?bool
+	// element_fullscreen optionally overrides DOM element fullscreen permission for this window.
+	element_fullscreen ?bool
 }
 
 // WindowInfo describes an open window registered with `WebviewBackend`.
@@ -399,6 +413,8 @@ mut:
 	channel_windows                  map[string]int
 	channel_generations              map[string]u64
 	channel_runs                     map[string]ChannelRun
+	channel_policies                 map[string]ipc.BackpressurePolicy
+	channel_timeouts                 map[string]i64
 	next_channel_run_token           u64
 	stale_channels                   map[string]bool
 	stale_channel_order              []string
@@ -514,6 +530,9 @@ pub fn new_webview_backend(raw_cfg WebviewBackendConfig) !&WebviewBackend {
 	b.router.on_cancel(fn [mut b_ref] (target_id string) bool {
 		return b_ref.cancel_channel(target_id)
 	})
+	b.router.register('ipc.channel_ack', fn [mut b_ref] (msg ipc.Message) !string {
+		return b_ref.handle_builtin_channel_ack(msg)!
+	})
 	mut reg := webview.default_protocol_registry()
 	ar.install(mut reg, webview.default_asset_scheme) or {}
 	reg.set_csp_disabled(cfg.csp_disabled)
@@ -596,6 +615,18 @@ pub fn load_manifest_from_dir(dir string) !capabilities.ManifestConfig {
 // register_command registers a command handler on the backend's IPC router.
 pub fn (mut b WebviewBackend) register_command(command string, handler ipc.Handler) {
 	b.router.register(command, handler)
+}
+
+// register_command_with_limit registers a command handler with a per-command
+// payload byte ceiling (`<= 0` inherits the global `max_payload_bytes`).
+pub fn (mut b WebviewBackend) register_command_with_limit(command string, max_payload_bytes int, handler ipc.Handler) {
+	b.router.register_with_limit(command, max_payload_bytes, handler)
+}
+
+// set_command_max_payload_bytes configures a per-command payload byte ceiling
+// on the backend's IPC router (`<= 0` clears the override).
+pub fn (mut b WebviewBackend) set_command_max_payload_bytes(command string, max_bytes int) {
+	b.router.set_command_max_payload_bytes(command, max_bytes)
 }
 
 // grant_capability grants a capability on the backend's permission set.
@@ -690,8 +721,9 @@ fn (mut b WebviewBackend) validate_ipc_bin_invoke(req webview.ProtocolRequest) ?
 		return ipc_bin_error_response(403, 'Forbidden', 'webview: unexpected frame token for ipc-bin invoke',
 			'capability_denied')
 	}
-	if req.body.len > max_bytes {
-		return ipc_bin_error_response(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${max_bytes}',
+	eff_max_bytes := b.router.effective_max_payload_bytes(cmd, max_bytes)
+	if req.body.len > eff_max_bytes {
+		return ipc_bin_error_response(413, 'Payload Too Large', 'payload_too_large: binary payload of ${req.body.len} bytes exceeds max_payload_bytes ${eff_max_bytes}',
 			'payload_too_large')
 	}
 	if !perms.check(cmd, window_name, req_origin) {
@@ -1150,6 +1182,8 @@ pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !w
 			b.cfg.drag_drop_enabled
 		}
 	}
+	eff_autoplay := opts.autoplay or { b.cfg.autoplay }
+	eff_element_fullscreen := opts.element_fullscreen or { b.cfg.element_fullscreen }
 	eff_debug := webview.effective_debug_for_config(webview.Config{
 		debug:                  opts.debug or {
 			if !is_default_label { b.cfg.debug || emb_win.devtools } else { b.cfg.debug }
@@ -1234,6 +1268,9 @@ pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !w
 		custom_titlebar:            eff_custom_tb
 		parent_window:              parent_ptr
 		drag_drop_enabled:          eff_dnd
+		autoplay:                   eff_autoplay
+		element_fullscreen:         eff_element_fullscreen
+		command_payload_limits:     b.router.command_payload_limits()
 		automation:                 b.cfg.automation
 		custom_schemes:             b.cfg.custom_schemes.clone()
 		trusted_origins:            b.cfg.trusted_origins.clone()
@@ -1930,40 +1967,59 @@ pub fn format_channel_frame_json(channel_id string, kind ipc.ChannelEventKind, s
 		payload_json)
 }
 
+// encode_channel_event constructs the structured JSON `ChannelFrame` wire
+// payload (`{ channel_id, event, kind, payload, seq }`) without a redundant
+// `json2.decode` + `json2.encode` roundtrip on normal payloads (#218).
+// Valid JSON payloads are validated with the allocation-free
+// `webview.is_valid_json_syntax` check and spliced directly; non-JSON strings
+// are safely JSON-encoded as strings so invalid JSON can never be injected.
+// Pre-wrapped frames (`{"channel_id":...,"kind":...,"payload":...}`) keep
+// their existing merge/unwrap behavior.
 fn encode_channel_event(channel_id string, event_name string, kind ipc.ChannelEventKind, seq u64, payload_json string) string {
 	trimmed := payload_json.trim_space()
-	mut payload := if trimmed == '' {
-		json2.Any(json2.null)
-	} else {
-		json2.decode_standard[json2.Any](trimmed) or { json2.Any(payload_json) }
-	}
-	// A pre-wrapped frame owns its decoded map. Preserve any extra fields.
-	if mut payload is map[string]json2.Any {
-		if 'channel_id' in payload && 'kind' in payload
-			&& ('payload' in payload || 'data' in payload || 'error' in payload) {
-			if 'event' !in payload || payload['event'] or { json2.Any('') }.str() == '' {
-				payload['event'] = json2.Any(event_name)
-			}
-			if p := payload['payload'] {
-				if p is string {
-					nested := p.trim_space()
-					if nested.starts_with('{') || nested.starts_with('[') {
-						if decoded := json2.decode_standard[json2.Any](nested) {
-							payload['payload'] = decoded
+	if trimmed.starts_with('{') && trimmed.contains('"channel_id"') && trimmed.contains('"kind"')
+		&& (trimmed.contains('"payload"') || trimmed.contains('"data"')
+			|| trimmed.contains('"error"')) {
+		if decoded := json2.decode_standard[json2.Any](trimmed) {
+			if decoded is map[string]json2.Any {
+				mut frame_map := decoded.as_map().clone()
+				if 'channel_id' in frame_map && 'kind' in frame_map
+					&& ('payload' in frame_map || 'data' in frame_map || 'error' in frame_map) {
+					if 'event' !in frame_map
+						|| frame_map['event'] or { json2.Any('') }.str() == '' {
+						frame_map['event'] = json2.Any(event_name)
+					}
+					if p := frame_map['payload'] {
+						if p is string {
+							nested := p.trim_space()
+							if nested.starts_with('{') || nested.starts_with('[') {
+								if inner := json2.decode_standard[json2.Any](nested) {
+									frame_map['payload'] = inner
+								}
+							}
 						}
 					}
+					return json2.encode(frame_map)
 				}
 			}
-			return json2.encode(payload)
 		}
 	}
-	return json2.encode(ChannelEventFrame{
-		channel_id: channel_id
-		event:      event_name
-		kind:       kind
-		payload:    payload
-		seq:        i64(seq)
-	})
+	kind_str := match kind {
+		.data { 'data' }
+		.end { 'end' }
+		.error { 'error' }
+		.ack { 'ack' }
+	}
+	payload_expr := if trimmed == '' {
+		'null'
+	} else if webview.is_valid_json_syntax(trimmed) {
+		trimmed
+	} else {
+		webview.json_string_literal(payload_json)
+	}
+	cid_lit := webview.json_string_literal(channel_id)
+	ev_lit := webview.json_string_literal(event_name)
+	return '{"channel_id":${cid_lit},"event":${ev_lit},"kind":"${kind_str}","payload":${payload_expr},"seq":${seq}}'
 }
 
 fn (mut b WebviewBackend) record_stale_channel_locked(cid string) {
@@ -1991,6 +2047,9 @@ fn (mut b WebviewBackend) purge_window_channels_locked(window_id int) {
 		b.channel_seqs.delete(cid)
 		b.channel_generations.delete(cid)
 		b.channel_runs.delete(cid)
+		b.channel_policies.delete(cid)
+		b.channel_timeouts.delete(cid)
+		b.router.cancel_channel(cid)
 		b.record_stale_channel_locked(cid)
 	}
 }
@@ -2166,6 +2225,7 @@ pub fn (mut b WebviewBackend) cancel_channel(channel_id string) bool {
 	if tok != 0 {
 		_ = b.router.finish_stream(channel_id, tok, .cancelled)
 	}
+	b.router.cancel_channel(channel_id)
 	if win_id > 0 {
 		b.emit_channel(win_id, channel_id, .end, '{"cancelled":true}') or {}
 	} else {
@@ -2181,7 +2241,160 @@ pub fn (mut b WebviewBackend) close_channel(channel_id string) {
 	b.channel_windows.delete(channel_id)
 	b.channel_generations.delete(channel_id)
 	b.channel_runs.delete(channel_id)
+	b.channel_policies.delete(channel_id)
+	b.channel_timeouts.delete(channel_id)
 	b.mu.unlock()
+	_ = b.router.close_channel(channel_id) or { ipc.ChannelFrame{} }
+}
+
+// open_channel opens a credit-controlled `ipc.Channel` bound to `window_id`
+// (`0` = primary window) using the backend's configured backpressure policy.
+pub fn (mut b WebviewBackend) open_channel(window_id int, channel_id string, window_size int) !&ipc.Channel {
+	return b.open_channel_with_policy(window_id, channel_id, window_size, b.cfg.channel_backpressure_policy,
+		b.cfg.channel_backpressure_timeout_ms)
+}
+
+// open_channel_with_policy opens a credit-controlled `ipc.Channel` bound to
+// `window_id` with explicit backpressure `policy` and `timeout_ms`.
+pub fn (mut b WebviewBackend) open_channel_with_policy(window_id int, channel_id string, window_size int, policy ipc.BackpressurePolicy, timeout_ms i64) !&ipc.Channel {
+	if channel_id.trim_space() == '' {
+		return error('vulpi.runtime: open_channel requires a non-empty channel_id')
+	}
+	mut owner_label := b.cfg.window_name
+	mut target_id := 0
+	if id := b.resolve_window_id(window_id) {
+		target_id = id
+		b.mu.lock()
+		if lbl := b.labels[id] {
+			if lbl != '' {
+				owner_label = lbl
+			}
+		}
+		b.mu.unlock()
+	}
+	ch := b.router.open_channel_for_window(channel_id, window_size, owner_label)!
+	b.mu.lock()
+	if target_id > 0 {
+		b.channel_windows[channel_id] = target_id
+		b.channel_generations[channel_id] = b.page_generations[target_id] or { u64(1) }
+	}
+	b.channel_policies[channel_id] = policy
+	b.channel_timeouts[channel_id] = timeout_ms
+	b.mu.unlock()
+	return ch
+}
+
+// set_channel_backpressure_policy configures the per-channel backpressure
+// policy and wait timeout (`timeout_ms <= 0` uses default wait timeout).
+pub fn (mut b WebviewBackend) set_channel_backpressure_policy(channel_id string, policy ipc.BackpressurePolicy, timeout_ms i64) {
+	if channel_id.trim_space() == '' {
+		return
+	}
+	b.mu.lock()
+	b.channel_policies[channel_id] = policy
+	b.channel_timeouts[channel_id] = timeout_ms
+	b.mu.unlock()
+}
+
+// ack_channel replenishes backpressure credits for `channel_id`, enforcing that
+// `caller_window` owns the channel when ownership is recorded.
+pub fn (mut b WebviewBackend) ack_channel(caller_window string, channel_id string, credits int) !ipc.ChannelFrame {
+	return b.router.ack_channel_for_window(channel_id, credits, caller_window)
+}
+
+struct BuiltinChannelAckInput {
+	channel_id string
+	id         string
+	credits    int
+	window     string
+}
+
+struct BuiltinChannelAckResult {
+	ok                bool
+	channel_id        string
+	credits           int
+	available_credits int
+	seq               u64
+}
+
+fn (mut b WebviewBackend) handle_builtin_channel_ack(msg ipc.Message) !string {
+	inp := json2.decode[BuiltinChannelAckInput](msg.payload) or {
+		return error('vulpi.runtime: invalid ipc.channel_ack JSON: ${err.msg()}')
+	}
+	ch_id := if inp.channel_id.trim_space() != '' {
+		inp.channel_id.trim_space()
+	} else {
+		inp.id.trim_space()
+	}
+	if ch_id == '' {
+		return error('vulpi.runtime: ipc.channel_ack requires channel_id')
+	}
+	if inp.credits <= 0 {
+		return error('vulpi.runtime: ipc.channel_ack credits must be positive')
+	}
+	msg_win := msg.window.trim_space()
+	req_win := inp.window.trim_space()
+	if msg_win != '' && req_win != '' && msg_win != req_win {
+		return error('vulpi.runtime: ipc.channel_ack window "${req_win}" does not match caller window "${msg_win}"')
+	}
+	caller := if msg_win != '' { msg_win } else { req_win }
+	// Enforce ownership against `channel_windows` if the channel was associated with a window.
+	b.mu.lock()
+	wid := b.channel_windows[ch_id] or { 0 }
+	owner_lbl := if wid > 0 { b.labels[wid] or { '' } } else { '' }
+	b.mu.unlock()
+	if owner_lbl != '' && caller != '' && owner_lbl != caller {
+		return error('vulpi.runtime: channel "${ch_id}" is owned by window "${owner_lbl}", ack from "${caller}" denied')
+	}
+	frame := b.router.ack_channel_for_window(ch_id, inp.credits, caller)!
+	ch := b.router.get_channel(ch_id)!
+	return json2.encode(BuiltinChannelAckResult{
+		ok:                true
+		channel_id:        ch_id
+		credits:           inp.credits
+		available_credits: ch.available_credits()
+		seq:               frame.seq
+	})
+}
+
+// acquire_channel_credit enforces `ipc.Channel` credit backpressure whenever
+// `channel_id` is registered on `b.router` (#216). Returns `false` when a
+// `.data` frame is dropped under `.drop`, `true` when emission should proceed,
+// or an error on `.fail`, `.wait` timeout, or closed/cancelled channel.
+fn (mut b WebviewBackend) acquire_channel_credit(target_id int, channel_id string, kind ipc.ChannelEventKind) !bool {
+	mut ch := b.router.get_channel(channel_id) or { return true }
+	b.mu.lock()
+	owner_lbl := b.labels[target_id] or { b.cfg.window_name }
+	policy := b.channel_policies[channel_id] or { b.cfg.channel_backpressure_policy }
+	timeout_ms := b.channel_timeouts[channel_id] or { b.cfg.channel_backpressure_timeout_ms }
+	b.mu.unlock()
+	if owner_lbl != '' {
+		ch.set_owner_window(owner_lbl)
+	}
+	match kind {
+		.data {
+			return ch.consume_credit(policy, timeout_ms)!
+		}
+		.end {
+			_ = b.router.close_channel(channel_id) or { ipc.ChannelFrame{} }
+			b.mu.lock()
+			b.channel_policies.delete(channel_id)
+			b.channel_timeouts.delete(channel_id)
+			b.mu.unlock()
+			return true
+		}
+		.error {
+			_ = b.router.fail_channel(channel_id, 'channel error') or { ipc.ChannelFrame{} }
+			b.mu.lock()
+			b.channel_policies.delete(channel_id)
+			b.channel_timeouts.delete(channel_id)
+			b.mu.unlock()
+			return true
+		}
+		.ack {
+			return true
+		}
+	}
 }
 
 fn (mut b WebviewBackend) next_channel_seq(target_id int, channel_id string, kind ipc.ChannelEventKind, expected_gen u64) !u64 {
@@ -2225,16 +2438,20 @@ fn (mut b WebviewBackend) next_channel_seq(target_id int, channel_id string, kin
 
 // emit_channel pushes a streaming `ipc.Channel` event (`channel:<id>:<kind>`)
 // carrying a structured `ChannelFrame` object to `window_id` (`0` = primary window)
-// safely onto the UI main thread via `webview.dispatch_main`.
+// safely onto the UI main thread via `webview.dispatch_main`, honoring any
+// registered `ipc.Channel` credit window and backpressure policy.
 pub fn (mut b WebviewBackend) emit_channel(window_id int, channel_id string, kind ipc.ChannelEventKind, payload_json string) ! {
 	if channel_id.trim_space() == '' {
 		return error('vulpi.runtime: emit_channel requires a non-empty channel_id')
 	}
 	target_id := b.resolve_window_id(window_id)!
+	if !b.acquire_channel_credit(target_id, channel_id, kind)! {
+		return
+	}
 	next_seq := b.next_channel_seq(target_id, channel_id, kind, 0)!
 	event_name := ipc.channel_event_name(channel_id, kind)
 	frame_json := encode_channel_event(channel_id, event_name, kind, next_seq, payload_json)
-	b.emit_event(target_id, event_name, frame_json)!
+	b.emit_event_raw(target_id, event_name, frame_json)!
 }
 
 // emit_channel_with_generation verifies the target page is still at
@@ -2244,10 +2461,13 @@ pub fn (mut b WebviewBackend) emit_channel_with_generation(window_id int, expect
 		return error('vulpi.runtime: emit_channel_with_generation requires a non-empty channel_id')
 	}
 	target_id := b.resolve_window_id(window_id)!
+	if !b.acquire_channel_credit(target_id, channel_id, kind)! {
+		return
+	}
 	next_seq := b.next_channel_seq(target_id, channel_id, kind, expected_generation)!
 	event_name := ipc.channel_event_name(channel_id, kind)
 	frame_json := encode_channel_event(channel_id, event_name, kind, next_seq, payload_json)
-	b.emit_event(target_id, event_name, frame_json)!
+	b.emit_event_raw(target_id, event_name, frame_json)!
 }
 
 // emit_channel_raw pushes a pre-encoded JSON payload on `channel_id` without a
@@ -2257,6 +2477,9 @@ pub fn (mut b WebviewBackend) emit_channel_raw(window_id int, channel_id string,
 		return error('vulpi.runtime: emit_channel_raw requires a non-empty channel_id')
 	}
 	target_id := b.resolve_window_id(window_id)!
+	if !b.acquire_channel_credit(target_id, channel_id, kind)! {
+		return
+	}
 	next_seq := b.next_channel_seq(target_id, channel_id, kind, 0)!
 	event_name := ipc.channel_event_name(channel_id, kind)
 	trimmed := raw_payload_json.trim_space()
@@ -2268,14 +2491,12 @@ pub fn (mut b WebviewBackend) emit_channel_raw(window_id int, channel_id string,
 	}
 	payload_expr := if trimmed == '' {
 		'null'
-	} else if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('"')
-		|| trimmed == 'true' || trimmed == 'false' || trimmed == 'null'
-		|| (trimmed[0] >= `0` && trimmed[0] <= `9`) || trimmed[0] == `-` {
+	} else if webview.is_valid_json_syntax(trimmed) {
 		trimmed
 	} else {
-		json2.encode(raw_payload_json)
+		webview.json_string_literal(raw_payload_json)
 	}
-	frame_json := '{"channel_id":${json2.encode(channel_id)},"event":${json2.encode(event_name)},"kind":"${kind_str}","payload":${payload_expr},"seq":${next_seq}}'
+	frame_json := '{"channel_id":${webview.json_string_literal(channel_id)},"event":${webview.json_string_literal(event_name)},"kind":"${kind_str}","payload":${payload_expr},"seq":${next_seq}}'
 	b.emit_event_raw(target_id, event_name, frame_json)!
 }
 
@@ -2292,10 +2513,13 @@ pub fn (mut b WebviewBackend) emit_channel_bytes_to(window_id int, channel_id st
 		return error('vulpi.runtime: emit_channel_bytes_to requires a non-empty channel_id')
 	}
 	target_id := b.resolve_window_id(window_id)!
+	if !b.acquire_channel_credit(target_id, channel_id, .data)! {
+		return
+	}
 	next_seq := b.next_channel_seq(target_id, channel_id, .data, 0)!
 	event_name := ipc.channel_event_name(channel_id, .data)
 	b64 := base64.encode(data)
-	frame_json := '{"channel_id":${json2.encode(channel_id)},"event":${json2.encode(event_name)},"kind":"bytes","seq":${next_seq},"data_b64":"${b64}"}'
+	frame_json := '{"channel_id":${webview.json_string_literal(channel_id)},"event":${webview.json_string_literal(event_name)},"kind":"bytes","seq":${next_seq},"data_b64":"${b64}"}'
 	b.emit_event_raw(target_id, event_name, frame_json)!
 }
 

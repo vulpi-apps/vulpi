@@ -261,8 +261,38 @@ pub:
 	custom_titlebar bool
 	// parent_window optionally holds the native parent window handle (`GtkWindow*`, `NSWindow*`, `HWND`).
 	parent_window voidptr = unsafe { nil }
-	// drag_drop_enabled controls whether webview drag-and-drop is enabled (default true).
+	// drag_drop_enabled controls whether native OS file drag-and-drop interception
+	// is active (default true).
+	//   - `true`: Vulpi intercepts OS file drops natively on macOS, Linux, and
+	//     Windows, delivering `FileDropEvent` with native filesystem paths while
+	//     leaving in-page element dragging intact.
+	//   - `false`: Vulpi disables its native file-drop interceptor without
+	//     removing the web engine's own drag registrations, so standard HTML5
+	//     `dragover` / `drop` events with `dataTransfer.files` work directly on
+	//     macOS, Linux, and Windows, and in-page element dragging still works.
 	drag_drop_enabled bool = true
+	// autoplay controls whether audible media may play without a prior user
+	// gesture (default false).
+	//   - Linux (WebKitGTK): `false` uses `WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND`;
+	//     `true` uses `WEBKIT_AUTOPLAY_ALLOW`.
+	//   - macOS (WKWebView): `false` uses `WKAudiovisualMediaTypeAudio`;
+	//     `true` uses `WKAudiovisualMediaTypeNone`.
+	//   - Windows (WebView2): `false` keeps Chromium's default user-gesture
+	//     policy for audible media; `true` passes
+	//     `--autoplay-policy=no-user-gesture-required`.
+	autoplay bool
+	// element_fullscreen controls whether DOM `element.requestFullscreen()` is
+	// permitted (default true on all desktop platforms).
+	//   - Linux (WebKitGTK): maps to `webkit_settings_set_enable_fullscreen`.
+	//   - macOS (WKWebView 12.3+): maps to `WKPreferences.elementFullscreenEnabled`.
+	//   - Windows (WebView2): handles `ContainsFullScreenElementChanged` to
+	//     enter/exit host window fullscreen when true, or exits element
+	//     fullscreen when false.
+	element_fullscreen bool = true
+	// command_payload_limits optionally specifies initial per-command payload
+	// byte limits (`command -> max_bytes`) mirrored into the page-side bridge
+	// preflight check alongside `max_payload_bytes`.
+	command_payload_limits map[string]int
 	// automation enables WebDriver automation (`VULPI_WEBVIEW_AUTOMATION=1`).
 	automation bool
 	// custom_schemes lists additional custom URI schemes (e.g. `dezapp`, `asset`)
@@ -417,7 +447,51 @@ pub const bridge_script_source = '(function () {
   var listeners = Object.create(null);
   var pending = new Map();
   var maxPayloadBytes = (typeof window.__vulpi_max_payload_bytes__ === "number" && window.__vulpi_max_payload_bytes__ > 0) ? window.__vulpi_max_payload_bytes__ : 1048576;
-  var limits = Object.freeze({ maxPayloadBytes: maxPayloadBytes });
+  var commandLimits = Object.create(null);
+  function applyCommandLimits(raw) {
+    var next = Object.create(null);
+    if (raw && typeof raw === "object") {
+      for (var k in raw) {
+        if (Object.prototype.hasOwnProperty.call(raw, k)) {
+          var v = raw[k];
+          if (typeof v === "number" && v > 0 && isFinite(v)) {
+            next[k] = Math.floor(v);
+          }
+        }
+      }
+    }
+    commandLimits = next;
+  }
+  applyCommandLimits(window.__vulpi_command_limits__);
+  function limitForCommand(cmd) {
+    if (typeof cmd === "string" && typeof commandLimits[cmd] === "number" && commandLimits[cmd] > 0) {
+      return commandLimits[cmd];
+    }
+    return maxPayloadBytes;
+  }
+  function utf8ByteLength(str) {
+    if (typeof TextEncoder === "function") {
+      return new TextEncoder().encode(str).length;
+    }
+    var bytes = 0;
+    for (var i = 0; i < str.length; i += 1) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) bytes += 1;
+      else if (c < 0x800) bytes += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+  var limits = Object.freeze({
+    maxPayloadBytes: maxPayloadBytes,
+    forCommand: limitForCommand,
+    get commandLimits() {
+      return Object.freeze(Object.assign(Object.create(null), commandLimits));
+    }
+  });
   function takePending(id) {
     var entry = pending.get(id);
     if (!entry) return;
@@ -476,8 +550,12 @@ pub const bridge_script_source = '(function () {
     }
     nextId += 1;
     var id = "vulpi-" + Date.now().toString(36) + "-" + nextId.toString(36);
-    var payload = typeof args === "string" ? args : JSON.stringify(args === undefined ? null : args);
-    var message = { id: id, command: command, payload: payload };
+    var payloadJson = typeof args === "string" ? JSON.stringify(args) : JSON.stringify(args === undefined ? null : args);
+    var wire = "{\\"id\\":" + JSON.stringify(id) + ",\\"command\\":" + JSON.stringify(command) + ",\\"payload\\":" + payloadJson + "}";
+    var effectiveLimit = limitForCommand(command);
+    if (utf8ByteLength(wire) > effectiveLimit) {
+      return Promise.reject(new Error("payload_too_large: message of " + utf8ByteLength(wire) + " bytes exceeds max_payload_bytes " + effectiveLimit));
+    }
     var handler = resolveBridgeHandler();
     if (!handler) {
       throw new Error("vulpi: vulpi message handler is not available");
@@ -502,7 +580,7 @@ pub const bridge_script_source = '(function () {
       pending.set(id, entry);
     });
     try {
-      var reply = handler.postMessage(JSON.stringify(message));
+      var reply = handler.postMessage(wire);
       if (reply && typeof reply.then === "function") {
         reply.then(function (value) {
           // WebKit sends undefined when a worker will reply later.
@@ -558,13 +636,130 @@ pub const bridge_script_source = '(function () {
     }
     return chunks.join("");
   }
+  function parseExpectedContentLength(headers) {
+    if (!headers || typeof headers.get !== "function") {
+      return null;
+    }
+    var encoding = headers.get("content-encoding");
+    if (typeof encoding === "string") {
+      var normEnc = encoding.trim().toLowerCase();
+      if (normEnc.length > 0 && normEnc !== "identity") {
+        return null;
+      }
+    }
+    var raw = headers.get("content-length");
+    if (typeof raw !== "string") {
+      return null;
+    }
+    var trimmed = raw.trim();
+    if (!/^\\d+$/.test(trimmed)) {
+      return null;
+    }
+    var parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      return null;
+    }
+    return parsed;
+  }
+  function toUint8Chunk(value) {
+    if (value instanceof Uint8Array) {
+      return value;
+    }
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  function readResponseBytes(resp, caller) {
+    var tag = typeof caller === "string" && caller.length > 0 ? caller : "readResponseBytes";
+    var expectedLength = parseExpectedContentLength(resp && resp.headers);
+    var body = resp && resp.body;
+    if (!body || typeof body.getReader !== "function") {
+      return resp.arrayBuffer().then(function (buf) {
+        var bytes = new Uint8Array(buf);
+        if (expectedLength !== null && bytes.byteLength < expectedLength) {
+          throw new Error(tag + ": short binary response (expected " + expectedLength + " bytes, got " + bytes.byteLength + ")");
+        }
+        return bytes;
+      });
+    }
+    var reader = body.getReader();
+    function releaseReader() {
+      try {
+        reader.releaseLock();
+      } catch (_releaseErr) {
+        // Ignore lock release errors if stream errored or was already unlocked.
+      }
+    }
+    if (expectedLength !== null) {
+      var out = new Uint8Array(expectedLength);
+      var offset = 0;
+      function pumpFixed() {
+        return reader.read().then(function (step) {
+          if (step.done) {
+            releaseReader();
+            if (offset < expectedLength) {
+              throw new Error(tag + ": short binary response (expected " + expectedLength + " bytes, got " + offset + ")");
+            }
+            return offset === out.byteLength ? out : out.subarray(0, offset);
+          }
+          if (step.value && step.value.byteLength > 0) {
+            var chunk = toUint8Chunk(step.value);
+            if (offset + chunk.byteLength > out.byteLength) {
+              var nextCap = Math.max(out.byteLength * 2, offset + chunk.byteLength, 1);
+              var grown = new Uint8Array(nextCap);
+              grown.set(out.subarray(0, offset), 0);
+              out = grown;
+            }
+            out.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          return pumpFixed();
+        });
+      }
+      return pumpFixed().catch(function (err) {
+        releaseReader();
+        throw err;
+      });
+    }
+    var chunks = [];
+    var totalBytes = 0;
+    function pumpDynamic() {
+      return reader.read().then(function (step) {
+        if (step.done) {
+          releaseReader();
+          if (chunks.length === 0) {
+            return new Uint8Array(0);
+          }
+          if (chunks.length === 1) {
+            return chunks[0];
+          }
+          var merged = new Uint8Array(totalBytes);
+          var pos = 0;
+          for (var i = 0; i < chunks.length; i += 1) {
+            merged.set(chunks[i], pos);
+            pos += chunks[i].byteLength;
+          }
+          return merged;
+        }
+        if (step.value && step.value.byteLength > 0) {
+          var chunk = toUint8Chunk(step.value);
+          chunks.push(chunk);
+          totalBytes += chunk.byteLength;
+        }
+        return pumpDynamic();
+      });
+    }
+    return pumpDynamic().catch(function (err) {
+      releaseReader();
+      throw err;
+    });
+  }
   function invokeBinary(command, bytes, mimeType, options) {
     if (typeof command !== "string" || command.length === 0) {
       throw new TypeError("vulpi: invokeBinary requires a non-empty command string");
     }
     var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    if (arr.length > maxPayloadBytes) {
-      return Promise.reject(new Error("payload_too_large: binary payload of " + arr.length + " bytes exceeds maxPayloadBytes " + maxPayloadBytes));
+    var effectiveLimit = limitForCommand(command);
+    if (arr.length > effectiveLimit) {
+      return Promise.reject(new Error("payload_too_large: binary payload of " + arr.length + " bytes exceeds maxPayloadBytes " + effectiveLimit));
     }
     var resolvedMime = "application/octet-stream";
     var opts = options && typeof options === "object" ? options : {};
@@ -684,9 +879,7 @@ pub const bridge_script_source = '(function () {
         if (ct.indexOf("application/json") !== -1 || ct.indexOf("text/") !== -1) {
           return resp.text();
         }
-        return resp.arrayBuffer().then(function (buf) {
-          return new Uint8Array(buf);
-        });
+        return readResponseBytes(resp, "invokeBinary(" + command + ")");
       });
     }
     return fallbackInvoke();
@@ -894,12 +1087,14 @@ pub const bridge_script_source = '(function () {
   window.__vulpi__ = Object.freeze({
     invoke: invoke,
     invokeBinary: invokeBinary,
+    readResponseBytes: readResponseBytes,
     cancel: cancel,
     listen: listen,
     listenChannel: listenChannel,
     emit: emit,
     limits: limits,
     frameToken: typeof window.__vulpi_frame_token__ === "string" ? window.__vulpi_frame_token__ : "",
+    _setCommandLimits: applyCommandLimits,
     _resolve: _resolve,
     _reject: _reject
   });
@@ -920,14 +1115,64 @@ pub fn bridge_script() string {
 }
 
 // bridge_script_for_config returns `bridge_script_source` prefixed with the
-// configured `maxPayloadBytes` limit for `window.__vulpi__.limits`.
+// configured `maxPayloadBytes` limit and any per-command payload limits for
+// `window.__vulpi__.limits`.
 pub fn bridge_script_for_config(cfg Config) string {
+	return bridge_script_for_config_and_limits(cfg, cfg.command_payload_limits)
+}
+
+// bridge_script_for_config_and_limits returns `bridge_script_source` prefixed
+// with `maxPayloadBytes` and an optional map of per-command payload limits.
+pub fn bridge_script_for_config_and_limits(cfg Config, command_limits map[string]int) string {
 	limit := if cfg.max_payload_bytes > 0 {
 		cfg.max_payload_bytes
 	} else {
 		ipc.default_max_message_bytes
 	}
-	return 'window.__vulpi_max_payload_bytes__=${limit};\n' + bridge_script_source
+	mut prefix := 'window.__vulpi_max_payload_bytes__=${limit};\n'
+	if command_limits.len > 0 {
+		prefix += 'window.__vulpi_command_limits__=' + encode_command_limits_json(command_limits) +
+			';\n'
+	}
+	return prefix + bridge_script_source
+}
+
+// should_allow_open_panel decides whether an HTML `<input type="file">` open
+// panel initiated by a frame should be permitted.
+//
+// Policy:
+//   - Main frame (`is_main_frame == true`): always allowed.
+//   - Child frame (`is_main_frame == false`): untrusted child frames (including
+//     opaque/sandboxed origins `"null"` or `""`) are denied by default. A child
+//     frame is allowed only when its origin is non-opaque and either matches
+//     the top-level document origin (`cfg.url`), is listed in
+//     `cfg.trusted_origins`, or is explicitly opted in via
+//     `cfg.allow_subframe_origins` (when `bridge_main_frame_only` is false).
+pub fn should_allow_open_panel(is_main_frame bool, frame_origin string, cfg Config) bool {
+	if is_main_frame {
+		return true
+	}
+	orig := frame_origin.trim_space()
+	if orig == '' || orig.to_lower() == 'null' {
+		return false
+	}
+	top_origin := extract_origin(cfg.url)
+	if top_origin != '' && orig == top_origin {
+		return true
+	}
+	for trusted in cfg.trusted_origins {
+		if trusted.trim_space() == orig {
+			return true
+		}
+	}
+	if !cfg.bridge_main_frame_only {
+		for allowed in cfg.allow_subframe_origins {
+			if allowed.trim_space() == orig {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // csp_mode returns the effective `CspMode` for `cfg`.

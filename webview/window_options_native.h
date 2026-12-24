@@ -28,6 +28,8 @@ typedef struct VulpiWindowOptions {
     int minimizable;
     int maximizable;
     int custom_titlebar;
+    int autoplay;
+    int element_fullscreen;
     void *parent_window;
 } VulpiWindowOptions;
 

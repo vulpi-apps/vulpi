@@ -84,6 +84,9 @@ pub:
 	bridge_main_frame_only        bool = true
 	has_bridge_main_frame_only    bool
 	allowed_schemes               []string
+	autoplay                      bool
+	element_fullscreen            bool = true
+	has_element_fullscreen        bool
 }
 
 // EmbeddedUpdaterConfig holds updater settings parsed from `vulpi.config.json`.
@@ -298,6 +301,13 @@ pub fn parse_embedded_config_json(raw_json string) !EmbeddedAppConfig {
 		emb_bool_default(remote_map, 'devtools_shortcut_enabled', true)
 	}
 
+	has_elem_fs := 'element_fullscreen' in wv_map || 'elementFullscreen' in wv_map
+	elem_fs := if 'element_fullscreen' in wv_map {
+		emb_bool_default(wv_map, 'element_fullscreen', true)
+	} else {
+		emb_bool_default(wv_map, 'elementFullscreen', true)
+	}
+
 	webview_cfg := EmbeddedWebviewConfig{
 		devtools:                      emb_bool(wv_map, 'devtools') || window_cfg.devtools
 		origins:                       emb_str_list(wv_map, 'origins')
@@ -323,6 +333,9 @@ pub fn parse_embedded_config_json(raw_json string) !EmbeddedAppConfig {
 		bridge_main_frame_only:        bmfo
 		has_bridge_main_frame_only:    has_bmfo
 		allowed_schemes:               allowed_schemes
+		autoplay:                      emb_bool(wv_map, 'autoplay')
+		element_fullscreen:            elem_fs
+		has_element_fullscreen:        has_elem_fs
 	}
 
 	mut upd_map := map[string]json2.Any{}
@@ -521,6 +534,14 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		}
 	}
 
+	element_fullscreen := if !cfg.element_fullscreen {
+		false
+	} else if emb.webview.has_element_fullscreen {
+		emb.webview.element_fullscreen
+	} else {
+		cfg.element_fullscreen
+	}
+
 	return WebviewBackendConfig{
 		...cfg
 		app_id:                    app_id
@@ -531,6 +552,8 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		visible:                   visible
 		resizable:                 resizable
 		drag_drop_enabled:         drag_drop_enabled
+		autoplay:                  cfg.autoplay || emb.webview.autoplay
+		element_fullscreen:        element_fullscreen
 		min_width:                 min_width
 		min_height:                min_height
 		max_width:                 max_width

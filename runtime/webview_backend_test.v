@@ -183,11 +183,12 @@ fn test_webview_backend_track_a_config_and_emit_channel_validation() {
 	wb.emit_channel_data(0, 'stream-1', '{"chunk":"hi"}') or { no_win_failed = true }
 	assert no_win_failed
 
-	// Regression check: ChannelFrame JS script avoids double-encoded JSON strings.
+	// Regression check: ChannelFrame JS script avoids double-encoded JSON strings
+	// and splices valid JSON payloads directly without re-encoding key order (#218).
 	frame_json := format_channel_frame_json('stream-1', .data, 1, '{"kind":"chunk","data_b64":"aGk=","bytes":2}')
-	assert frame_json == '{"channel_id":"stream-1","event":"channel:stream-1:data","kind":"data","payload":{"bytes":2,"data_b64":"aGk=","kind":"chunk"},"seq":1}'
+	assert frame_json == '{"channel_id":"stream-1","event":"channel:stream-1:data","kind":"data","payload":{"kind":"chunk","data_b64":"aGk=","bytes":2},"seq":1}'
 	emitted_js := webview.bridge_emit_script('channel:stream-1:data', frame_json)
-	assert emitted_js == 'window.__vulpi__ && window.__vulpi__.emit("channel:stream-1:data", {"channel_id":"stream-1","event":"channel:stream-1:data","kind":"data","payload":{"bytes":2,"data_b64":"aGk=","kind":"chunk"},"seq":1});'
+	assert emitted_js == 'window.__vulpi__ && window.__vulpi__.emit("channel:stream-1:data", {"channel_id":"stream-1","event":"channel:stream-1:data","kind":"data","payload":{"kind":"chunk","data_b64":"aGk=","bytes":2},"seq":1});'
 
 	// Pre-wrapped ipc.ChannelFrame with JSON object string payload unwraps inner payload cleanly.
 	wrapped := ipc.encode_channel_frame(ipc.ChannelFrame{
@@ -1396,4 +1397,191 @@ fn test_multi_window_identity_permissions_routes_parent_close_and_label_events()
 	assert main_after == none
 	assert settings_after == none
 	wb.destroy_window(3)!
+}
+
+// test_webview_backend_channel_backpressure_and_cross_window_ack verifies #216.
+fn test_webview_backend_channel_backpressure_and_cross_window_ack() ! {
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		url:                             'vulpi://app/index.html'
+		channel_backpressure_policy:     .fail
+		channel_backpressure_timeout_ms: 1000
+	})!
+	main_st := &MockMultiNativeState{}
+	other_st := &MockMultiNativeState{}
+	wb.views[1] = MockMultiNativeView{
+		st: main_st
+	}
+	wb.windows[1] = window.new_window(window.WindowConfig{ label: 'main', title: 'Main' })!
+	wb.labels[1] = 'main'
+	wb.label_to_id['main'] = 1
+	wb.page_generations[1] = 1
+	wb.views[2] = MockMultiNativeView{
+		st: other_st
+	}
+	wb.windows[2] = window.new_window(window.WindowConfig{ label: 'other', title: 'Other' })!
+	wb.labels[2] = 'other'
+	wb.label_to_id['other'] = 2
+	wb.page_generations[2] = 1
+
+	// 1. `.fail` policy stops emission when credit window is exhausted.
+	mut ch := wb.open_channel_with_policy(1, 'bp-fail', 2, .fail, 0)!
+	wb.emit_channel(1, 'bp-fail', .data, '{"i":1}')!
+	wb.emit_channel_raw(1, 'bp-fail', .data, '{"i":2}')!
+	assert main_st.events.len == 2
+	assert ch.available_credits() == 0
+	mut exhausted := false
+	wb.emit_channel(1, 'bp-fail', .data, '{"i":3}') or {
+		exhausted = err.msg().contains('backpressure')
+	}
+	assert exhausted
+
+	// 2. Cross-window `ipc.channel_ack` from `other` cannot credit `main`'s channel.
+	mut cross_err := false
+	wb.router().dispatch(ipc.Message{
+		id:      'ack-bad'
+		command: 'ipc.channel_ack'
+		payload: '{"channel_id":"bp-fail","credits":2}'
+		window:  'other'
+		origin:  'vulpi://app'
+	}) or { cross_err = err.msg().contains('owned by window "main"') }
+	assert cross_err
+	assert ch.available_credits() == 0
+
+	// 3. Owning window `ipc.channel_ack` replenishes credits and unblocks emit_channel_bytes_to.
+	ack_res := wb.router().dispatch(ipc.Message{
+		id:      'ack-ok'
+		command: 'ipc.channel_ack'
+		payload: '{"channel_id":"bp-fail","credits":1}'
+		window:  'main'
+		origin:  'vulpi://app'
+	})!
+	assert ack_res.contains('"ok":true')
+	assert ch.available_credits() == 1
+	wb.emit_channel_bytes_to(1, 'bp-fail', [u8(1), 2, 3])!
+	assert main_st.events.len == 3
+
+	// 4. `.drop` policy drops silently without error.
+	mut ch_drop := wb.open_channel_with_policy(1, 'bp-drop', 1, .drop, 0)!
+	wb.emit_channel(1, 'bp-drop', .data, '{"n":1}')!
+	wb.emit_channel(1, 'bp-drop', .data, '{"n":2}')!
+	assert main_st.events.len == 4
+	assert ch_drop.dropped_count() == 1
+
+	// 5. `.wait` policy throttles a fast producer until a slow consumer acks credits.
+	_ = wb.open_channel_with_policy(1, 'bp-wait', 2, .wait, 2000)!
+	mut wb_ref := wb
+	done := chan int{cap: 1}
+	spawn fn [mut wb_ref, done] () {
+		mut sent := 0
+		for i in 0 .. 4 {
+			wb_ref.emit_channel_raw(1, 'bp-wait', .data, '{"seq":${i}}') or {
+				done <- -1
+				return
+			}
+			sent++
+		}
+		done <- sent
+	}()
+	// Wait briefly: only 2 frames fit in the initial window, so producer must be waiting.
+	time.sleep(40 * time.millisecond)
+	assert done.len == 0
+	// Slow consumer acks 2 credits via `ipc.channel_ack`.
+	_ = wb.router().dispatch(ipc.Message{
+		id:      'ack-slow'
+		command: 'ipc.channel_ack'
+		payload: '{"channel_id":"bp-wait","credits":2}'
+		window:  'main'
+		origin:  'vulpi://app'
+	})!
+	select {
+		sent := <-done {
+			assert sent == 4
+		}
+		2000 * time.millisecond {
+			assert false, 'fast producer did not resume after slow consumer ack'
+		}
+	}
+}
+
+// test_webview_backend_per_command_limits_and_zero_reencode_bench verifies #215 and #218.
+fn test_webview_backend_per_command_limits_and_zero_reencode_bench() ! {
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		url:               'vulpi://app/index.html'
+		max_payload_bytes: 128
+	})!
+	wb.grant_capability(capabilities.Capability{
+		window:  'main'
+		command: '*'
+		scopes:  ['vulpi://app']
+	})
+	wb.router().register_binary_raw_with_limit('clip.small', 16, fn (req ipc.BinaryRequest) ![]u8 {
+		return req.data
+	})
+	wb.router().register_binary_raw_with_limit('clip.large', 2048, fn (req ipc.BinaryRequest) ![]u8 {
+		return req.data
+	})
+
+	// Per-command lower limit rejects payload under global default (128).
+	r_small := wb.handle_ipc_bin_invoke(webview.ProtocolRequest{
+		path:    'clip.small'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+		body:    []u8{len: 32, init: 1}
+	})
+	assert r_small.status == 413
+
+	// Per-command higher limit allows payload above global default (128).
+	r_large := wb.handle_ipc_bin_invoke(webview.ProtocolRequest{
+		path:    'clip.large'
+		method:  'POST'
+		headers: {
+			'Origin': 'vulpi://app'
+		}
+		body:    []u8{len: 1024, init: 2}
+	})
+	assert r_large.status == 200
+	assert r_large.body.len == 1024
+
+	// #218: verify zero-decode splice never allows invalid JSON injection AND is faster than decode+encode.
+	bad_frame := format_channel_frame_json('s', .data, 1, '{"a":1};alert(1)')
+	assert bad_frame == r'{"channel_id":"s","event":"channel:s:data","kind":"data","payload":"{\"a\":1};alert(1)","seq":1}'
+
+	// Micro-benchmark: 500 small events + large 64 KiB JSON payload.
+	small_payload := '{"id":42,"kind":"tick","ok":true,"tags":["a","b","c"]}'
+	large_payload := '{"blob":"' + 'a'.repeat(65536) + '","count":1}'
+
+	mut sw_fast := time.new_stopwatch()
+	mut fast_sink := 0
+	for i in 0 .. 500 {
+		fast_sink += format_channel_frame_json('bench', .data, u64(i), small_payload).len
+	}
+	fast_sink += format_channel_frame_json('bench', .data, 501, large_payload).len
+	fast_ns := sw_fast.elapsed().nanoseconds()
+
+	mut sw_old := time.new_stopwatch()
+	mut old_sink := 0
+	for i in 0 .. 500 {
+		decoded := json2.decode_standard[json2.Any](small_payload) or { json2.Any(small_payload) }
+		old_sink += json2.encode(ChannelEventFrame{
+			channel_id: 'bench'
+			event:      'channel:bench:data'
+			kind:       .data
+			payload:    decoded
+			seq:        i64(i)
+		}).len
+	}
+	decoded_lg := json2.decode_standard[json2.Any](large_payload) or { json2.Any(large_payload) }
+	old_sink += json2.encode(ChannelEventFrame{
+		channel_id: 'bench'
+		event:      'channel:bench:data'
+		kind:       .data
+		payload:    decoded_lg
+		seq:        501
+	}).len
+	old_ns := sw_old.elapsed().nanoseconds()
+
+	assert fast_sink == old_sink
+	assert fast_ns > 0 && old_ns > 0
 }

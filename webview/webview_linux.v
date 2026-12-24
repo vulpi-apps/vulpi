@@ -590,6 +590,10 @@ fn on_linux_uri_scheme(request voidptr, _user_data voidptr) {
 			}
 			reg.mu.unlock()
 		}
+		if webview_id != 0 {
+			max_body = effective_scheme_body_limit(lookup_bridge_context(webview_id), raw_uri,
+				max_body)
+		}
 		fk := match C.vulpi_gtk_scheme_request_frame_kind(request) {
 			1 { FrameKind.main }
 			2 { FrameKind.child }
@@ -1298,7 +1302,8 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 				message: 'webview: gtk_window_new returned nil'
 			}
 		}
-		view := C.vulpi_gtk_new_view_with_context(custom_ctx, if auto_on { 1 } else { 0 })
+		view := C.vulpi_gtk_new_view_with_options(custom_ctx, if auto_on { 1 } else { 0 },
+			if cfg.autoplay { 1 } else { 0 })
 		if view == nil {
 			if custom_ctx != nil {
 				C.g_object_unref(custom_ctx)
@@ -1325,6 +1330,11 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 					C.WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER)
 			}
 			C.webkit_settings_set_enable_developer_extras(settings, effective_debug_for_config(cfg))
+			C.vulpi_gtk_settings_set_element_fullscreen(settings, if cfg.element_fullscreen {
+				i32(1)
+			} else {
+				i32(0)
+			})
 			harden_mask := C.vulpi_gtk_settings_harden(settings, if cfg.disable_link_preconnect {
 				1
 			} else {
@@ -1502,27 +1512,29 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		C.gtk_window_set_title(window, cfg.title.str)
 		C.gtk_window_set_default_size(window, i32(cfg.width), i32(cfg.height))
 		native_opts := C.VulpiWindowOptions{
-			min_width:        i32(cfg.min_width)
-			min_height:       i32(cfg.min_height)
-			max_width:        i32(cfg.max_width)
-			max_height:       i32(cfg.max_height)
-			x:                i32(cfg.x)
-			y:                i32(cfg.y)
-			has_position:     if cfg.has_position { i32(1) } else { i32(0) }
-			center:           if cfg.center { i32(1) } else { i32(0) }
-			resizable:        if cfg.resizable { i32(1) } else { i32(0) }
-			decorations:      if cfg.decorations { i32(1) } else { i32(0) }
-			transparent:      if cfg.transparent { i32(1) } else { i32(0) }
-			always_on_top:    if cfg.always_on_top { i32(1) } else { i32(0) }
-			always_on_bottom: if cfg.always_on_bottom { i32(1) } else { i32(0) }
-			maximized:        if cfg.maximized { i32(1) } else { i32(0) }
-			fullscreen:       if cfg.fullscreen { i32(1) } else { i32(0) }
-			focused:          if cfg.focused { i32(1) } else { i32(0) }
-			closable:         if cfg.closable { i32(1) } else { i32(0) }
-			minimizable:      if cfg.minimizable { i32(1) } else { i32(0) }
-			maximizable:      if cfg.maximizable { i32(1) } else { i32(0) }
-			custom_titlebar:  if cfg.custom_titlebar { i32(1) } else { i32(0) }
-			parent_window:    cfg.parent_window
+			min_width:          i32(cfg.min_width)
+			min_height:         i32(cfg.min_height)
+			max_width:          i32(cfg.max_width)
+			max_height:         i32(cfg.max_height)
+			x:                  i32(cfg.x)
+			y:                  i32(cfg.y)
+			has_position:       if cfg.has_position { i32(1) } else { i32(0) }
+			center:             if cfg.center { i32(1) } else { i32(0) }
+			resizable:          if cfg.resizable { i32(1) } else { i32(0) }
+			decorations:        if cfg.decorations { i32(1) } else { i32(0) }
+			transparent:        if cfg.transparent { i32(1) } else { i32(0) }
+			always_on_top:      if cfg.always_on_top { i32(1) } else { i32(0) }
+			always_on_bottom:   if cfg.always_on_bottom { i32(1) } else { i32(0) }
+			maximized:          if cfg.maximized { i32(1) } else { i32(0) }
+			fullscreen:         if cfg.fullscreen { i32(1) } else { i32(0) }
+			focused:            if cfg.focused { i32(1) } else { i32(0) }
+			closable:           if cfg.closable { i32(1) } else { i32(0) }
+			minimizable:        if cfg.minimizable { i32(1) } else { i32(0) }
+			maximizable:        if cfg.maximizable { i32(1) } else { i32(0) }
+			custom_titlebar:    if cfg.custom_titlebar { i32(1) } else { i32(0) }
+			autoplay:           if cfg.autoplay { i32(1) } else { i32(0) }
+			element_fullscreen: if cfg.element_fullscreen { i32(1) } else { i32(0) }
+			parent_window:      cfg.parent_window
 		}
 		C.vulpi_gtk_apply_window_options(window, view, &native_opts)
 		if cfg.icon_rgba.len >= 4 && cfg.icon_width > 0 && cfg.icon_height > 0 {
@@ -1620,6 +1632,12 @@ pub fn (mut wv LinuxWebView) attach_bridge(mut router ipc.Router, perms capabili
 	wv.bridge_ctx.window = window
 	wv.bridge_ctx.origin = origin
 	wv.bridge_ctx.enabled = true
+	if wv.view != unsafe { nil } {
+		cmd_limits := router.command_payload_limits()
+		if cmd_limits.len > 0 {
+			linux_eval_script_raw(wv.view, bridge_command_limits_script(cmd_limits))
+		}
+	}
 	ctx := wv.bridge_ctx
 	mut preg := default_protocol_registry()
 	preg.register_webview_ipc_bin_invoke_handler(wv.view_id, fn [ctx] (req ProtocolRequest) ProtocolResponse {
@@ -1676,8 +1694,15 @@ fn handle_linux_message(value voidptr, reply voidptr, user_data voidptr) i32 {
 		}
 		inner_raw, sender_origin := decode_linux_message(js_value, ctx) or {
 			if err.msg().starts_with('oversize:') {
-				req_id := err.msg().all_after('oversize:')
-				msg := 'payload_too_large: message exceeds max_payload_bytes ${ctx.max_payload_bytes}'
+				rest := err.msg().all_after('oversize:')
+				req_id := rest.all_before(':')
+				lim_str := rest.all_after(':')
+				eff_lim := if lim_str != '' && lim_str != rest {
+					lim_str.int()
+				} else {
+					ctx.max_payload_bytes
+				}
+				msg := 'payload_too_large: message exceeds max_payload_bytes ${eff_lim}'
 				if reply != nil {
 					C.vulpi_gtk_reply_string(js_value, reply, false, msg.str, u64(msg.len))
 					return 1
@@ -1730,9 +1755,11 @@ fn decode_linux_message(js_value voidptr, ctx &BridgeContext) !(string, string) 
 			C.g_free(voidptr(c_text))
 		}
 		raw := c_text.vstring_literal()
-		if ctx.max_payload_bytes > 0 && raw.len > ctx.max_payload_bytes + 4096 {
+		cmd_hint := extract_bridge_message_command(raw)
+		effective_limit := resolve_bridge_command_limit(ctx.router, cmd_hint, ctx.max_payload_bytes)
+		if effective_limit > 0 && raw.len > effective_limit + 4096 {
 			req_id := extract_envelope_id_prefix(raw)
-			return error('oversize:${req_id}')
+			return error('oversize:${req_id}:${effective_limit}')
 		}
 		c_uri := C.webkit_web_view_get_uri(ctx.view)
 		top_uri := if c_uri == nil { '' } else { c_uri.vstring_literal() }

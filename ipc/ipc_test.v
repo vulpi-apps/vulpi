@@ -776,3 +776,107 @@ fn test_dispatch_queue_clears_bodies_after_completion() ! {
 	}
 	q.close()
 }
+
+// test_per_command_payload_limits_and_schema_codegen verifies #215 in vulpi.ipc.
+fn test_per_command_payload_limits_and_schema_codegen() ! {
+	mut router := new_router()
+	router.set_max_payload_bytes(1024)
+	router.register_with_limit('tiny.cmd', 128, fn (msg Message) !string {
+		return msg.payload
+	})
+	router.register_binary_raw_with_limit('clip.upload', 8 * 1024 * 1024, fn (req BinaryRequest) ![]u8 {
+		return req.data
+	})
+	router.register_spec(CommandSpec{
+		command:           'spec.limited'
+		description:       'Command with spec-level limit'
+		capability:        'spec.limited'
+		payload_format:    'json'
+		max_payload_bytes: 512
+		input_fields:      [
+			FieldSpec{
+				name: 'text'
+				kind: .string_type
+			},
+		]
+	})!
+
+	assert router.command_max_payload_bytes('tiny.cmd') == 128
+	assert router.command_max_payload_bytes('clip.upload') == 8 * 1024 * 1024
+	assert router.command_max_payload_bytes('spec.limited') == 512
+	assert router.command_max_payload_bytes('unlisted') == 0
+
+	assert router.effective_max_payload_bytes('tiny.cmd', 1024) == 128
+	assert router.effective_max_payload_bytes('clip.upload', 1024) == 8 * 1024 * 1024
+	assert router.effective_max_payload_bytes('unlisted', 1024) == 1024
+	assert router.max_registered_payload_bytes(1024) == 8 * 1024 * 1024
+
+	limits := router.command_payload_limits()
+	assert limits['tiny.cmd'] == 128
+	assert limits['clip.upload'] == 8 * 1024 * 1024
+	assert limits['spec.limited'] == 512
+
+	// Clearing a limit falls back to the global default.
+	router.set_command_max_payload_bytes('tiny.cmd', 0)
+	assert router.effective_max_payload_bytes('tiny.cmd', 1024) == 1024
+
+	// Schema JSON and TypeScript bindings export per-command limits and preflight checks.
+	specs := router.specs()
+	schema := export_json_schema(specs)
+	assert schema.contains('"max_payload_bytes": 512')
+	dts := generate_typescript_dts(specs)
+	assert dts.contains('VULPI_COMMAND_LIMITS')
+	ts := generate_typescript_bindings(specs)
+	assert ts.contains('VULPI_COMMAND_LIMITS')
+	assert ts.contains("'spec.limited': 512")
+	assert ts.contains('__payload.length > 512')
+}
+
+// test_channel_backpressure_policies_and_window_ownership verifies #216 in vulpi.ipc.
+fn test_channel_backpressure_policies_and_window_ownership() ! {
+	mut router := new_router()
+	mut ch_fail := router.open_channel_for_window('ch-fail', 2, 'main')!
+	assert ch_fail.consume_credit(.fail, 0)!
+	assert ch_fail.consume_credit(.fail, 0)!
+	mut failed := false
+	ch_fail.consume_credit(.fail, 0) or { failed = err.msg().contains('backpressure') }
+	assert failed
+
+	// Cross-window ack must be denied; owning window ack replenishes credits.
+	mut cross_denied := false
+	router.ack_channel_for_window('ch-fail', 1, 'other') or {
+		cross_denied = err.msg().contains('owned by window "main"')
+	}
+	assert cross_denied
+	assert ch_fail.available_credits() == 0
+
+	_ = router.ack_channel_for_window('ch-fail', 1, 'main')!
+	assert ch_fail.available_credits() == 1
+	assert ch_fail.consume_credit(.fail, 0)!
+
+	// `.drop` policy drops silently and increments `dropped_count`.
+	mut ch_drop := router.open_channel_for_window('ch-drop', 1, 'main')!
+	assert ch_drop.consume_credit(.drop, 0)!
+	assert !ch_drop.consume_credit(.drop, 0)!
+	assert ch_drop.dropped_count() == 1
+
+	// `.wait` policy blocks a fast producer until a slow consumer acks credits.
+	mut ch_wait := router.open_channel_for_window('ch-wait', 1, 'main')!
+	assert ch_wait.consume_credit(.wait, 500)!
+	unblocked := chan bool{cap: 1}
+	spawn fn [mut ch_wait, unblocked] () {
+		ok := ch_wait.consume_credit(.wait, 2000) or { false }
+		unblocked <- ok
+	}()
+	time.sleep(30 * time.millisecond)
+	assert unblocked.len == 0
+	_ = router.ack_channel_for_window('ch-wait', 1, 'main')!
+	select {
+		ok := <-unblocked {
+			assert ok
+		}
+		2000 * time.millisecond {
+			assert false, 'producer remained blocked after consumer ack'
+		}
+	}
+}

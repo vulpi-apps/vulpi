@@ -37,27 +37,29 @@ $if windows {
 	// C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
 	pub struct C.VulpiWindowOptions {
 	pub mut:
-		min_width        i32
-		min_height       i32
-		max_width        i32
-		max_height       i32
-		x                i32
-		y                i32
-		has_position     i32
-		center           i32
-		resizable        i32
-		decorations      i32
-		transparent      i32
-		always_on_top    i32
-		always_on_bottom i32
-		maximized        i32
-		fullscreen       i32
-		focused          i32
-		closable         i32
-		minimizable      i32
-		maximizable      i32
-		custom_titlebar  i32
-		parent_window    voidptr
+		min_width          i32
+		min_height         i32
+		max_width          i32
+		max_height         i32
+		x                  i32
+		y                  i32
+		has_position       i32
+		center             i32
+		resizable          i32
+		decorations        i32
+		transparent        i32
+		always_on_top      i32
+		always_on_bottom   i32
+		maximized          i32
+		fullscreen         i32
+		focused            i32
+		closable           i32
+		minimizable        i32
+		maximizable        i32
+		custom_titlebar    i32
+		autoplay           i32
+		element_fullscreen i32
+		parent_window      voidptr
 	}
 
 	// vulpi_wv2_create_with_options builds the Win32 window and WebView2 controller with full options.
@@ -71,6 +73,9 @@ $if windows {
 
 	// vulpi_wv2_set_lifecycle_callbacks registers navigation failure and process failed callbacks.
 	fn C.vulpi_wv2_set_lifecycle_callbacks(handle voidptr, load_failed_cb voidptr, process_term_cb voidptr)
+
+	// vulpi_wv2_set_payload_limit_hooks updates the max payload ceiling and per-command URI body limit callback.
+	fn C.vulpi_wv2_set_payload_limit_hooks(handle voidptr, max_payload_bytes i32, body_limit_cb voidptr)
 
 	// vulpi_wv2_set_devtools_shortcut toggles Ctrl+Shift+I devtools shortcut in non-release builds.
 	fn C.vulpi_wv2_set_devtools_shortcut(handle voidptr, enabled i32)

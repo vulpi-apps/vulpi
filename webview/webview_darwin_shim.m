@@ -36,6 +36,9 @@ typedef void (*VulpiDarwinHeaderCallback)(void *ctx, const char *name, const cha
 // phase: 0=request, 1=new_window(popup), 2=response; frame_kind: 0=main, 1=subframe.
 typedef int (*VulpiDarwinNavCallback)(void *ctx, int phase, const char *url, int frame_kind);
 
+// VulpiDarwinOpenPanelCallback returns 1 to allow `<input type="file">`, 0 to deny.
+typedef int (*VulpiDarwinOpenPanelCallback)(void *ctx, int is_main_frame, const char *origin);
+
 // VulpiDarwinPageLoadCallback notifies V of main-frame navigation phases (0=started, 1=committed, 2=finished).
 typedef void (*VulpiDarwinPageLoadCallback)(void *ctx, int phase, const char *url);
 
@@ -556,35 +559,165 @@ static int vulpi_darwin_stream_range_fd(id<WKURLSchemeTask> task, int fd,
 }
 
 // Open `path` (refusing symlinks and verifying device/inode when `nofollow` is
-// non-zero) and stream `[start..end]` via `vulpi_darwin_stream_range_fd`.
-static int vulpi_darwin_stream_range_nofollow(id<WKURLSchemeTask> task, const char *path,
-    int nofollow, unsigned long long expected_dev, unsigned long long expected_ino,
-    unsigned long long start, unsigned long long end) {
-	if (path == NULL || path[0] == '\0') return ENOENT;
-	if (end < start || end > INT64_MAX) return EINVAL;
+// non-zero) and return the validated regular-file descriptor or -1 with `*out_err`.
+static int vulpi_darwin_open_range_fd(const char *path, int nofollow,
+    unsigned long long expected_dev, unsigned long long expected_ino, int *out_err) {
+	if (out_err != NULL) *out_err = 0;
+	if (path == NULL || path[0] == '\0') {
+		if (out_err != NULL) *out_err = ENOENT;
+		return -1;
+	}
 	int flags = O_RDONLY | O_CLOEXEC;
 	if (nofollow != 0) {
 		flags |= O_NOFOLLOW;
 	}
 	int fd = open(path, flags);
-	if (fd < 0) return errno;
+	if (fd < 0) {
+		if (out_err != NULL) *out_err = errno;
+		return -1;
+	}
 	struct stat info;
 	if (fstat(fd, &info) != 0) {
 		int err = errno;
 		close(fd);
-		return err;
+		if (out_err != NULL) *out_err = err;
+		return -1;
 	}
 	if (!S_ISREG(info.st_mode)) {
 		close(fd);
-		return EACCES;
+		if (out_err != NULL) *out_err = EACCES;
+		return -1;
 	}
 	if (nofollow != 0 && (expected_dev != 0 || expected_ino != 0)) {
 		if ((unsigned long long)info.st_dev != expected_dev ||
 		    (unsigned long long)info.st_ino != expected_ino) {
 			close(fd);
-			return EACCES;
+			if (out_err != NULL) *out_err = EACCES;
+			return -1;
 		}
 	}
+	return fd;
+}
+
+static BOOL vulpi_darwin_is_task_active(id<WKURLSchemeTask> task) {
+	[g_darwin_scheme_lock lock];
+	BOOL active = [g_darwin_active_tasks containsObject:task];
+	[g_darwin_scheme_lock unlock];
+	return active;
+}
+
+static BOOL vulpi_darwin_claim_task_finish(id<WKURLSchemeTask> task) {
+	[g_darwin_scheme_lock lock];
+	BOOL active = [g_darwin_active_tasks containsObject:task];
+	if (active) {
+		[g_darwin_active_tasks removeObject:task];
+	}
+	[g_darwin_scheme_lock unlock];
+	return active;
+}
+
+// Stream `[start..end]` from `fd` on a background queue while marshaling only
+// `[task didReceiveData:]` and terminal completion onto the main queue.
+// Uses `dispatch_sync` per 256 KiB chunk for natural backpressure and re-checks
+// `g_darwin_active_tasks` before every chunk so a stopped task is never messaged
+// again. Owns and closes `fd` exactly once and balances `task`'s retain.
+static void vulpi_darwin_stream_range_fd_async(id<WKURLSchemeTask> task, int fd,
+    unsigned long long start, unsigned long long end) {
+	int error = 0;
+	if (fd < 0) {
+		error = EBADF;
+	} else if (end < start || end > INT64_MAX) {
+		close(fd);
+		fd = -1;
+		error = EINVAL;
+	} else {
+		struct stat info;
+		if (fstat(fd, &info) != 0) {
+			error = errno;
+			close(fd);
+			fd = -1;
+		} else if (!S_ISREG(info.st_mode)) {
+			error = EACCES;
+			close(fd);
+			fd = -1;
+		}
+	}
+
+	BOOL cancelled = NO;
+	while (fd >= 0 && error == 0 && start <= end) {
+		if (!vulpi_darwin_is_task_active(task)) {
+			cancelled = YES;
+			break;
+		}
+		@autoreleasepool {
+			const size_t count = (size_t)MIN(end - start + 1, 262144ULL);
+			void *bytes = calloc(count, 1);
+			if (!bytes) {
+				error = ENOMEM;
+				break;
+			}
+			ssize_t n;
+			do {
+				n = pread(fd, bytes, count, (off_t)start);
+			} while (n < 0 && errno == EINTR);
+			if (n <= 0) {
+				error = n < 0 ? errno : EIO;
+				free(bytes);
+				break;
+			}
+			NSData *chunk = [[NSData alloc] initWithBytesNoCopy:bytes
+			                                             length:(NSUInteger)n
+			                                       freeWhenDone:YES];
+			__block BOOL delivered = NO;
+			dispatch_sync(dispatch_get_main_queue(), ^{
+				@autoreleasepool {
+					if (vulpi_darwin_is_task_active(task)) {
+						[task didReceiveData:chunk];
+						delivered = YES;
+					}
+				}
+			});
+			[chunk release];
+			if (!delivered) {
+				cancelled = YES;
+				break;
+			}
+			start += (unsigned long long)n;
+		}
+	}
+	if (fd >= 0) {
+		close(fd);
+	}
+	int finalError = error;
+	BOOL wasCancelled = cancelled;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		@autoreleasepool {
+			if (!wasCancelled && vulpi_darwin_claim_task_finish(task)) {
+				if (finalError != 0) {
+					[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain
+					                                           code:finalError
+					                                       userInfo:nil]];
+				} else {
+					[task didFinish];
+				}
+			} else {
+				// Ensure cancelled task is removed from active set if still present.
+				vulpi_darwin_claim_task_finish(task);
+			}
+			[task release];
+		}
+	});
+}
+
+// Open `path` (refusing symlinks and verifying device/inode when `nofollow` is
+// non-zero) and stream `[start..end]` via `vulpi_darwin_stream_range_fd`.
+static int vulpi_darwin_stream_range_nofollow(id<WKURLSchemeTask> task, const char *path,
+    int nofollow, unsigned long long expected_dev, unsigned long long expected_ino,
+    unsigned long long start, unsigned long long end) {
+	if (end < start || end > INT64_MAX) return EINVAL;
+	int open_err = 0;
+	int fd = vulpi_darwin_open_range_fd(path, nofollow, expected_dev, expected_ino, &open_err);
+	if (fd < 0) return open_err != 0 ? open_err : ENOENT;
 	return vulpi_darwin_stream_range_fd(task, fd, start, end);
 }
 
@@ -603,6 +736,7 @@ typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 
 @interface VulpiDarwinNavDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic, assign) VulpiDarwinNavCallback navCallback;
+@property(nonatomic, assign) VulpiDarwinOpenPanelCallback openPanelCallback;
 @property(nonatomic, assign) VulpiDarwinPageLoadCallback pageLoadCallback;
 @property(nonatomic, assign) VulpiDarwinLoadFailedCallback loadFailedCallback;
 @property(nonatomic, assign) VulpiDarwinProcessTermCallback processTermCallback;
@@ -768,6 +902,10 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	if (self.handle != NULL) {
 		self.handle->closed = 1;
 		if (self.handle->window != nil) {
+			if (self.handle->window.attachedSheet != nil) {
+				[self.handle->window endSheet:self.handle->window.attachedSheet
+				                   returnCode:NSModalResponseCancel];
+			}
 			NSArray<NSWindow *> *children = [[self.handle->window childWindows] copy];
 			for (NSWindow *child in children) {
 				[self.handle->window removeChildWindow:child];
@@ -835,6 +973,70 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 		}
 	}
 	return nil;
+}
+
+- (void)webView:(WKWebView *)webView
+    runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+              initiatedByFrame:(WKFrameInfo *)frame
+             completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler {
+	if (completionHandler == nil) return;
+	BOOL isMainFrame = (frame == nil || frame.isMainFrame);
+	if (!isMainFrame) {
+		NSString *originStr = @"";
+		WKSecurityOrigin *sec = frame.securityOrigin;
+		if (sec != nil) {
+			NSString *proto = sec.protocol != nil ? [sec.protocol lowercaseString] : @"";
+			if ([proto isEqualToString:@"file"]) {
+				originStr = @"file://";
+			} else if ([proto isEqualToString:@"about"]) {
+				originStr = @"about:blank";
+			} else if (sec.host != nil && [sec.host length] > 0) {
+				if (sec.port > 0) {
+					originStr = [NSString stringWithFormat:@"%@://%@:%ld", proto, sec.host, (long)sec.port];
+				} else {
+					originStr = [NSString stringWithFormat:@"%@://%@", proto, sec.host];
+				}
+			} else if ([proto length] > 0) {
+				originStr = [NSString stringWithFormat:@"%@://", proto];
+			}
+		}
+		const char *originUtf8 = [originStr UTF8String];
+		int allowed = (self.openPanelCallback != NULL)
+		    ? self.openPanelCallback(self.ctx, 0, originUtf8 != NULL ? originUtf8 : "")
+		    : 0;
+		if (!allowed) {
+			completionHandler(nil);
+			return;
+		}
+	}
+	NSOpenPanel *panel = [NSOpenPanel openPanel];
+	if (panel == nil) {
+		completionHandler(nil);
+		return;
+	}
+	BOOL allowDirs = NO;
+	if (parameters != nil && [parameters respondsToSelector:@selector(allowsDirectories)]) {
+		allowDirs = parameters.allowsDirectories;
+	}
+	panel.canChooseDirectories = allowDirs;
+	panel.canChooseFiles = !allowDirs;
+	panel.allowsMultipleSelection = (parameters != nil && parameters.allowsMultipleSelection) ? YES : NO;
+
+	// Copy completionHandler under MRC and guarantee single invocation on OK, cancel, or window close.
+	void (^handlerCopy)(NSArray<NSURL *> *) = [completionHandler copy];
+	__block BOOL completed = NO;
+	void (^finish)(NSModalResponse) = ^(NSModalResponse result) {
+		if (completed) return;
+		completed = YES;
+		NSArray<NSURL *> *urls = (result == NSModalResponseOK) ? [panel URLs] : nil;
+		handlerCopy(urls);
+		[handlerCopy release];
+	};
+	if (webView != nil && webView.window != nil) {
+		[panel beginSheetModalForWindow:webView.window completionHandler:finish];
+	} else {
+		[panel beginWithCompletionHandler:finish];
+	}
 }
 
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
@@ -1161,13 +1363,72 @@ void vulpi_darwin_scheme_reply_ex(void *task_ptr, int status, void *headers, con
 
 		void (^finishBlock)(void) = ^{
 			@autoreleasepool {
-				[g_darwin_scheme_lock lock];
-				BOOL active = [g_darwin_active_tasks containsObject:task];
-				if (active) {
-					[g_darwin_active_tasks removeObject:task];
+				BOOL isFileBacked = (ownedFd >= 0 || fpCopy != nil);
+				if (isFileBacked) {
+					// Keep `task` registered in `g_darwin_active_tasks` while streaming on
+					// a background queue so `stopURLSchemeTask:` can interrupt it mid-stream.
+					if (!vulpi_darwin_is_task_active(task)) {
+						if (ownedFd >= 0) {
+							close(ownedFd);
+							ownedFd = -1;
+						}
+						if (hdrs != nil) [hdrs release];
+						if (fpCopy != nil) [fpCopy release];
+						if (bodyCopy != nil) [bodyCopy release];
+						[task release];
+						return;
+					}
+					NSURL *url = task.request.URL;
+					if (url == nil) {
+						url = [NSURL URLWithString:@"vulpi://app/"];
+					}
+					NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc]
+					    initWithURL:url
+					     statusCode:status
+					    HTTPVersion:@"HTTP/1.1"
+					   headerFields:hdrs];
+					[task didReceiveResponse:resp];
+					[resp release];
+					if (hdrs != nil) [hdrs release];
+					if (bodyCopy != nil) [bodyCopy release];
+
+					int fdToStream = ownedFd;
+					ownedFd = -1;
+					NSString *pathForBg = fpCopy;
+					dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+						@autoreleasepool {
+							int fd = fdToStream;
+							int openErr = 0;
+							if (fd < 0 && pathForBg != nil) {
+								const char *fpUtf8 = [pathForBg UTF8String];
+								fd = fpUtf8 != NULL
+								    ? vulpi_darwin_open_range_fd(fpUtf8, file_nofollow,
+								        file_dev, file_inode, &openErr)
+								    : -1;
+								if (fd < 0 && openErr == 0) openErr = ENOENT;
+							}
+							if (pathForBg != nil) [pathForBg release];
+							if (fd < 0) {
+								int errCode = openErr != 0 ? openErr : EBADF;
+								dispatch_async(dispatch_get_main_queue(), ^{
+									@autoreleasepool {
+										if (vulpi_darwin_claim_task_finish(task)) {
+											[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain
+											                                           code:errCode
+											                                       userInfo:nil]];
+										}
+										[task release];
+									}
+								});
+								return;
+							}
+							vulpi_darwin_stream_range_fd_async(task, fd, range_start, range_end);
+						}
+					});
+					return;
 				}
-				[g_darwin_scheme_lock unlock];
-				if (active) {
+
+				if (vulpi_darwin_claim_task_finish(task)) {
 					NSURL *url = task.request.URL;
 					if (url == nil) {
 						url = [NSURL URLWithString:@"vulpi://app/"];
@@ -1180,31 +1441,10 @@ void vulpi_darwin_scheme_reply_ex(void *task_ptr, int status, void *headers, con
 					[task didReceiveResponse:resp];
 					[resp release];
 
-					if (ownedFd >= 0) {
-						int fd = ownedFd;
-						ownedFd = -1;
-						int error = vulpi_darwin_stream_range_fd(task, fd, range_start, range_end);
-						if (error != 0) {
-							[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
-							goto done_release;
-						}
-					} else if (fpCopy != nil) {
-						const char *fpUtf8 = [fpCopy UTF8String];
-						int error = fpUtf8 != NULL
-						    ? vulpi_darwin_stream_range_nofollow(task, fpUtf8, file_nofollow,
-						        file_dev, file_inode, range_start, range_end)
-						    : ENOENT;
-						if (error != 0) {
-							[task didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:error userInfo:nil]];
-							goto done_release;
-						}
-					} else {
-						NSData *sendData = bodyCopy != nil ? bodyCopy : [NSData data];
-						[task didReceiveData:sendData];
-					}
+					NSData *sendData = bodyCopy != nil ? bodyCopy : [NSData data];
+					[task didReceiveData:sendData];
 					[task didFinish];
 				}
-			done_release:
 				if (ownedFd >= 0) {
 					close(ownedFd);
 					ownedFd = -1;
@@ -1363,6 +1603,7 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 		opts.closable = 1;
 		opts.minimizable = 1;
 		opts.maximizable = 1;
+		opts.element_fullscreen = 1;
 	}
 	vulpi_darwin_ensure_globals();
 	NSApplication *app = [NSApplication sharedApplication];
@@ -1468,6 +1709,21 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 			(void)exception;
 		}
 	}
+	// Media autoplay policy (#225): allow audible autoplay only when opted in;
+	// otherwise require user gesture for audio while allowing silent playback.
+	config.mediaTypesRequiringUserActionForPlayback = opts.autoplay
+	    ? WKAudiovisualMediaTypeNone
+	    : WKAudiovisualMediaTypeAudio;
+	// Element fullscreen (#225): WKPreferences.elementFullscreenEnabled (macOS 12.3+).
+	SEL fsSel = NSSelectorFromString(@"setElementFullscreenEnabled:");
+	if ([config.preferences respondsToSelector:fsSel]) {
+		@try {
+			[config.preferences setValue:@(opts.element_fullscreen ? YES : NO)
+			                      forKey:@"elementFullscreenEnabled"];
+		} @catch (NSException *exception) {
+			(void)exception;
+		}
+	}
 	int hardenMask = vulpi_darwin_harden_preferences(config, disable_preconnect, disable_webrtc);
 	if (harden_mask_out != NULL) {
 		*harden_mask_out = hardenMask;
@@ -1490,10 +1746,11 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 	webView.dndCtx = ctx;
 	webView.vulpiDragDropEnabled = drag_drop_enabled;
 	webView.vulpiHandlePtr = (void *)handle;
+	// Only append NSPasteboardTypeFileURL when native OS file-drop interception
+	// is enabled. When disabled, leave WKWebView's own dragged types intact so
+	// standard HTML5 dragover/drop events with files still reach the page (#228).
 	if (drag_drop_enabled) {
 		[webView registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
-	} else {
-		[webView unregisterDraggedTypes];
 	}
 	if (enableDev && [webView respondsToSelector:NSSelectorFromString(@"setInspectable:")]) {
 		@try {
@@ -1636,6 +1893,7 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	opts.closable = 1;
 	opts.minimizable = 1;
 	opts.maximizable = 1;
+	opts.element_fullscreen = 1;
 	return vulpi_darwin_create_with_options(title, width, height, bridge_script, handler_name,
 	    custom_schemes_csv, data_dir, &opts, drag_drop_enabled, debug, allow_devtools_release,
 	    visible, exit_on_last, allow_subframes, automation, disable_preconnect, disable_webrtc,
@@ -1668,6 +1926,18 @@ void vulpi_darwin_set_lifecycle_callbacks(void *handle_ptr,
 	if (handle == NULL || handle->navDelegate == nil) return;
 	handle->navDelegate.loadFailedCallback = load_failed_cb;
 	handle->navDelegate.processTermCallback = process_term_cb;
+}
+
+void vulpi_darwin_set_open_panel_callback(void *handle_ptr, VulpiDarwinOpenPanelCallback cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->navDelegate == nil) return;
+	handle->navDelegate.openPanelCallback = cb;
+}
+
+void vulpi_darwin_set_max_payload_bytes(void *handle_ptr, int max_payload_bytes) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->handler == nil) return;
+	handle->handler.maxPayloadBytes = max_payload_bytes;
 }
 
 void vulpi_darwin_set_devtools_shortcut(void *handle_ptr, int enabled) {

@@ -155,3 +155,28 @@ fn test_code_precedence_overrides_embedded_config_values() ! {
 	assert eff_app.width == 1440
 	assert eff_app.height == 900
 }
+
+fn test_embedded_config_autoplay_and_element_fullscreen() ! {
+	defer { clear_embedded_config() }
+	raw := '{
+		"webview": {
+			"autoplay": true,
+			"element_fullscreen": false
+		}
+	}'
+	register_embedded_config_json(raw)!
+	b := new_webview_backend(WebviewBackendConfig{})!
+	wv := b.build_webview_config('Media App', 1024, 768)
+	assert wv.autoplay
+	assert !wv.element_fullscreen
+
+	// Explicit per-window overrides win over embedded defaults.
+	wv_over := b.build_webview_config_for(WindowCreateOptions{
+		label:              'player'
+		title:              'Player'
+		autoplay:           false
+		element_fullscreen: true
+	})!
+	assert !wv_over.autoplay
+	assert wv_over.element_fullscreen
+}
