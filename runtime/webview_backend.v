@@ -239,6 +239,7 @@ pub struct WebviewBackend {
 mut:
 	mu                           &sync.Mutex = sync.new_mutex()
 	cfg                          WebviewBackendConfig
+	embedded_cfg                 EmbeddedAppConfig
 	manifest_cfg                 capabilities.ManifestConfig
 	has_manifest                 bool
 	perms                        capabilities.PermissionSet
@@ -276,7 +277,8 @@ mut:
 // `vulpi.config.json` / `vulpi.capabilities.json` manifest, registering
 // `vulpi://app/` assets + `vulpi://ipc-bin/` binary store, and starting
 // an optional async IPC worker pool.
-pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
+pub fn new_webview_backend(raw_cfg WebviewBackendConfig) !&WebviewBackend {
+	cfg, embedded_cfg := resolve_backend_config_with_embedded(raw_cfg)
 	mut has_manifest := false
 	mut manifest := capabilities.ManifestConfig{}
 	if cfg.manifest_json.trim_space() != '' {
@@ -345,6 +347,7 @@ pub fn new_webview_backend(cfg WebviewBackendConfig) !&WebviewBackend {
 	}
 	mut b := &WebviewBackend{
 		cfg:            cfg
+		embedded_cfg:   embedded_cfg
 		manifest_cfg:   manifest
 		has_manifest:   has_manifest
 		perms:          perms
@@ -722,6 +725,7 @@ pub fn (b &WebviewBackend) effective_origin(url string) string {
 // build_webview_config constructs a validated `webview.Config` by merging
 // `WebviewBackendConfig` with any loaded `ManifestConfig` window/remote policy.
 pub fn (b &WebviewBackend) build_webview_config(title string, width int, height int) webview.Config {
+	eff_title, eff_width, eff_height := b.resolve_window_params(title, width, height)
 	mut nav_list := b.cfg.navigation_allowlist.clone()
 	mut allow_remote := b.cfg.allow_remote_navigation
 	mut allow_http := b.cfg.allow_insecure_http
@@ -753,9 +757,9 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		allow_devtools_release: b.cfg.allow_devtools_release
 	})
 	return webview.Config{
-		title:                      title
-		width:                      width
-		height:                     height
+		title:                      eff_title
+		width:                      eff_width
+		height:                     eff_height
 		url:                        target_url
 		debug:                      effective_debug
 		visible:                    b.cfg.visible
@@ -822,10 +826,11 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 // `webview.WebView`, attaches the IPC bridge + permissions, and returns
 // the assigned window ID.
 pub fn (mut b WebviewBackend) create_window(title string, width int, height int) !int {
+	eff_title, eff_width, eff_height := b.resolve_window_params(title, width, height)
 	mut win := window.new_window(window.WindowConfig{
-		title:     title
-		width:     width
-		height:    height
+		title:     eff_title
+		width:     eff_width
+		height:    eff_height
 		resizable: b.cfg.resizable
 	})!
 	if b.cfg.visible {
@@ -840,7 +845,7 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	user_page_load := b.cfg.on_page_load
 	user_ready := b.cfg.on_webview_ready
 	window_name := b.cfg.window_name
-	base_cfg := b.build_webview_config(title, width, height)
+	base_cfg := b.build_webview_config(eff_title, eff_width, eff_height)
 	wv_cfg := webview.Config{
 		...base_cfg
 		on_webview_ready: fn [mut b_ref, id, user_ready, window_name] (native_id int, native_ptr voidptr) {

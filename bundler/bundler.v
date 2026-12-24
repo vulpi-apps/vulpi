@@ -221,6 +221,12 @@ pub:
 	ios_upload_testflight bool
 	// ios_notarize enables Apple notarization helper planning.
 	ios_notarize bool
+	// deb holds Debian `.deb` package relationships, metadata, extra files, and maintainer scripts.
+	deb DebConfig
+	// rpm holds RPM `.rpm` package relationships, metadata, extra files, and scripts.
+	rpm RpmConfig
+	// windows_sign holds Windows Authenticode signing options (custom sign_command, digest, timestamp).
+	windows_sign WindowsSignConfig
 }
 
 // validate reports whether the package configuration is well formed.
@@ -445,6 +451,7 @@ pub fn (c PackageConfig) validate() ! {
 			return error('package mobile_status_bar_background "${bg}" must be #RGB, #RRGGBB, or #AARRGGBB')
 		}
 	}
+	c.validate_linux_and_windows_pkg_configs()!
 }
 
 // desktop_entry returns the text of a valid Linux `.desktop` file
@@ -659,22 +666,80 @@ pub fn (c PackageConfig) deb_package_name() string {
 }
 
 // deb_control returns the text of a Debian `DEBIAN/control`
-// file for the package. It renders `Package`, `Version`,
-// `Architecture`, `Maintainer`, and `Description` in that
-// order. `Architecture` is the configured architecture, or
-// `amd64` when none is configured. `Maintainer` is rendered
-// only when a maintainer is configured. The configuration is
-// validated first, so an invalid configuration never produces
-// a control file.
+// file for the package, including default WebKitGTK/GTK runtime
+// dependencies (`libwebkit2gtk-4.1-0`, `libgtk-3-0`), `Section`,
+// `Priority`, optional `Maintainer`/`Homepage`, and any configured
+// `deb` relationships. The configuration is validated first, so an
+// invalid configuration never produces a control file.
 pub fn (c PackageConfig) deb_control() !string {
+	return c.deb_control_with_metadata(0, []string{})
+}
+
+// deb_control_with_metadata renders `DEBIAN/control` including optional
+// computed `Installed-Size` (in KiB) and auto-detected shared-library
+// dependencies merged with defaults and `c.deb` relationships.
+pub fn (c PackageConfig) deb_control_with_metadata(installed_size_kb i64, detected_depends []string) !string {
 	c.validate()!
 	arch := if c.architecture != '' { c.architecture } else { 'amd64' }
+	section := if c.deb.section.trim_space() != '' {
+		c.deb.section.trim_space()
+	} else {
+		'utils'
+	}
+	priority := if c.deb.priority.trim_space() != '' {
+		c.deb.priority.trim_space()
+	} else {
+		'optional'
+	}
+	mut deps := []string{}
+	if !c.deb.disable_default_depends {
+		for d in default_deb_depends {
+			if d !in deps {
+				deps << d
+			}
+		}
+	}
+	for d in detected_depends {
+		t := d.trim_space()
+		if t != '' && t !in deps {
+			deps << t
+		}
+	}
+	for d in c.deb.depends {
+		t := d.trim_space()
+		if t != '' && t !in deps {
+			deps << t
+		}
+	}
 	mut lines := []string{}
 	lines << 'Package: ${c.deb_package_name()}'
 	lines << 'Version: ${c.version}'
+	lines << 'Section: ${section}'
+	lines << 'Priority: ${priority}'
 	lines << 'Architecture: ${arch}'
 	if c.maintainer != '' {
 		lines << 'Maintainer: ${c.maintainer}'
+	}
+	if c.homepage.trim_space() != '' {
+		lines << 'Homepage: ${c.homepage.trim_space()}'
+	}
+	if installed_size_kb > 0 {
+		lines << 'Installed-Size: ${installed_size_kb}'
+	}
+	if deps.len > 0 {
+		lines << 'Depends: ${deps.join(', ')}'
+	}
+	if c.deb.recommends.len > 0 {
+		lines << 'Recommends: ${c.deb.recommends.join(', ')}'
+	}
+	if c.deb.provides.len > 0 {
+		lines << 'Provides: ${c.deb.provides.join(', ')}'
+	}
+	if c.deb.conflicts.len > 0 {
+		lines << 'Conflicts: ${c.deb.conflicts.join(', ')}'
+	}
+	if c.deb.replaces.len > 0 {
+		lines << 'Replaces: ${c.deb.replaces.join(', ')}'
 	}
 	desc := if c.description.trim_space() != '' {
 		c.description
@@ -830,6 +895,15 @@ pub fn (c PackageConfig) build_deb_package(source_dir string, staging_root strin
 	}
 	c.materialize_deb_staging(source_dir, staging_root)!
 	c.write_deb_extras(source_dir, staging_root)!
+	detected_deps := detect_deb_shlibdeps(staging_root, os.join_path(staging_root, 'usr', 'bin',
+		c.name))
+	installed_kb := compute_dir_size_kb(staging_root)
+	final_control := c.deb_control_with_metadata(installed_kb, detected_deps)!
+	control_path := os.join_path(staging_root, 'DEBIAN', 'control')
+	os.write_file(control_path, final_control)!
+	$if !windows {
+		os.chmod(control_path, 0o644) or {}
+	}
 	file_name := c.deb_package_file_name()!
 	parent := os.dir(staging_root.trim_right('/'))
 	os.mkdir_all(parent)!

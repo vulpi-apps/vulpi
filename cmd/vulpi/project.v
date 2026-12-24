@@ -58,6 +58,8 @@ pub:
 	before_dev_cmds []string
 	// dev_stop_timeout_ms sets graceful stop wait before SIGKILL (default 3000).
 	dev_stop_timeout_ms int = 3000
+	// dev_url_ready_timeout_ms sets how long `vulpi dev` waits for `devUrl` to accept connections (default 30000).
+	dev_url_ready_timeout_ms int = 30000
 	// watch_paths lists extra relative paths watched by `vulpi dev`.
 	watch_paths []string
 	// watch_ignore lists relative path prefixes ignored by `vulpi dev`.
@@ -892,6 +894,10 @@ pub fn run_build_plan(plan BuildPlan) int {
 		eprintln('warning: top-level "resources" in vulpi.config.json is deprecated; move it under "bundle.resources"')
 	}
 	entry_file := if plan.entry != '.' { plan.entry } else { 'main.v' }
+	generate_embedded_config_file(plan.project_dir, entry_file) or {
+		eprintln('error: ${err.msg()}')
+		return 1
+	}
 	if plan.skip_frontend_build {
 		ensure_empty_assets_stub(plan.project_dir, entry_file, true) or {
 			eprintln('error: could not write empty assets stub: ${err.msg()}')
@@ -974,7 +980,7 @@ pub fn is_watched_source_file(name string) bool {
 fn is_watch_ignored(rel string, watch_ignore []string) bool {
 	norm := rel.replace('\\', '/').trim_left('./')
 	base := os.base(norm)
-	if base in ['.git', 'target', 'node_modules', '.vulpi', 'vulpi_assets_gen.v'] {
+	if base in ['.git', 'target', 'node_modules', '.vulpi', 'vulpi_assets_gen.v', 'vulpi_config_gen.v'] {
 		return true
 	}
 	for ig in watch_ignore {
@@ -1166,8 +1172,13 @@ pub fn start_before_dev_command_list(project_dir string, cmds []string) !&os.Pro
 
 // stop_before_dev_command terminates the `beforeDevCommand` process group and closes the handle.
 pub fn stop_before_dev_command(mut proc os.Process) {
-	if proc.pid > 0 {
+	if proc.status == .closed {
+		return
+	}
+	if proc.pid > 0 && proc.status == .running {
 		proc.signal_pgkill()
+		proc.wait()
+	} else if proc.pid > 0 && proc.status != .exited && proc.status != .aborted {
 		proc.wait()
 	}
 	proc.close()
@@ -1237,9 +1248,35 @@ pub fn dev_should_retry_initial_build(exit_code int, once bool) bool {
 	return exit_code != 0 && !once
 }
 
+// DevManagedProcess tracks a spawned dev child or `beforeDevCommand` process
+// with explicit lifecycle state so cleanup is always nil-safe and idempotent.
+pub struct DevManagedProcess {
+pub mut:
+	proc   &os.Process = unsafe { nil }
+	active bool
+	reaped bool
+	closed bool
+}
+
+// attach binds a live spawned process to this managed slot.
+pub fn (mut p DevManagedProcess) attach(proc &os.Process) {
+	p.proc = proc
+	p.active = voidptr(proc) != unsafe { nil }
+	p.reaped = false
+	p.closed = false
+}
+
+// mark_reaped records that the underlying process has already been waited on.
+pub fn (mut p DevManagedProcess) mark_reaped() {
+	p.reaped = true
+}
+
 // stop_dev_child_gracefully sends SIGTERM, polls every 50 ms up to `timeout_ms`
 // (default 3000 ms), then sends SIGKILL if the child is still running.
 pub fn stop_dev_child_gracefully(mut child os.Process, timeout_ms int) {
+	if child.status == .closed {
+		return
+	}
 	if child.pid <= 0 {
 		child.close()
 		return
@@ -1255,18 +1292,54 @@ pub fn stop_dev_child_gracefully(mut child os.Process, timeout_ms int) {
 			child.signal_kill()
 		}
 	}
-	child.wait()
+	if child.status != .exited && child.status != .aborted {
+		child.wait()
+	}
 	child.close()
+}
+
+// cleanup_dev_state idempotently stops the running app child (if any), stops
+// the `beforeDevCommand` process group (if any), and removes `.vulpi/dev-url`.
+pub fn cleanup_dev_state(project_dir string, mut child DevManagedProcess, mut before DevManagedProcess, stop_timeout_ms int) {
+	if child.active && !child.closed && voidptr(child.proc) != unsafe { nil } {
+		mut cproc := child.proc
+		if child.reaped {
+			if cproc.status != .closed {
+				cproc.close()
+			}
+		} else {
+			stop_dev_child_gracefully(mut cproc, stop_timeout_ms)
+		}
+		child.active = false
+		child.reaped = true
+		child.closed = true
+		child.proc = unsafe { nil }
+	}
+	if before.active && !before.closed && voidptr(before.proc) != unsafe { nil } {
+		mut bproc := before.proc
+		if before.reaped {
+			if bproc.status != .closed {
+				bproc.close()
+			}
+		} else {
+			stop_before_dev_command(mut bproc)
+		}
+		before.active = false
+		before.reaped = true
+		before.closed = true
+		before.proc = unsafe { nil }
+	}
+	remove_dev_url_marker(project_dir)
 }
 
 // cleanup_dev_processes stops the running app child (if any), stops the
 // `beforeDevCommand` process group (if any), and removes `.vulpi/dev-url`.
 pub fn cleanup_dev_processes(project_dir string, mut child &os.Process, mut before_proc &os.Process, stop_timeout_ms int) {
-	if child != unsafe { nil } {
+	if voidptr(child) != unsafe { nil } {
 		stop_dev_child_gracefully(mut child, stop_timeout_ms)
 		child = unsafe { nil }
 	}
-	if before_proc != unsafe { nil } {
+	if voidptr(before_proc) != unsafe { nil } {
 		stop_before_dev_command(mut before_proc)
 		before_proc = unsafe { nil }
 	}
@@ -1295,10 +1368,10 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 		clear_dev_signal()
 	}
 	total_sw := time.new_stopwatch()
-	mut active_child := &os.Process(unsafe { nil })
-	mut before_proc := &os.Process(unsafe { nil })
+	mut child_state := DevManagedProcess{}
+	mut before_state := DevManagedProcess{}
 	defer {
-		cleanup_dev_processes(plan.project_dir, mut active_child, mut before_proc,
+		cleanup_dev_state(plan.project_dir, mut child_state, mut before_state,
 			plan.dev_stop_timeout_ms)
 	}
 
@@ -1317,12 +1390,21 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 	println(format_dev_step(1, 4, 'Starting dev server...', -1))
 	if dev_cmds.len > 0 {
 		server_sw := time.new_stopwatch()
-		before_proc = start_before_dev_command_list(plan.project_dir, dev_cmds) or {
+		mut started_before := start_before_dev_command_list(plan.project_dir, dev_cmds) or {
 			eprintln('error: ${err.msg()}')
 			return 1
 		}
+		before_state.attach(started_before)
 		if plan.dev_url.trim_space() != '' {
-			wait_for_dev_url_ready(plan.dev_url, 30000, mut before_proc) or {
+			ready_timeout := if plan.dev_url_ready_timeout_ms > 0 {
+				plan.dev_url_ready_timeout_ms
+			} else {
+				30000
+			}
+			wait_for_dev_url_ready(plan.dev_url, ready_timeout, mut started_before) or {
+				if started_before.status == .exited || started_before.status == .aborted {
+					before_state.mark_reaped()
+				}
 				if dev_signal_requested() {
 					return 0
 				}
@@ -1397,7 +1479,7 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 		env_map := dev_child_environment(os.environ(), plan.dev_url, devtools)
 		child.set_environment(env_map)
 		child.run()
-		active_child = child
+		child_state.attach(child)
 		if first_launch {
 			println(format_dev_step(4, 4, 'Ready (window shown in ${format_dev_elapsed(total_sw.elapsed().milliseconds())})',
 				-1))
@@ -1421,7 +1503,10 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 				snap = next_snap.clone()
 				println('change detected; rebuilding ${plan.project_name}...')
 				stop_dev_child_gracefully(mut child, plan.dev_stop_timeout_ms)
-				active_child = unsafe { nil }
+				child_state.active = false
+				child_state.reaped = true
+				child_state.closed = true
+				child_state.proc = unsafe { nil }
 				re_sw := time.new_stopwatch()
 				re_code := run_build_plan(bplan)
 				if dev_signal_requested() {
@@ -1461,7 +1546,10 @@ pub fn run_dev_loop(plan DevPlan, devtools bool) int {
 			child.wait()
 			code := child.code
 			child.close()
-			active_child = unsafe { nil }
+			child_state.active = false
+			child_state.reaped = true
+			child_state.closed = true
+			child_state.proc = unsafe { nil }
 			if dev_signal_requested() {
 				return 0
 			}

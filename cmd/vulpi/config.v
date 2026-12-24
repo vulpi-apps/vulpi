@@ -100,6 +100,33 @@ pub:
 	appimagetool_sha256 string
 	// appimage_runtime_sha256 verifies SHA-256 of appimage_runtime_file.
 	appimage_runtime_sha256 string
+	// emit_dpi_manifest emits a Win32 PerMonitorV2 DPI-aware sidecar manifest (default true).
+	emit_dpi_manifest bool = true
+	// deb holds Debian `.deb` relationships, metadata, extra files, and maintainer scripts.
+	deb bundler.DebConfig
+	// rpm holds RPM `.rpm` relationships, metadata, extra files, and scriptlets.
+	rpm bundler.RpmConfig
+	// windows_sign holds Windows Authenticode code-signing configuration (`bundle.windows`).
+	windows_sign bundler.WindowsSignConfig
+}
+
+// VulpiUpdaterConfig holds top-level `updater` settings from `vulpi.config.json`.
+pub struct VulpiUpdaterConfig {
+pub:
+	// active enables runtime auto-updater checks.
+	active bool
+	// channel sets the expected signed release channel (default `stable`).
+	channel string = 'stable'
+	// endpoints lists HTTPS update manifest endpoints (`latest.json`).
+	endpoints []string
+	// pubkey holds an Ed25519 public key hex string or JSON trust map.
+	pubkey string
+	// trusted_keys maps 16-hex `key_id` values to 64-hex Ed25519 public keys.
+	trusted_keys map[string]string
+	// auto_check controls automatic startup update checks (default true).
+	auto_check bool = true
+	// dialog controls whether built-in update dialogs are shown.
+	dialog bool
 }
 
 // VulpiMobileIosConfig holds iOS-specific mobile configuration from `vulpi.config.json`.
@@ -193,6 +220,22 @@ pub:
 	width int
 	// height is the initial window height in pixels.
 	height int
+	// min_width is the optional minimum window width in pixels.
+	min_width int
+	// min_height is the optional minimum window height in pixels.
+	min_height int
+	// resizable controls whether the window can be resized (default true).
+	resizable bool = true
+	// fullscreen controls whether the window launches fullscreen.
+	fullscreen bool
+	// maximized controls whether the window launches maximized.
+	maximized bool
+	// decorations controls native window titlebar/borders (default true).
+	decorations bool = true
+	// transparent requests a transparent window surface.
+	transparent bool
+	// always_on_top keeps the window above other windows.
+	always_on_top bool
 	// visible controls whether the window is initially shown (default true).
 	visible bool = true
 	// drag_drop_enabled controls whether OS drag-and-drop is enabled (default true).
@@ -346,6 +389,8 @@ pub:
 	webview VulpiWebviewConfig
 	// security holds top-level `security` configuration settings.
 	security VulpiSecurityConfig
+	// updater holds top-level `updater` configuration settings.
+	updater VulpiUpdaterConfig
 }
 
 // load_project_config loads optional `vulpi.config.json` and `v.mod` from
@@ -608,6 +653,61 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 	ai_rt_sha := first_non_empty(cfg_str(ai_map, 'appimage_runtime_sha256'), cfg_str(b_map,
 		'appimage_runtime_sha256'))
 
+	mut deb_map := map[string]json2.Any{}
+	if dm_any := b_map['deb'] {
+		deb_map = dm_any.as_map()
+	}
+	deb_cfg := bundler.DebConfig{
+		depends:                 cfg_str_list(deb_map, 'depends')
+		recommends:              cfg_str_list(deb_map, 'recommends')
+		provides:                cfg_str_list(deb_map, 'provides')
+		conflicts:               cfg_str_list(deb_map, 'conflicts')
+		replaces:                cfg_str_list(deb_map, 'replaces')
+		files:                   cfg_str_map(deb_map, 'files')
+		section:                 cfg_str(deb_map, 'section')
+		priority:                cfg_str(deb_map, 'priority')
+		changelog:               cfg_str(deb_map, 'changelog')
+		pre_install_script:      cfg_str(deb_map, 'pre_install_script')
+		post_install_script:     cfg_str(deb_map, 'post_install_script')
+		pre_remove_script:       cfg_str(deb_map, 'pre_remove_script')
+		post_remove_script:      cfg_str(deb_map, 'post_remove_script')
+		disable_default_depends: cfg_bool(deb_map, 'disable_default_depends')
+	}
+
+	mut rpm_map := map[string]json2.Any{}
+	if rm_any := b_map['rpm'] {
+		rpm_map = rm_any.as_map()
+	}
+	rpm_cfg := bundler.RpmConfig{
+		depends:             cfg_str_list(rpm_map, 'depends')
+		recommends:          cfg_str_list(rpm_map, 'recommends')
+		provides:            cfg_str_list(rpm_map, 'provides')
+		conflicts:           cfg_str_list(rpm_map, 'conflicts')
+		replaces:            cfg_str_list(rpm_map, 'replaces')
+		files:               cfg_str_map(rpm_map, 'files')
+		release:             cfg_str(rpm_map, 'release')
+		pre_install_script:  cfg_str(rpm_map, 'pre_install_script')
+		post_install_script: cfg_str(rpm_map, 'post_install_script')
+		pre_remove_script:   cfg_str(rpm_map, 'pre_remove_script')
+		post_remove_script:  cfg_str(rpm_map, 'post_remove_script')
+	}
+
+	mut win_map := map[string]json2.Any{}
+	if wm_any := b_map['windows'] {
+		win_map = wm_any.as_map()
+	}
+	win_sign_cfg := bundler.WindowsSignConfig{
+		sign_command:           first_non_empty(cfg_str(win_map, 'sign_command'), cfg_str(win_map,
+			'signCommand'))
+		digest_algorithm:       first_non_empty(cfg_str(win_map, 'digest_algorithm'),
+			cfg_str(win_map, 'digestAlgorithm'))
+		timestamp_url:          first_non_empty(cfg_str(win_map, 'timestamp_url'), cfg_str(win_map,
+			'timestampUrl'))
+		tsp:                    cfg_bool_default(win_map, 'tsp', true)
+		certificate_thumbprint: first_non_empty(cfg_str(win_map, 'certificate_thumbprint'),
+			cfg_str(win_map, 'certificateThumbprint'))
+	}
+
 	bundle_cfg := VulpiBundleConfig{
 		bundle_id:                 bundle_id
 		icon:                      cfg_str(b_map, 'icon')
@@ -656,6 +756,10 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		appimage_runtime_file:     ai_rt
 		appimagetool_sha256:       ai_tool_sha
 		appimage_runtime_sha256:   ai_rt_sha
+		emit_dpi_manifest:         cfg_bool_default(b_map, 'emit_dpi_manifest', true)
+		deb:                       deb_cfg
+		rpm:                       rpm_cfg
+		windows_sign:              win_sign_cfg
 	}
 
 	mut has_mobile_config := false
@@ -836,6 +940,24 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		allowed_schemes:           wv_allowed_schemes
 	}
 
+	mut upd_map := map[string]json2.Any{}
+	if u_any := root['updater'] {
+		upd_map = u_any.as_map()
+	}
+	mut upd_channel := cfg_str(upd_map, 'channel')
+	if upd_channel == '' {
+		upd_channel = 'stable'
+	}
+	updater_cfg := VulpiUpdaterConfig{
+		active:       cfg_bool(upd_map, 'active') || cfg_bool(upd_map, 'enabled')
+		channel:      upd_channel
+		endpoints:    cfg_str_list(upd_map, 'endpoints')
+		pubkey:       first_non_empty(cfg_str(upd_map, 'pubkey'), cfg_str(upd_map, 'public_key'))
+		trusted_keys: cfg_str_map(upd_map, 'trusted_keys')
+		auto_check:   cfg_bool_default(upd_map, 'auto_check', true)
+		dialog:       cfg_bool(upd_map, 'dialog')
+	}
+
 	return VulpiProjectConfig{
 		has_config_file:                true
 		entry:                          entry
@@ -865,6 +987,7 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		windows:                        windows_cfg
 		webview:                        webview_cfg
 		security:                       security_cfg
+		updater:                        updater_cfg
 	}
 }
 
@@ -895,6 +1018,14 @@ fn parse_window_config(m map[string]json2.Any, default_id string) VulpiWindowCon
 		title:                  cfg_str(m, 'title')
 		width:                  cfg_int(m, 'width', 0)
 		height:                 cfg_int(m, 'height', 0)
+		min_width:              cfg_int(m, 'min_width', 0)
+		min_height:             cfg_int(m, 'min_height', 0)
+		resizable:              cfg_bool_default(m, 'resizable', true)
+		fullscreen:             cfg_bool(m, 'fullscreen')
+		maximized:              cfg_bool(m, 'maximized')
+		decorations:            cfg_bool_default(m, 'decorations', true)
+		transparent:            cfg_bool(m, 'transparent')
+		always_on_top:          cfg_bool(m, 'always_on_top')
 		visible:                cfg_bool_default(m, 'visible', true)
 		drag_drop_enabled:      cfg_bool_default(m, 'drag_drop_enabled', true)
 		devtools:               cfg_bool(m, 'devtools')

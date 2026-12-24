@@ -561,7 +561,7 @@ pub fn help_text() string {
 		'  --devtools                Enable webview developer tools in dev\n' +
 		'  --once                    Exit vulpi dev on initial build failure instead of waiting for changes\n' +
 		'  --allow-version-mismatch  Bypass active vulpi V module vs CLI version check\n' +
-		'  --no-sign                 Skip automatic macOS codesigning for bundle --format app\n' +
+		'  --no-sign                 Skip automatic macOS/Windows code signing during bundle/package\n' +
 		'  --json                    Print machine-readable JSON\n' +
 		'  -V, --version             Print CLI version\n' +
 		'  -h, --help                Print this help text\n'
@@ -783,6 +783,22 @@ pub fn run_cli(argv []string) int {
 				} else {
 					for issue in schema_issues {
 						eprintln('schema error (${issue.file} ${issue.path}): ${issue.message}')
+					}
+				}
+				return 1
+			}
+			wiring_audit := audit_project_config_wiring(plan.project_dir, entry_file)
+			if !parsed.json {
+				for w in wiring_audit.warnings {
+					eprintln('warning: ${w}')
+				}
+			}
+			if wiring_audit.errors.len > 0 {
+				if parsed.json {
+					println('{"command":"check","ok":false,"stage":"config_wiring","exit_code":1,"project_dir":"${json_escape(plan.project_dir)}","project_name":"${json_escape(plan.project_name)}","errors":${json_string_array(wiring_audit.errors)}}')
+				} else {
+					for e in wiring_audit.errors {
+						eprintln('error: ${e}')
 					}
 				}
 				return 1

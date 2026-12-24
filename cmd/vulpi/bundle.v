@@ -179,6 +179,14 @@ pub:
 	ios_upload_testflight bool
 	// ios_notarize enables Apple notarization helper planning.
 	ios_notarize bool
+	// emit_dpi_manifest emits a Win32 PerMonitorV2 DPI manifest (default true).
+	emit_dpi_manifest bool = true
+	// deb holds Debian `.deb` relationships, metadata, extra files, and maintainer scripts.
+	deb bundler.DebConfig
+	// rpm holds RPM `.rpm` relationships, metadata, extra files, and scriptlets.
+	rpm bundler.RpmConfig
+	// windows_sign holds Windows Authenticode code-signing options.
+	windows_sign bundler.WindowsSignConfig
 }
 
 // parse_vmod_field extracts a quoted or bare field value from v.mod content.
@@ -339,6 +347,10 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		ios_export_method:            proj_cfg.mobile.ios.export_method
 		ios_upload_testflight:        proj_cfg.mobile.ios.upload_testflight
 		ios_notarize:                 proj_cfg.mobile.ios.notarize
+		emit_dpi_manifest:            proj_cfg.bundle.emit_dpi_manifest
+		deb:                          proj_cfg.bundle.deb
+		rpm:                          proj_cfg.bundle.rpm
+		windows_sign:                 proj_cfg.bundle.windows_sign
 	}
 
 	mut output := 'target/bundle'
@@ -499,6 +511,10 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		ios_export_method:            proj_cfg.mobile.ios.export_method
 		ios_upload_testflight:        proj_cfg.mobile.ios.upload_testflight
 		ios_notarize:                 proj_cfg.mobile.ios.notarize
+		emit_dpi_manifest:            proj_cfg.bundle.emit_dpi_manifest
+		deb:                          proj_cfg.bundle.deb
+		rpm:                          proj_cfg.bundle.rpm
+		windows_sign:                 proj_cfg.bundle.windows_sign
 	}
 }
 
@@ -598,6 +614,10 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		ios_export_method:            plan.ios_export_method
 		ios_upload_testflight:        plan.ios_upload_testflight
 		ios_notarize:                 plan.ios_notarize
+		emit_dpi_manifest:            plan.emit_dpi_manifest
+		deb:                          plan.deb
+		rpm:                          plan.rpm
+		windows_sign:                 plan.windows_sign
 	}
 }
 
@@ -713,7 +733,9 @@ pub fn run_bundle_plan_with_options(plan BundlePlan, no_sign bool) ![]string {
 			return written
 		}
 		'windows' {
-			return cfg.materialize_windows_bundle(plan.project_dir, out_dir)!
+			written := cfg.materialize_windows_bundle(plan.project_dir, out_dir)!
+			cfg.sign_windows_bundle_dir(out_dir, written, no_sign)!
+			return written
 		}
 		else {
 			return cfg.materialize_bundle(plan.project_dir, out_dir)!
@@ -802,15 +824,12 @@ pub fn run_bundle_plan_format_with_options(plan BundlePlan, no_sign bool) ![]str
 			return [cfg.build_macos_pkg(plan.project_dir, out_abs)!]
 		}
 		'nsis' {
-			return [cfg.build_windows_nsis(plan.project_dir, out_abs)!]
+			return [cfg.build_windows_nsis_with_options(plan.project_dir, out_abs, no_sign)!]
 		}
 		'msi' {
-			upgrade_code := if plan.wix_upgrade_code != '' {
-				plan.wix_upgrade_code
-			} else {
-				'00000000-0000-4000-8000-000000000001'
-			}
-			return [cfg.build_windows_msi(plan.project_dir, out_abs, upgrade_code)!]
+			upgrade_code := cfg.effective_wix_upgrade_code(plan.wix_upgrade_code)
+			return [cfg.build_windows_msi_with_options(plan.project_dir, out_abs, upgrade_code,
+				no_sign)!]
 		}
 		else {
 			return run_bundle_plan_with_options(plan, no_sign)!

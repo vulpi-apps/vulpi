@@ -554,7 +554,7 @@ fn test_materialize_macos_bundle_missing_binary() {
 }
 
 // test_deb_control_contents covers control rendering with a
-// configured architecture and maintainer.
+// configured architecture, maintainer, and default runtime dependencies.
 fn test_deb_control_contents() {
 	cfg := PackageConfig{
 		name:         'my-app'
@@ -565,14 +565,14 @@ fn test_deb_control_contents() {
 		maintainer:   'Jane Doe <jane@example.com>'
 	}
 	control := cfg.deb_control()!
-	assert control == 'Package: my-app\nVersion: 1.2.3\nArchitecture: arm64\nMaintainer: Jane Doe <jane@example.com>\nDescription: My test application\n'
+	assert control == 'Package: my-app\nVersion: 1.2.3\nSection: utils\nPriority: optional\nArchitecture: arm64\nMaintainer: Jane Doe <jane@example.com>\nDepends: libwebkit2gtk-4.1-0, libgtk-3-0\nDescription: My test application\n'
 }
 
 // test_deb_control_defaults covers the `amd64` default when no
-// architecture is set and omission of `Maintainer` when unset.
+// architecture is set, omission of `Maintainer` when unset, and default Depends.
 fn test_deb_control_defaults() {
 	control := valid_config().deb_control()!
-	assert control == 'Package: my-app\nVersion: 1.2.3\nArchitecture: amd64\nDescription: My test application\n'
+	assert control == 'Package: my-app\nVersion: 1.2.3\nSection: utils\nPriority: optional\nArchitecture: amd64\nDepends: libwebkit2gtk-4.1-0, libgtk-3-0\nDescription: My test application\n'
 	assert !control.contains('Maintainer:')
 }
 

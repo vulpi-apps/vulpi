@@ -1401,6 +1401,213 @@
             }
           }
         },
+        "deb": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Debian `.deb` package relationships, metadata, extra files, and maintainer scripts.",
+          "properties": {
+            "depends": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "recommends": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "provides": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "conflicts": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "replaces": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "files": {
+              "type": "object",
+              "description": "Map of package destination paths to relative project source paths.",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "section": {
+              "type": "string",
+              "default": "utils"
+            },
+            "priority": {
+              "type": "string",
+              "default": "optional"
+            },
+            "changelog": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pre_install_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "post_install_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pre_remove_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "post_remove_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "disable_default_depends": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "rpm": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "RPM `.rpm` package relationships, metadata, extra files, and scriptlet hooks.",
+          "properties": {
+            "depends": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "recommends": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "provides": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "conflicts": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "replaces": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "files": {
+              "type": "object",
+              "description": "Map of package destination paths to relative project source paths.",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "release": {
+              "type": "string",
+              "default": "1"
+            },
+            "pre_install_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "post_install_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pre_remove_script": {
+              "type": "string",
+              "minLength": 1
+            },
+            "post_remove_script": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "windows": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Windows Authenticode signing options (custom sign_command, digest algorithm, timestamp server).",
+          "properties": {
+            "sign_command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "signCommand": {
+              "type": "string",
+              "minLength": 1
+            },
+            "digest_algorithm": {
+              "type": "string",
+              "enum": ["SHA256", "SHA384", "SHA512"],
+              "default": "SHA256"
+            },
+            "digestAlgorithm": {
+              "type": "string",
+              "enum": ["SHA256", "SHA384", "SHA512"],
+              "default": "SHA256"
+            },
+            "timestamp_url": {
+              "type": "string",
+              "format": "uri"
+            },
+            "timestampUrl": {
+              "type": "string",
+              "format": "uri"
+            },
+            "tsp": {
+              "type": "boolean",
+              "default": true
+            },
+            "certificate_thumbprint": {
+              "type": "string",
+              "minLength": 1
+            },
+            "certificateThumbprint": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
         "dmg": {
           "type": "object",
           "additionalProperties": false,

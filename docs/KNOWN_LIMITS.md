@@ -106,8 +106,12 @@ that affect desktop Vulpi applications.
   `opener`) reset `SIGINT` and `SIGTERM` to `SIG_DFL` before `exec`; custom C/V child
   spawn code in applications must do the same.
 - AppImage packaging (`vulpi bundle --format appimage`) defaults to thin AppDirs relying on
-  host GTK/WebKitGTK unless `bundle.appimage.full_bundle` (with `linuxdeploy` GTK/GStreamer
-  plugins) is enabled.
+  host GTK/WebKitGTK unless `bundle.appimage.full_bundle` is enabled.
+- When `bundle.appimage.full_bundle` is enabled, `vulpi bundle` fails closed if `linuxdeploy`,
+  `linuxdeploy-plugin-gtk.sh`, required WebKitGTK helper binaries (`WebKitWebProcess`,
+  `WebKitNetworkProcess`), or bundled shared libraries are missing; when
+  `bundle.bundle_media_framework` is enabled, it additionally requires GStreamer 1.0 plugins,
+  `patchelf` (checking its exit status), and `linuxdeploy-plugin-gstreamer.sh` in full-bundle mode.
 
 ## 12. Adapter Response Formatting (`IPC-11`)
 

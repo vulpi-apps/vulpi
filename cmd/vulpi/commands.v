@@ -269,7 +269,7 @@ pub fn handle_package(parsed ParsedArgs) int {
 		println(bundle_plan_json(plan).replace('"command":"bundle"', '"command":"package"'))
 		return 0
 	}
-	written := run_bundle_plan_format(plan) or {
+	written := run_bundle_plan_format_with_options(plan, parsed.no_sign) or {
 		eprintln('error: ${err.msg()}')
 		return 1
 	}
@@ -1501,7 +1501,8 @@ pub fn clean_project(project_dir string) ![]string {
 		return error('missing v.mod in project directory: ${abs_dir}')
 	}
 	mut removed := []string{}
-	for rel in ['target', '.vulpi', 'vulpi_assets_gen.v', 'src-vulpi/vulpi_assets_gen.v'] {
+	for rel in ['target', '.vulpi', 'vulpi_assets_gen.v', 'src-vulpi/vulpi_assets_gen.v',
+		'vulpi_config_gen.v', 'src-vulpi/vulpi_config_gen.v'] {
 		full := os.join_path(abs_dir, rel)
 		if os.is_dir(full) {
 			os.rmdir_all(full)!
