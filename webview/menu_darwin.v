@@ -39,6 +39,7 @@ $if darwin {
 					message: 'webview: set_menu called on a closed webview'
 				}
 			}
+			C.vulpi_darwin_menu_set_action_cb(voidptr(on_darwin_menu_action))
 			if C.vulpi_darwin_menu_set(wv.handle, prepared.entries.data, prepared.entries.len) == 0 {
 				return BackendError{
 					message: 'webview: native menu installation failed'
@@ -175,6 +176,7 @@ $if darwin {
 					message: 'webview: show_context_menu called on a closed webview'
 				}
 			}
+			C.vulpi_darwin_menu_set_action_cb(voidptr(on_darwin_menu_action))
 			if C.vulpi_darwin_menu_popup_at(wv.handle, prepared.entries.data, prepared.entries.len,
 				has_pos, x_val, y_val, closed_js.str) == 0 {
 				return BackendError{

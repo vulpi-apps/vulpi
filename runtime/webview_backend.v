@@ -279,6 +279,8 @@ pub:
 	on_notification_activated ?fn (ev webview.NotificationActivatedEvent)
 	// on_notification_closed receives desktop notification close events (`DESK-2`).
 	on_notification_closed ?fn (ev webview.NotificationClosedEvent)
+	// on_notification_state receives final asynchronous notification delivery states (`submitted` or `failed`).
+	on_notification_state ?fn (ev webview.NotificationStateEvent)
 	// on_emit_error receives asynchronous `emit_event` / `emit_event_raw` failures
 	// marshaled from background worker threads.
 	on_emit_error ?fn (window_id int, event string, err_msg string)
@@ -827,11 +829,11 @@ pub fn (b &WebviewBackend) effective_app_id() string {
 }
 
 fn canonicalize_drop_path(raw string) !string {
-	cleaned := capabilities.clean_grant_path(raw)!
+	cleaned := capabilities.clean_native_grant_path(raw)!
 	if os.exists(cleaned) {
 		real := os.real_path(cleaned)
 		if real != '' {
-			return capabilities.clean_grant_path(real) or { cleaned }
+			return capabilities.clean_native_grant_path(real) or { cleaned }
 		}
 	}
 	return cleaned
@@ -882,7 +884,7 @@ pub fn (mut b WebviewBackend) consume_dropped_paths(webview_id string, requested
 	mut remaining := recorded.clone()
 	mut consumed := []string{cap: requested.len}
 	for raw in requested {
-		cleaned := capabilities.clean_grant_path(raw)!
+		cleaned := capabilities.clean_native_grant_path(raw)!
 		canon := canonicalize_drop_path(raw) or { cleaned }
 		mut idx := -1
 		for i, entry in remaining {
@@ -1541,6 +1543,9 @@ pub fn (mut b WebviewBackend) create_window_with(opts WindowCreateOptions) !int 
 		webview.on_notification_closed(fn [mut b_ref] (ev webview.NotificationClosedEvent) {
 			b_ref.dispatch_notification_closed(ev)
 		})
+		webview.on_notification_state(fn [mut b_ref] (ev webview.NotificationStateEvent) {
+			b_ref.dispatch_notification_state(ev)
+		})
 	}
 	return id
 }
@@ -1692,10 +1697,13 @@ pub fn (mut b WebviewBackend) emit_to_label_sync(label string, event string, pay
 	b.emit_event_sync(id, event, payload_json)!
 }
 
-// dispatch_notification_activated focuses the window before invoking the
-// registered activation callback and emitting the activation event (`DESK-2`).
+// dispatch_notification_activated focuses the window (unless the native handler
+// already focused or activated it, e.g. via Wayland xdg-activation) before
+// invoking the registered activation callback and emitting the event (`DESK-2`).
 pub fn (mut b WebviewBackend) dispatch_notification_activated(ev webview.NotificationActivatedEvent) {
-	b.focus_window(0) or {}
+	if !ev.already_focused {
+		b.focus_window(0) or {}
+	}
 	b.mu.lock()
 	act_cb := b.cfg.on_notification_activated
 	b.mu.unlock()
@@ -1715,6 +1723,18 @@ pub fn (mut b WebviewBackend) dispatch_notification_closed(ev webview.Notificati
 		cb(ev)
 	}
 	b.emit_event(0, webview.notification_closed_event, json2.encode(ev)) or {}
+}
+
+// dispatch_notification_state invokes the registered notification state callback
+// and emits the final delivery state (`submitted` or `failed`) to the page (#234).
+pub fn (mut b WebviewBackend) dispatch_notification_state(ev webview.NotificationStateEvent) {
+	b.mu.lock()
+	state_cb := b.cfg.on_notification_state
+	b.mu.unlock()
+	if cb := state_cb {
+		cb(ev)
+	}
+	b.emit_event(0, webview.notification_state_event, json2.encode(ev)) or {}
 }
 
 // destroy_window closes both the `window.Window` state and native `WebView`,

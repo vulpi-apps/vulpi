@@ -229,6 +229,9 @@ $if darwin {
 	// vulpi_darwin_set_menu_hooks registers the check-toggle sync callback and popup-closed JS emitter.
 	fn C.vulpi_darwin_set_menu_hooks(handle voidptr, check_fn voidptr, check_ctx voidptr, closed_script &char)
 
+	// vulpi_darwin_menu_set_action_cb registers the V-side native menu action callback.
+	fn C.vulpi_darwin_menu_set_action_cb(cb voidptr)
+
 	// vulpi_darwin_is_closed reports the handle closed flag (1/0).
 	fn C.vulpi_darwin_is_closed(handle voidptr) i32
 

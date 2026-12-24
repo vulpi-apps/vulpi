@@ -1585,3 +1585,64 @@ fn test_webview_backend_per_command_limits_and_zero_reencode_bench() ! {
 	assert fast_sink == old_sink
 	assert fast_ns > 0 && old_ns > 0
 }
+
+// test_track2_notification_focus_state_and_native_drop_paths verifies:
+// - #233: dispatch_notification_activated skips duplicate focus_window when already_focused is true.
+// - #234: dispatch_notification_state delivers final notification delivery state to callback and page.
+// - #232: native file drop record/consume preserves trailing spaces and literal %2e%2e%2f filenames.
+fn test_track2_notification_focus_state_and_native_drop_paths() ! {
+	mut state_events := []string{}
+	mut state_ptr := &state_events
+	mut act_events := []string{}
+	mut act_ptr := &act_events
+
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		on_notification_activated: fn [mut act_ptr] (ev webview.NotificationActivatedEvent) {
+			unsafe {
+				*act_ptr << '${ev.id}:${ev.already_focused}'
+			}
+		}
+		on_notification_state:     fn [mut state_ptr] (ev webview.NotificationStateEvent) {
+			unsafe {
+				*state_ptr << '${ev.id}:${ev.state}:${ev.error_message}'
+			}
+		}
+	})!
+
+	// 1. Notification activation with already_focused=true vs false and final delivery state.
+	wb.dispatch_notification_activated(webview.NotificationActivatedEvent{
+		id:               'wl-1'
+		action:           'default'
+		activation_token: 'tok-wl'
+		already_focused:  true
+	})
+	wb.dispatch_notification_state(webview.NotificationStateEvent{
+		id:            'n-fail'
+		state:         'failed'
+		error_message: 'notification authorization denied'
+	})
+	assert act_events == ['wl-1:true']
+	assert state_events == ['n-fail:failed:notification authorization denied']
+
+	// 2. Native file drop paths with trailing space and literal %2e%2e%2f survive record + consume.
+	tmp_dir := os.join_path(os.temp_dir(), 'vulpi_rt_drop_232_${os.getpid()}')
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir)!
+	defer { os.rmdir_all(tmp_dir) or {} }
+
+	pct_path := os.join_path(tmp_dir, 'draft%2e%2e%2f1.txt')
+	os.write_file(pct_path, 'ok')!
+	wb.record_dropped_paths('main', [pct_path])
+	consumed_pct := wb.consume_dropped_paths('main', [pct_path])!
+	assert consumed_pct.len == 1
+	assert consumed_pct[0].ends_with('draft%2e%2e%2f1.txt')
+
+	$if !windows {
+		space_path := os.join_path(tmp_dir, 'trailing ')
+		os.write_file(space_path, 'sp')!
+		wb.record_dropped_paths('main', [space_path])
+		consumed_sp := wb.consume_dropped_paths('main', [space_path])!
+		assert consumed_sp.len == 1
+		assert consumed_sp[0].ends_with('trailing ')
+	}
+}

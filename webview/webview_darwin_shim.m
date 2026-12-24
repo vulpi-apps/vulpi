@@ -2586,6 +2586,12 @@ void vulpi_darwin_run(void *handle_ptr) {
 	handle->running = 0;
 }
 
+static VulpiMenuActionFn g_vulpi_darwin_menu_action_cb = NULL;
+
+void vulpi_darwin_menu_set_action_cb(void *cb) {
+	g_vulpi_darwin_menu_action_cb = (VulpiMenuActionFn)cb;
+}
+
 // NSMenuItem does not retain its target. Each action item is its own
 // target, and owns the script and webview until its menu is released.
 @interface VulpiDarwinMenuItem : NSMenuItem
@@ -2652,9 +2658,17 @@ void vulpi_darwin_run(void *handle_ptr) {
 		[[NSApplication sharedApplication] orderFrontStandardAboutPanelWithOptions:opts];
 		return;
 	}
-	if ((self.vulpiEmitEventOnly || self.vulpiRole == 0) && self.menuView != nil && self.menuView.window.isVisible
-	    && self.menuScript.length > 0) {
-		[self.menuView evaluateJavaScript:self.menuScript completionHandler:nil]; // DevSkim: ignore DS165746
+	if (self.vulpiEmitEventOnly || self.vulpiRole == 0) {
+		if (g_vulpi_darwin_menu_action_cb != NULL && self.menuId != nil && self.menuId.length > 0) {
+			const char *idUtf8 = [self.menuId UTF8String];
+			if (idUtf8 != NULL) {
+				g_vulpi_darwin_menu_action_cb(self.checkToggleCtx, idUtf8);
+			}
+		}
+		// Always deliver JS action even when the window is hidden or minimized (#230).
+		if (self.menuView != nil && self.menuScript.length > 0) {
+			[self.menuView evaluateJavaScript:self.menuScript completionHandler:nil]; // DevSkim: ignore DS165746
+		}
 	}
 }
 - (void)dealloc {
@@ -2759,7 +2773,10 @@ static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
 			return nil;
 		}
 		NSEventModifierFlags accelMods = 0;
-		NSString *keyEq = vulpi_darwin_parse_accel(entry->accelerator, &accelMods);
+		// When accelerator_mode is none (1) or display_only (2), do not bind an active
+		// Cocoa keyEquivalent so default/explicit keys are not captured by the menu (#229).
+		int suppressKey = (entry->accelerator_mode == 1 || entry->accelerator_mode == 2);
+		NSString *keyEq = suppressKey ? @"" : vulpi_darwin_parse_accel(entry->accelerator, &accelMods);
 		NSMenuItem *item = nil;
 		if (entry->kind == 1) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:NULL keyEquivalent:@""];
@@ -2776,57 +2793,79 @@ static NSMenu *vulpi_darwin_menu_build(VulpiDarwinHandle *handle,
 			parents[i] = child;
 			[child release];
 		} else if (!entry->emit_event_only && entry->role == 3) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"x");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(cut:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"x")];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 4) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"c");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(copy:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"c")];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 5) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"v");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(paste:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"v")];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 6) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"a");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(selectAll:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"a")];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 7) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"h");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(hide:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"h")];
+			    keyEquivalent:eq];
 			item.target = NSApp;
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 8) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"h");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(hideOtherApplications:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"h")];
+			    keyEquivalent:eq];
 			item.target = NSApp;
-			[item setKeyEquivalentModifierMask:(keyEq.length > 0 ? accelMods : (NSEventModifierFlagCommand | NSEventModifierFlagOption))];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else [item setKeyEquivalentModifierMask:(keyEq.length > 0 ? accelMods : (NSEventModifierFlagCommand | NSEventModifierFlagOption))];
 		} else if (!entry->emit_event_only && entry->role == 9) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(unhideAllApplications:)
 			    keyEquivalent:keyEq];
 			item.target = NSApp;
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 11) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"q");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(terminate:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"q")];
+			    keyEquivalent:eq];
 			item.target = NSApp;
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 12) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"m");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(performMiniaturize:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"m")];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 13) {
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(performZoom:)
 			    keyEquivalent:keyEq];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 14) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"z");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(undo:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"z")];
-			if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else if (keyEq.length > 0) [item setKeyEquivalentModifierMask:accelMods];
 		} else if (!entry->emit_event_only && entry->role == 15) {
+			NSString *eq = suppressKey ? @"" : (keyEq.length > 0 ? keyEq : @"z");
 			item = [[NSMenuItem alloc] initWithTitle:label action:@selector(redo:)
-			    keyEquivalent:(keyEq.length > 0 ? keyEq : @"z")];
-			[item setKeyEquivalentModifierMask:(keyEq.length > 0 ? accelMods : (NSEventModifierFlagCommand | NSEventModifierFlagShift))];
+			    keyEquivalent:eq];
+			if (suppressKey) [item setKeyEquivalentModifierMask:0];
+			else [item setKeyEquivalentModifierMask:(keyEq.length > 0 ? accelMods : (NSEventModifierFlagCommand | NSEventModifierFlagShift))];
 		} else {
 			NSString *script = [NSString stringWithUTF8String:entry->script ? entry->script : ""];
 			if (script == nil) {

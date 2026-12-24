@@ -212,6 +212,9 @@ $if windows {
 	// vulpi_wv2_set_menu_hooks registers check-toggle sync callback and popup closed script.
 	fn C.vulpi_wv2_set_menu_hooks(handle voidptr, check_fn voidptr, check_ctx voidptr, closed_script &char)
 
+	// vulpi_wv2_menu_set_action_cb registers the V-side native menu action callback.
+	fn C.vulpi_wv2_menu_set_action_cb(cb voidptr)
+
 	// vulpi_wv2_is_closed reports the handle closed flag (1/0).
 	fn C.vulpi_wv2_is_closed(handle voidptr) i32
 

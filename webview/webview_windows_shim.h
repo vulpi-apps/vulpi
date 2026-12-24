@@ -265,6 +265,7 @@ int vulpi_wv2_is_visible(void *handle);
 int vulpi_wv2_set_window_icon_file(void *handle, const char *path);
 int vulpi_wv2_set_window_icon_rgba(void *handle, const unsigned char *rgba, int w, int h);
 void vulpi_wv2_set_menu_hooks(void *handle, VulpiMenuCheckToggleFn check_fn, void *check_ctx, const char *closed_script);
+void vulpi_wv2_menu_set_action_cb(void *cb);
 
 // vulpi_wv2_is_closed reports the handle closed flag (1/0).
 int vulpi_wv2_is_closed(void *handle);

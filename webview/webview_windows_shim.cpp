@@ -506,6 +506,7 @@ struct VulpiWv2Handle {
     std::vector<int> menu_enabled;
     std::vector<std::string> menu_labels;
     std::vector<std::string> menu_accels;
+    std::vector<int> menu_accel_modes;
     std::vector<HMENU> menu_parents;
     std::vector<UINT> menu_positions;
     HACCEL menu_accel = nullptr;
@@ -770,6 +771,25 @@ std::string build_about_text(const VulpiMenuEntry &entry) {
     return out.empty() ? std::string("About") : out;
 }
 
+static VulpiMenuActionFn g_vulpi_wv2_menu_action_cb = nullptr;
+
+extern "C" void vulpi_wv2_menu_set_action_cb(void *cb) {
+    g_vulpi_wv2_menu_action_cb = reinterpret_cast<VulpiMenuActionFn>(cb);
+}
+
+static const char *default_win32_role_accel(int role) {
+    switch (role) {
+        case 3: return "Ctrl+X";
+        case 4: return "Ctrl+C";
+        case 5: return "Ctrl+V";
+        case 6: return "Ctrl+A";
+        case 11: return "Alt+F4";
+        case 14: return "Ctrl+Z";
+        case 15: return "Ctrl+Y";
+        default: return nullptr;
+    }
+}
+
 HMENU build_native_menu(const VulpiMenuEntry *entries, int count,
     bool application, std::vector<std::string> &scripts,
     std::vector<int> &roles, std::vector<int> &emit_events,
@@ -781,7 +801,8 @@ HMENU build_native_menu(const VulpiMenuEntry *entries, int count,
     std::vector<std::string> *out_labels = nullptr,
     std::vector<std::string> *out_accels = nullptr,
     std::vector<HMENU> *out_parents = nullptr,
-    std::vector<UINT> *out_positions = nullptr) {
+    std::vector<UINT> *out_positions = nullptr,
+    std::vector<int> *out_accel_modes = nullptr) {
     HMENU root = application ? CreateMenu() : CreatePopupMenu();
     if (root == nullptr) return nullptr;
     std::vector<HMENU> parents(static_cast<size_t>(count), nullptr);
@@ -798,6 +819,7 @@ HMENU build_native_menu(const VulpiMenuEntry *entries, int count,
     if (out_accels) out_accels->resize(static_cast<size_t>(count));
     if (out_parents) out_parents->assign(static_cast<size_t>(count), nullptr);
     if (out_positions) out_positions->assign(static_cast<size_t>(count), 0);
+    if (out_accel_modes) out_accel_modes->assign(static_cast<size_t>(count), 0);
     for (int i = 0; i < count; ++i) {
         const VulpiMenuEntry &entry = entries[i];
         HMENU parent = entry.parent < 0 ? root : parents[entry.parent];
@@ -811,7 +833,15 @@ HMENU build_native_menu(const VulpiMenuEntry *entries, int count,
         if (entry.kind == 2 || entry.role == 1) {
             ok = AppendMenuW(parent, MF_SEPARATOR, 0, nullptr);
         } else {
-            std::wstring label = literal_menu_label(entry.label, entry.kind == 0 ? entry.accelerator : nullptr);
+            const char *display_accel = nullptr;
+            if (entry.kind == 0 && entry.accelerator_mode != 1) {
+                if (entry.accelerator != nullptr && entry.accelerator[0] != '\0') {
+                    display_accel = entry.accelerator;
+                } else if (entry.accelerator_mode == 2 && application) {
+                    display_accel = default_win32_role_accel(entry.role);
+                }
+            }
+            std::wstring label = literal_menu_label(entry.label, display_accel);
             if (entry.kind == 1) {
                 HMENU child = CreatePopupMenu();
                 if (child != nullptr) {
@@ -843,11 +873,13 @@ HMENU build_native_menu(const VulpiMenuEntry *entries, int count,
                     if (out_kinds) (*out_kinds)[i] = entry.kind;
                     if (out_enabled) (*out_enabled)[i] = entry.enabled ? 1 : 0;
                     if (out_labels && entry.label != nullptr) (*out_labels)[i] = entry.label;
-                    if (out_accels && entry.accelerator != nullptr) (*out_accels)[i] = entry.accelerator;
+                    if (out_accels && display_accel != nullptr) (*out_accels)[i] = display_accel;
                     if (out_parents) (*out_parents)[i] = parent;
                     if (out_positions && pos_before >= 0) (*out_positions)[i] = static_cast<UINT>(pos_before);
+                    if (out_accel_modes) (*out_accel_modes)[i] = entry.accelerator_mode;
                     ACCEL ac{};
-                    if (entry.enabled && parse_win32_accel(entry.accelerator, static_cast<UINT>(i + 1), &ac)) {
+                    if (entry.accelerator_mode == 0 && entry.enabled &&
+                        parse_win32_accel(entry.accelerator, static_cast<UINT>(i + 1), &ac)) {
                         accels.push_back(ac);
                     }
                 }
@@ -887,8 +919,13 @@ void dispatch_menu_action(VulpiWv2Handle *handle,
     if (role == 2) {
         std::wstring msg = utf8_to_utf16(idx < about_texts.size() ? about_texts[idx].c_str() : "About");
         MessageBoxW(handle->hwnd, msg.c_str(), L"About", MB_OK | MB_ICONINFORMATION);
-    } else if (emit_only != 0 && !scripts[idx].empty()) {
-        vulpi_wv2_eval(handle, scripts[idx].c_str());
+    } else if (emit_only != 0) {
+        if (g_vulpi_wv2_menu_action_cb != nullptr && idx < ids.size() && !ids[idx].empty()) {
+            g_vulpi_wv2_menu_action_cb(handle->check_toggle_ctx, ids[idx].c_str());
+        }
+        if (!scripts[idx].empty()) {
+            vulpi_wv2_eval(handle, scripts[idx].c_str());
+        }
     } else if (role == 3) {
         vulpi_wv2_eval(handle, "document.execCommand('cut');");
     } else if (role == 4) {
@@ -908,7 +945,12 @@ void dispatch_menu_action(VulpiWv2Handle *handle,
     } else if (role == 15) {
         vulpi_wv2_eval(handle, "document.execCommand('redo');");
     }
-    if (emit_only == 0 && role == 0 && !scripts[idx].empty()) vulpi_wv2_eval(handle, scripts[idx].c_str());
+    if (emit_only == 0 && role == 0) {
+        if (g_vulpi_wv2_menu_action_cb != nullptr && idx < ids.size() && !ids[idx].empty()) {
+            g_vulpi_wv2_menu_action_cb(handle->check_toggle_ctx, ids[idx].c_str());
+        }
+        if (!scripts[idx].empty()) vulpi_wv2_eval(handle, scripts[idx].c_str());
+    }
 }
 
 void clear_pending_popup(VulpiWv2Handle *handle) {
@@ -3352,6 +3394,7 @@ static void rebuild_win32_accels(VulpiWv2Handle *handle) {
     for (size_t i = 0; i < n; ++i) {
         if (i < handle->menu_kinds.size() && handle->menu_kinds[i] != 0) continue;
         if (i < handle->menu_enabled.size() && handle->menu_enabled[i] == 0) continue;
+        if (i < handle->menu_accel_modes.size() && handle->menu_accel_modes[i] != 0) continue;
         if (i < handle->menu_parents.size() && handle->menu_parents[i] == nullptr) continue;
         if (handle->menu_accels[i].empty()) continue;
         ACCEL ac{};
@@ -3393,10 +3436,11 @@ extern "C" int vulpi_wv2_menu_set(void *handle_ptr,
     std::vector<std::string> accels_canon;
     std::vector<HMENU> parents_hmenu;
     std::vector<UINT> positions;
+    std::vector<int> accel_modes;
     HMENU menu = count > 0
         ? build_native_menu(entries, count, true, scripts, roles, emit_events, abouts,
             ids, is_checks, checkeds, accels, &kinds, &enableds, &labels,
-            &accels_canon, &parents_hmenu, &positions)
+            &accels_canon, &parents_hmenu, &positions, &accel_modes)
         : nullptr;
     if (count > 0 && menu == nullptr) return 0;
     HMENU old = GetMenu(handle->hwnd);
@@ -3423,6 +3467,7 @@ extern "C" int vulpi_wv2_menu_set(void *handle_ptr,
     handle->menu_enabled = std::move(enableds);
     handle->menu_labels = std::move(labels);
     handle->menu_accels = std::move(accels_canon);
+    handle->menu_accel_modes = std::move(accel_modes);
     handle->menu_parents = std::move(parents_hmenu);
     handle->menu_positions = std::move(positions);
     DrawMenuBar(handle->hwnd);
