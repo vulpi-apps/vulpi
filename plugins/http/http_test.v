@@ -2016,13 +2016,17 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 						}
 						c.shutdown() or {}
 					} else if first.contains('/tls-slow-upload') {
-						// Read 6 MiB steadily across > 700ms while client uses 500ms idle_timeout_ms;
-						// reply immediately once all bytes arrive.
+						// Pace the first 3 MiB across ~700ms using wall-clock target time so total
+						// upload exceeds idle_timeout_ms (600ms) across Linux, macOS, and Windows
+						// regardless of OS sleep timer quantum, then drain the remaining 3 MiB at
+						// full speed so the response arrives well before the read idle timeout.
+						t_srv0 := time.now()
 						mut total_got := 0
 						if hdr_end := head.index('\r\n\r\n') {
 							total_got = n - (hdr_end + 4)
 						}
 						mut want := 6 * 1024 * 1024
+						pace_bytes := 3 * 1024 * 1024
 						mut tmp := []u8{len: 65536}
 						for total_got < want {
 							rn := c.read(mut tmp) or { break }
@@ -2030,8 +2034,12 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 								break
 							}
 							total_got += rn
-							if total_got < 3 * 1024 * 1024 {
-								time.sleep(3 * time.millisecond)
+							if total_got < pace_bytes {
+								target_ms := (i64(total_got) * 700) / i64(pace_bytes)
+								elapsed_ms := (time.now() - t_srv0).milliseconds()
+								if target_ms > elapsed_ms + 20 {
+									time.sleep(20 * time.millisecond)
+								}
 							}
 						}
 						resp_body := 'got=${total_got}'
