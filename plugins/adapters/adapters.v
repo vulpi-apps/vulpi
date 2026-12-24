@@ -22,6 +22,7 @@ import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.confinement
 import vulpi.plugins.connectivity
+import vulpi.plugins.deep_link
 import vulpi.plugins.fs
 import vulpi.plugins.hosts
 import vulpi.plugins.http
@@ -36,7 +37,10 @@ import vulpi.plugins.paths
 import vulpi.plugins.power
 import vulpi.plugins.printing
 import vulpi.plugins.process_info
+import vulpi.plugins.single_instance
 import vulpi.plugins.storage
+import vulpi.plugins.tray
+import vulpi.plugins.updater as updater_plugin
 
 // command_fs_read is the capability and IPC command name for reading a file.
 pub const command_fs_read = 'fs.read'
@@ -298,6 +302,13 @@ mut:
 	opener_allow_cwd         bool
 	only_commands            []string
 	json_responses           bool
+	tray_mgr                 &tray.TrayManager = unsafe { nil }
+	tray_events_wired        bool
+	deep_link_mgr            &deep_link.Manager = unsafe { nil }
+	deep_link_wired          bool
+	single_instance_mgr      &single_instance.Manager = unsafe { nil }
+	single_instance_wired    bool
+	updater_mgr              &updater_plugin.Manager = unsafe { nil }
 }
 
 // AdaptersOptions configures selective or partial `Adapters` construction (`IPC-12`, `IPC-11`).
@@ -540,6 +551,7 @@ pub fn (a Adapters) close_resources() {
 		gr.prune_expired(time.now().unix())
 	}
 	a.close_sidecar_resources()
+	a.close_single_instance_resources()
 }
 
 // require_capability returns an error unless the permission set allows
@@ -642,6 +654,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 	})
 	register_mobile_plugins(mut router, a)
 	register_parity_adapters(mut router, a)
+	register_wave2_track2_adapters(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {
