@@ -136,9 +136,11 @@ fn test_bridge_script_ipc1_ipc4_ipc5_ipc6_ipc7_contracts() {
 	src := bridge_script()
 	// IPC-1: postMessage promise reply is awaited when available.
 	assert src.contains('reply && typeof reply.then === "function"')
-	// IPC-4: non-vulpi dev origins with frameToken use binary protocol, and 404 unknown_command throws.
+	// IPC-4: non-vulpi dev origins with frameToken use binary protocol, 404 throws without retrying,
+	// and only explicit 501 not_binary_handler falls back.
 	assert src.contains('X-Vulpi-Error-Code')
-	assert src.contains('unknown_command')
+	assert src.contains('not_binary_handler')
+	assert src.contains('vulpi: unknown binary command')
 	assert src.contains('frameToken:')
 	// IPC-5: \uXXXX escaping for non-ASCII X-Vulpi-Args header.
 	assert src.contains('toAsciiJson')
