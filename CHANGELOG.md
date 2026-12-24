@@ -16,10 +16,10 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
     providing `--allow-version-mismatch` / `--allow-toolchain-mismatch` /
     `VULPI_ALLOW_TOOLCHAIN_MISMATCH=1` overrides, enforcing checks in `vulpi run`, and reporting
     toolchain/module hash status in `vulpi doctor` (`#222`).
-  - Added pure-V `vulpi icon <source> [--output dir] [--update-config] [--json]` (`cmd/vulpi/icon.v`)
-    generating desktop PNGs, Windows Store logos, multi-resolution `.ico`, Apple `.icns`, Android
-    mipmaps + adaptive icon layers, and iOS `AppIcon.appiconset` + `Contents.json` with zero
-    platform-only external tools (`#242`).
+  - Added pure-V `vulpi icon <source> [--output dir] [--update-config] [--json]`
+    (`cmd/vulpi/icon.v`) generating desktop PNGs, Windows Store logos, multi-resolution `.ico`,
+    Apple `.icns`, Android mipmaps + adaptive icon layers, and iOS `AppIcon.appiconset` +
+    `Contents.json` with zero platform-only external tools (`#242`).
   - Added `vulpi.plugins.process` (`plugins/process/`) with once-only cleanup hooks, sidecar
     shutdown, single-instance lock release before relaunch, and cross-platform target resolution
     (plain binaries, Linux AppImages via `$APPIMAGE`, macOS `.app` bundles, installed Windows
