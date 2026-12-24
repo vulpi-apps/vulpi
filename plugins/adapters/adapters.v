@@ -194,13 +194,16 @@ struct LocalhostStartInput {
 	root_dir      string
 	index_file    string = 'index.html'
 	callback_path string = '/callback'
+	port          int
 }
 
 // LocalhostStatusPayload is the JSON-serializable output for `localhost.*`.
 struct LocalhostStatusPayload {
+	id       string
 	running  bool
 	port     int
 	base_url string
+	url      string
 }
 
 // OAuthCallbackInput is the JSON-serializable input for `oauth.callback`.
@@ -256,6 +259,7 @@ mut:
 	mu                       sync.Mutex
 	localhost_server         &localhost.Server = unsafe { nil }
 	oauth_flows              map[string]oauth.OAuthFlow
+	oauth_callback_servers   map[string]&localhost.Server
 	print_manager            printing.PrintManager
 	process_tracker          process_info.Tracker = process_info.new_tracker()
 	window_host              hosts.WindowHost     = UnboundWindowHost{}
@@ -268,6 +272,8 @@ mut:
 	stream_mgr               &http.StreamManager = http.new_stream_manager()
 	binary_store             &ipc.BinaryStore    = unsafe { nil }
 	channel_emit             hosts.ChannelEmitFn = noop_channel_emit
+	channel_owners           map[string]string
+	event_bus                &PageEventBus = new_page_event_bus()
 	opener_dispatch          ?opener.OpenerDispatchFn
 	opener_allowed_open_with []string
 	opener_policy            ?capabilities.OpenerPolicy
@@ -278,7 +284,11 @@ mut:
 	idle_query               ?idle.IdleQueryFn
 	executable_dir           string
 	app_id                   string = 'vulpi'
-	next_bin_seq             u64    = 1
+	app_name                 string
+	app_version              string = '0.0.0'
+	webview_engine           string
+	renderer_caps            ?RendererCapabilitiesPayload
+	next_bin_seq             u64 = 1
 	geo_watch_channels       map[string]string
 	has_scoped_fs            bool = true
 	has_store                bool = true
@@ -506,11 +516,21 @@ pub fn (a Adapters) close_resources() {
 	st.mu.lock()
 	mut srv := st.localhost_server
 	st.localhost_server = unsafe { nil }
+	mut oauth_srvs := []&localhost.Server{}
+	for _, s in st.oauth_callback_servers {
+		if !isnil(s) {
+			oauth_srvs << s
+		}
+	}
+	st.oauth_callback_servers = map[string]&localhost.Server{}
 	mut sm := st.stream_mgr
 	mut gr := st.grants
 	st.mu.unlock()
 	if !isnil(srv) {
 		srv.stop() or {}
+	}
+	for mut osrv in oauth_srvs {
+		osrv.stop() or {}
 	}
 	if !isnil(sm) {
 		sm.cancel_all()
@@ -593,6 +613,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 		return a.handle_menu_set_accelerators(msg)!
 	})
 	register_mobile_plugins(mut router, a)
+	register_parity_adapters(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {
@@ -649,7 +670,7 @@ pub fn (a Adapters) register_only_with_specs(mut router ipc.Router, only []strin
 	for cmd in only {
 		wanted[cmd] = true
 	}
-	for spec in command_specs() {
+	for spec in all_command_specs() {
 		if wanted[spec.command] {
 			router.register_spec(spec)!
 		}
@@ -1070,10 +1091,13 @@ pub fn (a Adapters) handle_localhost_status(_msg ipc.Message) !string {
 	if isnil(srv) || !srv.is_running() {
 		return json2.encode(LocalhostStatusPayload{})
 	}
+	base := srv.base_url()
 	return json2.encode(LocalhostStatusPayload{
+		id:       'default'
 		running:  true
 		port:     int(srv.port())
-		base_url: srv.base_url()
+		base_url: base
+		url:      base
 	})
 }
 
@@ -1086,9 +1110,10 @@ pub fn (a Adapters) handle_localhost_start(msg ipc.Message) !string {
 	inp := if trimmed == '' {
 		LocalhostStartInput{}
 	} else {
-		json2.decode[LocalhostStartInput](trimmed) or {
-			return error('vulpi.plugins.adapters: invalid localhost.start JSON: ${err.msg()}')
-		}
+		decode_localhost_start_input(trimmed)!
+	}
+	if inp.port < 0 || inp.port > 65535 {
+		return error('vulpi.plugins.adapters: localhost.start port must be 0..65535')
 	}
 	mut serve_root := ''
 	if inp.root_dir.trim_space() != '' {
@@ -1101,10 +1126,13 @@ pub fn (a Adapters) handle_localhost_start(msg ipc.Message) !string {
 	if !isnil(st.localhost_server) && st.localhost_server.is_running() {
 		mut existing := st.localhost_server
 		st.mu.unlock()
+		base := existing.base_url()
 		return json2.encode(LocalhostStatusPayload{
+			id:       'default'
 			running:  true
 			port:     int(existing.port())
-			base_url: existing.base_url()
+			base_url: base
+			url:      base
 		})
 	}
 	st.mu.unlock()
@@ -1113,17 +1141,20 @@ pub fn (a Adapters) handle_localhost_start(msg ipc.Message) !string {
 		root_dir:      serve_root
 		index_file:    inp.index_file
 		host:          '127.0.0.1'
-		port:          0
+		port:          u16(inp.port)
 		callback_path: inp.callback_path
 	})!
 	port := srv.start()!
 	st.mu.lock()
 	st.localhost_server = srv
 	st.mu.unlock()
+	base := srv.base_url()
 	return json2.encode(LocalhostStatusPayload{
+		id:       'default'
 		running:  true
 		port:     int(port)
-		base_url: srv.base_url()
+		base_url: base
+		url:      base
 	})
 }
 

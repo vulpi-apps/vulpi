@@ -1,0 +1,487 @@
+module adapters
+
+import json2
+import net
+import net.urllib
+import os
+import sync
+import time
+import vulpi.capabilities
+import vulpi.ipc
+import vulpi.plugins.fs
+import vulpi.plugins.http
+import vulpi.plugins.log
+import vulpi.plugins.oauth
+
+struct CommandManifest {
+	schema_version   int
+	builtin_commands []string
+	adapter_commands []string
+}
+
+fn make_contract_test_root(name string) string {
+	root := os.join_path(os.temp_dir(), 'vulpi_contract_${name}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	return root
+}
+
+// grant_all_parity returns a permission set granting every command in `all_command_specs()`.
+fn grant_all_parity(window string) capabilities.PermissionSet {
+	mut perms := capabilities.new_permission_set()
+	for spec in all_command_specs() {
+		perms.grant(capabilities.Capability{
+			window:  window
+			command: spec.command
+		})
+	}
+	return perms
+}
+
+// test_command_manifest_matches_registered_handlers_and_specs fails CI whenever
+// a V command is renamed, added, or removed without updating `commands.json`.
+fn test_command_manifest_matches_registered_handlers_and_specs() {
+	manifest_path := os.join_path(@DIR, 'commands.json')
+	raw := os.read_file(manifest_path)!
+	manifest := json2.decode[CommandManifest](raw)!
+	assert manifest.schema_version == 1
+	assert ipc.command_ipc_cancel in manifest.builtin_commands
+
+	root := make_contract_test_root('contract_manifest')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+	ads := new_adapters(scoped, mut logger, grant_all_parity('main'), 'main', '')
+	mut router := ipc.new_router()
+	ads.register_with_all_specs(mut router)!
+
+	spec_names := registered_command_names()
+	assert spec_names.len == manifest.adapter_commands.len
+	assert spec_names == manifest.adapter_commands
+
+	mut seen := map[string]bool{}
+	for cmd in manifest.adapter_commands {
+		assert !seen[cmd], 'duplicate command "${cmd}" in commands.json'
+		seen[cmd] = true
+		assert router.has_handler(cmd), 'command "${cmd}" in commands.json is not registered on router'
+		_ = router.get_spec(cmd)!
+	}
+
+	// Verify command_specs() remains at 136 while all_command_specs() includes the 11 parity commands.
+	assert command_specs().len == 136
+	assert parity_command_specs().len == 11
+	assert all_command_specs().len == 147
+}
+
+// test_app_info_capabilities_and_renderer_capabilities covers `app.info`,
+// `app.capabilities` (backing JS `hasCapability()`), and `app.renderer_capabilities`.
+fn test_app_info_capabilities_and_renderer_capabilities() {
+	root := make_contract_test_root('app_parity')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+
+	// Deny-by-default check.
+	denied_ads := new_adapters(scoped, mut logger, capabilities.new_permission_set(), 'main', '')
+	mut denied_rt := ipc.new_router()
+	denied_ads.register(mut denied_rt)
+	for cmd in [command_app_info, command_app_capabilities, command_app_renderer_capabilities] {
+		mut blocked := false
+		denied_rt.dispatch(ipc.new_message('d', cmd, '')) or {
+			blocked = err.msg().contains('capability denied')
+		}
+		assert blocked, 'expected capability denied for ${cmd}'
+	}
+
+	// Granted path with allow + deny rules (deny overrides allow).
+	mut perms := capabilities.new_permission_set()
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_app_info
+	})
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_app_capabilities
+	})
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_app_renderer_capabilities
+	})
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_fs_read
+		scopes:  ['vulpi://app']
+	})
+	perms.grant(capabilities.Capability{
+		window:  'main'
+		command: command_fs_write
+		scopes:  ['*']
+	})
+	perms.revoke(capabilities.Capability{
+		window:  'main'
+		command: command_fs_write
+		scopes:  ['*']
+	})
+
+	ads := new_adapters(scoped, mut logger, perms, 'main', '')
+	ads.set_app_info('vulpi-notes', '0.22.3', 'WebKitGTK')
+	ads.set_renderer_capabilities(RendererCapabilitiesPayload{
+		kind:                      'system_webview'
+		engine_name:               'WebKitGTK'
+		engine_version:            '4.1'
+		supports_custom_protocol:  true
+		supports_per_frame_origin: true
+		supports_devtools:         true
+		available:                 true
+	})
+	mut router := ipc.new_router()
+	ads.register(mut router)
+
+	info := json2.decode[AppInfoPayload](router.dispatch(ipc.new_message('a1', command_app_info, ''))!)!
+	assert info.name == 'vulpi-notes'
+	assert info.version == '0.22.3'
+	assert info.webview_engine == 'WebKitGTK'
+	assert info.platform != ''
+	assert info.arch != ''
+
+	caps := json2.decode[AppCapabilitiesPayload](router.dispatch(ipc.new_message('a2',
+		command_app_capabilities, ''))!)!
+	assert caps.policy == 'deny-by-default'
+	assert caps.allow.any(it.command == command_fs_read && it.window == 'main')
+	assert caps.deny.any(it.command == command_fs_write && it.window == 'main')
+
+	rcaps := json2.decode[RendererCapabilitiesPayload](router.dispatch(ipc.new_message('a3',
+		command_app_renderer_capabilities, ''))!)!
+	assert rcaps.engine_name == 'WebKitGTK'
+	assert rcaps.engine_version == '4.1'
+	assert rcaps.supports_custom_protocol
+}
+
+// test_localhost_url_power_status_and_connectivity_status covers the missing alias commands.
+fn test_localhost_url_power_status_and_connectivity_status() {
+	root := make_contract_test_root('aliases_parity')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+	ads := new_adapters(scoped, mut logger, grant_all_parity('main'), 'main', '')
+	defer { ads.close_resources() }
+	mut router := ipc.new_router()
+	ads.register(mut router)
+
+	// localhost.url fails when server is stopped.
+	mut failed_when_stopped := false
+	router.dispatch(ipc.new_message('l0', command_localhost_url, 'default')) or {
+		failed_when_stopped = err.msg().contains('not running')
+	}
+	assert failed_when_stopped
+
+	// localhost.start accepts camelCase options and populates id/url/base_url.
+	st := json2.decode[LocalhostStatusPayload](router.dispatch(ipc.new_message('l1',
+		command_localhost_start, '{"port":0,"rootDir":""}'))!)!
+	assert st.running
+	assert st.port > 0
+	assert st.id == 'default'
+	assert st.url == st.base_url
+	assert st.url.contains('127.0.0.1:${st.port}')
+
+	got_url := router.dispatch(ipc.new_message('l2', command_localhost_url, 'default'))!
+	assert got_url == st.base_url
+
+	_ = router.dispatch(ipc.new_message('l3', command_localhost_stop, 'default'))!
+
+	// power.status
+	pwr := json2.decode[PowerStatusPayload](router.dispatch(ipc.new_message('p1', command_power_status,
+		''))!)!
+	assert pwr.platform_supported
+	assert pwr.on_ac || pwr.on_battery || pwr.source == 'unknown'
+
+	// connectivity.status
+	conn := json2.decode[ConnectivityPayload](router.dispatch(ipc.new_message('c1',
+		command_connectivity_status, ''))!)!
+	assert conn.interfaces.len >= 1
+}
+
+// test_oauth_pkce_end_to_end_against_loopback_provider verifies the full
+// `oauth.start_pkce` -> loopback callback -> `oauth.await_callback` -> `oauth.exchange_code`
+// flow against a local test OAuth provider verifying the S256 PKCE challenge.
+fn test_oauth_pkce_end_to_end_against_loopback_provider() {
+	root := make_contract_test_root('oauth_pkce_e2e')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+
+	// Start a local test OAuth token provider verifying PKCE verifier -> S256 challenge.
+	mut provider_ln := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { provider_ln.close() or {} }
+	provider_port := provider_ln.addr()!.port()!
+
+	mut expected_challenge := ''
+	challenge_ptr := &expected_challenge
+
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+	ads := new_adapters_with_http(scoped, http.HttpClient{
+		allowed_hosts: ['127.0.0.1']
+	}, mut logger, grant_all_parity('main'), 'main', '')
+	defer { ads.close_resources() }
+	mut router := ipc.new_router()
+	ads.register(mut router)
+
+	// 1. Start PKCE flow with camelCase config matching `@vulpi-apps/plugin-oauth`.
+	start_payload := json2.encode({
+		'authorizationEndpoint': 'http://127.0.0.1:${provider_port}/authorize'
+		'clientId':              'vulpi-test-client'
+	})
+	sess_raw := router.dispatch(ipc.new_message('o1', command_oauth_start_pkce, start_payload))!
+	sess := json2.decode[OAuthPkceSessionPayload](sess_raw)!
+	assert sess.authorization_url.contains('code_challenge_method=S256')
+	assert sess.authorization_url.contains('client_id=vulpi-test-client')
+	assert sess.redirect_uri.starts_with('http://127.0.0.1:')
+	assert sess.state.len > 0
+	assert sess.code_verifier.len >= 43
+	assert sess.code_challenge == oauth.compute_s256_challenge(sess.code_verifier)
+	expected_challenge = sess.code_challenge
+
+	// Start token endpoint responder now that we know expected_challenge.
+	token_worker := spawn fn (mut ln net.TcpListener, exp_ch string) {
+		mut conn := ln.accept() or { return }
+		defer { conn.close() or {} }
+		conn.set_read_timeout(3 * time.second)
+		mut buf := []u8{len: 8192}
+		n := conn.read(mut buf) or { return }
+		raw := buf[..n].bytestr()
+		body := raw.all_after('\r\n\r\n')
+		vals := urllib.parse_query(body) or { return }
+		got_grant := vals.get('grant_type') or { '' }
+		got_code := vals.get('code') or { '' }
+		got_verifier := vals.get('code_verifier') or { '' }
+		got_client := vals.get('client_id') or { '' }
+		if got_grant == 'authorization_code' && got_code == 'auth-code-99'
+			&& got_client == 'vulpi-test-client'
+			&& oauth.compute_s256_challenge(got_verifier) == exp_ch {
+			resp_body := '{"access_token":"pkce-access-token-ok","token_type":"Bearer","expires_in":3600,"scope":"openid"}'
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${resp_body.len}\r\nConnection: close\r\n\r\n${resp_body}') or {}
+		} else {
+			err_body := '{"error":"invalid_grant"}'
+			conn.write_string('HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${err_body.len}\r\nConnection: close\r\n\r\n${err_body}') or {}
+		}
+	}(mut provider_ln, expected_challenge)
+
+	// 2. Simulate the system browser completing authorization and hitting the loopback redirect_uri.
+	redir_u := urllib.parse(sess.redirect_uri)!
+	cb_host_port := redir_u.host
+	cb_path := redir_u.path
+	cb_state := sess.state
+	cb_sender := spawn fn (host_port string, path string, state string) {
+		time.sleep(25 * time.millisecond)
+		mut c := net.dial_tcp(host_port) or { return }
+		defer { c.close() or {} }
+		c.write_string('GET ${path}?code=auth-code-99&state=${state} HTTP/1.1\r\nHost: ${host_port}\r\nConnection: close\r\n\r\n') or {}
+		mut rbuf := []u8{len: 1024}
+		_ = c.read(mut rbuf) or { 0 }
+	}(cb_host_port, cb_path, cb_state)
+
+	// 3. Await callback via `oauth.await_callback`.
+	cb_raw := router.dispatch(ipc.new_message('o2', command_oauth_await_callback, sess.state))!
+	cb := json2.decode[oauth.CallbackResult](cb_raw)!
+	assert cb.code == 'auth-code-99'
+	assert cb.state == sess.state
+	cb_sender.wait()
+
+	// 4. Exchange authorization code for tokens via `oauth.exchange_code`.
+	exch_payload := json2.encode({
+		'tokenEndpoint': 'http://127.0.0.1:${provider_port}/token'
+		'clientId':      'vulpi-test-client'
+		'code':          cb.code
+		'redirectUri':   sess.redirect_uri
+		'codeVerifier':  sess.code_verifier
+		'state':         sess.state
+	})
+	tok_raw := router.dispatch(ipc.new_message('o3', command_oauth_exchange_code, exch_payload))!
+	token_worker.wait()
+	assert tok_raw.contains('"access_token":"pkce-access-token-ok"')
+	assert tok_raw.contains('"token_type":"Bearer"')
+
+	// 5. Reject non-HTTPS non-loopback endpoints.
+	mut insecure_rejected := false
+	router.dispatch(ipc.new_message('o4', command_oauth_start_pkce, '{"authorizationEndpoint":"http://evil.example.com/auth","clientId":"cid"}')) or {
+		insecure_rejected = true
+	}
+	assert insecure_rejected
+	_ = challenge_ptr
+}
+
+// test_channel_ack_backpressure_and_window_isolation covers `#216`:
+//   - fast producer is limited by a slow consumer until JS sends `ipc.channel_ack`
+//   - `.fail` and `.drop` policies engage when window credits reach 0
+//   - acks from another window cannot credit this window's channel
+fn test_channel_ack_backpressure_and_window_isolation() {
+	root := make_contract_test_root('channel_ack_bp')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+
+	ads_main := new_adapters(scoped, mut logger, grant_all_parity('main'), 'main', '')
+	mut router := ipc.new_router()
+	ads_main.register(mut router)
+
+	// Share state with a second window adapter (`secondary`) on a separate router to test isolation.
+	mut ads_other := Adapters{
+		scoped:      ads_main.scoped
+		store:       ads_main.store
+		http_client: ads_main.http_client
+		perms:       grant_all_parity('secondary')
+		window:      'secondary'
+		origin:      ''
+		state:       ads_main.state
+		logger:      ads_main.logger
+	}
+	mut emitted_mu := sync.new_mutex()
+	mut emitted := []string{}
+	emitted_ptr := &emitted
+	ads_main.set_channel_emitter(fn [mut emitted_mu, emitted_ptr] (ch_id string, _kind ipc.ChannelEventKind, payload string) {
+		emitted_mu.lock()
+		defer { emitted_mu.unlock() }
+		unsafe {
+			(*emitted_ptr) << '${ch_id}:${payload}'
+		}
+	})
+
+	// Open a channel with window_size = 2 owned by `main`.
+	ch := ads_main.open_channel(mut router, 'bp-stream', 2)!
+	assert ch.available_credits() == 2
+
+	// Emit 2 frames, exhausting the credit window.
+	assert ads_main.emit_channel_data_backpressured(mut router, 'bp-stream', '{"i":1}', .fail, 100)!
+	assert ads_main.emit_channel_data_backpressured(mut router, 'bp-stream', '{"i":2}', .fail, 100)!
+	assert ch.available_credits() == 0
+
+	// 3rd frame fails under `.fail` and is dropped under `.drop`.
+	mut failed_bp := false
+	ads_main.emit_channel_data_backpressured(mut router, 'bp-stream', '{"i":3}', .fail, 50) or {
+		failed_bp = err.msg().contains('backpressure')
+	}
+	assert failed_bp
+	assert !ads_main.emit_channel_data_backpressured(mut router, 'bp-stream', '{"i":3}', .drop, 50)!
+
+	// Cross-window ack from `secondary` MUST be rejected and MUST NOT credit `bp-stream`.
+	mut cross_win_denied := false
+	ads_other.handle_ipc_channel_ack(mut router, ipc.new_message('x1', command_ipc_channel_ack,
+		'{"channel_id":"bp-stream","credits":2}')) or {
+		cross_win_denied = err.msg().contains('owned by window "main"')
+	}
+	assert cross_win_denied
+	assert ch.available_credits() == 0
+
+	// Fast producer waiting for slow consumer ack across threads.
+	mut producer_done := false
+	done_ptr := &producer_done
+	mut rt_copy := router
+	producer := spawn fn [ads_main, mut rt_copy, done_ptr] () {
+		ads_main.emit_channel_data_backpressured(mut rt_copy, 'bp-stream', '{"i":3}', .wait,
+			2000) or { return }
+		ads_main.emit_channel_data_backpressured(mut rt_copy, 'bp-stream', '{"i":4}', .wait,
+			2000) or { return }
+		unsafe {
+			*done_ptr = true
+		}
+	}()
+
+	// Before ack, producer is blocked on frame 3.
+	time.sleep(30 * time.millisecond)
+	assert !producer_done
+
+	// Consumer sends `ipc.channel_ack` through the router for 2 credits.
+	ack_raw := router.dispatch(ipc.new_message('ack1', command_ipc_channel_ack, '{"channel_id":"bp-stream","credits":2}'))!
+	ack := json2.decode[ChannelAckResult](ack_raw)!
+	assert ack.ok
+	assert ack.channel_id == 'bp-stream'
+	assert ack.credits == 2
+
+	producer.wait()
+	assert producer_done
+	emitted_mu.lock()
+	assert emitted.len == 4
+	emitted_mu.unlock()
+}
+
+// test_event_emit_reaches_v_listener_and_second_window covers `#216` page-to-native
+// and cross-window event dispatch with deny-by-default capability gating.
+fn test_event_emit_reaches_v_listener_and_second_window() {
+	root := make_contract_test_root('event_emit_bus')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+
+	// Deny-by-default check.
+	denied := new_adapters(scoped, mut logger, capabilities.new_permission_set(), 'main', '')
+	mut denied_rt := ipc.new_router()
+	denied.register(mut denied_rt)
+	mut blocked := false
+	denied_rt.dispatch(ipc.new_message('e0', command_event_emit, '{"event":"note:saved","payload":{"id":1}}')) or {
+		blocked = err.msg().contains('capability denied')
+	}
+	assert blocked
+
+	// Granted path: both a V listener and a second window observe the page event.
+	bus := new_page_event_bus()
+	mut v_events := []PageEvent{}
+	mut win2_events := []PageEvent{}
+	mut win1_events := []PageEvent{}
+	v_ptr := &v_events
+	w2_ptr := &win2_events
+	w1_ptr := &win1_events
+	mut mu := sync.new_mutex()
+
+	mut mbus := unsafe { bus }
+	mbus.on_event('note:saved', fn [mut mu, v_ptr] (ev PageEvent) {
+		mu.lock()
+		defer { mu.unlock() }
+		unsafe {
+			(*v_ptr) << ev
+		}
+	})
+	mbus.register_window_sink('main', fn [mut mu, w1_ptr] (ev PageEvent) {
+		mu.lock()
+		defer { mu.unlock() }
+		unsafe {
+			(*w1_ptr) << ev
+		}
+	})
+	mbus.register_window_sink('inspector', fn [mut mu, w2_ptr] (ev PageEvent) {
+		mu.lock()
+		defer { mu.unlock() }
+		unsafe {
+			(*w2_ptr) << ev
+		}
+	})
+
+	ads := new_adapters(scoped, mut logger, grant_all_parity('main'), 'main', '')
+	ads.set_event_bus(bus)
+	mut router := ipc.new_router()
+	ads.register(mut router)
+
+	// Broadcast from `main` reaches V listener and `inspector`, not back to `main`.
+	res1 := json2.decode[EventEmitResult](router.dispatch(ipc.new_message('e1', command_event_emit,
+		'{"event":"note:saved","payload":{"id":42}}'))!)!
+	assert res1.ok
+	assert res1.delivered == 2
+
+	// Targeted emit to `inspector`.
+	res2 := json2.decode[EventEmitResult](router.dispatch(ipc.new_message('e2', command_event_emit,
+		'{"event":"note:saved","target_window":"inspector","payload":{"id":99}}'))!)!
+	assert res2.ok
+	assert res2.delivered == 2
+
+	mu.lock()
+	assert v_events.len == 2
+	assert v_events[0].source_window == 'main'
+	assert v_events[0].payload.contains('42')
+	assert win2_events.len == 2
+	assert win2_events[1].payload.contains('99')
+	assert win1_events.len == 0
+	mu.unlock()
+}
