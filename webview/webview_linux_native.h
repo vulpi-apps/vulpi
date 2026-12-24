@@ -3019,7 +3019,7 @@ static int vulpi_gtk_cookies_get_all(void *view_ptr, unsigned long long op_id, V
     } else {
         op->all_cookies = FALSE;
         const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(view_ptr));
-        const char *fallback_uri = "https://127.0.0.1/";
+        const char *fallback_uri = "vulpi://app/";
         webkit_cookie_manager_get_cookies(cm, (uri && uri[0]) ? uri : fallback_uri,
             NULL, vulpi_gtk_cookies_done_cb, op);
     }
