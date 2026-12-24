@@ -9,6 +9,7 @@ import time
 import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.fs
+import vulpi.plugins.hosts
 import vulpi.plugins.http
 import vulpi.plugins.log
 import vulpi.plugins.oauth
@@ -87,10 +88,10 @@ fn test_command_manifest_matches_registered_handlers_and_specs() {
 		_ = router.get_spec(cmd)!
 	}
 
-	// Verify command_specs() remains at 136 while all_command_specs() includes the 11 parity commands.
-	assert command_specs().len == 136
+	// Verify command_specs() (150) plus parity_command_specs() (11) equals all_command_specs() (161).
+	assert command_specs().len == 150
 	assert parity_command_specs().len == 11
-	assert all_command_specs().len == 147
+	assert all_command_specs().len == 161
 }
 
 // test_app_info_capabilities_and_renderer_capabilities covers `app.info`,
@@ -504,4 +505,291 @@ fn test_event_emit_reaches_v_listener_and_second_window() {
 	assert win2_events[1].payload.contains('99')
 	assert win1_events.len == 0
 	mu.unlock()
+}
+
+struct MockMultiWindowHost {
+mut:
+	windows           map[int]hosts.WindowSummaryPayload
+	label_to_id       map[string]int
+	next_id           int = 1
+	decorations       map[int]bool
+	always_on_top     map[int]bool
+	always_on_bottom  map[int]bool
+	resizable         map[int]bool
+	closable          map[int]bool
+	minimizable       map[int]bool
+	maximizable       map[int]bool
+	min_sizes         map[int]hosts.WindowSizePayload
+	max_sizes         map[int]hosts.WindowSizePayload
+	centered_ids      []int
+	last_icon_path    string
+	last_caller       string
+	last_title_target int
+}
+
+fn (mut h MockMultiWindowHost) set_window_title(id int, _title string) ! {
+	h.last_title_target = id
+}
+
+fn (mut h MockMultiWindowHost) show_window(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) hide_window(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) focus_window(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) is_window_focused(_id int) !bool {
+	return true
+}
+
+fn (mut h MockMultiWindowHost) set_window_size(_id int, _w int, _ht int, _l bool) ! {}
+
+fn (mut h MockMultiWindowHost) set_window_position(_id int, _x int, _y int, _l bool) ! {}
+
+fn (mut h MockMultiWindowHost) maximize_window(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) unmaximize_window(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) minimize_window(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) is_window_maximized(_id int) !bool {
+	return false
+}
+
+fn (mut h MockMultiWindowHost) is_window_minimized(_id int) !bool {
+	return false
+}
+
+fn (mut h MockMultiWindowHost) is_window_fullscreen(_id int) !bool {
+	return false
+}
+
+fn (mut h MockMultiWindowHost) set_window_fullscreen(_id int, _e bool) ! {}
+
+fn (mut h MockMultiWindowHost) window_inner_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: 800, height: 600 }
+}
+
+fn (mut h MockMultiWindowHost) window_outer_size(_id int) !hosts.WindowSizePayload {
+	return hosts.WindowSizePayload{ width: 800, height: 600 }
+}
+
+fn (mut h MockMultiWindowHost) window_outer_position(_id int) !hosts.WindowPositionPayload {
+	return hosts.WindowPositionPayload{ x: 0, y: 0 }
+}
+
+fn (mut h MockMultiWindowHost) window_scale_factor(_id int) !f64 {
+	return 1.0
+}
+
+fn (mut h MockMultiWindowHost) available_monitors(_id int) ![]hosts.WindowMonitorPayload {
+	return []
+}
+
+fn (mut h MockMultiWindowHost) primary_monitor(_id int) !hosts.WindowMonitorPayload {
+	return hosts.WindowMonitorPayload{}
+}
+
+fn (mut h MockMultiWindowHost) open_devtools(_id int) ! {}
+
+fn (mut h MockMultiWindowHost) gdk_backend(_id int) string {
+	return 'x11'
+}
+
+fn (mut h MockMultiWindowHost) close_window(id int) ! {
+	if s := h.windows[id] {
+		h.label_to_id.delete(s.label)
+	}
+	h.windows.delete(id)
+}
+
+fn (mut h MockMultiWindowHost) set_window_decorations(id int, enabled bool) ! {
+	h.decorations[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_always_on_top(id int, enabled bool) ! {
+	h.always_on_top[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_always_on_bottom(id int, enabled bool) ! {
+	h.always_on_bottom[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_resizable(id int, enabled bool) ! {
+	h.resizable[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_closable(id int, enabled bool) ! {
+	h.closable[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_minimizable(id int, enabled bool) ! {
+	h.minimizable[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_maximizable(id int, enabled bool) ! {
+	h.maximizable[id] = enabled
+}
+
+fn (mut h MockMultiWindowHost) set_window_min_size(id int, width int, height int) ! {
+	h.min_sizes[id] = hosts.WindowSizePayload{ width: width, height: height }
+}
+
+fn (mut h MockMultiWindowHost) set_window_max_size(id int, width int, height int) ! {
+	h.max_sizes[id] = hosts.WindowSizePayload{ width: width, height: height }
+}
+
+fn (mut h MockMultiWindowHost) set_window_icon(_id int, icon hosts.WindowIconInput) ! {
+	h.last_icon_path = icon.path
+}
+
+fn (mut h MockMultiWindowHost) center_window(id int) ! {
+	h.centered_ids << id
+}
+
+fn (mut h MockMultiWindowHost) create_window_from_page(caller string, inp hosts.WindowCreateInput) !hosts.WindowSummaryPayload {
+	h.last_caller = caller
+	if inp.label in h.label_to_id {
+		return error('duplicate label "${inp.label}"')
+	}
+	id := h.next_id
+	h.next_id++
+	summary := hosts.WindowSummaryPayload{
+		window_id:    id
+		label:        inp.label
+		title:        if inp.title != '' { inp.title } else { inp.label }
+		url:          inp.url
+		visible:      inp.visible
+		parent_id:    inp.parent_id
+		parent_label: inp.parent
+	}
+	h.windows[id] = summary
+	h.label_to_id[inp.label] = id
+	return summary
+}
+
+fn (mut h MockMultiWindowHost) list_windows() ![]hosts.WindowSummaryPayload {
+	mut out := []hosts.WindowSummaryPayload{}
+	for _, w in h.windows {
+		out << w
+	}
+	return out
+}
+
+fn (mut h MockMultiWindowHost) window_by_label(label string) ?hosts.WindowSummaryPayload {
+	id := h.label_to_id[label] or { return none }
+	return h.windows[id] or { return none }
+}
+
+fn (mut h MockMultiWindowHost) resolve_window_id_by_label(label string) !int {
+	return h.label_to_id[label] or { return error('unknown label "${label}"') }
+}
+
+// test_window_multi_and_options_commands_capability_and_dispatch covers `#260` & `#261`
+// IPC adapters: deny-by-default gating per command, multi-window create/list/get_by_label,
+// per-label caller targeting, and all 11 native option setters.
+fn test_window_multi_and_options_commands_capability_and_dispatch() {
+	root := make_contract_test_root('window_multi_opts')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(root)!
+	scoped := fs.new_scoped_fs(root)!
+	mut logger := log.new_logger(.debug)
+
+	// 1. Deny-by-default for every new window command.
+	denied := new_adapters(scoped, mut logger, capabilities.new_permission_set(), 'main', '')
+	mut denied_rt := ipc.new_router()
+	denied.register(mut denied_rt)
+	for cmd in [command_window_create, command_window_list, command_window_get_by_label,
+		command_window_set_decorations, command_window_set_always_on_top,
+		command_window_set_always_on_bottom, command_window_set_resizable, command_window_set_closable,
+		command_window_set_minimizable, command_window_set_maximizable, command_window_set_min_size,
+		command_window_set_max_size, command_window_set_icon, command_window_center] {
+		mut blocked := false
+		denied_rt.dispatch(ipc.new_message('d', cmd, '{}')) or {
+			blocked = err.msg().contains('capability denied')
+		}
+		assert blocked, 'expected capability denied for ${cmd}'
+	}
+
+	// 2. Per-window capability isolation: `main` has all grants, `settings` only has `window.set_title`.
+	mut perms := grant_all_parity('main')
+	perms.grant(capabilities.Capability{
+		window:  'settings'
+		command: command_window_set_title
+	})
+	ads := new_adapters(scoped, mut logger, perms, 'main', '')
+	mut host := &MockMultiWindowHost{}
+	ads.set_window_host(host)
+	mut router := ipc.new_router()
+	ads.register(mut router)
+
+	// Create `main` and `settings`.
+	main_s := json2.decode[WindowSummaryPayload](router.dispatch(ipc.new_message('c1',
+		command_window_create, '{"label":"main","title":"Main","url":"vulpi://app/"}'))!)!
+	assert main_s.window_id == 1 && main_s.label == 'main'
+
+	set_s := json2.decode[WindowSummaryPayload](router.dispatch(ipc.new_message('c2',
+		command_window_create, '{"label":"settings","title":"Settings","url":"vulpi://app/settings","parent":"main"}'))!)!
+	assert set_s.window_id == 2 && set_s.label == 'settings' && set_s.parent_label == 'main'
+	assert set_s.url == 'vulpi://app/settings'
+
+	// Duplicate label rejected.
+	mut dup_failed := false
+	router.dispatch(ipc.new_message('c3', command_window_create, '{"label":"settings"}')) or {
+		dup_failed = true
+	}
+	assert dup_failed
+
+	// List & get_by_label.
+	listed := json2.decode[[]WindowSummaryPayload](router.dispatch(ipc.new_message('l1',
+		command_window_list, ''))!)!
+	assert listed.len == 2
+	found := json2.decode[WindowSummaryPayload](router.dispatch(ipc.new_message('g1',
+		command_window_get_by_label, '{"label":"settings"}'))!)!
+	assert found.window_id == 2 && found.url == 'vulpi://app/settings'
+	missing := router.dispatch(ipc.new_message('g2', command_window_get_by_label,
+		'{"label":"nope"}'))!
+	assert missing == 'null'
+
+	// Authenticated caller `settings` can call `window.set_title` (targets window 2!)
+	// but is DENIED `window.set_decorations`.
+	_ = router.dispatch(ipc.Message{
+		id:      't1'
+		command: command_window_set_title
+		payload: '{"title":"Prefs"}'
+		window:  'settings'
+	})!
+	assert host.last_title_target == 2
+	mut settings_denied := false
+	router.dispatch(ipc.Message{
+		id:      't2'
+		command: command_window_set_decorations
+		payload: '{"decorations":false}'
+		window:  'settings'
+	}) or { settings_denied = err.msg().contains('capability denied') }
+	assert settings_denied
+
+	// All 11 runtime option setters target `settings` via label from `main`.
+	_ = router.dispatch(ipc.new_message('s1', command_window_set_decorations, '{"label":"settings","decorations":false}'))!
+	_ = router.dispatch(ipc.new_message('s2', command_window_set_always_on_top, '{"label":"settings","always_on_top":true}'))!
+	_ = router.dispatch(ipc.new_message('s3', command_window_set_always_on_bottom, '{"label":"settings","always_on_bottom":true}'))!
+	_ = router.dispatch(ipc.new_message('s4', command_window_set_resizable, '{"label":"settings","resizable":false}'))!
+	_ = router.dispatch(ipc.new_message('s5', command_window_set_closable, '{"label":"settings","closable":false}'))!
+	_ = router.dispatch(ipc.new_message('s6', command_window_set_minimizable, '{"label":"settings","minimizable":false}'))!
+	_ = router.dispatch(ipc.new_message('s7', command_window_set_maximizable, '{"label":"settings","maximizable":false}'))!
+	_ = router.dispatch(ipc.new_message('s8', command_window_set_min_size, '{"label":"settings","width":320,"height":240}'))!
+	_ = router.dispatch(ipc.new_message('s9', command_window_set_max_size, '{"label":"settings","width":900,"height":700}'))!
+	_ = router.dispatch(ipc.new_message('s10', command_window_set_icon, '{"label":"settings","path":"/tmp/icon.png"}'))!
+	_ = router.dispatch(ipc.new_message('s11', command_window_center, '{"label":"settings"}'))!
+
+	assert host.decorations[2] == false
+	assert host.always_on_top[2] == true
+	assert host.always_on_bottom[2] == true
+	assert host.resizable[2] == false
+	assert host.closable[2] == false
+	assert host.minimizable[2] == false
+	assert host.maximizable[2] == false
+	assert host.min_sizes[2].width == 320 && host.min_sizes[2].height == 240
+	assert host.max_sizes[2].width == 900 && host.max_sizes[2].height == 700
+	assert host.last_icon_path == '/tmp/icon.png'
+	assert 2 in host.centered_ids
 }

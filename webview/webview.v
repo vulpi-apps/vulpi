@@ -223,8 +223,44 @@ pub:
 	min_width int
 	// min_height sets an optional minimum window height in logical pixels (0 = unset).
 	min_height int
+	// max_width sets an optional maximum window width in logical pixels (0 = unset).
+	max_width int
+	// max_height sets an optional maximum window height in logical pixels (0 = unset).
+	max_height int
+	// x sets an optional initial horizontal window position in logical pixels.
+	x int
+	// y sets an optional initial vertical window position in logical pixels.
+	y int
+	// has_position applies `x` and `y` at window creation when true.
+	has_position bool
+	// center centers the window on its monitor at creation when true.
+	center bool
 	// resizable controls whether the user may resize the window (default true).
 	resizable bool = true
+	// decorations controls whether OS titlebar and window borders are shown (default true).
+	decorations bool = true
+	// transparent requests a transparent window and webview surface where supported.
+	transparent bool
+	// always_on_top keeps the window above normal windows where supported.
+	always_on_top bool
+	// always_on_bottom keeps the window below normal windows where supported.
+	always_on_bottom bool
+	// maximized opens the window in maximized state when true.
+	maximized bool
+	// fullscreen opens the window in fullscreen mode when true.
+	fullscreen bool
+	// focused controls whether the window takes focus when initially shown (default true).
+	focused bool = true
+	// closable controls whether the window close button/action is enabled (default true).
+	closable bool = true
+	// minimizable controls whether the window minimize button/action is enabled (default true).
+	minimizable bool = true
+	// maximizable controls whether the window maximize button/action is enabled (default true).
+	maximizable bool = true
+	// custom_titlebar requests full-size client titlebar presentation where supported.
+	custom_titlebar bool
+	// parent_window optionally holds the native parent window handle (`GtkWindow*`, `NSWindow*`, `HWND`).
+	parent_window voidptr = unsafe { nil }
 	// drag_drop_enabled controls whether webview drag-and-drop is enabled (default true).
 	drag_drop_enabled bool = true
 	// automation enables WebDriver automation (`VULPI_WEBVIEW_AUTOMATION=1`).
@@ -1157,6 +1193,70 @@ pub interface ContentSizeProvider {
 	content_size() !WindowSize
 }
 
+// WindowIcon specifies a window icon by local filesystem path or raw RGBA8888 pixels.
+pub struct WindowIcon {
+pub:
+	// path is an optional local filesystem path to an image/icon file.
+	path string
+	// rgba is an optional raw RGBA8888 pixel buffer (`width * height * 4` bytes).
+	rgba []u8
+	// width is the pixel width of `rgba`.
+	width int
+	// height is the pixel height of `rgba`.
+	height int
+}
+
+// validate checks that `icon` specifies either a valid path or valid RGBA dimensions.
+pub fn (icon WindowIcon) validate() ! {
+	if icon.path.contains('\0') {
+		return InvalidConfigError{
+			message: 'webview: window icon path must not contain null bytes'
+		}
+	}
+	if icon.rgba.len > 0 {
+		if icon.width <= 0 || icon.height <= 0 || icon.width > 4096 || icon.height > 4096
+			|| i64(icon.width) * i64(icon.height) * 4 != i64(icon.rgba.len) {
+			return InvalidConfigError{
+				message: 'webview: invalid window icon RGBA dimensions'
+			}
+		}
+		return
+	}
+	if icon.path.trim_space() == '' {
+		return InvalidConfigError{
+			message: 'webview: window icon requires either path or rgba pixel data'
+		}
+	}
+}
+
+// WindowOptionsHost is an optional sub-interface implemented by desktop backends
+// for runtime native window chrome, stacking, constraint, icon, and centering setters.
+// Platform or compositor operations that cannot be honored return `UnsupportedError`.
+pub interface WindowOptionsHost {
+	// set_decorations toggles OS window borders and titlebar.
+	set_decorations(enabled bool) !
+	// set_always_on_top pins or unpins the window above normal windows.
+	set_always_on_top(enabled bool) !
+	// set_always_on_bottom pins or unpins the window below normal windows.
+	set_always_on_bottom(enabled bool) !
+	// set_resizable toggles user window resizability.
+	set_resizable(enabled bool) !
+	// set_closable toggles whether the user may close the window via OS chrome.
+	set_closable(enabled bool) !
+	// set_minimizable toggles whether the window may be minimized via OS chrome.
+	set_minimizable(enabled bool) !
+	// set_maximizable toggles whether the window may be maximized via OS chrome.
+	set_maximizable(enabled bool) !
+	// set_min_size sets minimum window dimensions in logical pixels (0 clears an axis).
+	set_min_size(w int, h int) !
+	// set_max_size sets maximum window dimensions in logical pixels (0 clears an axis).
+	set_max_size(w int, h int) !
+	// set_icon updates the native window or application icon.
+	set_icon(icon WindowIcon) !
+	// center centers the window on its current or primary monitor work area.
+	center() !
+}
+
 // UnsupportedError is returned on platforms without a webview backend,
 // or when the native backend is unavailable at build time.
 pub struct UnsupportedError {
@@ -1247,6 +1347,31 @@ pub fn (cfg Config) validate() ! {
 	if cfg.min_height < 0 || cfg.min_height > 16384 {
 		return InvalidConfigError{
 			message: 'webview: min_height must be between 0 and 16384, got ${cfg.min_height}'
+		}
+	}
+	if cfg.max_width < 0 || cfg.max_width > 16384 {
+		return InvalidConfigError{
+			message: 'webview: max_width must be between 0 and 16384, got ${cfg.max_width}'
+		}
+	}
+	if cfg.max_height < 0 || cfg.max_height > 16384 {
+		return InvalidConfigError{
+			message: 'webview: max_height must be between 0 and 16384, got ${cfg.max_height}'
+		}
+	}
+	if cfg.max_width > 0 && cfg.min_width > cfg.max_width {
+		return InvalidConfigError{
+			message: 'webview: min_width (${cfg.min_width}) exceeds max_width (${cfg.max_width})'
+		}
+	}
+	if cfg.max_height > 0 && cfg.min_height > cfg.max_height {
+		return InvalidConfigError{
+			message: 'webview: min_height (${cfg.min_height}) exceeds max_height (${cfg.max_height})'
+		}
+	}
+	if cfg.always_on_top && cfg.always_on_bottom {
+		return InvalidConfigError{
+			message: 'webview: always_on_top and always_on_bottom cannot both be true'
 		}
 	}
 	if cfg.max_payload_bytes < 0 {
@@ -1849,6 +1974,128 @@ pub fn set_view_fullscreen(view WebView, enabled bool) ! {
 	}
 	return UnsupportedError{
 		message: 'webview: backend does not implement WindowControlHost'
+	}
+}
+
+// set_view_decorations toggles OS window borders and titlebar on `view`.
+pub fn set_view_decorations(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_decorations(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_always_on_top pins or unpins `view`'s window above normal windows.
+pub fn set_view_always_on_top(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_always_on_top(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_always_on_bottom pins or unpins `view`'s window below normal windows.
+pub fn set_view_always_on_bottom(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_always_on_bottom(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_resizable toggles user resizability on `view`'s window.
+pub fn set_view_resizable(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_resizable(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_closable toggles whether the user may close `view`'s window via OS chrome.
+pub fn set_view_closable(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_closable(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_minimizable toggles whether `view`'s window may be minimized via OS chrome.
+pub fn set_view_minimizable(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_minimizable(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_maximizable toggles whether `view`'s window may be maximized via OS chrome.
+pub fn set_view_maximizable(view WebView, enabled bool) ! {
+	if view is WindowOptionsHost {
+		view.set_maximizable(enabled)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_min_size sets minimum logical dimensions on `view`'s window (0 clears an axis).
+pub fn set_view_min_size(view WebView, w int, h int) ! {
+	if view is WindowOptionsHost {
+		view.set_min_size(w, h)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_max_size sets maximum logical dimensions on `view`'s window (0 clears an axis).
+pub fn set_view_max_size(view WebView, w int, h int) ! {
+	if view is WindowOptionsHost {
+		view.set_max_size(w, h)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// set_view_icon updates the native window/application icon on `view`.
+pub fn set_view_icon(view WebView, icon WindowIcon) ! {
+	icon.validate()!
+	if view is WindowOptionsHost {
+		view.set_icon(icon)!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
+	}
+}
+
+// center_view centers `view`'s window on its monitor work area.
+pub fn center_view(view WebView) ! {
+	if view is WindowOptionsHost {
+		view.center()!
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: backend does not implement WindowOptionsHost'
 	}
 }
 

@@ -7,6 +7,7 @@
 #define VULPI_WEBVIEW_WINDOWS_SHIM_H
 
 #include "menu_native.h"
+#include "window_options_native.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -93,6 +94,21 @@ void *vulpi_wv2_create(const char *title, int width, int height,
     VulpiWv2NavCallback nav_cb, VulpiWv2RuleCallback rule_cb,
     VulpiWv2GeometryCallback geo_cb, VulpiWv2DndCallback dnd_cb,
     void *ctx, int timeout_ms, long *out_hresult);
+
+// vulpi_wv2_create_with_options builds the Win32 window and WebView2 controller with full window options.
+void *vulpi_wv2_create_with_options(const char *title, int width, int height,
+    const char *adapter_and_bridge_script, const char *user_data_folder,
+    const char *app_id, const char *custom_schemes_csv,
+    const VulpiWindowOptions *opts, int drag_drop_enabled, int debug,
+    int allow_devtools_release, int visible, int exit_on_last, int automation,
+    int disable_preconnect, int disable_webrtc, int has_content_rules,
+    int graceful_signal_quit, int max_payload_bytes,
+    VulpiWv2MessageCallback callback, VulpiWv2OversizeCallback oversize_cb,
+    VulpiWv2SchemeCallback scheme_cb, VulpiWv2NavCallback nav_cb,
+    VulpiWv2PageLoadCallback page_load_cb, VulpiWv2CloseCallback close_cb,
+    VulpiWv2RuleCallback rule_cb, VulpiWv2GeometryCallback geo_cb,
+    VulpiWv2DndCallback dnd_cb, int *harden_mask_out, void *ctx,
+    int timeout_ms, long *out_hresult);
 
 // vulpi_wv2_create_ex builds the Win32 window and WebView2 controller with extended lifecycle hooks.
 void *vulpi_wv2_create_ex(const char *title, int width, int height,
@@ -184,6 +200,36 @@ int vulpi_wv2_is_fullscreen(void *handle);
 
 // vulpi_wv2_set_fullscreen toggles borderless monitor fullscreen on Win32.
 void vulpi_wv2_set_fullscreen(void *handle, int enabled);
+
+// vulpi_wv2_set_decorations toggles Win32 window chrome borders and caption.
+void vulpi_wv2_set_decorations(void *handle, int enabled);
+
+// vulpi_wv2_set_always_on_top pins or unpins the Win32 window above normal windows.
+void vulpi_wv2_set_always_on_top(void *handle, int enabled);
+
+// vulpi_wv2_set_always_on_bottom pins or unpins the Win32 window below normal windows.
+void vulpi_wv2_set_always_on_bottom(void *handle, int enabled);
+
+// vulpi_wv2_set_resizable toggles WS_THICKFRAME resizability on Win32.
+void vulpi_wv2_set_resizable(void *handle, int enabled);
+
+// vulpi_wv2_set_closable toggles SC_CLOSE and user close veto on Win32.
+void vulpi_wv2_set_closable(void *handle, int enabled);
+
+// vulpi_wv2_set_minimizable toggles WS_MINIMIZEBOX on Win32.
+void vulpi_wv2_set_minimizable(void *handle, int enabled);
+
+// vulpi_wv2_set_maximizable toggles WS_MAXIMIZEBOX on Win32.
+void vulpi_wv2_set_maximizable(void *handle, int enabled);
+
+// vulpi_wv2_set_min_size updates WM_GETMINMAXINFO minimum dimensions (0 clears an axis).
+void vulpi_wv2_set_min_size(void *handle, int w, int h);
+
+// vulpi_wv2_set_max_size updates WM_GETMINMAXINFO maximum dimensions (0 clears an axis).
+void vulpi_wv2_set_max_size(void *handle, int w, int h);
+
+// vulpi_wv2_center centers the Win32 window on its current monitor work area.
+void vulpi_wv2_center(void *handle);
 
 // vulpi_wv2_get_geometry reads client size, frame size, position, and scale factor.
 void vulpi_wv2_get_geometry(void *handle, int *inner_w, int *inner_h,

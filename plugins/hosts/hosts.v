@@ -151,6 +151,170 @@ mut:
 	window_outer_size_with_status(window_id int) !WindowSizePayload
 }
 
+// WindowCreateInput holds normalized options for `window.create` requests from a page.
+pub struct WindowCreateInput {
+pub:
+	// label is the unique window identifier.
+	label string
+	// title is the window title.
+	title string
+	// url is the initial URL or route to load in the new window.
+	url string
+	// width is the initial logical width (0 = runtime default).
+	width int
+	// height is the initial logical height (0 = runtime default).
+	height int
+	// x is the optional initial horizontal position.
+	x int
+	// y is the optional initial vertical position.
+	y int
+	// has_position reports whether `x` and `y` were explicitly supplied.
+	has_position bool
+	// center centers the new window on its monitor when true.
+	center bool
+	// min_width sets minimum width in logical pixels (0 = unset).
+	min_width int
+	// min_height sets minimum height in logical pixels (0 = unset).
+	min_height int
+	// max_width sets maximum width in logical pixels (0 = unset).
+	max_width int
+	// max_height sets maximum height in logical pixels (0 = unset).
+	max_height int
+	// resizable controls user resizability (default true).
+	resizable bool = true
+	// has_resizable reports whether `resizable` was explicitly supplied.
+	has_resizable bool
+	// visible controls initial visibility (default true).
+	visible bool = true
+	// has_visible reports whether `visible` was explicitly supplied.
+	has_visible bool
+	// decorations controls native OS titlebar and borders (default true).
+	decorations bool = true
+	// has_decorations reports whether `decorations` was explicitly supplied.
+	has_decorations bool
+	// frameless requests an undecorated window when true.
+	frameless bool
+	// transparent requests a transparent window surface when true.
+	transparent bool
+	// always_on_top pins the window above standard windows when true.
+	always_on_top bool
+	// always_on_bottom pins the window below standard windows when true.
+	always_on_bottom bool
+	// maximized starts the window maximized when true.
+	maximized bool
+	// fullscreen starts the window fullscreen when true.
+	fullscreen bool
+	// focused controls whether the window takes focus when shown (default true).
+	focused bool = true
+	// has_focused reports whether `focused` was explicitly supplied.
+	has_focused bool
+	// closable controls whether OS close chrome is enabled (default true).
+	closable bool = true
+	// has_closable reports whether `closable` was explicitly supplied.
+	has_closable bool
+	// minimizable controls whether OS minimize chrome is enabled (default true).
+	minimizable bool = true
+	// has_minimizable reports whether `minimizable` was explicitly supplied.
+	has_minimizable bool
+	// maximizable controls whether OS maximize chrome is enabled (default true).
+	maximizable bool = true
+	// has_maximizable reports whether `maximizable` was explicitly supplied.
+	has_maximizable bool
+	// custom_titlebar requests full-size client titlebar presentation.
+	custom_titlebar bool
+	// parent optionally names a parent window label.
+	parent string
+	// parent_id optionally names a parent window numeric id.
+	parent_id int
+}
+
+// WindowSummaryPayload is the JSON-serializable window descriptor returned by
+// `window.create`, `window.list`, and `window.get_by_label`.
+pub struct WindowSummaryPayload {
+pub:
+	// window_id is the numeric backend window id.
+	window_id int
+	// label is the unique window label.
+	label string
+	// title is the current window title.
+	title string
+	// url is the window's configured initial URL/route.
+	url string
+	// visible reports whether the window is currently visible.
+	visible bool
+	// parent_id is the parent window id, or 0 for top-level windows.
+	parent_id int
+	// parent_label is the parent window label, or empty for top-level windows.
+	parent_label string
+}
+
+// WindowIconInput carries a window icon file path or raw RGBA8888 pixel buffer.
+pub struct WindowIconInput {
+pub:
+	// path is an optional local filesystem path to an image/icon file.
+	path string
+	// rgba is an optional raw RGBA8888 pixel buffer (`width * height * 4` bytes).
+	rgba []u8
+	// width is the pixel width of `rgba`.
+	width int
+	// height is the pixel height of `rgba`.
+	height int
+}
+
+// WindowOptionsHost is an optional sub-interface implemented by runtime hosts
+// that support native window chrome, stacking, constraints, icon, and centering setters.
+pub interface WindowOptionsHost {
+mut:
+	// set_window_decorations toggles OS window borders and titlebar.
+	set_window_decorations(window_id int, enabled bool) !
+	// set_window_always_on_top pins or unpins the window above normal windows.
+	set_window_always_on_top(window_id int, enabled bool) !
+	// set_window_always_on_bottom pins or unpins the window below normal windows.
+	set_window_always_on_bottom(window_id int, enabled bool) !
+	// set_window_resizable toggles user resizability on the window.
+	set_window_resizable(window_id int, enabled bool) !
+	// set_window_closable toggles whether the user may close the window via OS chrome.
+	set_window_closable(window_id int, enabled bool) !
+	// set_window_minimizable toggles whether the window may be minimized via OS chrome.
+	set_window_minimizable(window_id int, enabled bool) !
+	// set_window_maximizable toggles whether the window may be maximized via OS chrome.
+	set_window_maximizable(window_id int, enabled bool) !
+	// set_window_min_size sets minimum logical dimensions on the window (0 clears an axis).
+	set_window_min_size(window_id int, width int, height int) !
+	// set_window_max_size sets maximum logical dimensions on the window (0 clears an axis).
+	set_window_max_size(window_id int, width int, height int) !
+	// set_window_icon updates the native window or application icon.
+	set_window_icon(window_id int, icon WindowIconInput) !
+	// center_window centers the window on its current or primary monitor work area.
+	center_window(window_id int) !
+}
+
+// WindowMultiHost is an optional sub-interface implemented by runtime hosts
+// that support multi-window creation, enumeration, and label lookup.
+pub interface WindowMultiHost {
+mut:
+	// create_window_from_page creates a new window enforcing manifest policy for `caller_window`.
+	create_window_from_page(caller_window string, inp WindowCreateInput) !WindowSummaryPayload
+	// list_windows returns descriptors for all currently open windows.
+	list_windows() ![]WindowSummaryPayload
+	// window_by_label returns the open window descriptor matching `label`, or `none`.
+	window_by_label(label string) ?WindowSummaryPayload
+	// resolve_window_id_by_label resolves an open window's numeric id from its `label`.
+	resolve_window_id_by_label(label string) !int
+}
+
+// WindowEventForwardFn delivers a page event to native windows (by `target_window`
+// label or broadcast to all windows other than `source_window`), returning how many
+// native windows received the event.
+pub type WindowEventForwardFn = fn (source_window string, target_window string, event string, payload_json string) int
+
+// WindowEventForwarderBinder is implemented by adapter sets that accept a
+// runtime native window event forwarder for `event.emit`.
+pub interface WindowEventForwarderBinder {
+	// set_window_event_forwarder attaches a native window event forwarder callback.
+	set_window_event_forwarder(cb WindowEventForwardFn)
+}
+
 // DesktopAboutOptions configures the native About dialog metadata over IPC.
 pub struct DesktopAboutOptions {
 pub:

@@ -1138,3 +1138,56 @@ fn test_darwin_terminate_hook_idempotency() {
 		assert calls == 1
 	}
 }
+
+fn test_config_window_options_validation_and_icon() {
+	cfg := Config{
+		title:           'Options'
+		width:           640
+		height:          480
+		min_width:       320
+		min_height:      240
+		max_width:       1280
+		max_height:      960
+		decorations:     false
+		transparent:     true
+		always_on_top:   true
+		focused:         false
+		closable:        false
+		minimizable:     false
+		maximizable:     false
+		custom_titlebar: true
+		has_position:    true
+		x:               50
+		y:               60
+	}
+	cfg.validate()!
+
+	// Reject min > max.
+	mut bad_max := false
+	(Config{
+		min_width: 500
+		max_width: 400
+	}).validate() or { bad_max = err is InvalidConfigError }
+	assert bad_max
+
+	// Reject always_on_top && always_on_bottom.
+	mut bad_stack := false
+	(Config{
+		always_on_top:    true
+		always_on_bottom: true
+	}).validate() or { bad_stack = err is InvalidConfigError }
+	assert bad_stack
+
+	// WindowIcon validation.
+	(WindowIcon{
+		path: '/tmp/app.png'
+	}).validate()!
+	(WindowIcon{
+		rgba:   [u8(255), 0, 0, 255]
+		width:  1
+		height: 1
+	}).validate()!
+	mut bad_icon := false
+	(WindowIcon{}).validate() or { bad_icon = err is InvalidConfigError }
+	assert bad_icon
+}

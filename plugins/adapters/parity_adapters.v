@@ -883,7 +883,7 @@ pub fn (a Adapters) handle_ipc_channel_ack(mut router ipc.Router, msg ipc.Messag
 // handle_event_emit handles `event.emit`: dispatches a capability-gated page
 // event to V listeners and optionally to a target window (or all other windows).
 pub fn (a Adapters) handle_event_emit(msg ipc.Message) !string {
-	a.require_capability(command_event_emit)!
+	a.require_capability_msg(command_event_emit, msg)!
 	val := json2.decode[json2.Any](msg.payload) or {
 		return error('vulpi.plugins.adapters: invalid event.emit JSON: ${err.msg()}')
 	}
@@ -895,19 +895,23 @@ pub fn (a Adapters) handle_event_emit(msg ipc.Message) !string {
 	if event_name == '' {
 		return error('vulpi.plugins.adapters: event.emit requires a non-empty event name')
 	}
-	target_window := pick_json_string(obj, ['target_window', 'targetWindow', 'window']).trim_space()
+	target_window := pick_json_string(obj, ['target_window', 'targetWindow', 'window', 'label']).trim_space()
 	payload_json := if p := obj['payload'] {
 		p.json_str()
 	} else {
 		'null'
 	}
+	src_window := if msg.window != '' { msg.window } else { a.window }
 	mut bus := a.event_bus()
-	delivered := bus.dispatch(PageEvent{
-		source_window: a.window
+	mut delivered := bus.dispatch(PageEvent{
+		source_window: src_window
 		target_window: target_window
 		event:         event_name
 		payload:       payload_json
 	})
+	if fwd := a.window_event_forwarder() {
+		delivered += fwd(src_window, target_window, event_name, payload_json)
+	}
 	return json2.encode(EventEmitResult{
 		ok:        true
 		delivered: delivered

@@ -280,6 +280,7 @@ mut:
 	manifest_cfg             capabilities.ManifestConfig
 	has_manifest             bool
 	window_visibility_host   ?hosts.WindowVisibilityHost
+	window_event_forwarder   ?hosts.WindowEventForwardFn
 	resource_dir_overridden  bool
 	idle_query               ?idle.IdleQueryFn
 	executable_dir           string
@@ -547,6 +548,33 @@ pub fn (a Adapters) require_capability(command string) ! {
 	if !a.perms.check(command, a.window, a.origin) {
 		return error('vulpi.plugins.adapters: capability denied for command "${command}"')
 	}
+}
+
+// require_capability_msg checks `a.perms` for `command` using the authenticated
+// caller window/origin stamped on `msg` when present, falling back to `a.window`
+// and `a.origin`.
+pub fn (a Adapters) require_capability_msg(command string, msg ipc.Message) ! {
+	eff_window := if msg.window != '' { msg.window } else { a.window }
+	eff_origin := if msg.origin != '' { msg.origin } else { a.origin }
+	if !a.perms.check(command, eff_window, eff_origin) {
+		return error('vulpi.plugins.adapters: capability denied for command "${command}"')
+	}
+}
+
+// set_window_event_forwarder attaches a runtime callback that delivers page
+// `event.emit` messages to native windows by label.
+pub fn (a Adapters) set_window_event_forwarder(cb hosts.WindowEventForwardFn) {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	st.window_event_forwarder = cb
+}
+
+fn (a Adapters) window_event_forwarder() ?hosts.WindowEventForwardFn {
+	mut st := a.state
+	st.mu.lock()
+	defer { st.mu.unlock() }
+	return st.window_event_forwarder
 }
 
 // encode_os_info_json serializes an `osinfo.Info` struct into properly

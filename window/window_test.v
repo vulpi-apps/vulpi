@@ -139,3 +139,72 @@ fn test_window_status_bar_state_and_validation() {
 	w.set_status_bar(StatusBarConfig{ style: .light }) or { closed_sb = true }
 	assert closed_sb
 }
+
+fn test_window_native_options_config_and_setters() {
+	mut w := new_window(WindowConfig{
+		label:           'overlay'
+		url:             'vulpi://app/overlay'
+		title:           'Overlay'
+		width:           480
+		height:          320
+		min_width:       200
+		min_height:      150
+		max_width:       800
+		max_height:      600
+		x:               40
+		y:               60
+		has_position:    true
+		decorations:     false
+		transparent:     true
+		always_on_top:   true
+		focused:         false
+		closable:        false
+		minimizable:     false
+		maximizable:     false
+		custom_titlebar: true
+		parent_id:       1
+	})!
+	assert w.config.label == 'overlay'
+	assert w.config.url == 'vulpi://app/overlay'
+	assert !w.decorations
+	assert w.config.transparent
+	assert w.always_on_top
+	assert !w.always_on_bottom
+	assert !w.focused
+	assert !w.closable
+	assert !w.minimizable
+	assert !w.maximizable
+	assert w.min_width == 200 && w.min_height == 150
+	assert w.max_width == 800 && w.max_height == 600
+	assert w.config.parent_id == 1
+
+	w.set_decorations(true)!
+	assert w.decorations && !w.config.frameless
+	w.set_always_on_bottom(true)!
+	assert w.always_on_bottom && !w.always_on_top
+	w.set_always_on_top(true)!
+	assert w.always_on_top && !w.always_on_bottom
+	w.set_resizable(false)!
+	assert !w.config.resizable
+	w.set_closable(true)!
+	assert w.closable
+	w.set_minimizable(true)!
+	assert w.minimizable
+	w.set_maximizable(true)!
+	assert w.maximizable
+	w.set_min_size(300, 200)!
+	assert w.min_width == 300 && w.min_height == 200
+	w.set_max_size(900, 700)!
+	assert w.max_width == 900 && w.max_height == 700
+
+	mut bad_minmax := false
+	w.set_min_size(1000, 200) or { bad_minmax = true }
+	assert bad_minmax
+
+	mut bad_conflict := false
+	new_window(WindowConfig{
+		always_on_top:    true
+		always_on_bottom: true
+	}) or { bad_conflict = true }
+	assert bad_conflict
+}

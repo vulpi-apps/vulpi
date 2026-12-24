@@ -138,6 +138,42 @@ pub:
 	min_width int
 	// min_height sets an optional minimum window height in logical pixels.
 	min_height int
+	// max_width sets an optional maximum window width in logical pixels (0 = unset).
+	max_width int
+	// max_height sets an optional maximum window height in logical pixels (0 = unset).
+	max_height int
+	// x sets an optional initial horizontal window position in logical pixels.
+	x int
+	// y sets an optional initial vertical window position in logical pixels.
+	y int
+	// has_position applies `x` and `y` at window creation when true.
+	has_position bool
+	// center centers created windows on their monitor when true.
+	center bool
+	// decorations controls whether OS titlebar and window borders are shown (default true).
+	decorations bool = true
+	// frameless requests an undecorated window without OS chrome.
+	frameless bool
+	// transparent requests a transparent window and webview surface where supported.
+	transparent bool
+	// always_on_top keeps created windows above standard windows where supported.
+	always_on_top bool
+	// always_on_bottom keeps created windows below standard windows where supported.
+	always_on_bottom bool
+	// maximized opens created windows maximized when true.
+	maximized bool
+	// fullscreen opens created windows fullscreen when true.
+	fullscreen bool
+	// focused controls whether created windows take focus when shown (default true).
+	focused bool = true
+	// closable controls whether OS close chrome is enabled (default true).
+	closable bool = true
+	// minimizable controls whether OS minimize chrome is enabled (default true).
+	minimizable bool = true
+	// maximizable controls whether OS maximize chrome is enabled (default true).
+	maximizable bool = true
+	// custom_titlebar requests full-size client titlebar presentation where supported.
+	custom_titlebar bool
 	// drag_drop_enabled controls whether drag-and-drop on the webview is enabled.
 	drag_drop_enabled bool = true
 	// automation enables WebDriver automation (`VULPI_WEBVIEW_AUTOMATION=1`).
@@ -238,6 +274,105 @@ pub:
 	on_emit_error ?fn (window_id int, event string, err_msg string)
 }
 
+// WindowCreateOptions configures a single window created via `create_window_with`.
+@[params]
+pub struct WindowCreateOptions {
+pub:
+	// label is the unique window identifier (defaults to `cfg.window_name`).
+	label string
+	// title is the initial window title.
+	title string
+	// url is the per-window initial URL or route (e.g. `vulpi://app/settings`).
+	url string
+	// width is the initial logical width in pixels (0 = manifest/default).
+	width int
+	// height is the initial logical height in pixels (0 = manifest/default).
+	height int
+	// x is the optional initial horizontal position in logical pixels.
+	x int
+	// y is the optional initial vertical position in logical pixels.
+	y int
+	// has_position applies `x` and `y` at creation when true.
+	has_position bool
+	// center centers the window on its monitor at creation when true.
+	center bool
+	// min_width sets minimum width in logical pixels (0 = inherit/unset).
+	min_width int
+	// min_height sets minimum height in logical pixels (0 = inherit/unset).
+	min_height int
+	// max_width sets maximum width in logical pixels (0 = inherit/unset).
+	max_width int
+	// max_height sets maximum height in logical pixels (0 = inherit/unset).
+	max_height int
+	// resizable optionally overrides user resizability for this window.
+	resizable ?bool
+	// visible optionally overrides initial visibility for this window.
+	visible ?bool
+	// decorations optionally overrides OS chrome borders and titlebar.
+	decorations ?bool
+	// frameless requests an undecorated window without OS chrome.
+	frameless bool
+	// transparent optionally requests a transparent window surface.
+	transparent ?bool
+	// always_on_top optionally pins the window above standard windows.
+	always_on_top ?bool
+	// always_on_bottom optionally pins the window below standard windows.
+	always_on_bottom ?bool
+	// maximized optionally starts the window maximized.
+	maximized ?bool
+	// fullscreen optionally starts the window fullscreen.
+	fullscreen ?bool
+	// focused optionally controls whether the window takes focus when shown.
+	focused ?bool
+	// closable optionally controls whether OS close chrome is enabled.
+	closable ?bool
+	// minimizable optionally controls whether OS minimize chrome is enabled.
+	minimizable ?bool
+	// maximizable optionally controls whether OS maximize chrome is enabled.
+	maximizable ?bool
+	// custom_titlebar optionally requests full-size client titlebar presentation.
+	custom_titlebar ?bool
+	// parent optionally links this window as a child of the open window with this label.
+	parent string
+	// parent_id optionally links this window as a child of the open window with this id.
+	parent_id int
+	// icon_path optionally overrides the window icon file path.
+	icon_path string
+	// icon_rgba optionally overrides the window icon RGBA8888 pixels.
+	icon_rgba []u8
+	// icon_width is the pixel width of `icon_rgba`.
+	icon_width int
+	// icon_height is the pixel height of `icon_rgba`.
+	icon_height int
+	// origin optionally overrides the expected IPC bridge origin for this window.
+	origin string
+	// perms optionally overrides the capability PermissionSet for this window.
+	perms ?capabilities.PermissionSet
+	// debug optionally overrides developer tools enablement for this window.
+	debug ?bool
+	// drag_drop_enabled optionally overrides drag-and-drop acceptance for this window.
+	drag_drop_enabled ?bool
+}
+
+// WindowInfo describes an open window registered with `WebviewBackend`.
+pub struct WindowInfo {
+pub:
+	// window_id is the numeric backend window id.
+	window_id int
+	// label is the unique window label.
+	label string
+	// title is the current window title.
+	title string
+	// url is the window's configured initial URL/route.
+	url string
+	// visible reports whether the window is currently visible.
+	visible bool
+	// parent_id is the parent window id, or 0 for top-level windows.
+	parent_id int
+	// parent_label is the parent window label, or empty for top-level windows.
+	parent_label string
+}
+
 // WebviewBackend implements `runtime.Backend` on top of real native
 // `webview.WebView` instances, `window.Window` state tracking,
 // `ipc.Router`, `ipc.DispatchQueue`, `ipc.BinaryStore`, and
@@ -271,8 +406,17 @@ mut:
 	views                            map[int]webview.WebView
 	view_ids                         map[int]u64
 	windows                          map[int]window.Window
+	labels                           map[int]string
+	label_to_id                      map[string]int
+	window_urls                      map[int]string
+	window_origins                   map[int]string
+	window_perms                     map[int]capabilities.PermissionSet
+	parent_ids                       map[int]int
+	child_ids                        map[int][]int
 	min_widths                       map[int]int
 	min_heights                      map[int]int
+	max_widths                       map[int]int
+	max_heights                      map[int]int
 	dropped_paths                    map[string][]string
 	lifecycle_app                    &App = unsafe { nil }
 	mobile_paused                    bool
@@ -729,6 +873,27 @@ pub fn (mut b WebviewBackend) consume_dropped_paths(webview_id string, requested
 	return consumed
 }
 
+// permissions_for_label extracts the subset of `b.perms` applicable to `label`
+// (entries whose `window` equals `label` or `'*'`), enforcing per-window capability isolation.
+pub fn (b &WebviewBackend) permissions_for_label(label string) capabilities.PermissionSet {
+	mut mb := unsafe { b }
+	mb.mu.lock()
+	base := mb.perms
+	mb.mu.unlock()
+	mut scoped := capabilities.new_permission_set()
+	for cap in base.allow {
+		if cap.window == '*' || cap.window == label {
+			scoped.grant(cap)
+		}
+	}
+	for cap in base.deny {
+		if cap.window == '*' || cap.window == label {
+			scoped.revoke(cap)
+		}
+	}
+	return scoped
+}
+
 // effective_origin returns the expected bridge origin for `url`.
 pub fn (b &WebviewBackend) effective_origin(url string) string {
 	if b.cfg.origin.trim_space() != '' {
@@ -740,16 +905,113 @@ pub fn (b &WebviewBackend) effective_origin(url string) string {
 	return ''
 }
 
-// build_webview_config constructs a validated `webview.Config` by merging
-// `WebviewBackendConfig` with any loaded `ManifestConfig` window/remote policy.
-pub fn (b &WebviewBackend) build_webview_config(title string, width int, height int) webview.Config {
-	eff_title, eff_width, eff_height := b.resolve_window_params(title, width, height)
+fn (b &WebviewBackend) effective_origin_for(url string, override_origin string) string {
+	if override_origin.trim_space() != '' {
+		return override_origin.trim_space()
+	}
+	if url.trim_space() != '' {
+		orig := webview.extract_origin(url)
+		if orig != '' {
+			return orig
+		}
+	}
+	return b.effective_origin(url)
+}
+
+fn (b &WebviewBackend) resolve_window_params_for_label(label string, title string, width int, height int) (string, int, int) {
+	mut eff_title := title
+	mut eff_width := width
+	mut eff_height := height
+	if b.embedded_cfg.loaded {
+		win := b.embedded_cfg.window_for_name(label)
+		if (eff_title.trim_space() == '' || eff_title == 'Untitled') && win.title != '' {
+			eff_title = win.title
+		}
+		if eff_width <= 0 && win.width > 0 {
+			eff_width = win.width
+		}
+		if eff_height <= 0 && win.height > 0 {
+			eff_height = win.height
+		}
+	}
+	if b.has_manifest {
+		for wm in b.manifest_cfg.windows {
+			if wm.id == label {
+				if (eff_title.trim_space() == '' || eff_title == 'Untitled') && wm.title != '' {
+					eff_title = wm.title
+				}
+				if eff_width <= 0 && wm.width > 0 {
+					eff_width = wm.width
+				}
+				if eff_height <= 0 && wm.height > 0 {
+					eff_height = wm.height
+				}
+				break
+			}
+		}
+	}
+	if eff_title.trim_space() == '' {
+		eff_title = if label != '' { label } else { 'Vulpi' }
+	}
+	if eff_width <= 0 {
+		eff_width = 800
+	}
+	if eff_height <= 0 {
+		eff_height = 600
+	}
+	return eff_title, eff_width, eff_height
+}
+
+// build_webview_config_for constructs a validated `webview.Config` for a
+// specific window label and `WindowCreateOptions`, merging manifest/embedded
+// per-window policy, backend defaults, and explicit per-window overrides.
+pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !webview.Config {
+	label := if opts.label.trim_space() != '' {
+		opts.label.trim_space()
+	} else if b.cfg.window_name.trim_space() != '' {
+		b.cfg.window_name.trim_space()
+	} else {
+		'main'
+	}
+	eff_title, eff_width, eff_height := b.resolve_window_params_for_label(label, opts.title,
+		opts.width, opts.height)
+	emb_win := if b.embedded_cfg.loaded {
+		b.embedded_cfg.window_for_name(label)
+	} else {
+		EmbeddedWindowConfig{}
+	}
 	mut nav_list := b.cfg.navigation_allowlist.clone()
 	mut allow_remote := b.cfg.allow_remote_navigation
 	mut allow_http := b.cfg.allow_insecure_http
 	mut csp := b.cfg.csp
 	mut app_id := b.cfg.app_id
-	mut target_url := b.cfg.url
+	is_default_label := label == b.cfg.window_name
+	mut target_url := opts.url.trim_space()
+	if target_url == '' && !is_default_label && b.has_manifest {
+		for wm in b.manifest_cfg.windows {
+			if wm.id == label && wm.url.trim_space() != '' {
+				target_url = wm.url.trim_space()
+				break
+			}
+		}
+	}
+	if target_url == '' && !is_default_label && emb_win.url.trim_space() != '' {
+		target_url = emb_win.url.trim_space()
+	}
+	if target_url == '' {
+		target_url = b.cfg.url
+	}
+	if target_url == '' && b.has_manifest {
+		for wm in b.manifest_cfg.windows {
+			if wm.id == label && wm.url.trim_space() != '' {
+				target_url = wm.url.trim_space()
+				break
+			}
+		}
+	}
+	if target_url == '' && emb_win.url.trim_space() != '' {
+		target_url = emb_win.url.trim_space()
+	}
 	if b.has_manifest {
 		for entry in b.manifest_cfg.remote.navigation_allowlist {
 			if entry !in nav_list {
@@ -764,23 +1026,183 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		if b.manifest_cfg.app_id != '' {
 			app_id = b.manifest_cfg.app_id
 		}
-		for wm in b.manifest_cfg.windows {
-			if wm.id == b.cfg.window_name && target_url == '' && wm.url != '' {
-				target_url = wm.url
-			}
+	}
+	eff_resizable := opts.resizable or {
+		if !is_default_label && emb_win.has_resizable { emb_win.resizable } else { b.cfg.resizable }
+	}
+	eff_visible := opts.visible or {
+		if !is_default_label && emb_win.has_visible { emb_win.visible } else { b.cfg.visible }
+	}
+	base_decorations := if !is_default_label && emb_win.has_decorations {
+		emb_win.decorations
+	} else {
+		b.cfg.decorations
+	}
+	eff_decorations := (opts.decorations or { base_decorations }) && !opts.frameless
+		&& !b.cfg.frameless && (!(!is_default_label) || !emb_win.frameless)
+	eff_transparent := opts.transparent or {
+		if !is_default_label { emb_win.transparent || b.cfg.transparent } else { b.cfg.transparent }
+	}
+	eff_aot := opts.always_on_top or {
+		if !is_default_label {
+			emb_win.always_on_top || b.cfg.always_on_top
+		} else {
+			b.cfg.always_on_top
 		}
 	}
-	effective_debug := webview.effective_debug_for_config(webview.Config{
-		debug:                  b.cfg.debug
+	eff_aob := opts.always_on_bottom or {
+		if !is_default_label {
+			emb_win.always_on_bottom || b.cfg.always_on_bottom
+		} else {
+			b.cfg.always_on_bottom
+		}
+	}
+	eff_maximized := opts.maximized or {
+		if !is_default_label { emb_win.maximized || b.cfg.maximized } else { b.cfg.maximized }
+	}
+	eff_fullscreen := opts.fullscreen or {
+		if !is_default_label { emb_win.fullscreen || b.cfg.fullscreen } else { b.cfg.fullscreen }
+	}
+	eff_focused := opts.focused or {
+		if !is_default_label && emb_win.has_focused { emb_win.focused } else { b.cfg.focused }
+	}
+	eff_closable := opts.closable or {
+		if !is_default_label && emb_win.has_closable { emb_win.closable } else { b.cfg.closable }
+	}
+	eff_minimizable := opts.minimizable or {
+		if !is_default_label && emb_win.has_minimizable {
+			emb_win.minimizable
+		} else {
+			b.cfg.minimizable
+		}
+	}
+	eff_maximizable := opts.maximizable or {
+		if !is_default_label && emb_win.has_maximizable {
+			emb_win.maximizable
+		} else {
+			b.cfg.maximizable
+		}
+	}
+	eff_custom_tb := opts.custom_titlebar or {
+		if !is_default_label {
+			emb_win.custom_titlebar || b.cfg.custom_titlebar
+		} else {
+			b.cfg.custom_titlebar
+		}
+	}
+	eff_min_w := if opts.min_width > 0 {
+		opts.min_width
+	} else if !is_default_label && emb_win.min_width > 0 {
+		emb_win.min_width
+	} else if b.cfg.min_width > 0 {
+		b.cfg.min_width
+	} else {
+		emb_win.min_width
+	}
+	eff_min_h := if opts.min_height > 0 {
+		opts.min_height
+	} else if !is_default_label && emb_win.min_height > 0 {
+		emb_win.min_height
+	} else if b.cfg.min_height > 0 {
+		b.cfg.min_height
+	} else {
+		emb_win.min_height
+	}
+	eff_max_w := if opts.max_width > 0 {
+		opts.max_width
+	} else if !is_default_label && emb_win.max_width > 0 {
+		emb_win.max_width
+	} else if b.cfg.max_width > 0 {
+		b.cfg.max_width
+	} else {
+		emb_win.max_width
+	}
+	eff_max_h := if opts.max_height > 0 {
+		opts.max_height
+	} else if !is_default_label && emb_win.max_height > 0 {
+		emb_win.max_height
+	} else if b.cfg.max_height > 0 {
+		b.cfg.max_height
+	} else {
+		emb_win.max_height
+	}
+	eff_has_pos := opts.has_position || b.cfg.has_position
+		|| (!is_default_label && emb_win.has_position)
+	eff_x := if opts.has_position {
+		opts.x
+	} else if !is_default_label && emb_win.has_position {
+		emb_win.x
+	} else {
+		b.cfg.x
+	}
+	eff_y := if opts.has_position {
+		opts.y
+	} else if !is_default_label && emb_win.has_position {
+		emb_win.y
+	} else {
+		b.cfg.y
+	}
+	eff_center := opts.center || b.cfg.center || (!is_default_label && emb_win.center)
+	eff_dnd := opts.drag_drop_enabled or {
+		if !is_default_label && emb_win.has_drag_drop_enabled {
+			emb_win.drag_drop_enabled
+		} else {
+			b.cfg.drag_drop_enabled
+		}
+	}
+	eff_debug := webview.effective_debug_for_config(webview.Config{
+		debug:                  opts.debug or {
+			if !is_default_label { b.cfg.debug || emb_win.devtools } else { b.cfg.debug }
+		}
 		allow_devtools_release: b.cfg.allow_devtools_release
 	})
-	return webview.Config{
+	eff_icon_path := if opts.icon_path.trim_space() != '' {
+		opts.icon_path.trim_space()
+	} else if !is_default_label && emb_win.icon.trim_space() != '' {
+		emb_win.icon.trim_space()
+	} else if b.cfg.icon_path.trim_space() != '' {
+		b.cfg.icon_path.trim_space()
+	} else {
+		emb_win.icon.trim_space()
+	}
+	eff_icon_rgba := if opts.icon_rgba.len > 0 {
+		opts.icon_rgba.clone()
+	} else {
+		b.cfg.icon_rgba.clone()
+	}
+	eff_icon_w := if opts.icon_rgba.len > 0 { opts.icon_width } else { b.cfg.icon_width }
+	eff_icon_h := if opts.icon_rgba.len > 0 { opts.icon_height } else { b.cfg.icon_height }
+	mut parent_ptr := unsafe { nil }
+	parent_lbl := if opts.parent.trim_space() != '' {
+		opts.parent.trim_space()
+	} else {
+		emb_win.parent.trim_space()
+	}
+	if opts.parent_id > 0 || parent_lbl != '' {
+		mut mb := unsafe { b }
+		mb.mu.lock()
+		mut pid := opts.parent_id
+		if pid <= 0 && parent_lbl != '' {
+			pid = mb.label_to_id[parent_lbl] or { 0 }
+		}
+		if pid <= 0 || pid !in mb.views {
+			mb.mu.unlock()
+			return error('vulpi.runtime: unknown parent window (id=${opts.parent_id}, label="${parent_lbl}")')
+		}
+		parent_view := mb.views[pid] or {
+			mb.mu.unlock()
+			return error('vulpi.runtime: parent window ${pid} is not open')
+		}
+		mb.mu.unlock()
+		parent_ptr = webview.native_window_handle(parent_view)
+	}
+	wv_cfg := webview.Config{
 		title:                      eff_title
 		width:                      eff_width
 		height:                     eff_height
 		url:                        target_url
-		debug:                      effective_debug
-		visible:                    b.cfg.visible
+		debug:                      eff_debug
+		visible:                    eff_visible
 		exit_on_last_window_closed: b.cfg.exit_on_last_window_closed
 		max_payload_bytes:          b.cfg.max_payload_bytes
 		allow_subframe_origins:     b.cfg.allow_subframe_origins
@@ -790,10 +1212,28 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		csp:                        csp
 		user_data_folder:           b.cfg.user_data_folder
 		app_id:                     app_id
-		min_width:                  b.cfg.min_width
-		min_height:                 b.cfg.min_height
-		resizable:                  b.cfg.resizable
-		drag_drop_enabled:          b.cfg.drag_drop_enabled
+		min_width:                  eff_min_w
+		min_height:                 eff_min_h
+		max_width:                  eff_max_w
+		max_height:                 eff_max_h
+		x:                          eff_x
+		y:                          eff_y
+		has_position:               eff_has_pos
+		center:                     eff_center
+		resizable:                  eff_resizable
+		decorations:                eff_decorations
+		transparent:                eff_transparent
+		always_on_top:              eff_aot
+		always_on_bottom:           eff_aob
+		maximized:                  eff_maximized
+		fullscreen:                 eff_fullscreen
+		focused:                    eff_focused
+		closable:                   eff_closable
+		minimizable:                eff_minimizable
+		maximizable:                eff_maximizable
+		custom_titlebar:            eff_custom_tb
+		parent_window:              parent_ptr
+		drag_drop_enabled:          eff_dnd
 		automation:                 b.cfg.automation
 		custom_schemes:             b.cfg.custom_schemes.clone()
 		trusted_origins:            b.cfg.trusted_origins.clone()
@@ -808,10 +1248,12 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		min_engine_version:         b.cfg.min_engine_version
 		engine_policy:              b.cfg.engine_policy
 		permissions:                b.cfg.permissions
-		permission_window:          if b.cfg.permission_window != '' {
+		permission_window:          if !is_default_label {
+			label
+		} else if b.cfg.permission_window != '' {
 			b.cfg.permission_window
 		} else {
-			b.cfg.window_name
+			label
 		}
 		require_sandbox:            b.cfg.require_sandbox
 		status_bar:                 b.cfg.status_bar
@@ -823,10 +1265,10 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		strict_guards:              b.cfg.strict_guards
 		bridge_main_frame_only:     b.cfg.bridge_main_frame_only
 		allowed_schemes:            b.cfg.allowed_schemes.clone()
-		icon_path:                  b.cfg.icon_path
-		icon_rgba:                  b.cfg.icon_rgba.clone()
-		icon_width:                 b.cfg.icon_width
-		icon_height:                b.cfg.icon_height
+		icon_path:                  eff_icon_path
+		icon_rgba:                  eff_icon_rgba
+		icon_width:                 eff_icon_w
+		icon_height:                eff_icon_h
 		on_page_load:               b.cfg.on_page_load
 		on_page_load_error:         b.cfg.on_page_load_error
 		on_web_process_terminated:  b.cfg.on_web_process_terminated
@@ -838,41 +1280,136 @@ pub fn (b &WebviewBackend) build_webview_config(title string, width int, height 
 		graceful_signal_quit:       b.cfg.graceful_signal_quit
 		graceful_webdriver_quit:    b.cfg.graceful_webdriver_quit
 	}
+	wv_cfg.validate()!
+	return wv_cfg
+}
+
+// build_webview_config constructs a validated `webview.Config` by merging
+// `WebviewBackendConfig` with any loaded `ManifestConfig` window/remote policy.
+pub fn (b &WebviewBackend) build_webview_config(title string, width int, height int) webview.Config {
+	return b.build_webview_config_for(WindowCreateOptions{
+		label:  b.cfg.window_name
+		title:  title
+		width:  width
+		height: height
+	}) or {
+		eff_title, eff_width, eff_height := b.resolve_window_params(title, width, height)
+		webview.Config{
+			title:  eff_title
+			width:  eff_width
+			height: eff_height
+			url:    b.cfg.url
+			app_id: b.cfg.app_id
+		}
+	}
 }
 
 // create_window creates a `window.Window` state machine and a native
-// `webview.WebView`, attaches the IPC bridge + permissions, and returns
-// the assigned window ID.
+// `webview.WebView` using the backend's default `window_name` and config.
+// For multi-window apps with per-window labels, URLs, options, parents, and
+// capabilities, prefer `create_window_with`.
 pub fn (mut b WebviewBackend) create_window(title string, width int, height int) !int {
-	eff_title, eff_width, eff_height := b.resolve_window_params(title, width, height)
-	mut win := window.new_window(window.WindowConfig{
-		title:     eff_title
-		width:     eff_width
-		height:    eff_height
-		resizable: b.cfg.resizable
+	return b.create_window_with(WindowCreateOptions{
+		label:  b.cfg.window_name
+		title:  title
+		width:  width
+		height: height
+	})
+}
+
+// create_window_with creates a new window with its own unique `label`, `url`,
+// native window options, optional parent relationship, and label-scoped
+// capabilities (`#260`, `#261`). Rejects duplicate labels.
+pub fn (mut b WebviewBackend) create_window_with(opts WindowCreateOptions) !int {
+	label := if opts.label.trim_space() != '' {
+		opts.label.trim_space()
+	} else if b.cfg.window_name.trim_space() != '' {
+		b.cfg.window_name.trim_space()
+	} else {
+		'main'
+	}
+	if label == '' || label.contains('\0') {
+		return error('vulpi.runtime: window label must be non-empty and NUL-free')
+	}
+	mut parent_id := opts.parent_id
+	parent_lbl := opts.parent.trim_space()
+	b.mu.lock()
+	if label in b.label_to_id {
+		b.mu.unlock()
+		return error('vulpi.runtime: duplicate window label "${label}"')
+	}
+	if parent_id <= 0 && parent_lbl != '' {
+		parent_id = b.label_to_id[parent_lbl] or {
+			b.mu.unlock()
+			return error('vulpi.runtime: unknown parent window label "${parent_lbl}"')
+		}
+	} else if parent_id > 0 && parent_id !in b.views {
+		b.mu.unlock()
+		return error('vulpi.runtime: unknown parent window id ${parent_id}')
+	}
+	b.mu.unlock()
+
+	base_cfg := b.build_webview_config_for(WindowCreateOptions{
+		...opts
+		label:     label
+		parent_id: parent_id
 	})!
-	if b.cfg.visible {
+	mut win := window.new_window(window.WindowConfig{
+		label:            label
+		url:              base_cfg.url
+		title:            base_cfg.title
+		width:            base_cfg.width
+		height:           base_cfg.height
+		min_width:        base_cfg.min_width
+		min_height:       base_cfg.min_height
+		max_width:        base_cfg.max_width
+		max_height:       base_cfg.max_height
+		x:                base_cfg.x
+		y:                base_cfg.y
+		has_position:     base_cfg.has_position
+		center:           base_cfg.center
+		resizable:        base_cfg.resizable
+		decorations:      base_cfg.decorations
+		frameless:        !base_cfg.decorations
+		transparent:      base_cfg.transparent
+		always_on_top:    base_cfg.always_on_top
+		always_on_bottom: base_cfg.always_on_bottom
+		maximized:        base_cfg.maximized
+		fullscreen:       base_cfg.fullscreen
+		focused:          base_cfg.focused
+		closable:         base_cfg.closable
+		minimizable:      base_cfg.minimizable
+		maximizable:      base_cfg.maximizable
+		custom_titlebar:  base_cfg.custom_titlebar
+		parent_id:        parent_id
+	})!
+	if base_cfg.visible {
 		win.show()!
 	}
+
+	win_perms := opts.perms or { b.permissions_for_label(label) }
+
 	b.mu.lock()
-	perms := b.perms
+	if label in b.label_to_id {
+		b.mu.unlock()
+		return error('vulpi.runtime: duplicate window label "${label}"')
+	}
 	id := b.next_id
 	b.next_id++
 	b.mu.unlock()
+
 	mut b_ref := b
 	user_page_load := b.cfg.on_page_load
 	user_ready := b.cfg.on_webview_ready
-	window_name := b.cfg.window_name
-	base_cfg := b.build_webview_config(eff_title, eff_width, eff_height)
 	wv_cfg := webview.Config{
 		...base_cfg
-		on_webview_ready: fn [mut b_ref, id, user_ready, window_name] (native_id int, native_ptr voidptr) {
+		on_webview_ready: fn [mut b_ref, id, user_ready, label] (native_id int, native_ptr voidptr) {
 			if native_id > 0 {
 				b_ref.mu.lock()
 				b_ref.view_ids[id] = u64(native_id)
 				b_ref.mu.unlock()
 				mut preg := webview.default_protocol_registry()
-				preg.register_webview_name(u64(native_id), window_name)
+				preg.register_webview_name(u64(native_id), label)
 			}
 			if cb := user_ready {
 				cb(id, native_ptr)
@@ -883,13 +1420,11 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 		}
 	}
 	mut view := webview.create(wv_cfg)!
-	origin := b.effective_origin(wv_cfg.url)
-	webview.attach_view_bridge(mut view, mut b.router, perms, b.cfg.window_name,
-		origin)!
-	wv_name := b.cfg.window_name
-	webview.set_file_drop_handler(mut view, fn [mut b_ref, wv_name] (ev webview.FileDropEvent) {
+	origin := b.effective_origin_for(wv_cfg.url, opts.origin)
+	webview.attach_view_bridge(mut view, mut b.router, win_perms, label, origin)!
+	webview.set_file_drop_handler(mut view, fn [mut b_ref, label] (ev webview.FileDropEvent) {
 		if ev.kind == .drop && ev.paths.len > 0 {
-			b_ref.record_dropped_paths(wv_name, ev.paths)
+			b_ref.record_dropped_paths(label, ev.paths)
 		}
 	}) or {}
 	$if linux {
@@ -932,9 +1467,22 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 	b.mu.lock()
 	b.views[id] = view
 	b.windows[id] = win
+	b.labels[id] = label
+	b.label_to_id[label] = id
+	b.window_urls[id] = wv_cfg.url
+	b.window_origins[id] = origin
+	b.window_perms[id] = win_perms
+	if parent_id > 0 {
+		b.parent_ids[id] = parent_id
+		mut kids := b.child_ids[parent_id] or { []int{} }
+		kids << id
+		b.child_ids[parent_id] = kids
+	}
 	b.page_generations[id] = 1
-	b.min_widths[id] = b.cfg.min_width
-	b.min_heights[id] = b.cfg.min_height
+	b.min_widths[id] = wv_cfg.min_width
+	b.min_heights[id] = wv_cfg.min_height
+	b.max_widths[id] = wv_cfg.max_width
+	b.max_heights[id] = wv_cfg.max_height
 	is_primary := b.views.len == 1
 	if is_primary {
 		b.notification_focus_window_id = id
@@ -959,6 +1507,153 @@ pub fn (mut b WebviewBackend) create_window(title string, width int, height int)
 		})
 	}
 	return id
+}
+
+// window_id_by_label returns the open window id registered for `label`, or `none`.
+pub fn (mut b WebviewBackend) window_id_by_label(label string) ?int {
+	target := label.trim_space()
+	if target == '' {
+		return none
+	}
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	if id := b.label_to_id[target] {
+		return id
+	}
+	return none
+}
+
+// window_label returns the unique label of open window `window_id`, or `none`.
+pub fn (mut b WebviewBackend) window_label(window_id int) ?string {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	if lbl := b.labels[window_id] {
+		return lbl
+	}
+	return none
+}
+
+// window_url returns the configured initial URL/route of open window `window_id`.
+pub fn (mut b WebviewBackend) window_url(window_id int) ?string {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	if u := b.window_urls[window_id] {
+		return u
+	}
+	return none
+}
+
+// window_permissions returns the resolved capability PermissionSet for `window_id`.
+pub fn (mut b WebviewBackend) window_permissions(window_id int) ?capabilities.PermissionSet {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	if p := b.window_perms[window_id] {
+		return p
+	}
+	return none
+}
+
+// window_parent_id returns the parent window id for `window_id`, or `0` for top-level windows.
+pub fn (mut b WebviewBackend) window_parent_id(window_id int) int {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	return b.parent_ids[window_id] or { 0 }
+}
+
+// window_children returns the currently open child window ids owned by `window_id`.
+pub fn (mut b WebviewBackend) window_children(window_id int) []int {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	return (b.child_ids[window_id] or { []int{} }).clone()
+}
+
+// list_windows returns metadata for all currently open windows ordered by window_id.
+pub fn (mut b WebviewBackend) list_windows() []WindowInfo {
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	mut ids := b.windows.keys()
+	ids.sort()
+	mut out := []WindowInfo{cap: ids.len}
+	for id in ids {
+		win := b.windows[id] or { continue }
+		lbl := b.labels[id] or { b.cfg.window_name }
+		pid := b.parent_ids[id] or { 0 }
+		plbl := if pid > 0 { b.labels[pid] or { '' } } else { '' }
+		out << WindowInfo{
+			window_id:    id
+			label:        lbl
+			title:        win.config.title
+			url:          b.window_urls[id] or { '' }
+			visible:      win.is_visible()
+			parent_id:    pid
+			parent_label: plbl
+		}
+	}
+	return out
+}
+
+// window_by_label returns the `WindowInfo` for the open window with `label`, or `none`.
+pub fn (mut b WebviewBackend) window_by_label(label string) ?WindowInfo {
+	id := b.window_id_by_label(label) or { return none }
+	b.mu.lock()
+	defer { b.mu.unlock() }
+	win := b.windows[id] or { return none }
+	pid := b.parent_ids[id] or { 0 }
+	plbl := if pid > 0 { b.labels[pid] or { '' } } else { '' }
+	return WindowInfo{
+		window_id:    id
+		label:        b.labels[id] or { label }
+		title:        win.config.title
+		url:          b.window_urls[id] or { '' }
+		visible:      win.is_visible()
+		parent_id:    pid
+		parent_label: plbl
+	}
+}
+
+// validate_page_window_create verifies that `caller_window` is permitted by
+// the loaded manifest's `window_create` / `window.create` policy to create a
+// window with `label` and `url`. Fails closed when no manifest policy allows it.
+pub fn (b &WebviewBackend) validate_page_window_create(caller_window string, label string, url string) ! {
+	if !b.has_manifest {
+		return error('vulpi.runtime: window.create denied (no manifest window_create policy loaded)')
+	}
+	policy := b.manifest_cfg.window_create_policy_for(caller_window)
+	if !policy.is_label_allowed(label) {
+		return error('vulpi.runtime: window.create denied for label "${label}" from window "${caller_window}"')
+	}
+	mut eff_url := url.trim_space()
+	if eff_url == '' {
+		for wm in b.manifest_cfg.windows {
+			if wm.id == label && wm.url.trim_space() != '' {
+				eff_url = wm.url.trim_space()
+				break
+			}
+		}
+	}
+	if eff_url == '' {
+		eff_url = b.cfg.url.trim_space()
+	}
+	if !policy.is_url_allowed(eff_url) {
+		return error('vulpi.runtime: window.create denied for url "${eff_url}" from window "${caller_window}"')
+	}
+}
+
+// emit_to_label pushes a native-to-JS event directly to the window with `label`.
+pub fn (mut b WebviewBackend) emit_to_label(label string, event string, payload_json string) ! {
+	id := b.window_id_by_label(label) or {
+		return error('vulpi.runtime: unknown window label "${label}"')
+	}
+	b.emit_event(id, event, payload_json)!
+}
+
+// emit_to_label_sync pushes a native-to-JS event to the window with `label` and
+// waits for main-thread delivery.
+pub fn (mut b WebviewBackend) emit_to_label_sync(label string, event string, payload_json string) ! {
+	id := b.window_id_by_label(label) or {
+		return error('vulpi.runtime: unknown window label "${label}"')
+	}
+	b.emit_event_sync(id, event, payload_json)!
 }
 
 // dispatch_notification_activated focuses the window before invoking the
@@ -986,8 +1681,20 @@ pub fn (mut b WebviewBackend) dispatch_notification_closed(ev webview.Notificati
 	b.emit_event(0, webview.notification_closed_event, json2.encode(ev)) or {}
 }
 
-// destroy_window closes both the `window.Window` state and native `WebView`.
+// destroy_window closes both the `window.Window` state and native `WebView`,
+// closing any attached child windows first.
 pub fn (mut b WebviewBackend) destroy_window(id int) ! {
+	b.mu.lock()
+	if id !in b.views {
+		b.mu.unlock()
+		return error('vulpi.runtime: unknown window id ${id}')
+	}
+	children := (b.child_ids[id] or { []int{} }).clone()
+	b.mu.unlock()
+	for child_id in children {
+		b.destroy_window(child_id) or {}
+	}
+
 	b.mu.lock()
 	mut view := b.views[id] or {
 		b.mu.unlock()
@@ -995,11 +1702,39 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	}
 	mut win := b.windows[id] or { window.Window{} }
 	native_id := b.view_ids[id] or { u64(0) }
+	label := b.labels[id] or { '' }
+	pid := b.parent_ids[id] or { 0 }
 	b.views.delete(id)
 	b.view_ids.delete(id)
 	b.windows.delete(id)
+	b.labels.delete(id)
+	if label != '' && b.label_to_id[label] == id {
+		b.label_to_id.delete(label)
+	}
+	b.window_urls.delete(id)
+	b.window_origins.delete(id)
+	b.window_perms.delete(id)
+	b.parent_ids.delete(id)
+	b.child_ids.delete(id)
+	if pid > 0 {
+		if mut siblings := b.child_ids[pid] {
+			mut remaining := []int{cap: siblings.len}
+			for s in siblings {
+				if s != id {
+					remaining << s
+				}
+			}
+			if remaining.len == 0 {
+				b.child_ids.delete(pid)
+			} else {
+				b.child_ids[pid] = remaining
+			}
+		}
+	}
 	b.min_widths.delete(id)
 	b.min_heights.delete(id)
+	b.max_widths.delete(id)
+	b.max_heights.delete(id)
 	b.page_generations.delete(id)
 	b.purge_window_channels_locked(id)
 	no_more := b.views.len == 0
@@ -1812,16 +2547,174 @@ pub fn (b &WebviewBackend) min_size() !(int, int) {
 	return b.cfg.min_width, b.cfg.min_height
 }
 
-// set_min_size updates the minimum allowed window dimensions for `window_id` (`DESK-10`).
+// set_min_size updates the minimum allowed window dimensions for `window_id` (`DESK-10`, `#261`).
 pub fn (mut b WebviewBackend) set_min_size(window_id int, width int, height int) ! {
 	if width < 0 || height < 0 {
 		return error('vulpi.runtime: min_size dimensions must be non-negative')
 	}
-	target_id := b.resolve_window_id(window_id)!
+	target_id, view := b.get_view(window_id)!
+	b.mu.lock()
+	max_w := b.max_widths[target_id] or { 0 }
+	max_h := b.max_heights[target_id] or { 0 }
+	b.mu.unlock()
+	if (max_w > 0 && width > max_w) || (max_h > 0 && height > max_h) {
+		return error('vulpi.runtime: min_size (${width}x${height}) exceeds max_size (${max_w}x${max_h})')
+	}
+	if view is webview.WindowOptionsHost {
+		opts_view := view
+		run_on_main_thread(fn [opts_view, width, height] () ! {
+			opts_view.set_min_size(width, height)!
+		})!
+	}
 	b.mu.lock()
 	b.min_widths[target_id] = width
 	b.min_heights[target_id] = height
+	if mut win := b.windows[target_id] {
+		win.set_min_size(width, height) or {}
+		b.windows[target_id] = win
+	}
 	b.mu.unlock()
+}
+
+// set_max_size updates the maximum allowed window dimensions for `window_id` (`#261`).
+pub fn (mut b WebviewBackend) set_max_size(window_id int, width int, height int) ! {
+	if width < 0 || height < 0 {
+		return error('vulpi.runtime: max_size dimensions must be non-negative')
+	}
+	target_id, view := b.get_view(window_id)!
+	b.mu.lock()
+	min_w := b.min_widths[target_id] or { 0 }
+	min_h := b.min_heights[target_id] or { 0 }
+	b.mu.unlock()
+	if (width > 0 && min_w > width) || (height > 0 && min_h > height) {
+		return error('vulpi.runtime: max_size (${width}x${height}) is smaller than min_size (${min_w}x${min_h})')
+	}
+	run_on_main_thread(fn [view, width, height] () ! {
+		webview.set_view_max_size(view, width, height)!
+	})!
+	b.mu.lock()
+	b.max_widths[target_id] = width
+	b.max_heights[target_id] = height
+	if mut win := b.windows[target_id] {
+		win.set_max_size(width, height) or {}
+		b.windows[target_id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_decorations toggles native OS window titlebar and borders on `window_id`.
+pub fn (mut b WebviewBackend) set_window_decorations(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_decorations(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_decorations(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_always_on_top pins or unpins `window_id` above standard windows.
+pub fn (mut b WebviewBackend) set_window_always_on_top(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_always_on_top(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_always_on_top(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_always_on_bottom pins or unpins `window_id` below standard windows.
+pub fn (mut b WebviewBackend) set_window_always_on_bottom(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_always_on_bottom(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_always_on_bottom(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_resizable toggles user resizability on `window_id`.
+pub fn (mut b WebviewBackend) set_window_resizable(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_resizable(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_resizable(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_closable toggles whether the user may close `window_id` via OS chrome.
+pub fn (mut b WebviewBackend) set_window_closable(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_closable(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_closable(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_minimizable toggles whether `window_id` may be minimized via OS chrome.
+pub fn (mut b WebviewBackend) set_window_minimizable(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_minimizable(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_minimizable(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_maximizable toggles whether `window_id` may be maximized via OS chrome.
+pub fn (mut b WebviewBackend) set_window_maximizable(window_id int, enabled bool) ! {
+	id, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, enabled] () ! {
+		webview.set_view_maximizable(view, enabled)!
+	})!
+	b.mu.lock()
+	if mut win := b.windows[id] {
+		win.set_maximizable(enabled) or {}
+		b.windows[id] = win
+	}
+	b.mu.unlock()
+}
+
+// set_window_icon updates the native window or application icon for `window_id`.
+pub fn (mut b WebviewBackend) set_window_icon(window_id int, icon webview.WindowIcon) ! {
+	icon.validate()!
+	_, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view, icon] () ! {
+		webview.set_view_icon(view, icon)!
+	})!
+}
+
+// center_window centers `window_id` on its current or primary monitor work area.
+pub fn (mut b WebviewBackend) center_window(window_id int) ! {
+	_, view := b.get_view(window_id)!
+	run_on_main_thread(fn [view] () ! {
+		webview.center_view(view)!
+	})!
 }
 
 // window_min_size returns `window_id`'s minimum allowed dimensions in physical pixels (`DESK-10`).
@@ -2175,6 +3068,138 @@ fn (mut h WebviewWindowHost) gdk_backend(id int) string {
 fn (mut h WebviewWindowHost) close_window(id int) ! {
 	target_id := h.backend.resolve_window_id(id)!
 	h.backend.destroy_window(target_id)!
+}
+
+fn (mut h WebviewWindowHost) set_window_decorations(id int, enabled bool) ! {
+	h.backend.set_window_decorations(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_always_on_top(id int, enabled bool) ! {
+	h.backend.set_window_always_on_top(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_always_on_bottom(id int, enabled bool) ! {
+	h.backend.set_window_always_on_bottom(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_resizable(id int, enabled bool) ! {
+	h.backend.set_window_resizable(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_closable(id int, enabled bool) ! {
+	h.backend.set_window_closable(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_minimizable(id int, enabled bool) ! {
+	h.backend.set_window_minimizable(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_maximizable(id int, enabled bool) ! {
+	h.backend.set_window_maximizable(id, enabled)!
+}
+
+fn (mut h WebviewWindowHost) set_window_min_size(id int, width int, height int) ! {
+	h.backend.set_min_size(id, width, height)!
+}
+
+fn (mut h WebviewWindowHost) set_window_max_size(id int, width int, height int) ! {
+	h.backend.set_max_size(id, width, height)!
+}
+
+fn (mut h WebviewWindowHost) set_window_icon(id int, icon hosts.WindowIconInput) ! {
+	h.backend.set_window_icon(id, webview.WindowIcon{
+		path:   icon.path
+		rgba:   icon.rgba
+		width:  icon.width
+		height: icon.height
+	})!
+}
+
+fn (mut h WebviewWindowHost) center_window(id int) ! {
+	h.backend.center_window(id)!
+}
+
+fn window_info_to_summary(info WindowInfo) hosts.WindowSummaryPayload {
+	return hosts.WindowSummaryPayload{
+		window_id:    info.window_id
+		label:        info.label
+		title:        info.title
+		url:          info.url
+		visible:      info.visible
+		parent_id:    info.parent_id
+		parent_label: info.parent_label
+	}
+}
+
+fn (mut h WebviewWindowHost) create_window_from_page(caller_window string, inp hosts.WindowCreateInput) !hosts.WindowSummaryPayload {
+	h.backend.validate_page_window_create(caller_window, inp.label, inp.url)!
+	opts := WindowCreateOptions{
+		label:            inp.label
+		title:            inp.title
+		url:              inp.url
+		width:            inp.width
+		height:           inp.height
+		x:                inp.x
+		y:                inp.y
+		has_position:     inp.has_position
+		center:           inp.center
+		min_width:        inp.min_width
+		min_height:       inp.min_height
+		max_width:        inp.max_width
+		max_height:       inp.max_height
+		resizable:        if inp.has_resizable { ?bool(inp.resizable) } else { none }
+		visible:          if inp.has_visible { ?bool(inp.visible) } else { none }
+		decorations:      if inp.has_decorations { ?bool(inp.decorations) } else { none }
+		frameless:        inp.frameless
+		transparent:      if inp.transparent { ?bool(true) } else { none }
+		always_on_top:    if inp.always_on_top { ?bool(true) } else { none }
+		always_on_bottom: if inp.always_on_bottom { ?bool(true) } else { none }
+		maximized:        if inp.maximized { ?bool(true) } else { none }
+		fullscreen:       if inp.fullscreen { ?bool(true) } else { none }
+		focused:          if inp.has_focused { ?bool(inp.focused) } else { none }
+		closable:         if inp.has_closable { ?bool(inp.closable) } else { none }
+		minimizable:      if inp.has_minimizable { ?bool(inp.minimizable) } else { none }
+		maximizable:      if inp.has_maximizable { ?bool(inp.maximizable) } else { none }
+		custom_titlebar:  if inp.custom_titlebar { ?bool(true) } else { none }
+		parent:           inp.parent
+		parent_id:        inp.parent_id
+	}
+	id := call_on_main_thread[int](fn [mut h, opts] () !int {
+		return h.backend.create_window_with(opts)
+	})!
+	if info := h.backend.window_by_label(inp.label) {
+		return window_info_to_summary(info)
+	}
+	return hosts.WindowSummaryPayload{
+		window_id: id
+		label:     inp.label
+		title:     inp.title
+		url:       inp.url
+		visible:   inp.visible
+	}
+}
+
+fn (mut h WebviewWindowHost) list_windows() ![]hosts.WindowSummaryPayload {
+	infos := h.backend.list_windows()
+	mut out := []hosts.WindowSummaryPayload{cap: infos.len}
+	for info in infos {
+		out << window_info_to_summary(info)
+	}
+	return out
+}
+
+fn (mut h WebviewWindowHost) window_by_label(label string) ?hosts.WindowSummaryPayload {
+	if info := h.backend.window_by_label(label) {
+		return window_info_to_summary(info)
+	}
+	return none
+}
+
+fn (mut h WebviewWindowHost) resolve_window_id_by_label(label string) !int {
+	if id := h.backend.window_id_by_label(label) {
+		return id
+	}
+	return error('vulpi.runtime: unknown window label "${label}"')
 }
 
 // as_window_host returns a `hosts.WindowHost` backed by this `WebviewBackend`.
@@ -2723,6 +3748,23 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 	ads.set_channel_emitter(fn [mut self_ptr] (channel_id string, kind ipc.ChannelEventKind, payload_json string) {
 		self_ptr.emit_channel(0, channel_id, kind, payload_json) or {}
 	})
+	if ads is hosts.WindowEventForwarderBinder {
+		ads.set_window_event_forwarder(fn [mut self_ptr] (source_window string, target_window string, event string, payload_json string) int {
+			if target_window != '' && target_window != '*' {
+				self_ptr.emit_to_label(target_window, event, payload_json) or { return 0 }
+				return 1
+			}
+			infos := self_ptr.list_windows()
+			mut delivered := 0
+			for info in infos {
+				if info.label != source_window {
+					self_ptr.emit_event(info.window_id, event, payload_json) or { continue }
+					delivered++
+				}
+			}
+			return delivered
+		})
+	}
 	b.mu.lock()
 	b.bound_adapters << ads
 	b.mu.unlock()

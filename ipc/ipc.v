@@ -28,6 +28,8 @@ pub const command_ipc_cancel = 'ipc.cancel'
 // Message is a single IPC request or response.
 // The `id` correlates a response with its request, `command` names the
 // handler to invoke, and `payload` carries the string payload.
+// `window` and `origin` carry trusted native caller identity stamped by
+// the bridge (never decoded from untrusted wire JSON).
 pub struct Message {
 pub:
 	// id correlates a response with its request.
@@ -36,6 +38,10 @@ pub:
 	command string
 	// payload is the string payload carried by the message.
 	payload string
+	// window is the authenticated caller window label stamped by the bridge.
+	window string @[json: '-']
+	// origin is the authenticated caller origin stamped by the bridge.
+	origin string @[json: '-']
 }
 
 // Handler handles one IPC message and returns its string result.

@@ -39,8 +39,77 @@ pub:
 	allowed_url_schemes []string
 	// allowed_url_hosts restricts exact hostnames for `opener.open_url`.
 	allowed_url_hosts []string
+	// allowed_labels restricts target window labels for `window.create`.
+	allowed_labels []string
+	// allowed_urls restricts target window URLs or route prefixes for `window.create`.
+	allowed_urls []string
 	// require_grant requires an explicit `GrantRegistry` grant for named-root access.
 	require_grant bool
+}
+
+// WindowCreatePolicy restricts which window labels and URLs a page may create
+// via `window.create`. Empty lists deny by default.
+pub struct WindowCreatePolicy {
+pub:
+	// allowed_labels lists permitted window labels (exact match, `*`, or `prefix*`).
+	allowed_labels []string
+	// allowed_urls lists permitted URLs or prefixes (exact match, `*`, or `prefix*`).
+	allowed_urls []string
+}
+
+// is_label_allowed reports whether `label` is permitted by `p.allowed_labels`.
+pub fn (p WindowCreatePolicy) is_label_allowed(label string) bool {
+	target := label.trim_space()
+	if target == '' || target.contains('\0') {
+		return false
+	}
+	for pattern in p.allowed_labels {
+		pat := pattern.trim_space()
+		if pat == '' {
+			continue
+		}
+		if pat == '*' || pat == target {
+			return true
+		}
+		if pat.ends_with('*') && target.starts_with(pat[..pat.len - 1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// is_url_allowed reports whether `url` is permitted by `p.allowed_urls`.
+// Dangerous schemes (`javascript:`, `data:`, `vbscript:`) and NUL bytes are always denied.
+pub fn (p WindowCreatePolicy) is_url_allowed(url string) bool {
+	target := url.trim_space()
+	if target == '' || target.contains('\0') {
+		return false
+	}
+	lower := target.to_lower()
+	if lower.starts_with('javascript:') || lower.starts_with('data:')
+		|| lower.starts_with('vbscript:') {
+		return false
+	}
+	for pattern in p.allowed_urls {
+		pat := pattern.trim_space()
+		if pat == '' {
+			continue
+		}
+		if pat == '*' || pat == target {
+			return true
+		}
+		if pat.ends_with('*') && target.starts_with(pat[..pat.len - 1]) {
+			return true
+		}
+		if pat.ends_with('/') && target.starts_with(pat) {
+			return true
+		}
+		if target.starts_with('${pat}/') || target.starts_with('${pat}?')
+			|| target.starts_with('${pat}#') {
+			return true
+		}
+	}
+	return false
 }
 
 // WindowManifest describes a window entry and its window-scoped rules.
@@ -154,6 +223,8 @@ pub:
 	remote RemoteContentPolicy
 	// opener holds global opener scope restrictions.
 	opener OpenerPolicy
+	// window_create holds global window creation label/URL allowlists.
+	window_create WindowCreatePolicy
 	// fs holds explicit filesystem scope and named-root grant controls.
 	fs FsPolicy
 }
@@ -298,6 +369,7 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 	path_scopes << fs_policy.paths
 
 	opener_policy := parse_opener_policy(root, cap_section)
+	window_create_policy := parse_window_create_policy(root, cap_section)
 	remote := parse_remote_policy(root, cap_section, allowed_origins)
 
 	cfg := ManifestConfig{
@@ -315,6 +387,7 @@ pub fn load_manifest_json(raw string) !ManifestConfig {
 		path_scopes:        dedup_strings(path_scopes)
 		remote:             remote
 		opener:             opener_policy
+		window_create:      window_create_policy
 		fs:                 fs_policy
 	}
 	cfg.validate()!
@@ -357,6 +430,7 @@ pub fn (m ManifestConfig) validate() ! {
 		validate_navigation_entry(nav)!
 	}
 	validate_opener_policy(m.opener)!
+	validate_window_create_policy(m.window_create)!
 	validate_fs_policy(m.fs)!
 }
 
@@ -417,6 +491,8 @@ fn (m ManifestConfig) to_permission_set_internal(opts PermissionSetOptions, rele
 					allowed_paths:       r.allowed_paths
 					allowed_url_schemes: r.allowed_url_schemes
 					allowed_url_hosts:   r.allowed_url_hosts
+					allowed_labels:      r.allowed_labels
+					allowed_urls:        r.allowed_urls
 					require_grant:       r.require_grant
 				}
 			}
@@ -441,6 +517,8 @@ fn (m ManifestConfig) to_permission_set_internal(opts PermissionSetOptions, rele
 					allowed_paths:       r.allowed_paths
 					allowed_url_schemes: r.allowed_url_schemes
 					allowed_url_hosts:   r.allowed_url_hosts
+					allowed_labels:      r.allowed_labels
+					allowed_urls:        r.allowed_urls
 					require_grant:       r.require_grant
 				}
 			}
@@ -612,6 +690,51 @@ pub fn (m ManifestConfig) opener_policy_for(command string, window string) Opene
 	}
 }
 
+// window_create_policy_for resolves the merged `WindowCreatePolicy` applicable
+// to `window`, combining top-level `m.window_create` with matching `window.create`
+// allow rules across top-level `allow` and per-window `windows[].allow`.
+pub fn (m ManifestConfig) window_create_policy_for(window string) WindowCreatePolicy {
+	mut labels := m.window_create.allowed_labels.clone()
+	mut urls := m.window_create.allowed_urls.clone()
+	for r in m.allow {
+		if window_create_rule_matches(r, window, r.window) {
+			labels << r.allowed_labels
+			urls << r.allowed_urls
+		}
+	}
+	for w in m.windows {
+		if w.id != '*' && window != '' && window != '*' && w.id != window {
+			continue
+		}
+		for r in w.allow {
+			mut eff_win := r.window
+			if eff_win == '' || eff_win == '*' {
+				eff_win = w.id
+			}
+			if window_create_rule_matches(r, window, eff_win) {
+				labels << r.allowed_labels
+				urls << r.allowed_urls
+			}
+		}
+	}
+	return WindowCreatePolicy{
+		allowed_labels: dedup_strings(labels)
+		allowed_urls:   dedup_strings(urls)
+	}
+}
+
+fn window_create_rule_matches(r PermissionRule, window string, rule_window string) bool {
+	if r.effect == 'deny' {
+		return false
+	}
+	w_ok := rule_window == '' || rule_window == '*' || window == '' || window == '*'
+		|| rule_window == window
+	if !w_ok {
+		return false
+	}
+	return r.command == 'window.create' || r.command == 'window.*' || r.command == '*'
+}
+
 // is_fs_root_writable reports whether named root `root_name` allows writes
 // according to `m.fs`.
 pub fn (m ManifestConfig) is_fs_root_writable(root_name string) bool {
@@ -754,6 +877,28 @@ fn validate_rule(r PermissionRule) ! {
 	}
 	for h in r.allowed_url_hosts {
 		validate_http_host(h)!
+	}
+	for lbl in r.allowed_labels {
+		validate_window_label_pattern(lbl)!
+	}
+	for u in r.allowed_urls {
+		validate_navigation_entry(u)!
+	}
+}
+
+fn validate_window_label_pattern(pattern string) ! {
+	trimmed := pattern.trim_space()
+	if trimmed == '' || trimmed.contains('\0') {
+		return error('capabilities: window label pattern must be non-empty and NUL-free')
+	}
+}
+
+fn validate_window_create_policy(p WindowCreatePolicy) ! {
+	for lbl in p.allowed_labels {
+		validate_window_label_pattern(lbl)!
+	}
+	for u in p.allowed_urls {
+		validate_navigation_entry(u)!
 	}
 }
 
@@ -899,6 +1044,8 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 				allowed_paths := json_str_list(obj, 'allowed_paths')
 				allowed_url_schemes := json_str_list(obj, 'allowed_url_schemes')
 				allowed_url_hosts := json_str_list(obj, 'allowed_url_hosts')
+				allowed_labels := json_str_list(obj, 'allowed_labels')
+				allowed_urls := json_str_list(obj, 'allowed_urls')
 				require_grant := json_bool(obj, 'require_grant')
 				exp := json_i64(obj, 'expires')
 				cmds := json_str_list(obj, 'commands')
@@ -917,6 +1064,8 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 							allowed_paths:       allowed_paths
 							allowed_url_schemes: allowed_url_schemes
 							allowed_url_hosts:   allowed_url_hosts
+							allowed_labels:      allowed_labels
+							allowed_urls:        allowed_urls
 							require_grant:       require_grant
 						}
 					}
@@ -934,6 +1083,8 @@ fn parse_rules_field(m map[string]json2.Any, key string, default_effect string, 
 						allowed_paths:       allowed_paths
 						allowed_url_schemes: allowed_url_schemes
 						allowed_url_hosts:   allowed_url_hosts
+						allowed_labels:      allowed_labels
+						allowed_urls:        allowed_urls
 						require_grant:       require_grant
 					}
 				}
@@ -984,6 +1135,23 @@ fn parse_opener_policy(root map[string]json2.Any, cap map[string]json2.Any) Open
 		allowed_paths:       dedup_strings(json_str_list(omap, 'allowed_paths'))
 		allowed_url_schemes: dedup_strings(json_str_list(omap, 'allowed_url_schemes'))
 		allowed_url_hosts:   dedup_strings(json_str_list(omap, 'allowed_url_hosts'))
+	}
+}
+
+// parse_window_create_policy extracts global window creation label/URL restrictions.
+fn parse_window_create_policy(root map[string]json2.Any, cap map[string]json2.Any) WindowCreatePolicy {
+	mut wmap := map[string]json2.Any{}
+	if v := cap['window_create'] {
+		wmap = v.as_map()
+	} else if v := root['window_create'] {
+		wmap = v.as_map()
+	}
+	if wmap.len == 0 {
+		return WindowCreatePolicy{}
+	}
+	return WindowCreatePolicy{
+		allowed_labels: dedup_strings(json_str_list(wmap, 'allowed_labels'))
+		allowed_urls:   dedup_strings(json_str_list(wmap, 'allowed_urls'))
 	}
 }
 

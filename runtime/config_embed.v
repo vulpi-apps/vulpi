@@ -22,10 +22,34 @@ pub:
 	height                 int
 	min_width              int
 	min_height             int
+	max_width              int
+	max_height             int
+	x                      int
+	y                      int
+	has_position           bool
+	center                 bool
 	resizable              bool = true
 	has_resizable          bool
 	visible                bool = true
 	has_visible            bool
+	decorations            bool = true
+	has_decorations        bool
+	frameless              bool
+	transparent            bool
+	always_on_top          bool
+	always_on_bottom       bool
+	maximized              bool
+	fullscreen             bool
+	focused                bool = true
+	has_focused            bool
+	closable               bool = true
+	has_closable           bool
+	minimizable            bool = true
+	has_minimizable        bool
+	maximizable            bool = true
+	has_maximizable        bool
+	custom_titlebar        bool
+	parent                 string
 	drag_drop_enabled      bool = true
 	has_drag_drop_enabled  bool
 	devtools               bool
@@ -389,6 +413,54 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 	}
 	min_width := if cfg.min_width > 0 { cfg.min_width } else { win.min_width }
 	min_height := if cfg.min_height > 0 { cfg.min_height } else { win.min_height }
+	max_width := if cfg.max_width > 0 { cfg.max_width } else { win.max_width }
+	max_height := if cfg.max_height > 0 { cfg.max_height } else { win.max_height }
+	has_position := cfg.has_position || win.has_position
+	pos_x := if cfg.has_position { cfg.x } else { win.x }
+	pos_y := if cfg.has_position { cfg.y } else { win.y }
+	center := cfg.center || win.center
+	decorations := if !cfg.decorations {
+		false
+	} else if win.has_decorations {
+		win.decorations
+	} else {
+		cfg.decorations
+	}
+	frameless := cfg.frameless || win.frameless
+	transparent := cfg.transparent || win.transparent
+	always_on_top := cfg.always_on_top || win.always_on_top
+	always_on_bottom := cfg.always_on_bottom || win.always_on_bottom
+	maximized := cfg.maximized || win.maximized
+	fullscreen := cfg.fullscreen || win.fullscreen
+	focused := if !cfg.focused {
+		false
+	} else if win.has_focused {
+		win.focused
+	} else {
+		cfg.focused
+	}
+	closable := if !cfg.closable {
+		false
+	} else if win.has_closable {
+		win.closable
+	} else {
+		cfg.closable
+	}
+	minimizable := if !cfg.minimizable {
+		false
+	} else if win.has_minimizable {
+		win.minimizable
+	} else {
+		cfg.minimizable
+	}
+	maximizable := if !cfg.maximizable {
+		false
+	} else if win.has_maximizable {
+		win.maximizable
+	} else {
+		cfg.maximizable
+	}
+	custom_titlebar := cfg.custom_titlebar || win.custom_titlebar
 	min_engine_version := if cfg.min_engine_version.trim_space() != '' {
 		cfg.min_engine_version
 	} else {
@@ -461,6 +533,24 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		drag_drop_enabled:         drag_drop_enabled
 		min_width:                 min_width
 		min_height:                min_height
+		max_width:                 max_width
+		max_height:                max_height
+		x:                         pos_x
+		y:                         pos_y
+		has_position:              has_position
+		center:                    center
+		decorations:               decorations
+		frameless:                 frameless
+		transparent:               transparent
+		always_on_top:             always_on_top
+		always_on_bottom:          always_on_bottom
+		maximized:                 maximized
+		fullscreen:                fullscreen
+		focused:                   focused
+		closable:                  closable
+		minimizable:               minimizable
+		maximizable:               maximizable
+		custom_titlebar:           custom_titlebar
 		csp:                       csp
 		csp_disabled:              csp_disabled
 		user_data_folder:          user_data_folder
@@ -524,6 +614,20 @@ pub fn (e EmbeddedAppConfig) window_for_name(name string) EmbeddedWindowConfig {
 				} else {
 					e.window.min_height
 				}
+				max_width:              if w.max_width > 0 {
+					w.max_width
+				} else {
+					e.window.max_width
+				}
+				max_height:             if w.max_height > 0 {
+					w.max_height
+				} else {
+					e.window.max_height
+				}
+				x:                      if w.has_position { w.x } else { e.window.x }
+				y:                      if w.has_position { w.y } else { e.window.y }
+				has_position:           w.has_position || e.window.has_position
+				center:                 w.center || e.window.center
 				resizable:              if w.has_resizable {
 					w.resizable
 				} else {
@@ -532,6 +636,40 @@ pub fn (e EmbeddedAppConfig) window_for_name(name string) EmbeddedWindowConfig {
 				has_resizable:          w.has_resizable || e.window.has_resizable
 				visible:                if w.has_visible { w.visible } else { e.window.visible }
 				has_visible:            w.has_visible || e.window.has_visible
+				decorations:            if w.has_decorations {
+					w.decorations
+				} else {
+					e.window.decorations
+				}
+				has_decorations:        w.has_decorations || e.window.has_decorations
+				frameless:              w.frameless || e.window.frameless
+				transparent:            w.transparent || e.window.transparent
+				always_on_top:          w.always_on_top || e.window.always_on_top
+				always_on_bottom:       w.always_on_bottom || e.window.always_on_bottom
+				maximized:              w.maximized || e.window.maximized
+				fullscreen:             w.fullscreen || e.window.fullscreen
+				focused:                if w.has_focused { w.focused } else { e.window.focused }
+				has_focused:            w.has_focused || e.window.has_focused
+				closable:               if w.has_closable {
+					w.closable
+				} else {
+					e.window.closable
+				}
+				has_closable:           w.has_closable || e.window.has_closable
+				minimizable:            if w.has_minimizable {
+					w.minimizable
+				} else {
+					e.window.minimizable
+				}
+				has_minimizable:        w.has_minimizable || e.window.has_minimizable
+				maximizable:            if w.has_maximizable {
+					w.maximizable
+				} else {
+					e.window.maximizable
+				}
+				has_maximizable:        w.has_maximizable || e.window.has_maximizable
+				custom_titlebar:        w.custom_titlebar || e.window.custom_titlebar
+				parent:                 emb_first(w.parent, e.window.parent)
 				drag_drop_enabled:      if w.has_drag_drop_enabled {
 					w.drag_drop_enabled
 				} else {
@@ -610,10 +748,34 @@ fn parse_embedded_window(m map[string]json2.Any, default_id string) EmbeddedWind
 		height:                 emb_int(m, 'height', 0)
 		min_width:              emb_int(m, 'min_width', 0)
 		min_height:             emb_int(m, 'min_height', 0)
+		max_width:              emb_int(m, 'max_width', 0)
+		max_height:             emb_int(m, 'max_height', 0)
+		x:                      emb_int(m, 'x', 0)
+		y:                      emb_int(m, 'y', 0)
+		has_position:           'x' in m && 'y' in m
+		center:                 emb_bool(m, 'center')
 		resizable:              emb_bool_default(m, 'resizable', true)
 		has_resizable:          'resizable' in m
 		visible:                emb_bool_default(m, 'visible', true)
 		has_visible:            'visible' in m
+		decorations:            emb_bool_default(m, 'decorations', true)
+		has_decorations:        'decorations' in m
+		frameless:              emb_bool(m, 'frameless')
+		transparent:            emb_bool(m, 'transparent')
+		always_on_top:          emb_bool(m, 'always_on_top')
+		always_on_bottom:       emb_bool(m, 'always_on_bottom')
+		maximized:              emb_bool(m, 'maximized')
+		fullscreen:             emb_bool(m, 'fullscreen')
+		focused:                emb_bool_default(m, 'focused', true)
+		has_focused:            'focused' in m
+		closable:               emb_bool_default(m, 'closable', true)
+		has_closable:           'closable' in m
+		minimizable:            emb_bool_default(m, 'minimizable', true)
+		has_minimizable:        'minimizable' in m
+		maximizable:            emb_bool_default(m, 'maximizable', true)
+		has_maximizable:        'maximizable' in m
+		custom_titlebar:        emb_bool(m, 'custom_titlebar')
+		parent:                 emb_str(m, 'parent')
 		drag_drop_enabled:      emb_bool_default(m, 'drag_drop_enabled', true)
 		has_drag_drop_enabled:  'drag_drop_enabled' in m
 		devtools:               emb_bool(m, 'devtools')

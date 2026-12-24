@@ -39,6 +39,35 @@ $if darwin {
 	// the bridge handler, custom scheme handlers, and navigation delegate.
 	fn C.vulpi_darwin_create(title &char, width i32, height i32, bridge_script &char, handler_name &char, custom_schemes_csv &char, min_width i32, min_height i32, resizable i32, drag_drop_enabled i32, debug i32, visible i32, exit_on_last i32, allow_subframes i32, automation i32, disable_preconnect i32, disable_webrtc i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, nav_cb voidptr, geo_cb voidptr, dnd_cb voidptr, ctx voidptr) voidptr
 
+	// C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
+	pub struct C.VulpiWindowOptions {
+	pub mut:
+		min_width        i32
+		min_height       i32
+		max_width        i32
+		max_height       i32
+		x                i32
+		y                i32
+		has_position     i32
+		center           i32
+		resizable        i32
+		decorations      i32
+		transparent      i32
+		always_on_top    i32
+		always_on_bottom i32
+		maximized        i32
+		fullscreen       i32
+		focused          i32
+		closable         i32
+		minimizable      i32
+		maximizable      i32
+		custom_titlebar  i32
+		parent_window    voidptr
+	}
+
+	// vulpi_darwin_create_with_options builds the NSWindow/WKWebView pair with full window options.
+	fn C.vulpi_darwin_create_with_options(title &char, width i32, height i32, bridge_script &char, handler_name &char, custom_schemes_csv &char, data_dir &char, opts &C.VulpiWindowOptions, drag_drop_enabled i32, debug i32, allow_devtools_release i32, visible i32, exit_on_last i32, allow_subframes i32, automation i32, disable_preconnect i32, disable_webrtc i32, graceful_signal_quit i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &i32, ctx voidptr) voidptr
+
 	// vulpi_darwin_create_ex builds the NSWindow/WKWebView pair with extended options.
 	fn C.vulpi_darwin_create_ex(title &char, width i32, height i32, bridge_script &char, handler_name &char, custom_schemes_csv &char, data_dir &char, min_width i32, min_height i32, resizable i32, drag_drop_enabled i32, debug i32, allow_devtools_release i32, visible i32, exit_on_last i32, allow_subframes i32, automation i32, disable_preconnect i32, disable_webrtc i32, graceful_signal_quit i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, nav_cb voidptr, page_load_cb voidptr, close_cb voidptr, geo_cb voidptr, dnd_cb voidptr, harden_mask_out &i32, ctx voidptr) voidptr
 
@@ -122,6 +151,36 @@ $if darwin {
 
 	// vulpi_darwin_set_fullscreen toggles macOS fullscreen mode.
 	fn C.vulpi_darwin_set_fullscreen(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_decorations toggles NSWindow borderless vs titled style.
+	fn C.vulpi_darwin_set_decorations(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_always_on_top toggles NSFloatingWindowLevel.
+	fn C.vulpi_darwin_set_always_on_top(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_always_on_bottom pins the window below normal level.
+	fn C.vulpi_darwin_set_always_on_bottom(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_resizable toggles NSWindowStyleMaskResizable.
+	fn C.vulpi_darwin_set_resizable(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_closable toggles NSWindowStyleMaskClosable and close veto.
+	fn C.vulpi_darwin_set_closable(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_minimizable toggles NSWindowStyleMaskMiniaturizable.
+	fn C.vulpi_darwin_set_minimizable(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_maximizable toggles NSWindow zoom button and fullscreen behavior.
+	fn C.vulpi_darwin_set_maximizable(handle voidptr, enabled i32)
+
+	// vulpi_darwin_set_min_size sets NSWindow content minimum size.
+	fn C.vulpi_darwin_set_min_size(handle voidptr, w i32, h i32)
+
+	// vulpi_darwin_set_max_size sets NSWindow content maximum size.
+	fn C.vulpi_darwin_set_max_size(handle voidptr, w i32, h i32)
+
+	// vulpi_darwin_center centers the NSWindow on screen.
+	fn C.vulpi_darwin_center(handle voidptr)
 
 	// vulpi_darwin_get_geometry reads viewport size, frame size, origin, and scale.
 	fn C.vulpi_darwin_get_geometry(handle voidptr, inner_w &i32, inner_h &i32, outer_w &i32, outer_h &i32, outer_x &i32, outer_y &i32, out_scale &f64)

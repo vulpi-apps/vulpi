@@ -18,7 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <signal.h>
+#include <float.h>
 #include "menu_native.h"
+#include "window_options_native.h"
 
 // The callback returns an autoreleased NSString or NULL for deferred or ignored messages.
 typedef void *(*VulpiDarwinMessageCallback)(void *ctx, const char *text, size_t text_len, const char *origin, int is_main_frame);
@@ -607,8 +609,21 @@ typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 @property(nonatomic, assign) void *ctx;
 @end
 
+@interface VulpiWindow : NSWindow
+@end
+
+@implementation VulpiWindow
+- (BOOL)canBecomeKeyWindow {
+	return YES;
+}
+- (BOOL)canBecomeMainWindow {
+	return YES;
+}
+@end
+
 struct VulpiDarwinHandle {
 	NSWindow *window;
+	NSWindow *parentWindow;
 	NSMenu *menu;
 	NSMutableDictionary<NSString *, NSMenuItem *> *menuIdMap;
 	WKWebView *webView;
@@ -625,6 +640,12 @@ struct VulpiDarwinHandle {
 	int counted_closed;
 	int exit_on_last;
 	int running;
+	int closable;
+	int minimizable;
+	int maximizable;
+	int decorations;
+	int custom_titlebar;
+	int resizable;
 	NSStatusItem *trayItem;
 	VulpiMenuCheckToggleFn checkToggleFn;
 	void *checkToggleCtx;
@@ -681,6 +702,9 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 
 @implementation VulpiDarwinWindowDelegate
 - (BOOL)windowShouldClose:(NSWindow *)sender {
+	if (self.handle != NULL && !self.handle->closable) {
+		return NO;
+	}
 	if (self.handle != NULL && self.handle->closeCallback != NULL) {
 		if (self.handle->closeCallback(self.handle->ctx)) {
 			return NO;
@@ -743,6 +767,18 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	(void)notification;
 	if (self.handle != NULL) {
 		self.handle->closed = 1;
+		if (self.handle->window != nil) {
+			NSArray<NSWindow *> *children = [[self.handle->window childWindows] copy];
+			for (NSWindow *child in children) {
+				[self.handle->window removeChildWindow:child];
+				[child close];
+			}
+			[children release];
+			if (self.handle->parentWindow != nil) {
+				[self.handle->parentWindow removeChildWindow:self.handle->window];
+				self.handle->parentWindow = nil;
+			}
+		}
 		if (self.handle->menu != nil && [NSApp mainMenu] == self.handle->menu) {
 			[NSApp setMainMenu:nil];
 		}
@@ -1289,9 +1325,26 @@ static void vulpi_darwin_install_signal_handlers(void) {
 	});
 }
 
-void *vulpi_darwin_create_ex(const char *title, int width, int height,
+static NSUInteger vulpi_darwin_compute_style_mask(int decorations, int custom_titlebar,
+    int resizable, int closable, int minimizable) {
+	if (!decorations) {
+		NSUInteger style = NSWindowStyleMaskBorderless;
+		if (resizable) style |= NSWindowStyleMaskResizable;
+		return style;
+	}
+	NSUInteger style = NSWindowStyleMaskTitled;
+	if (closable) style |= NSWindowStyleMaskClosable;
+	if (minimizable) style |= NSWindowStyleMaskMiniaturizable;
+	if (resizable) style |= NSWindowStyleMaskResizable;
+	if (custom_titlebar) style |= NSWindowStyleMaskFullSizeContentView;
+	return style;
+}
+
+void vulpi_darwin_set_position(void *handle_ptr, int x, int y, int logical);
+
+void *vulpi_darwin_create_with_options(const char *title, int width, int height,
     const char *bridge_script, const char *handler_name, const char *custom_schemes_csv,
-    const char *data_dir, int min_width, int min_height, int resizable, int drag_drop_enabled,
+    const char *data_dir, const VulpiWindowOptions *opts_in, int drag_drop_enabled,
     int debug, int allow_devtools_release, int visible, int exit_on_last, int allow_subframes,
     int automation, int disable_preconnect, int disable_webrtc, int graceful_signal_quit,
     int max_payload_bytes, VulpiDarwinMessageCallback callback,
@@ -1299,6 +1352,18 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
     VulpiDarwinPageLoadCallback page_load_cb, VulpiDarwinCloseCallback close_cb,
     VulpiDarwinGeometryCallback geo_cb, VulpiDarwinDndCallback dnd_cb,
     int *harden_mask_out, void *ctx) {
+	VulpiWindowOptions opts;
+	memset(&opts, 0, sizeof(opts));
+	if (opts_in != NULL) {
+		opts = *opts_in;
+	} else {
+		opts.resizable = 1;
+		opts.decorations = 1;
+		opts.focused = 1;
+		opts.closable = 1;
+		opts.minimizable = 1;
+		opts.maximizable = 1;
+	}
 	vulpi_darwin_ensure_globals();
 	NSApplication *app = [NSApplication sharedApplication];
 	if (app == nil) {
@@ -1318,6 +1383,12 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	handle->geoCallback = geo_cb;
 	handle->dndCallback = dnd_cb;
 	handle->closeCallback = close_cb;
+	handle->closable = opts.closable ? 1 : 0;
+	handle->minimizable = opts.minimizable ? 1 : 0;
+	handle->maximizable = opts.maximizable ? 1 : 0;
+	handle->decorations = opts.decorations ? 1 : 0;
+	handle->custom_titlebar = opts.custom_titlebar ? 1 : 0;
+	handle->resizable = opts.resizable ? 1 : 0;
 
 	WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
 	if (data_dir != NULL && data_dir[0] != '\0') {
@@ -1410,7 +1481,7 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	if (webView == nil) {
 		if (handle->schemeHandler != nil) [handle->schemeHandler release];
 		if (handle->handlerName != nil) [handle->handlerName release];
-	if (handle->menuClosedScript != nil) [handle->menuClosedScript release];
+		if (handle->menuClosedScript != nil) [handle->menuClosedScript release];
 		[handler release];
 		free(handle);
 		return NULL;
@@ -1431,6 +1502,13 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 			(void)ex;
 		}
 	}
+	if (opts.transparent) {
+		@try {
+			[webView setValue:@NO forKey:@"drawsBackground"];
+		} @catch (NSException *ex) {
+			(void)ex;
+		}
+	}
 
 	VulpiDarwinNavDelegate *navDelegate = [[VulpiDarwinNavDelegate alloc] init];
 	navDelegate.navCallback = nav_cb;
@@ -1440,15 +1518,12 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	webView.navigationDelegate = navDelegate;
 	webView.UIDelegate = navDelegate;
 
-	NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-	    | NSWindowStyleMaskMiniaturizable;
-	if (resizable) {
-		style |= NSWindowStyleMaskResizable;
-	}
-	NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
-	                                               styleMask:style
-	                                                 backing:NSBackingStoreBuffered
-	                                                   defer:NO];
+	NSUInteger style = vulpi_darwin_compute_style_mask(handle->decorations,
+	    handle->custom_titlebar, handle->resizable, handle->closable, handle->minimizable);
+	NSWindow *window = [[VulpiWindow alloc] initWithContentRect:frame
+	                                                  styleMask:style
+	                                                    backing:NSBackingStoreBuffered
+	                                                      defer:NO];
 	if (window == nil) {
 		webView.navigationDelegate = nil;
 		webView.UIDelegate = nil;
@@ -1456,7 +1531,7 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 		[webView release];
 		if (handle->schemeHandler != nil) [handle->schemeHandler release];
 		if (handle->handlerName != nil) [handle->handlerName release];
-	if (handle->menuClosedScript != nil) [handle->menuClosedScript release];
+		if (handle->menuClosedScript != nil) [handle->menuClosedScript release];
 		[handler release];
 		free(handle);
 		return NULL;
@@ -1464,10 +1539,38 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 	// V owns the allocated window until destroy, including after red-button close.
 	[window setReleasedWhenClosed:NO];
 	handle->window = window;
-	if (min_width > 0 || min_height > 0) {
+
+	if (handle->decorations && handle->custom_titlebar) {
+		window.titlebarAppearsTransparent = YES;
+		window.titleVisibility = NSWindowTitleHidden;
+	}
+	if (opts.transparent) {
+		[window setOpaque:NO];
+		[window setBackgroundColor:[NSColor clearColor]];
+		[window setHasShadow:handle->decorations ? YES : NO];
+	}
+	NSButton *zoomBtn = [window standardWindowButton:NSWindowZoomButton];
+	if (zoomBtn != nil) {
+		[zoomBtn setEnabled:handle->maximizable ? YES : NO];
+	}
+	if (!handle->maximizable) {
+		window.collectionBehavior = (window.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenPrimary)
+		    | NSWindowCollectionBehaviorFullScreenNone;
+	}
+	if (opts.min_width > 0 || opts.min_height > 0) {
 		[window setContentMinSize:NSMakeSize(
-		    min_width > 0 ? (CGFloat)min_width : 1.0,
-		    min_height > 0 ? (CGFloat)min_height : 1.0)];
+		    opts.min_width > 0 ? (CGFloat)opts.min_width : 1.0,
+		    opts.min_height > 0 ? (CGFloat)opts.min_height : 1.0)];
+	}
+	if (opts.max_width > 0 || opts.max_height > 0) {
+		[window setContentMaxSize:NSMakeSize(
+		    opts.max_width > 0 ? (CGFloat)opts.max_width : (CGFloat)FLT_MAX,
+		    opts.max_height > 0 ? (CGFloat)opts.max_height : (CGFloat)FLT_MAX)];
+	}
+	if (opts.always_on_top) {
+		[window setLevel:NSFloatingWindowLevel];
+	} else if (opts.always_on_bottom) {
+		[window setLevel:CGWindowLevelForKey(kCGNormalWindowLevelKey) - 1];
 	}
 
 	VulpiDarwinWindowDelegate *delegate = [[VulpiDarwinWindowDelegate alloc] init];
@@ -1482,16 +1585,62 @@ void *vulpi_darwin_create_ex(const char *title, int width, int height,
 		}
 	}
 	window.contentView = webView;
-	[window center];
+	if (opts.has_position) {
+		vulpi_darwin_set_position((void *)handle, opts.x, opts.y, 1);
+	} else {
+		[window center];
+	}
+	if (opts.parent_window != NULL) {
+		NSWindow *parentWin = (NSWindow *)opts.parent_window;
+		handle->parentWindow = parentWin;
+		[parentWin addChildWindow:window ordered:NSWindowAbove];
+	}
 	if (visible) {
-		[window makeKeyAndOrderFront:nil];
-		[app activateIgnoringOtherApps:YES];
+		if (opts.focused) {
+			[window makeKeyAndOrderFront:nil];
+			[app activateIgnoringOtherApps:YES];
+		} else {
+			[window orderFront:nil];
+		}
+	}
+	if (opts.maximized && ![window isZoomed]) {
+		[window zoom:nil];
+	}
+	if (opts.fullscreen) {
+		[window toggleFullScreen:nil];
 	}
 	@synchronized (g_darwin_live_handles) {
 		[g_darwin_live_handles addObject:[NSValue valueWithPointer:handle]];
 	}
 	g_darwin_open_windows++;
 	return (void *)handle;
+}
+
+void *vulpi_darwin_create_ex(const char *title, int width, int height,
+    const char *bridge_script, const char *handler_name, const char *custom_schemes_csv,
+    const char *data_dir, int min_width, int min_height, int resizable, int drag_drop_enabled,
+    int debug, int allow_devtools_release, int visible, int exit_on_last, int allow_subframes,
+    int automation, int disable_preconnect, int disable_webrtc, int graceful_signal_quit,
+    int max_payload_bytes, VulpiDarwinMessageCallback callback,
+    VulpiDarwinSchemeCallback scheme_cb, VulpiDarwinNavCallback nav_cb,
+    VulpiDarwinPageLoadCallback page_load_cb, VulpiDarwinCloseCallback close_cb,
+    VulpiDarwinGeometryCallback geo_cb, VulpiDarwinDndCallback dnd_cb,
+    int *harden_mask_out, void *ctx) {
+	VulpiWindowOptions opts;
+	memset(&opts, 0, sizeof(opts));
+	opts.min_width = min_width;
+	opts.min_height = min_height;
+	opts.resizable = resizable;
+	opts.decorations = 1;
+	opts.focused = 1;
+	opts.closable = 1;
+	opts.minimizable = 1;
+	opts.maximizable = 1;
+	return vulpi_darwin_create_with_options(title, width, height, bridge_script, handler_name,
+	    custom_schemes_csv, data_dir, &opts, drag_drop_enabled, debug, allow_devtools_release,
+	    visible, exit_on_last, allow_subframes, automation, disable_preconnect, disable_webrtc,
+	    graceful_signal_quit, max_payload_bytes, callback, scheme_cb, nav_cb, page_load_cb,
+	    close_cb, geo_cb, dnd_cb, harden_mask_out, ctx);
 }
 
 // vulpi_darwin_create builds NSApp, NSWindow and WKWebView, registers
@@ -1885,6 +2034,108 @@ void vulpi_darwin_set_fullscreen(void *handle_ptr, int enabled) {
 	if ((enabled ? 1 : 0) != cur) {
 		[handle->window toggleFullScreen:nil];
 	}
+}
+
+void vulpi_darwin_set_decorations(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	handle->decorations = enabled ? 1 : 0;
+	NSString *savedTitle = [handle->window.title copy];
+	NSUInteger style = vulpi_darwin_compute_style_mask(handle->decorations,
+	    handle->custom_titlebar, handle->resizable, handle->closable, handle->minimizable);
+	if (handle->window.styleMask & NSWindowStyleMaskFullScreen) {
+		style |= NSWindowStyleMaskFullScreen;
+	}
+	[handle->window setStyleMask:style];
+	if (savedTitle != nil) {
+		handle->window.title = savedTitle;
+		[savedTitle release];
+	}
+	NSButton *zoomBtn = [handle->window standardWindowButton:NSWindowZoomButton];
+	if (zoomBtn != nil) {
+		[zoomBtn setEnabled:handle->maximizable ? YES : NO];
+	}
+}
+
+void vulpi_darwin_set_always_on_top(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	[handle->window setLevel:enabled ? NSFloatingWindowLevel : NSNormalWindowLevel];
+}
+
+void vulpi_darwin_set_always_on_bottom(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	[handle->window setLevel:enabled ? (CGWindowLevelForKey(kCGNormalWindowLevelKey) - 1) : NSNormalWindowLevel];
+}
+
+void vulpi_darwin_set_resizable(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	handle->resizable = enabled ? 1 : 0;
+	NSUInteger style = handle->window.styleMask;
+	if (enabled) style |= NSWindowStyleMaskResizable;
+	else style &= ~NSWindowStyleMaskResizable;
+	[handle->window setStyleMask:style];
+}
+
+void vulpi_darwin_set_closable(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	handle->closable = enabled ? 1 : 0;
+	NSUInteger style = handle->window.styleMask;
+	if (enabled) style |= NSWindowStyleMaskClosable;
+	else style &= ~NSWindowStyleMaskClosable;
+	[handle->window setStyleMask:style];
+	NSButton *btn = [handle->window standardWindowButton:NSWindowCloseButton];
+	if (btn != nil) [btn setEnabled:enabled ? YES : NO];
+}
+
+void vulpi_darwin_set_minimizable(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	handle->minimizable = enabled ? 1 : 0;
+	NSUInteger style = handle->window.styleMask;
+	if (enabled) style |= NSWindowStyleMaskMiniaturizable;
+	else style &= ~NSWindowStyleMaskMiniaturizable;
+	[handle->window setStyleMask:style];
+	NSButton *btn = [handle->window standardWindowButton:NSWindowMiniaturizeButton];
+	if (btn != nil) [btn setEnabled:enabled ? YES : NO];
+}
+
+void vulpi_darwin_set_maximizable(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	handle->maximizable = enabled ? 1 : 0;
+	NSButton *btn = [handle->window standardWindowButton:NSWindowZoomButton];
+	if (btn != nil) [btn setEnabled:enabled ? YES : NO];
+	if (enabled) {
+		handle->window.collectionBehavior = (handle->window.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenNone)
+		    | NSWindowCollectionBehaviorFullScreenPrimary;
+	} else {
+		handle->window.collectionBehavior = (handle->window.collectionBehavior & ~NSWindowCollectionBehaviorFullScreenPrimary)
+		    | NSWindowCollectionBehaviorFullScreenNone;
+	}
+}
+
+void vulpi_darwin_set_min_size(void *handle_ptr, int w, int h) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	[handle->window setContentMinSize:NSMakeSize(w > 0 ? (CGFloat)w : 1.0, h > 0 ? (CGFloat)h : 1.0)];
+}
+
+void vulpi_darwin_set_max_size(void *handle_ptr, int w, int h) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	[handle->window setContentMaxSize:NSMakeSize(
+	    w > 0 ? (CGFloat)w : (CGFloat)FLT_MAX,
+	    h > 0 ? (CGFloat)h : (CGFloat)FLT_MAX)];
+}
+
+void vulpi_darwin_center(void *handle_ptr) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->window == nil) return;
+	[handle->window center];
 }
 
 void vulpi_darwin_get_geometry(void *handle_ptr, int *inner_w, int *inner_h,

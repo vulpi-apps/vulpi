@@ -256,6 +256,26 @@ pub fn (mut a App) emit(name string, payload string) !int {
 	return handlers.len
 }
 
+// emit_to_window delivers an event targeted at the window with `label` when
+// backed by `WebviewBackend`, and also runs any matching V event handlers.
+pub fn (mut a App) emit_to_window(label string, name string, payload string) !int {
+	if label.trim_space() == '' {
+		return error('vulpi.runtime: emit_to_window requires a non-empty label')
+	}
+	if mut a.backend is WebviewBackend {
+		a.backend.emit_to_label(label, name, payload)!
+	}
+	handlers := a.handlers[name] or { return 0 }
+	ev := Event{
+		name:    name
+		payload: payload
+	}
+	for handler in handlers {
+		handler(ev)!
+	}
+	return handlers.len
+}
+
 // run drives `.init` to `.running`: it creates the main window through
 // the backend and records its id. It does not block on a native event
 // loop. It returns an error from any other state, and leaves the app

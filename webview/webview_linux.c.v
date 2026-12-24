@@ -470,8 +470,64 @@ fn C.vulpi_gtk_add_user_script_allowlist(manager voidptr, source &char, all_fram
 // vulpi_gtk_install_content_rules compiles and installs a Content Rule List asynchronously.
 fn C.vulpi_gtk_install_content_rules(manager voidptr, store_dir &char, identifier &char, rules_json &char, ready_cb voidptr, user_data voidptr)
 
+// C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
+pub struct C.VulpiWindowOptions {
+pub mut:
+	min_width        i32
+	min_height       i32
+	max_width        i32
+	max_height       i32
+	x                i32
+	y                i32
+	has_position     i32
+	center           i32
+	resizable        i32
+	decorations      i32
+	transparent      i32
+	always_on_top    i32
+	always_on_bottom i32
+	maximized        i32
+	fullscreen       i32
+	focused          i32
+	closable         i32
+	minimizable      i32
+	maximizable      i32
+	custom_titlebar  i32
+	parent_window    voidptr
+}
+
 // vulpi_gtk_set_window_constraints configures min width/height and resizability.
 fn C.vulpi_gtk_set_window_constraints(window voidptr, min_w i32, min_h i32, resizable i32)
+
+// vulpi_gtk_set_size_constraints configures min and max window geometry hints.
+fn C.vulpi_gtk_set_size_constraints(window voidptr, min_w i32, min_h i32, max_w i32, max_h i32)
+
+// vulpi_gtk_apply_window_options applies creation-time window options to GTK3/WebKitGTK.
+fn C.vulpi_gtk_apply_window_options(window voidptr, view voidptr, opts &C.VulpiWindowOptions)
+
+// vulpi_gtk_set_decorations toggles GTK window chrome borders and titlebar.
+fn C.vulpi_gtk_set_decorations(window voidptr, enabled i32)
+
+// vulpi_gtk_set_always_on_top toggles always-on-top on X11 (returns 0 on Wayland).
+fn C.vulpi_gtk_set_always_on_top(window voidptr, enabled i32) i32
+
+// vulpi_gtk_set_always_on_bottom toggles always-on-bottom on X11 (returns 0 on Wayland).
+fn C.vulpi_gtk_set_always_on_bottom(window voidptr, enabled i32) i32
+
+// vulpi_gtk_set_resizable toggles GTK window resizability.
+fn C.vulpi_gtk_set_resizable(window voidptr, enabled i32)
+
+// vulpi_gtk_set_closable toggles GTK window deletable state.
+fn C.vulpi_gtk_set_closable(window voidptr, enabled i32)
+
+// vulpi_gtk_set_wm_functions configures X11 Motif WM functions (returns 0 on Wayland).
+fn C.vulpi_gtk_set_wm_functions(window voidptr, resizable i32, minimizable i32, maximizable i32, closable i32) i32
+
+// vulpi_gtk_center centers the window on X11 (returns 0 on Wayland).
+fn C.vulpi_gtk_center(window voidptr) i32
+
+// vulpi_gtk_is_wayland_window reports whether `window` runs on Wayland (1/0).
+fn C.vulpi_gtk_is_wayland_window(window voidptr) i32
 
 // vulpi_gtk_is_focused reports whether `window` is currently active (1/0).
 fn C.vulpi_gtk_is_focused(window voidptr) i32

@@ -336,3 +336,49 @@ fn test_manifest_json_decode_error_omits_secret_snippets() {
 	assert !err_msg.contains('api_secret')
 	assert !err_msg.contains('broken_token')
 }
+
+fn test_window_create_policy_manifest_parsing_and_matching() {
+	raw := '{
+		"id": "dev.vulpi.multi",
+		"windows": [
+			{
+				"id": "main",
+				"url": "vulpi://app/index.html",
+				"allow": [
+					{
+						"command": "window.create",
+						"origins": ["vulpi://app"],
+						"allowed_labels": ["settings", "preview-*"],
+						"allowed_urls": ["vulpi://app/settings", "vulpi://app/preview/"]
+					}
+				]
+			},
+			{
+				"id": "settings",
+				"url": "vulpi://app/settings",
+				"allow": [{ "command": "storage.get", "origins": ["vulpi://app"] }]
+			}
+		]
+	}'
+	cfg := load_manifest_json(raw)!
+	main_pol := cfg.window_create_policy_for('main')
+	assert main_pol.is_label_allowed('settings')
+	assert main_pol.is_label_allowed('preview-1')
+	assert !main_pol.is_label_allowed('admin')
+	assert main_pol.is_url_allowed('vulpi://app/settings')
+	assert main_pol.is_url_allowed('vulpi://app/preview/doc-42')
+	assert !main_pol.is_url_allowed('https://evil.example/')
+	assert !main_pol.is_url_allowed('javascript:alert(1)')
+
+	// Secondary window has no window.create policy (deny by default).
+	settings_pol := cfg.window_create_policy_for('settings')
+	assert !settings_pol.is_label_allowed('settings')
+	assert !settings_pol.is_url_allowed('vulpi://app/settings')
+
+	// Per-window permissions are isolated by label.
+	perms := cfg.to_permission_set()
+	assert perms.check('window.create', 'main', 'vulpi://app')
+	assert !perms.check('window.create', 'settings', 'vulpi://app')
+	assert perms.check('storage.get', 'settings', 'vulpi://app')
+	assert !perms.check('storage.get', 'main', 'vulpi://app')
+}

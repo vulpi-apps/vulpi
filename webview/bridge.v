@@ -158,7 +158,13 @@ fn validate_bridge_message(msg ipc.Message) !ipc.Message {
 	if msg.command == '' {
 		return error('webview: bridge message has an empty command')
 	}
-	return msg
+	// Strip any untrusted caller-supplied window/origin fields; only native
+	// bridge dispatch may stamp authenticated window identity.
+	return ipc.Message{
+		id:      msg.id
+		command: msg.command
+		payload: msg.payload
+	}
 }
 
 // extract_bridge_message_id extracts the `"id"` field from the leading bytes
@@ -331,7 +337,14 @@ pub fn handle_bridge_message_with_limits(raw string, router ipc.Router, perms ca
 			error_msg: capability_denied_error_msg(msg.command, &router)
 		}
 	}
-	result := router.dispatch(msg) or {
+	scoped_msg := ipc.Message{
+		id:      msg.id
+		command: msg.command
+		payload: msg.payload
+		window:  window
+		origin:  origin
+	}
+	result := router.dispatch(scoped_msg) or {
 		return BridgeOutcome{
 			id:        msg.id
 			error_msg: err.msg()
@@ -396,9 +409,16 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 			error_msg: capability_denied_error_msg(msg.command, ctx.router)
 		}
 	}
+	scoped_msg := ipc.Message{
+		id:      msg.id
+		command: msg.command
+		payload: msg.payload
+		window:  ctx.window
+		origin:  effective_origin
+	}
 	if ctx.dispatch_queue != unsafe { nil } && ctx.eval_script_fn != unsafe { nil } {
 		mut q := unsafe { ctx.dispatch_queue }
-		q.submit_with_data(msg, 0, voidptr(ctx), on_bridge_queue_reply) or {
+		q.submit_with_data(scoped_msg, 0, voidptr(ctx), on_bridge_queue_reply) or {
 			return BridgeOutcome{
 				id:        msg.id
 				error_msg: err.msg()
@@ -406,7 +426,7 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 		}
 		return BridgeOutcome{}
 	}
-	result := ctx.router.dispatch(msg) or {
+	result := ctx.router.dispatch(scoped_msg) or {
 		return BridgeOutcome{
 			id:        msg.id
 			error_msg: err.msg()

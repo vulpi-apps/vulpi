@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <string.h>
 #include <webkit2/webkit2.h>
+#include "window_options_native.h"
 
 static gboolean vulpi_gtk_supports_reply(void) {
     guint maj = webkit_get_major_version();
@@ -1484,16 +1485,213 @@ static void vulpi_gtk_install_content_rules(void *manager_ptr, const char *store
 
 // --- Window control, multi-monitor, DPI scale, and GDK backend helpers ---
 
+static int vulpi_gtk_is_wayland_window(void *win_ptr) {
+    GdkDisplay *display = win_ptr != NULL
+        ? gtk_widget_get_display(GTK_WIDGET(win_ptr))
+        : gdk_display_get_default();
+    if (display == NULL) return 0;
+    const char *type_name = G_OBJECT_TYPE_NAME(display);
+    return (type_name != NULL && strstr(type_name, "Wayland") != NULL) ? 1 : 0;
+}
+
+static gboolean vulpi_gtk_on_transparent_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
+    (void)widget;
+    (void)data;
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+    return FALSE;
+}
+
+static void vulpi_gtk_apply_wm_functions_now(GtkWidget *widget, gpointer data) {
+    (void)data;
+    if (widget == NULL) return;
+    GdkWindow *gdk_win = gtk_widget_get_window(widget);
+    if (gdk_win == NULL) return;
+    gpointer raw = g_object_get_data(G_OBJECT(widget), "vulpi-wm-funcs");
+    GdkWMFunction funcs = (GdkWMFunction)(guintptr)raw;
+    if (funcs != 0) {
+        gdk_window_set_functions(gdk_win, funcs);
+    }
+}
+
+static int vulpi_gtk_set_wm_functions(void *win_ptr, int resizable, int minimizable,
+    int maximizable, int closable) {
+    if (win_ptr == NULL) return 0;
+    if (vulpi_gtk_is_wayland_window(win_ptr)) return 0;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkWMFunction funcs = GDK_FUNC_MOVE;
+    if (resizable) funcs = (GdkWMFunction)(funcs | GDK_FUNC_RESIZE);
+    if (minimizable) funcs = (GdkWMFunction)(funcs | GDK_FUNC_MINIMIZE);
+    if (maximizable) funcs = (GdkWMFunction)(funcs | GDK_FUNC_MAXIMIZE);
+    if (closable) funcs = (GdkWMFunction)(funcs | GDK_FUNC_CLOSE);
+    g_object_set_data(G_OBJECT(widget), "vulpi-wm-funcs", (gpointer)(guintptr)funcs);
+    if (gtk_widget_get_realized(widget)) {
+        vulpi_gtk_apply_wm_functions_now(widget, NULL);
+    } else if (g_object_get_data(G_OBJECT(widget), "vulpi-wm-funcs-hooked") == NULL) {
+        g_object_set_data(G_OBJECT(widget), "vulpi-wm-funcs-hooked", GINT_TO_POINTER(1));
+        g_signal_connect(widget, "realize", G_CALLBACK(vulpi_gtk_apply_wm_functions_now), NULL);
+    }
+    return 1;
+}
+
+static void vulpi_gtk_set_size_constraints(void *win_ptr, int min_w, int min_h,
+    int max_w, int max_h) {
+    if (win_ptr == NULL) return;
+    GtkWindow *window = GTK_WINDOW(win_ptr);
+    GdkGeometry geom;
+    memset(&geom, 0, sizeof(geom));
+    GdkWindowHints mask = (GdkWindowHints)0;
+    if (min_w > 0 || min_h > 0) {
+        geom.min_width = min_w > 0 ? min_w : 1;
+        geom.min_height = min_h > 0 ? min_h : 1;
+        mask = (GdkWindowHints)(mask | GDK_HINT_MIN_SIZE);
+    }
+    if (max_w > 0 || max_h > 0) {
+        geom.max_width = max_w > 0 ? max_w : 32767;
+        geom.max_height = max_h > 0 ? max_h : 32767;
+        mask = (GdkWindowHints)(mask | GDK_HINT_MAX_SIZE);
+    }
+    gtk_window_set_geometry_hints(window, NULL, &geom, mask);
+}
+
 static void vulpi_gtk_set_window_constraints(void *win_ptr, int min_w, int min_h, int resizable) {
     if (win_ptr == NULL) return;
     GtkWindow *window = GTK_WINDOW(win_ptr);
     gtk_window_set_resizable(window, resizable != 0 ? TRUE : FALSE);
     if (min_w > 0 || min_h > 0) {
-        GdkGeometry geom;
-        memset(&geom, 0, sizeof(geom));
-        geom.min_width = min_w > 0 ? min_w : 1;
-        geom.min_height = min_h > 0 ? min_h : 1;
-        gtk_window_set_geometry_hints(window, NULL, &geom, GDK_HINT_MIN_SIZE);
+        vulpi_gtk_set_size_constraints(win_ptr, min_w, min_h, 0, 0);
+    }
+}
+
+static void vulpi_gtk_set_decorations(void *win_ptr, int enabled) {
+    if (win_ptr == NULL) return;
+    gtk_window_set_decorated(GTK_WINDOW(win_ptr), enabled != 0 ? TRUE : FALSE);
+}
+
+static int vulpi_gtk_set_always_on_top(void *win_ptr, int enabled) {
+    if (win_ptr == NULL || vulpi_gtk_is_wayland_window(win_ptr)) return 0;
+    if (enabled) {
+        gtk_window_set_keep_below(GTK_WINDOW(win_ptr), FALSE);
+    }
+    gtk_window_set_keep_above(GTK_WINDOW(win_ptr), enabled != 0 ? TRUE : FALSE);
+    return 1;
+}
+
+static int vulpi_gtk_set_always_on_bottom(void *win_ptr, int enabled) {
+    if (win_ptr == NULL || vulpi_gtk_is_wayland_window(win_ptr)) return 0;
+    if (enabled) {
+        gtk_window_set_keep_above(GTK_WINDOW(win_ptr), FALSE);
+    }
+    gtk_window_set_keep_below(GTK_WINDOW(win_ptr), enabled != 0 ? TRUE : FALSE);
+    return 1;
+}
+
+static void vulpi_gtk_set_resizable(void *win_ptr, int enabled) {
+    if (win_ptr == NULL) return;
+    gtk_window_set_resizable(GTK_WINDOW(win_ptr), enabled != 0 ? TRUE : FALSE);
+}
+
+static void vulpi_gtk_set_closable(void *win_ptr, int enabled) {
+    if (win_ptr == NULL) return;
+    gtk_window_set_deletable(GTK_WINDOW(win_ptr), enabled != 0 ? TRUE : FALSE);
+}
+
+static int vulpi_gtk_center(void *win_ptr) {
+    if (win_ptr == NULL || vulpi_gtk_is_wayland_window(win_ptr)) return 0;
+    GtkWindow *window = GTK_WINDOW(win_ptr);
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    GdkMonitor *mon = NULL;
+    if (display != NULL) {
+        GdkWindow *gdk_win = gtk_widget_get_window(widget);
+        if (gdk_win != NULL) {
+            mon = gdk_display_get_monitor_at_window(display, gdk_win);
+        }
+        if (mon == NULL) {
+            mon = gdk_display_get_primary_monitor(display);
+        }
+        if (mon == NULL && gdk_display_get_n_monitors(display) > 0) {
+            mon = gdk_display_get_monitor(display, 0);
+        }
+    }
+    if (mon != NULL) {
+        GdkRectangle work;
+        gdk_monitor_get_workarea(mon, &work);
+        int w = 0, h = 0;
+        gtk_window_get_size(window, &w, &h);
+        if (w <= 0 || h <= 0) {
+            gtk_window_get_default_size(window, &w, &h);
+        }
+        int cx = work.x + (work.width - w) / 2;
+        int cy = work.y + (work.height - h) / 2;
+        gtk_window_move(window, cx, cy);
+        return 1;
+    }
+    gtk_window_set_position(window, GTK_WIN_POS_CENTER);
+    return 1;
+}
+
+static void vulpi_gtk_apply_window_options(void *win_ptr, void *view_ptr,
+    const VulpiWindowOptions *opts) {
+    if (win_ptr == NULL || opts == NULL) return;
+    GtkWindow *window = GTK_WINDOW(win_ptr);
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+
+    if (opts->transparent) {
+        GdkScreen *screen = gtk_widget_get_screen(widget);
+        GdkVisual *visual = screen != NULL ? gdk_screen_get_rgba_visual(screen) : NULL;
+        if (visual != NULL) {
+            gtk_widget_set_visual(widget, visual);
+        }
+        gtk_widget_set_app_paintable(widget, TRUE);
+        g_signal_connect(widget, "draw", G_CALLBACK(vulpi_gtk_on_transparent_draw), NULL);
+        if (view_ptr != NULL) {
+            GdkRGBA clear_bg = { 0.0, 0.0, 0.0, 0.0 };
+            webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view_ptr), &clear_bg);
+        }
+    }
+
+    int effective_decorations = (opts->decorations && !opts->custom_titlebar) ? 1 : 0;
+    gtk_window_set_decorated(window, effective_decorations != 0 ? TRUE : FALSE);
+    gtk_window_set_resizable(window, opts->resizable != 0 ? TRUE : FALSE);
+    gtk_window_set_deletable(window, opts->closable != 0 ? TRUE : FALSE);
+    gtk_window_set_focus_on_map(window, opts->focused != 0 ? TRUE : FALSE);
+
+    if (opts->min_width > 0 || opts->min_height > 0 || opts->max_width > 0 || opts->max_height > 0) {
+        vulpi_gtk_set_size_constraints(win_ptr, opts->min_width, opts->min_height,
+            opts->max_width, opts->max_height);
+    }
+
+    if (!opts->minimizable || !opts->maximizable || !opts->closable || !opts->resizable) {
+        vulpi_gtk_set_wm_functions(win_ptr, opts->resizable, opts->minimizable,
+            opts->maximizable, opts->closable);
+    }
+
+    if (opts->parent_window != NULL && GTK_IS_WINDOW(opts->parent_window)) {
+        gtk_window_set_transient_for(window, GTK_WINDOW(opts->parent_window));
+        gtk_window_set_destroy_with_parent(window, TRUE);
+    }
+
+    if (opts->always_on_top) {
+        vulpi_gtk_set_always_on_top(win_ptr, 1);
+    } else if (opts->always_on_bottom) {
+        vulpi_gtk_set_always_on_bottom(win_ptr, 1);
+    }
+
+    if (opts->has_position) {
+        gtk_window_move(window, opts->x, opts->y);
+    } else if (opts->center) {
+        vulpi_gtk_center(win_ptr);
+    }
+
+    if (opts->maximized) {
+        gtk_window_maximize(window);
+    }
+    if (opts->fullscreen) {
+        gtk_window_fullscreen(window);
     }
 }
 

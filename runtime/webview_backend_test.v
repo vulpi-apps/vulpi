@@ -273,7 +273,7 @@ fn test_webview_backend_wires_desktop_host_and_full_track_c_and_dez_shutdown() {
 	wb.bind_window_adapters(ads)
 	ads.register_with_specs(mut wb.router)!
 
-	assert wb.router.specs().len == 136
+	assert wb.router.specs().len == 150
 	for cmd in [adapters.command_menu_set, adapters.command_dialog_open,
 		adapters.command_notification_show, adapters.command_file_drop_dragged_paths,
 		adapters.command_file_drop_grant_paths, adapters.command_clipboard_read_text,
@@ -1077,4 +1077,321 @@ fn test_ipc_bin_invoke_enforces_origin_perms_token_limits_and_preserves_body() !
 	})
 	assert iframe_dest_resp.status == 403
 	assert iframe_dest_resp.headers['X-Vulpi-Error-Code'] or { '' } == 'ipc_bin_forbidden_child_frame'
+}
+
+@[heap]
+struct MockMultiNativeState {
+mut:
+	events           []string
+	closed           bool
+	decorations      bool = true
+	always_on_top    bool
+	always_on_bottom bool
+	resizable        bool = true
+	closable         bool = true
+	minimizable      bool = true
+	maximizable      bool = true
+	min_w            int
+	min_h            int
+	max_w            int
+	max_h            int
+	centered         bool
+	icon_path        string
+	wayland_unsup    bool
+}
+
+struct MockMultiNativeView {
+mut:
+	st &MockMultiNativeState = &MockMultiNativeState{}
+}
+
+fn (v MockMultiNativeView) navigate(_url string) ! {}
+
+fn (v MockMultiNativeView) eval(js string) ! {
+	mut st := unsafe { v.st }
+	st.events << js
+}
+
+fn (v MockMultiNativeView) set_title(_title string) ! {}
+
+fn (v MockMultiNativeView) set_menu(_items []webview.MenuItem) ! {}
+
+fn (v MockMultiNativeView) show_context_menu(_items []webview.MenuItem) ! {}
+
+fn (mut v MockMultiNativeView) close() {
+	v.st.closed = true
+}
+
+fn (v MockMultiNativeView) set_decorations(enabled bool) ! {
+	mut st := unsafe { v.st }
+	st.decorations = enabled
+}
+
+fn (v MockMultiNativeView) set_always_on_top(enabled bool) ! {
+	mut st := unsafe { v.st }
+	if st.wayland_unsup {
+		return webview.UnsupportedError{
+			message: 'webview: set_always_on_top is unsupported on Wayland'
+		}
+	}
+	st.always_on_top = enabled
+}
+
+fn (v MockMultiNativeView) set_always_on_bottom(enabled bool) ! {
+	mut st := unsafe { v.st }
+	if st.wayland_unsup {
+		return webview.UnsupportedError{
+			message: 'webview: set_always_on_bottom is unsupported on Wayland'
+		}
+	}
+	st.always_on_bottom = enabled
+}
+
+fn (v MockMultiNativeView) set_resizable(enabled bool) ! {
+	mut st := unsafe { v.st }
+	st.resizable = enabled
+}
+
+fn (v MockMultiNativeView) set_closable(enabled bool) ! {
+	mut st := unsafe { v.st }
+	st.closable = enabled
+}
+
+fn (v MockMultiNativeView) set_minimizable(enabled bool) ! {
+	mut st := unsafe { v.st }
+	st.minimizable = enabled
+}
+
+fn (v MockMultiNativeView) set_maximizable(enabled bool) ! {
+	mut st := unsafe { v.st }
+	st.maximizable = enabled
+}
+
+fn (v MockMultiNativeView) set_min_size(w int, h int) ! {
+	mut st := unsafe { v.st }
+	st.min_w = w
+	st.min_h = h
+}
+
+fn (v MockMultiNativeView) set_max_size(w int, h int) ! {
+	mut st := unsafe { v.st }
+	st.max_w = w
+	st.max_h = h
+}
+
+fn (v MockMultiNativeView) set_icon(icon webview.WindowIcon) ! {
+	mut st := unsafe { v.st }
+	st.icon_path = icon.path
+}
+
+fn (v MockMultiNativeView) center() ! {
+	mut st := unsafe { v.st }
+	if st.wayland_unsup {
+		return webview.UnsupportedError{
+			message: 'webview: center is unsupported on Wayland'
+		}
+	}
+	st.centered = true
+}
+
+// test_multi_window_identity_permissions_routes_parent_close_and_label_events covers
+// all four acceptance criteria of `#260` plus native option forwarding from `#261`.
+fn test_multi_window_identity_permissions_routes_parent_close_and_label_events() {
+	manifest_json := '{
+		"id": "dev.vulpi.multi",
+		"windows": [
+			{
+				"id": "main",
+				"title": "Main Window",
+				"url": "vulpi://app/main",
+				"allow": [
+					{ "command": "notes.delete", "origins": ["vulpi://app"] },
+					{
+						"command": "window.create",
+						"origins": ["vulpi://app"],
+						"allowed_labels": ["settings", "preview-*"],
+						"allowed_urls": ["vulpi://app/settings", "vulpi://app/preview/"]
+					}
+				]
+			},
+			{
+				"id": "settings",
+				"title": "Settings Window",
+				"url": "vulpi://app/settings",
+				"allow": [
+					{ "command": "settings.save", "origins": ["vulpi://app"] }
+				]
+			}
+		]
+	}'
+	mut wb := new_webview_backend(WebviewBackendConfig{
+		manifest_json: manifest_json
+	})!
+	wb.register_command('notes.delete', fn (_msg ipc.Message) !string {
+		return 'deleted'
+	})
+	wb.register_command('settings.save', fn (_msg ipc.Message) !string {
+		return 'saved'
+	})
+
+	// 1. Per-window config builds separate URLs, titles, and native options (`#260`, `#261`).
+	main_cfg := wb.build_webview_config_for(WindowCreateOptions{
+		label:       'main'
+		decorations: true
+		transparent: false
+	})!
+	assert main_cfg.url == 'vulpi://app/main'
+	assert main_cfg.title == 'Main Window'
+	assert main_cfg.permission_window == 'main'
+
+	settings_cfg := wb.build_webview_config_for(WindowCreateOptions{
+		label:           'settings'
+		url:             'vulpi://app/settings?tab=privacy'
+		decorations:     false
+		transparent:     true
+		always_on_top:   true
+		focused:         false
+		closable:        false
+		minimizable:     false
+		maximizable:     false
+		min_width:       300
+		min_height:      200
+		max_width:       900
+		max_height:      700
+		custom_titlebar: true
+	})!
+	assert settings_cfg.url == 'vulpi://app/settings?tab=privacy'
+	assert settings_cfg.permission_window == 'settings'
+	assert !settings_cfg.decorations
+	assert settings_cfg.transparent
+	assert settings_cfg.always_on_top
+	assert !settings_cfg.focused
+	assert !settings_cfg.closable
+	assert !settings_cfg.minimizable
+	assert !settings_cfg.maximizable
+	assert settings_cfg.min_width == 300 && settings_cfg.max_width == 900
+	assert settings_cfg.custom_titlebar
+
+	// 2. Two windows with different labels get different permissions: a command allowed
+	//    in `main` is denied in `settings`, and vice versa.
+	main_perms := wb.permissions_for_label('main')
+	settings_perms := wb.permissions_for_label('settings')
+	out_main_del := webview.handle_bridge_message('{"id":"1","command":"notes.delete","payload":""}',
+		wb.router, main_perms, 'main', 'vulpi://app')
+	assert out_main_del.ok && out_main_del.result == 'deleted'
+	out_settings_del := webview.handle_bridge_message('{"id":"2","command":"notes.delete","payload":""}',
+		wb.router, settings_perms, 'settings', 'vulpi://app')
+	assert !out_settings_del.ok && out_settings_del.error_msg.contains('capability denied')
+
+	out_settings_save := webview.handle_bridge_message('{"id":"3","command":"settings.save","payload":""}',
+		wb.router, settings_perms, 'settings', 'vulpi://app')
+	assert out_settings_save.ok && out_settings_save.result == 'saved'
+	out_main_save := webview.handle_bridge_message('{"id":"4","command":"settings.save","payload":""}',
+		wb.router, main_perms, 'main', 'vulpi://app')
+	assert !out_main_save.ok && out_main_save.error_msg.contains('capability denied')
+
+	// 3. Manifest window.create policy allows declared labels/URLs and denies undeclared ones.
+	wb.validate_page_window_create('main', 'settings', 'vulpi://app/settings')!
+	wb.validate_page_window_create('main', 'preview-1', 'vulpi://app/preview/42')!
+	mut bad_lbl := false
+	wb.validate_page_window_create('main', 'rogue', 'vulpi://app/settings') or { bad_lbl = true }
+	assert bad_lbl
+	mut bad_url := false
+	wb.validate_page_window_create('main', 'settings', 'https://evil.example/') or { bad_url = true }
+	assert bad_url
+
+	// 4. Register mock native views for `main` (id=1) and child `settings` (id=2) to test
+	//    duplicate label rejection, label-targeted events, runtime setters, and child-closes-with-parent.
+	main_st := &MockMultiNativeState{}
+	settings_st := &MockMultiNativeState{}
+	main_view := MockMultiNativeView{
+		st: main_st
+	}
+	settings_view := MockMultiNativeView{
+		st: settings_st
+	}
+	wb.views[1] = main_view
+	wb.windows[1] = window.new_window(window.WindowConfig{ label: 'main', title: 'Main' })!
+	wb.labels[1] = 'main'
+	wb.label_to_id['main'] = 1
+	wb.window_urls[1] = 'vulpi://app/main'
+	wb.window_perms[1] = main_perms
+
+	wb.views[2] = settings_view
+	wb.windows[2] = window.new_window(window.WindowConfig{
+		label:     'settings'
+		title:     'Settings'
+		parent_id: 1
+	})!
+	wb.labels[2] = 'settings'
+	wb.label_to_id['settings'] = 2
+	wb.window_urls[2] = 'vulpi://app/settings'
+	wb.window_perms[2] = settings_perms
+	wb.parent_ids[2] = 1
+	wb.child_ids[1] = [2]
+
+	// Duplicate label rejection.
+	mut dup_rejected := false
+	wb.create_window_with(WindowCreateOptions{
+		label: 'settings'
+		title: 'Dup'
+	}) or { dup_rejected = err.msg().contains('duplicate window label') }
+	assert dup_rejected
+
+	// list_windows & window_by_label.
+	listed := wb.list_windows()
+	assert listed.len == 2
+	assert listed[0].label == 'main' && listed[1].label == 'settings'
+	assert listed[1].parent_id == 1 && listed[1].parent_label == 'main'
+	got_set := wb.window_by_label('settings') or { panic('expected settings window') }
+	assert got_set.window_id == 2 && got_set.url == 'vulpi://app/settings'
+
+	// Events target a window by label (reaches `settings`, NOT `main`).
+	wb.emit_to_label('settings', 'theme:changed', '{"dark":true}')!
+	assert settings_st.events.len == 1
+	assert settings_st.events[0].contains('theme:changed')
+	assert main_st.events.len == 0
+
+	// Runtime setters update both native view and window state.
+	wb.set_window_decorations(2, false)!
+	wb.set_window_always_on_top(2, true)!
+	wb.set_window_always_on_bottom(2, true)!
+	wb.set_window_resizable(2, false)!
+	wb.set_window_closable(2, false)!
+	wb.set_window_minimizable(2, false)!
+	wb.set_window_maximizable(2, false)!
+	wb.set_min_size(2, 250, 180)!
+	wb.set_max_size(2, 800, 600)!
+	wb.set_window_icon(2, webview.WindowIcon{ path: '/tmp/app.png' })!
+	wb.center_window(2)!
+	assert !settings_st.decorations && settings_st.always_on_top && settings_st.always_on_bottom
+	assert !settings_st.resizable && !settings_st.closable && !settings_st.minimizable
+		&& !settings_st.maximizable
+	assert settings_st.min_w == 250 && settings_st.min_h == 180 && settings_st.max_w == 800
+		&& settings_st.max_h == 600
+	assert settings_st.icon_path == '/tmp/app.png' && settings_st.centered
+
+	// UnsupportedError propagates cleanly for unsupported Wayland operations.
+	wb.views[3] = MockMultiNativeView{
+		st: &MockMultiNativeState{
+			wayland_unsup: true
+		}
+	}
+	wb.windows[3] = window.new_window(window.WindowConfig{ label: 'wl', title: 'WL' })!
+	wb.labels[3] = 'wl'
+	wb.label_to_id['wl'] = 3
+	mut got_unsup := false
+	wb.set_window_always_on_top(3, true) or { got_unsup = err is webview.UnsupportedError }
+	assert got_unsup
+	mut got_center_unsup := false
+	wb.center_window(3) or { got_center_unsup = err is webview.UnsupportedError }
+	assert got_center_unsup
+
+	// Destroying parent window (`main`, id=1) automatically closes child (`settings`, id=2).
+	wb.destroy_window(1)!
+	assert main_st.closed
+	assert settings_st.closed
+	assert wb.window_id_by_label('main') == none
+	assert wb.window_id_by_label('settings') == none
+	wb.destroy_window(3)!
 }

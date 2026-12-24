@@ -704,15 +704,38 @@ $if darwin {
 				source = 'window.__vulpi_allow_subframe__=true;\n' + source
 			}
 			mut harden_mask := i32(0)
-			handle := C.vulpi_darwin_create_ex(cfg.title.str, i32(cfg.width), i32(cfg.height),
-				source.str, bridge_handler_name.str, schemes_csv.str, eff_data_dir.str,
-				i32(cfg.min_width), i32(cfg.min_height), resizable_flag, drag_drop_flag,
-				debug_flag, allow_dev_rel, visible_flag, exit_flag, subframes_flag,
-				auto_flag, preconnect_flag, webrtc_flag, sig_quit_flag, i32(limit),
-				voidptr(on_darwin_script_message), voidptr(on_darwin_scheme_request),
-				voidptr(on_darwin_nav_policy), voidptr(on_darwin_page_load),
-				voidptr(on_darwin_close_requested), voidptr(on_darwin_geometry_event),
-				voidptr(on_darwin_dnd_event), &harden_mask, voidptr(bridge_ctx))
+			native_opts := C.VulpiWindowOptions{
+				min_width:        i32(cfg.min_width)
+				min_height:       i32(cfg.min_height)
+				max_width:        i32(cfg.max_width)
+				max_height:       i32(cfg.max_height)
+				x:                i32(cfg.x)
+				y:                i32(cfg.y)
+				has_position:     if cfg.has_position { i32(1) } else { i32(0) }
+				center:           if cfg.center { i32(1) } else { i32(0) }
+				resizable:        resizable_flag
+				decorations:      if cfg.decorations { i32(1) } else { i32(0) }
+				transparent:      if cfg.transparent { i32(1) } else { i32(0) }
+				always_on_top:    if cfg.always_on_top { i32(1) } else { i32(0) }
+				always_on_bottom: if cfg.always_on_bottom { i32(1) } else { i32(0) }
+				maximized:        if cfg.maximized { i32(1) } else { i32(0) }
+				fullscreen:       if cfg.fullscreen { i32(1) } else { i32(0) }
+				focused:          if cfg.focused { i32(1) } else { i32(0) }
+				closable:         if cfg.closable { i32(1) } else { i32(0) }
+				minimizable:      if cfg.minimizable { i32(1) } else { i32(0) }
+				maximizable:      if cfg.maximizable { i32(1) } else { i32(0) }
+				custom_titlebar:  if cfg.custom_titlebar { i32(1) } else { i32(0) }
+				parent_window:    cfg.parent_window
+			}
+			handle := C.vulpi_darwin_create_with_options(cfg.title.str, i32(cfg.width),
+				i32(cfg.height), source.str, bridge_handler_name.str, schemes_csv.str,
+				eff_data_dir.str, &native_opts, drag_drop_flag, debug_flag, allow_dev_rel,
+				visible_flag, exit_flag, subframes_flag, auto_flag, preconnect_flag,
+				webrtc_flag, sig_quit_flag, i32(limit), voidptr(on_darwin_script_message),
+				voidptr(on_darwin_scheme_request), voidptr(on_darwin_nav_policy),
+				voidptr(on_darwin_page_load), voidptr(on_darwin_close_requested),
+				voidptr(on_darwin_geometry_event), voidptr(on_darwin_dnd_event),
+				&harden_mask, voidptr(bridge_ctx))
 			if handle == nil {
 				reg.mu.lock()
 				reg.guards.delete(view_id)
@@ -1166,6 +1189,165 @@ $if darwin {
 		}
 		unsafe {
 			C.vulpi_darwin_set_fullscreen(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_decorations toggles NSWindow borderless vs titled chrome.
+	pub fn (wv DarwinWebView) set_decorations(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_decorations called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_decorations(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_always_on_top pins or unpins the NSWindow above standard windows.
+	pub fn (wv DarwinWebView) set_always_on_top(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_always_on_top called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_always_on_top(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_always_on_bottom pins or unpins the NSWindow below standard windows.
+	pub fn (wv DarwinWebView) set_always_on_bottom(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_always_on_bottom called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_always_on_bottom(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_resizable toggles user resizability on the NSWindow.
+	pub fn (wv DarwinWebView) set_resizable(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_resizable called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_resizable(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_closable toggles whether the user may close the NSWindow.
+	pub fn (wv DarwinWebView) set_closable(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_closable called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_closable(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_minimizable toggles whether the NSWindow may be minimized.
+	pub fn (wv DarwinWebView) set_minimizable(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_minimizable called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_minimizable(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_maximizable toggles whether the NSWindow may be zoomed/maximized.
+	pub fn (wv DarwinWebView) set_maximizable(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_maximizable called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_maximizable(wv.handle, if enabled { 1 } else { 0 })
+		}
+	}
+
+	// set_min_size sets minimum logical dimensions on the NSWindow (0 clears an axis).
+	pub fn (wv DarwinWebView) set_min_size(w int, h int) ! {
+		if w < 0 || h < 0 {
+			return InvalidConfigError{
+				message: 'webview: set_min_size requires non-negative dimensions, got ${w}x${h}'
+			}
+		}
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_min_size called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_min_size(wv.handle, i32(w), i32(h))
+		}
+	}
+
+	// set_max_size sets maximum logical dimensions on the NSWindow (0 clears an axis).
+	pub fn (wv DarwinWebView) set_max_size(w int, h int) ! {
+		if w < 0 || h < 0 {
+			return InvalidConfigError{
+				message: 'webview: set_max_size requires non-negative dimensions, got ${w}x${h}'
+			}
+		}
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_max_size called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_max_size(wv.handle, i32(w), i32(h))
+		}
+	}
+
+	// set_icon updates the macOS application icon from file path or RGBA pixels.
+	pub fn (wv DarwinWebView) set_icon(icon WindowIcon) ! {
+		icon.validate()!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_icon called on a closed webview'
+			}
+		}
+		unsafe {
+			if icon.rgba.len >= 4 {
+				C.vulpi_darwin_set_app_icon_rgba(icon.rgba.data, i32(icon.width),
+					i32(icon.height))
+			} else {
+				C.vulpi_darwin_set_app_icon_file(icon.path.trim_space().str)
+			}
+		}
+	}
+
+	// center centers the NSWindow on screen.
+	pub fn (wv DarwinWebView) center() ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: center called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_center(wv.handle)
 		}
 	}
 

@@ -527,7 +527,17 @@ struct VulpiWv2Handle {
     HICON icon_small = nullptr;
     int min_width = 0;
     int min_height = 0;
+    int max_width = 0;
+    int max_height = 0;
     int resizable = 1;
+    int decorations = 1;
+    int custom_titlebar = 0;
+    int transparent = 0;
+    int always_on_top = 0;
+    int always_on_bottom = 0;
+    int closable = 1;
+    int minimizable = 1;
+    int maximizable = 1;
     int drag_drop_enabled = 1;
     int debug_flag = 0;
     int allow_devtools_release = 0;
@@ -1041,7 +1051,8 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     }
     switch (msg) {
         case WM_GETMINMAXINFO:
-            if (handle != nullptr && (handle->min_width > 0 || handle->min_height > 0)) {
+            if (handle != nullptr && (handle->min_width > 0 || handle->min_height > 0 ||
+                handle->max_width > 0 || handle->max_height > 0)) {
                 auto *mmi = reinterpret_cast<MINMAXINFO *>(lparam);
                 UINT dpi = get_hwnd_dpi(hwnd);
                 double sf = static_cast<double>(dpi) / 96.0;
@@ -1051,7 +1062,26 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 if (handle->min_height > 0) {
                     mmi->ptMinTrackSize.y = static_cast<LONG>(static_cast<double>(handle->min_height) * sf);
                 }
+                if (handle->max_width > 0) {
+                    mmi->ptMaxTrackSize.x = static_cast<LONG>(static_cast<double>(handle->max_width) * sf);
+                }
+                if (handle->max_height > 0) {
+                    mmi->ptMaxTrackSize.y = static_cast<LONG>(static_cast<double>(handle->max_height) * sf);
+                }
                 return 0;
+            }
+            break;
+        case WM_ERASEBKGND:
+            if (handle != nullptr && handle->transparent) {
+                return 1;
+            }
+            break;
+        case WM_WINDOWPOSCHANGING:
+            if (handle != nullptr && handle->always_on_bottom && !handle->always_on_top) {
+                auto *wp = reinterpret_cast<WINDOWPOS *>(lparam);
+                if (wp != nullptr && (wp->flags & SWP_NOZORDER) == 0) {
+                    wp->hwndInsertAfter = HWND_BOTTOM;
+                }
             }
             break;
         case WM_COMMAND:
@@ -1164,6 +1194,9 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             }
             return 0;
         case WM_CLOSE:
+            if (handle != nullptr && !handle->closable) {
+                return 0;
+            }
             if (handle != nullptr && handle->close_cb != nullptr) {
                 if (handle->close_cb(handle->ctx)) {
                     return 0;
@@ -2016,6 +2049,15 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
                 return S_OK;
             }
         }
+        if (h->transparent) {
+            ICoreWebView2Controller2 *ctrl2 = nullptr;
+            if (SUCCEEDED(controller->QueryInterface(IID_ICoreWebView2Controller2,
+                reinterpret_cast<void **>(&ctrl2))) && ctrl2 != nullptr) {
+                COREWEBVIEW2_COLOR clear_bg{0, 0, 0, 0};
+                ctrl2->put_DefaultBackgroundColor(clear_bg);
+                ctrl2->Release();
+            }
+        }
         controller->put_IsVisible(h->visible_flag ? TRUE : FALSE);
         update_bounds(h);
         attach_wv2_drop_target(h);
@@ -2328,10 +2370,53 @@ static BOOL WINAPI vulpi_win_console_ctrl(DWORD ctrl_type) {
     }
 }
 
-extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
+static DWORD vulpi_win_compute_style(int decorations, int custom_titlebar, int resizable,
+    int minimizable, int maximizable) {
+    if (!decorations || custom_titlebar) {
+        DWORD style = WS_POPUP;
+        if (minimizable) style |= WS_MINIMIZEBOX;
+        if (maximizable) style |= WS_MAXIMIZEBOX;
+        return style;
+    }
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    if (resizable) style |= WS_THICKFRAME;
+    if (minimizable) style |= WS_MINIMIZEBOX;
+    if (maximizable) style |= WS_MAXIMIZEBOX;
+    return style;
+}
+
+static void vulpi_win_apply_closable(HWND hwnd, int closable) {
+    if (hwnd == nullptr) return;
+    HMENU sys = GetSystemMenu(hwnd, FALSE);
+    if (sys != nullptr) {
+        EnableMenuItem(sys, SC_CLOSE,
+            MF_BYCOMMAND | (closable ? MF_ENABLED : (MF_DISABLED | MF_GRAYED)));
+    }
+}
+
+static void vulpi_win_enable_transparency(HWND hwnd) {
+    if (hwnd == nullptr) return;
+    struct VulpiDwmMargins {
+        int left;
+        int right;
+        int top;
+        int bottom;
+    };
+    using DwmExtendFn = HRESULT(WINAPI *)(HWND, const VulpiDwmMargins *);
+    static HMODULE dwmapi = LoadLibraryW(L"dwmapi.dll");
+    static auto fn = dwmapi != nullptr
+        ? reinterpret_cast<DwmExtendFn>(GetProcAddress(dwmapi, "DwmExtendFrameIntoClientArea"))
+        : nullptr;
+    if (fn != nullptr) {
+        VulpiDwmMargins margins{-1, -1, -1, -1};
+        fn(hwnd, &margins);
+    }
+}
+
+extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int height,
     const char *adapter_and_bridge_script, const char *user_data_folder,
-    const char *app_id, const char *custom_schemes_csv, int min_width,
-    int min_height, int resizable, int drag_drop_enabled, int debug,
+    const char *app_id, const char *custom_schemes_csv,
+    const VulpiWindowOptions *opts_in, int drag_drop_enabled, int debug,
     int allow_devtools_release, int visible, int exit_on_last, int automation,
     int disable_preconnect, int disable_webrtc, int has_content_rules,
     int graceful_signal_quit, int max_payload_bytes,
@@ -2341,6 +2426,17 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     VulpiWv2RuleCallback rule_cb, VulpiWv2GeometryCallback geo_cb,
     VulpiWv2DndCallback dnd_cb, int *harden_mask_out, void *ctx,
     int timeout_ms, long *out_hresult) {
+    VulpiWindowOptions opts{};
+    if (opts_in != nullptr) {
+        opts = *opts_in;
+    } else {
+        opts.resizable = 1;
+        opts.decorations = 1;
+        opts.focused = 1;
+        opts.closable = 1;
+        opts.minimizable = 1;
+        opts.maximizable = 1;
+    }
     if (out_hresult != nullptr) *out_hresult = S_OK;
     if (graceful_signal_quit) {
         static std::atomic<bool> ctrl_installed{false};
@@ -2380,9 +2476,19 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     handle->dnd_cb = dnd_cb;
     handle->ctx = ctx;
     handle->ui_tid = GetCurrentThreadId();
-    handle->min_width = min_width;
-    handle->min_height = min_height;
-    handle->resizable = resizable;
+    handle->min_width = opts.min_width;
+    handle->min_height = opts.min_height;
+    handle->max_width = opts.max_width;
+    handle->max_height = opts.max_height;
+    handle->resizable = opts.resizable ? 1 : 0;
+    handle->decorations = opts.decorations ? 1 : 0;
+    handle->custom_titlebar = opts.custom_titlebar ? 1 : 0;
+    handle->transparent = opts.transparent ? 1 : 0;
+    handle->always_on_top = opts.always_on_top ? 1 : 0;
+    handle->always_on_bottom = opts.always_on_bottom ? 1 : 0;
+    handle->closable = opts.closable ? 1 : 0;
+    handle->minimizable = opts.minimizable ? 1 : 0;
+    handle->maximizable = opts.maximizable ? 1 : 0;
     handle->drag_drop_enabled = drag_drop_enabled;
     handle->debug_flag = debug;
     handle->allow_devtools_release = allow_devtools_release;
@@ -2395,15 +2501,17 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     handle->bridge_script = utf8_to_utf16(adapter_and_bridge_script);
     handle->custom_schemes = split_csv_lower(custom_schemes_csv);
 
-    DWORD style = WS_OVERLAPPEDWINDOW;
-    if (!resizable) {
-        style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
-    }
+    DWORD style = vulpi_win_compute_style(handle->decorations, handle->custom_titlebar,
+        handle->resizable, handle->minimizable, handle->maximizable);
+    DWORD ex_style = handle->always_on_top ? WS_EX_TOPMOST : 0;
+    int pos_x = opts.has_position ? opts.x : CW_USEDEFAULT;
+    int pos_y = opts.has_position ? opts.y : CW_USEDEFAULT;
+    HWND parent_hwnd = static_cast<HWND>(opts.parent_window);
     std::wstring wtitle = utf8_to_utf16(title != nullptr ? title : "Vulpi");
-    HWND hwnd = CreateWindowExW(0, kWindowClass, wtitle.c_str(),
-        style, CW_USEDEFAULT, CW_USEDEFAULT,
+    HWND hwnd = CreateWindowExW(ex_style, kWindowClass, wtitle.c_str(),
+        style, pos_x, pos_y,
         width > 0 ? width : 1024, height > 0 ? height : 768,
-        nullptr, nullptr, instance, nullptr);
+        parent_hwnd, nullptr, instance, nullptr);
     if (hwnd == nullptr) {
         if (out_hresult != nullptr) *out_hresult = static_cast<long>(HRESULT_FROM_WIN32(GetLastError()));
         delete handle;
@@ -2411,12 +2519,35 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
     }
     handle->hwnd = hwnd;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(handle));
+    vulpi_win_apply_closable(hwnd, handle->closable);
+    if (handle->transparent) {
+        vulpi_win_enable_transparency(hwnd);
+    }
+    if (opts.center && !opts.has_position) {
+        vulpi_wv2_center(handle);
+    }
+    if (handle->always_on_top) {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else if (handle->always_on_bottom) {
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     {
         std::lock_guard<std::mutex> lk(g_wv2_handles_mu);
         g_wv2_live_handles.push_back(handle);
     }
-    ShowWindow(hwnd, visible ? SW_SHOW : SW_HIDE);
-    if (visible) UpdateWindow(hwnd);
+    if (visible) {
+        if (opts.maximized) {
+            ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        } else {
+            ShowWindow(hwnd, opts.focused ? SW_SHOW : SW_SHOWNOACTIVATE);
+        }
+        UpdateWindow(hwnd);
+    } else {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    if (opts.fullscreen) {
+        vulpi_wv2_set_fullscreen(handle, 1);
+    }
     g_wv2_open_windows.fetch_add(1);
 
     HRESULT load_hr = S_OK;
@@ -2497,6 +2628,36 @@ extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
         return nullptr;
     }
     return handle;
+}
+
+extern "C" void *vulpi_wv2_create_ex(const char *title, int width, int height,
+    const char *adapter_and_bridge_script, const char *user_data_folder,
+    const char *app_id, const char *custom_schemes_csv, int min_width,
+    int min_height, int resizable, int drag_drop_enabled, int debug,
+    int allow_devtools_release, int visible, int exit_on_last, int automation,
+    int disable_preconnect, int disable_webrtc, int has_content_rules,
+    int graceful_signal_quit, int max_payload_bytes,
+    VulpiWv2MessageCallback callback, VulpiWv2OversizeCallback oversize_cb,
+    VulpiWv2SchemeCallback scheme_cb, VulpiWv2NavCallback nav_cb,
+    VulpiWv2PageLoadCallback page_load_cb, VulpiWv2CloseCallback close_cb,
+    VulpiWv2RuleCallback rule_cb, VulpiWv2GeometryCallback geo_cb,
+    VulpiWv2DndCallback dnd_cb, int *harden_mask_out, void *ctx,
+    int timeout_ms, long *out_hresult) {
+    VulpiWindowOptions opts{};
+    opts.min_width = min_width;
+    opts.min_height = min_height;
+    opts.resizable = resizable;
+    opts.decorations = 1;
+    opts.focused = 1;
+    opts.closable = 1;
+    opts.minimizable = 1;
+    opts.maximizable = 1;
+    return vulpi_wv2_create_with_options(title, width, height, adapter_and_bridge_script,
+        user_data_folder, app_id, custom_schemes_csv, &opts, drag_drop_enabled, debug,
+        allow_devtools_release, visible, exit_on_last, automation, disable_preconnect,
+        disable_webrtc, has_content_rules, graceful_signal_quit, max_payload_bytes,
+        callback, oversize_cb, scheme_cb, nav_cb, page_load_cb, close_cb, rule_cb,
+        geo_cb, dnd_cb, harden_mask_out, ctx, timeout_ms, out_hresult);
 }
 
 extern "C" void *vulpi_wv2_create(const char *title, int width, int height,
@@ -2801,6 +2962,121 @@ extern "C" void vulpi_wv2_set_fullscreen(void *handle_ptr, int enabled) {
         handle->is_fullscreen = false;
         update_bounds(handle);
     }
+}
+
+extern "C" void vulpi_wv2_set_decorations(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->decorations = enabled ? 1 : 0;
+    DWORD style = vulpi_win_compute_style(handle->decorations, handle->custom_titlebar,
+        handle->resizable, handle->minimizable, handle->maximizable);
+    if (IsWindowVisible(handle->hwnd)) style |= WS_VISIBLE;
+    SetWindowLongPtrW(handle->hwnd, GWL_STYLE, static_cast<LONG_PTR>(style));
+    SetWindowPos(handle->hwnd, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    update_bounds(handle);
+}
+
+extern "C" void vulpi_wv2_set_always_on_top(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->always_on_top = enabled ? 1 : 0;
+    if (enabled) handle->always_on_bottom = 0;
+    SetWindowPos(handle->hwnd, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+extern "C" void vulpi_wv2_set_always_on_bottom(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->always_on_bottom = enabled ? 1 : 0;
+    if (enabled) {
+        handle->always_on_top = 0;
+        SetWindowPos(handle->hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(handle->hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(handle->hwnd, HWND_TOP, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+extern "C" void vulpi_wv2_set_resizable(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->resizable = enabled ? 1 : 0;
+    LONG_PTR style = GetWindowLongPtrW(handle->hwnd, GWL_STYLE);
+    if (enabled && handle->decorations && !handle->custom_titlebar) {
+        style |= static_cast<LONG_PTR>(WS_THICKFRAME);
+    } else {
+        style &= ~static_cast<LONG_PTR>(WS_THICKFRAME);
+    }
+    SetWindowLongPtrW(handle->hwnd, GWL_STYLE, style);
+    SetWindowPos(handle->hwnd, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+extern "C" void vulpi_wv2_set_closable(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->closable = enabled ? 1 : 0;
+    vulpi_win_apply_closable(handle->hwnd, handle->closable);
+}
+
+extern "C" void vulpi_wv2_set_minimizable(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->minimizable = enabled ? 1 : 0;
+    LONG_PTR style = GetWindowLongPtrW(handle->hwnd, GWL_STYLE);
+    if (enabled) style |= static_cast<LONG_PTR>(WS_MINIMIZEBOX);
+    else style &= ~static_cast<LONG_PTR>(WS_MINIMIZEBOX);
+    SetWindowLongPtrW(handle->hwnd, GWL_STYLE, style);
+    SetWindowPos(handle->hwnd, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+extern "C" void vulpi_wv2_set_maximizable(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    handle->maximizable = enabled ? 1 : 0;
+    LONG_PTR style = GetWindowLongPtrW(handle->hwnd, GWL_STYLE);
+    if (enabled) style |= static_cast<LONG_PTR>(WS_MAXIMIZEBOX);
+    else style &= ~static_cast<LONG_PTR>(WS_MAXIMIZEBOX);
+    SetWindowLongPtrW(handle->hwnd, GWL_STYLE, style);
+    SetWindowPos(handle->hwnd, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+extern "C" void vulpi_wv2_set_min_size(void *handle_ptr, int w, int h) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr) return;
+    handle->min_width = w > 0 ? w : 0;
+    handle->min_height = h > 0 ? h : 0;
+}
+
+extern "C" void vulpi_wv2_set_max_size(void *handle_ptr, int w, int h) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr) return;
+    handle->max_width = w > 0 ? w : 0;
+    handle->max_height = h > 0 ? h : 0;
+}
+
+extern "C" void vulpi_wv2_center(void *handle_ptr) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    HMONITOR mon = MonitorFromWindow(handle->hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return;
+    RECT wr{};
+    if (!GetWindowRect(handle->hwnd, &wr)) return;
+    int ww = static_cast<int>(wr.right - wr.left);
+    int wh = static_cast<int>(wr.bottom - wr.top);
+    int cx = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2;
+    int cy = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
+    SetWindowPos(handle->hwnd, nullptr, cx, cy, 0, 0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 extern "C" void vulpi_wv2_get_geometry(void *handle_ptr, int *inner_w, int *inner_h,

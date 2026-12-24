@@ -29,6 +29,14 @@ mut:
 	filter_store_dir     string
 	content_rules_active bool
 	event_stream         voidptr
+	min_width            int
+	min_height           int
+	max_width            int
+	max_height           int
+	resizable            bool = true
+	closable             bool = true
+	minimizable          bool = true
+	maximizable          bool = true
 }
 
 // LinuxGuardRegistry pins per-view navigation guards, scheme registrations, and states.
@@ -1041,10 +1049,15 @@ fn on_linux_delete_event(_widget voidptr, _event voidptr, user_data voidptr) boo
 	mut reg := unsafe { g_linux_registry }
 	reg.mu.lock()
 	mut close_cb := ?fn (int) bool(none)
+	mut closable := true
 	if st := reg.guards[view_id] {
 		close_cb = st.cfg.on_close_requested
+		closable = st.closable
 	}
 	reg.mu.unlock()
+	if !closable {
+		return true
+	}
 	if cb := close_cb {
 		if cb(int(view_id)) {
 			// Host vetoed close.
@@ -1388,9 +1401,17 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		mut reg := g_linux_registry
 		reg.mu.lock()
 		reg.guards[view_id] = &LinuxViewState{
-			cfg:    cfg
-			window: window
-			view:   view
+			cfg:         cfg
+			window:      window
+			view:        view
+			min_width:   cfg.min_width
+			min_height:  cfg.min_height
+			max_width:   cfg.max_width
+			max_height:  cfg.max_height
+			resizable:   cfg.resizable
+			closable:    cfg.closable
+			minimizable: cfg.minimizable
+			maximizable: cfg.maximizable
 		}
 		reg.view_ptr_to_id[u64(view)] = view_id
 		reg.mu.unlock()
@@ -1480,8 +1501,30 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		}
 		C.gtk_window_set_title(window, cfg.title.str)
 		C.gtk_window_set_default_size(window, i32(cfg.width), i32(cfg.height))
-		C.vulpi_gtk_set_window_constraints(window, i32(cfg.min_width), i32(cfg.min_height),
-			if cfg.resizable { i32(1) } else { i32(0) })
+		native_opts := C.VulpiWindowOptions{
+			min_width:        i32(cfg.min_width)
+			min_height:       i32(cfg.min_height)
+			max_width:        i32(cfg.max_width)
+			max_height:       i32(cfg.max_height)
+			x:                i32(cfg.x)
+			y:                i32(cfg.y)
+			has_position:     if cfg.has_position { i32(1) } else { i32(0) }
+			center:           if cfg.center { i32(1) } else { i32(0) }
+			resizable:        if cfg.resizable { i32(1) } else { i32(0) }
+			decorations:      if cfg.decorations { i32(1) } else { i32(0) }
+			transparent:      if cfg.transparent { i32(1) } else { i32(0) }
+			always_on_top:    if cfg.always_on_top { i32(1) } else { i32(0) }
+			always_on_bottom: if cfg.always_on_bottom { i32(1) } else { i32(0) }
+			maximized:        if cfg.maximized { i32(1) } else { i32(0) }
+			fullscreen:       if cfg.fullscreen { i32(1) } else { i32(0) }
+			focused:          if cfg.focused { i32(1) } else { i32(0) }
+			closable:         if cfg.closable { i32(1) } else { i32(0) }
+			minimizable:      if cfg.minimizable { i32(1) } else { i32(0) }
+			maximizable:      if cfg.maximizable { i32(1) } else { i32(0) }
+			custom_titlebar:  if cfg.custom_titlebar { i32(1) } else { i32(0) }
+			parent_window:    cfg.parent_window
+		}
+		C.vulpi_gtk_apply_window_options(window, view, &native_opts)
 		if cfg.icon_rgba.len >= 4 && cfg.icon_width > 0 && cfg.icon_height > 0 {
 			C.vulpi_gtk_set_window_icon_rgba(window, cfg.icon_rgba.data, i32(cfg.icon_width),
 				i32(cfg.icon_height))
@@ -2144,6 +2187,295 @@ pub fn (wv LinuxWebView) set_fullscreen(enabled bool) ! {
 	}
 	unsafe {
 		C.vulpi_gtk_set_fullscreen(wv.window, if enabled { i32(1) } else { i32(0) })
+	}
+}
+
+// set_decorations toggles GTK window chrome borders and titlebar.
+pub fn (wv LinuxWebView) set_decorations(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_decorations called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_decorations(wv.window, if enabled { i32(1) } else { i32(0) })
+	}
+}
+
+// set_always_on_top pins or unpins the GTK window above normal windows (X11 only;
+// returns `UnsupportedError` on Wayland).
+pub fn (wv LinuxWebView) set_always_on_top(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_always_on_top called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_set_always_on_top(wv.window, if enabled { i32(1) } else { i32(0) }) } == 0 {
+		return UnsupportedError{
+			message: 'webview: set_always_on_top is unsupported on Wayland'
+		}
+	}
+}
+
+// set_always_on_bottom pins or unpins the GTK window below normal windows (X11 only;
+// returns `UnsupportedError` on Wayland).
+pub fn (wv LinuxWebView) set_always_on_bottom(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_always_on_bottom called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_set_always_on_bottom(wv.window, if enabled { i32(1) } else { i32(0) }) } == 0 {
+		return UnsupportedError{
+			message: 'webview: set_always_on_bottom is unsupported on Wayland'
+		}
+	}
+}
+
+// set_resizable toggles user resizability on the GTK window.
+pub fn (wv LinuxWebView) set_resizable(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_resizable called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut minable := true
+	mut maxable := true
+	mut closable := true
+	if mut st := reg.guards[wv.view_id] {
+		st.resizable = enabled
+		minable = st.minimizable
+		maxable = st.maximizable
+		closable = st.closable
+	}
+	reg.mu.unlock()
+	unsafe {
+		C.vulpi_gtk_set_resizable(wv.window, if enabled { i32(1) } else { i32(0) })
+		C.vulpi_gtk_set_wm_functions(wv.window, if enabled { i32(1) } else { i32(0) },
+			if minable { i32(1) } else { i32(0) }, if maxable { i32(1) } else { i32(0) },
+			if closable { i32(1) } else { i32(0) })
+	}
+}
+
+// set_closable toggles whether the user may close the GTK window via OS chrome.
+pub fn (wv LinuxWebView) set_closable(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_closable called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut res := true
+	mut minable := true
+	mut maxable := true
+	if mut st := reg.guards[wv.view_id] {
+		st.closable = enabled
+		res = st.resizable
+		minable = st.minimizable
+		maxable = st.maximizable
+	}
+	reg.mu.unlock()
+	unsafe {
+		C.vulpi_gtk_set_closable(wv.window, if enabled { i32(1) } else { i32(0) })
+		C.vulpi_gtk_set_wm_functions(wv.window, if res { i32(1) } else { i32(0) },
+			if minable { i32(1) } else { i32(0) }, if maxable { i32(1) } else { i32(0) },
+			if enabled { i32(1) } else { i32(0) })
+	}
+}
+
+// set_minimizable toggles whether the GTK window may be minimized via OS chrome
+// (X11 only; returns `UnsupportedError` on Wayland).
+pub fn (wv LinuxWebView) set_minimizable(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_minimizable called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut res := true
+	mut maxable := true
+	mut closable := true
+	if mut st := reg.guards[wv.view_id] {
+		res = st.resizable
+		maxable = st.maximizable
+		closable = st.closable
+	}
+	reg.mu.unlock()
+	if unsafe {
+		C.vulpi_gtk_set_wm_functions(wv.window, if res { i32(1) } else { i32(0) },
+			if enabled { i32(1) } else { i32(0) }, if maxable { i32(1) } else { i32(0) },
+			if closable { i32(1) } else { i32(0) })
+	} == 0 {
+		return UnsupportedError{
+			message: 'webview: set_minimizable is unsupported on Wayland'
+		}
+	}
+	reg.mu.lock()
+	if mut st := reg.guards[wv.view_id] {
+		st.minimizable = enabled
+	}
+	reg.mu.unlock()
+}
+
+// set_maximizable toggles whether the GTK window may be maximized via OS chrome
+// (X11 only; returns `UnsupportedError` on Wayland).
+pub fn (wv LinuxWebView) set_maximizable(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_maximizable called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut res := true
+	mut minable := true
+	mut closable := true
+	if mut st := reg.guards[wv.view_id] {
+		res = st.resizable
+		minable = st.minimizable
+		closable = st.closable
+	}
+	reg.mu.unlock()
+	if unsafe {
+		C.vulpi_gtk_set_wm_functions(wv.window, if res { i32(1) } else { i32(0) },
+			if minable { i32(1) } else { i32(0) }, if enabled { i32(1) } else { i32(0) },
+			if closable { i32(1) } else { i32(0) })
+	} == 0 {
+		return UnsupportedError{
+			message: 'webview: set_maximizable is unsupported on Wayland'
+		}
+	}
+	reg.mu.lock()
+	if mut st := reg.guards[wv.view_id] {
+		st.maximizable = enabled
+	}
+	reg.mu.unlock()
+}
+
+// set_min_size sets minimum logical dimensions on the GTK window (0 clears an axis).
+pub fn (wv LinuxWebView) set_min_size(w int, h int) ! {
+	if w < 0 || h < 0 {
+		return InvalidConfigError{
+			message: 'webview: set_min_size requires non-negative dimensions, got ${w}x${h}'
+		}
+	}
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_min_size called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut max_w := 0
+	mut max_h := 0
+	if mut st := reg.guards[wv.view_id] {
+		if (st.max_width > 0 && w > st.max_width) || (st.max_height > 0 && h > st.max_height) {
+			reg.mu.unlock()
+			return InvalidConfigError{
+				message: 'webview: min_size (${w}x${h}) exceeds max_size (${st.max_width}x${st.max_height})'
+			}
+		}
+		st.min_width = w
+		st.min_height = h
+		max_w = st.max_width
+		max_h = st.max_height
+	}
+	reg.mu.unlock()
+	unsafe {
+		C.vulpi_gtk_set_size_constraints(wv.window, i32(w), i32(h), i32(max_w), i32(max_h))
+	}
+}
+
+// set_max_size sets maximum logical dimensions on the GTK window (0 clears an axis).
+pub fn (wv LinuxWebView) set_max_size(w int, h int) ! {
+	if w < 0 || h < 0 {
+		return InvalidConfigError{
+			message: 'webview: set_max_size requires non-negative dimensions, got ${w}x${h}'
+		}
+	}
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_max_size called on a closed webview'
+		}
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut min_w := 0
+	mut min_h := 0
+	if mut st := reg.guards[wv.view_id] {
+		if (w > 0 && st.min_width > w) || (h > 0 && st.min_height > h) {
+			reg.mu.unlock()
+			return InvalidConfigError{
+				message: 'webview: max_size (${w}x${h}) is smaller than min_size (${st.min_width}x${st.min_height})'
+			}
+		}
+		st.max_width = w
+		st.max_height = h
+		min_w = st.min_width
+		min_h = st.min_height
+	}
+	reg.mu.unlock()
+	unsafe {
+		C.vulpi_gtk_set_size_constraints(wv.window, i32(min_w), i32(min_h), i32(w), i32(h))
+	}
+}
+
+// set_icon updates the GTK window icon from file path or RGBA pixels (X11 only;
+// returns `UnsupportedError` on Wayland).
+pub fn (wv LinuxWebView) set_icon(icon WindowIcon) ! {
+	icon.validate()!
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_icon called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_is_wayland_window(wv.window) } != 0 {
+		return UnsupportedError{
+			message: 'webview: set_icon is unsupported on Wayland (icons come from desktop app_id)'
+		}
+	}
+	ok := unsafe {
+		if icon.rgba.len >= 4 {
+			C.vulpi_gtk_set_window_icon_rgba(wv.window, icon.rgba.data, i32(icon.width),
+				i32(icon.height))
+		} else {
+			C.vulpi_gtk_set_window_icon_file(wv.window, icon.path.trim_space().str)
+		}
+	}
+	if ok == 0 {
+		return BackendError{
+			message: 'webview: failed to apply GTK window icon'
+		}
+	}
+}
+
+// center centers the GTK window on its current/primary monitor work area (X11 only;
+// returns `UnsupportedError` on Wayland).
+pub fn (wv LinuxWebView) center() ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: center called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_center(wv.window) } == 0 {
+		return UnsupportedError{
+			message: 'webview: center is unsupported on Wayland'
+		}
 	}
 }
 
