@@ -784,7 +784,74 @@ struct VulpiDarwinHandle {
 	VulpiMenuCheckToggleFn checkToggleFn;
 	void *checkToggleCtx;
 	NSString *menuClosedScript;
+	void (*focusCallback)(void *ctx, int focused);
+	void (*scaleCallback)(void *ctx, double scale, int w, int h);
+	void (*themeCallback)(void *ctx, int is_dark);
+	void (*destroyedCallback)(void *ctx);
+	int hasTrafficLightPos;
+	double trafficLightX;
+	double trafficLightY;
+	NSInteger attentionRequestId;
+	int cursorHidden;
+	NSVisualEffectView *effectView;
+	int simpleFullscreen;
+	NSRect savedFrame;
+	NSWindowStyleMask savedStyleMask;
+	NSApplicationPresentationOptions savedPresentationOptions;
+	int lastThemeIsDark;
+	id themeObserver;
 };
+
+static void vulpi_darwin_apply_traffic_lights(VulpiDarwinHandle *handle) {
+	if (handle == NULL || handle->window == nil || !handle->hasTrafficLightPos) return;
+	NSButton *closeBtn = [handle->window standardWindowButton:NSWindowCloseButton];
+	NSButton *minBtn = [handle->window standardWindowButton:NSWindowMiniaturizeButton];
+	NSButton *zoomBtn = [handle->window standardWindowButton:NSWindowZoomButton];
+	if (closeBtn == nil || closeBtn.superview == nil) return;
+	NSView *superview = closeBtn.superview;
+	CGFloat superH = superview.frame.size.height;
+	CGFloat btnH = closeBtn.frame.size.height;
+	CGFloat y = superH - (CGFloat)handle->trafficLightY - btnH;
+	CGFloat x = (CGFloat)handle->trafficLightX;
+	CGFloat spacing = 20.0;
+	if (minBtn != nil) {
+		CGFloat delta = minBtn.frame.origin.x - closeBtn.frame.origin.x;
+		if (delta > 0.0) spacing = delta;
+	}
+	[closeBtn setFrameOrigin:NSMakePoint(x, y)];
+	if (minBtn != nil) [minBtn setFrameOrigin:NSMakePoint(x + spacing, y)];
+	if (zoomBtn != nil) [zoomBtn setFrameOrigin:NSMakePoint(x + spacing * 2.0, y)];
+}
+
+static int vulpi_darwin_window_is_dark(NSWindow *window) {
+	NSAppearance *appearance = window != nil ? window.effectiveAppearance : [NSApp effectiveAppearance];
+	if (appearance == nil) return 0;
+	NSAppearanceName match = [appearance bestMatchFromAppearancesWithNames:@[
+		NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+	return [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+}
+
+static void vulpi_darwin_clear_dock_state(VulpiDarwinHandle *handle) {
+	if (handle == NULL) return;
+	NSDockTile *tile = [[NSApplication sharedApplication] dockTile];
+	if (tile != nil) {
+		if (tile.badgeLabel != nil) {
+			[tile setBadgeLabel:nil];
+		}
+		if (tile.contentView != nil) {
+			[tile setContentView:nil];
+		}
+		[tile display];
+	}
+	if (handle->attentionRequestId != 0) {
+		[[NSApplication sharedApplication] cancelUserAttentionRequest:handle->attentionRequestId];
+		handle->attentionRequestId = 0;
+	}
+	if (handle->cursorHidden) {
+		[NSCursor unhide];
+		handle->cursorHidden = 0;
+	}
+}
 
 static CGFloat vulpi_darwin_primary_screen_height(void) {
 	NSArray<NSScreen *> *screens = [NSScreen screens];
@@ -885,8 +952,11 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 
 - (void)windowDidResize:(NSNotification *)notification {
 	(void)notification;
-	if (self.handle == NULL || self.handle->closed || self.handle->window == nil
-	    || self.handle->geoCallback == NULL) {
+	if (self.handle == NULL || self.handle->closed || self.handle->window == nil) {
+		return;
+	}
+	vulpi_darwin_apply_traffic_lights(self.handle);
+	if (self.handle->geoCallback == NULL) {
 		return;
 	}
 	NSWindow *win = self.handle->window;
@@ -897,10 +967,56 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	self.handle->geoCallback(self.handle->ctx, 1, pw, ph);
 }
 
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+	(void)notification;
+	if (self.handle != NULL && !self.handle->closed) {
+		vulpi_darwin_apply_traffic_lights(self.handle);
+	}
+}
+
+- (void)windowDidExitFullScreen:(NSNotification *)notification {
+	(void)notification;
+	if (self.handle != NULL && !self.handle->closed) {
+		vulpi_darwin_apply_traffic_lights(self.handle);
+	}
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+	(void)notification;
+	if (self.handle != NULL && !self.handle->closed && self.handle->focusCallback != NULL) {
+		self.handle->focusCallback(self.handle->ctx, 1);
+	}
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+	(void)notification;
+	if (self.handle != NULL && !self.handle->closed && self.handle->focusCallback != NULL) {
+		self.handle->focusCallback(self.handle->ctx, 0);
+	}
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification {
+	(void)notification;
+	if (self.handle == NULL || self.handle->closed || self.handle->window == nil
+	    || self.handle->scaleCallback == NULL) {
+		return;
+	}
+	NSWindow *win = self.handle->window;
+	CGFloat sf = win.backingScaleFactor > 0.0 ? win.backingScaleFactor : 1.0;
+	NSRect frame = win.frame;
+	self.handle->scaleCallback(self.handle->ctx, (double)sf,
+	    (int)(frame.size.width * sf), (int)(frame.size.height * sf));
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
 	(void)notification;
 	if (self.handle != NULL) {
 		self.handle->closed = 1;
+		vulpi_darwin_clear_dock_state(self.handle);
+		if (self.handle->themeObserver != nil) {
+			[[NSDistributedNotificationCenter defaultCenter] removeObserver:self.handle->themeObserver];
+			self.handle->themeObserver = nil;
+		}
 		if (self.handle->window != nil) {
 			if (self.handle->window.attachedSheet != nil) {
 				[self.handle->window endSheet:self.handle->window.attachedSheet
@@ -919,6 +1035,9 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 		}
 		if (self.handle->menu != nil && [NSApp mainMenu] == self.handle->menu) {
 			[NSApp setMainMenu:nil];
+		}
+		if (self.handle->destroyedCallback != NULL) {
+			self.handle->destroyedCallback(self.handle->ctx);
 		}
 		vulpi_darwin_maybe_stop_app(self.handle);
 	}
@@ -1806,6 +1925,51 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 		[window setBackgroundColor:[NSColor clearColor]];
 		[window setHasShadow:handle->decorations ? YES : NO];
 	}
+	if (opts.title_bar_style == 1) {
+		window.titlebarAppearsTransparent = YES;
+	} else if (opts.title_bar_style == 2) {
+		window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+		window.titlebarAppearsTransparent = YES;
+		window.titleVisibility = NSWindowTitleHidden;
+	}
+	if (opts.hidden_title) {
+		window.titleVisibility = NSWindowTitleHidden;
+	}
+	if (opts.has_traffic_light_position) {
+		handle->hasTrafficLightPos = 1;
+		handle->trafficLightX = opts.traffic_light_x;
+		handle->trafficLightY = opts.traffic_light_y;
+		vulpi_darwin_apply_traffic_lights(handle);
+	}
+	if (opts.has_background_color) {
+		NSColor *bgColor = [NSColor colorWithSRGBRed:(CGFloat)opts.bg_r / 255.0
+		                                       green:(CGFloat)opts.bg_g / 255.0
+		                                        blue:(CGFloat)opts.bg_b / 255.0
+		                                       alpha:(CGFloat)opts.bg_a / 255.0];
+		[window setBackgroundColor:bgColor];
+		if (opts.bg_a < 255) {
+			[window setOpaque:NO];
+			@try { [webView setValue:@NO forKey:@"drawsBackground"]; } @catch (NSException *e) { (void)e; }
+		}
+		if (@available(macOS 12.0, *)) {
+			webView.underPageBackgroundColor = bgColor;
+		}
+	}
+	if (opts.content_protected) {
+		[window setSharingType:NSWindowSharingNone];
+	}
+	if (opts.has_shadow) {
+		[window setHasShadow:opts.shadow_enabled ? YES : NO];
+	}
+	if (opts.visible_on_all_workspaces) {
+		window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces;
+	}
+	if (opts.theme == 1) {
+		window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+	} else if (opts.theme == 2) {
+		window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+	}
+	handle->lastThemeIsDark = vulpi_darwin_window_is_dark(window);
 	NSButton *zoomBtn = [window standardWindowButton:NSWindowZoomButton];
 	if (zoomBtn != nil) {
 		[zoomBtn setEnabled:handle->maximizable ? YES : NO];
@@ -3314,4 +3478,407 @@ int vulpi_darwin_capture_snapshot(void *ptr, int format_code, int quality,
         return 1;
     }
     return 0;
+}
+
+// --- Wave 4 Track 1: macOS Window Polish, Events, Theme, Dock, and Attributes ---
+
+void vulpi_darwin_set_polish_callbacks(void *handle_ptr,
+    void (*focus_cb)(void *ctx, int focused),
+    void (*scale_cb)(void *ctx, double scale, int w, int h),
+    void (*theme_cb)(void *ctx, int is_dark),
+    void (*destroyed_cb)(void *ctx)) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL) return;
+	handle->focusCallback = focus_cb;
+	handle->scaleCallback = scale_cb;
+	handle->themeCallback = theme_cb;
+	handle->destroyedCallback = destroyed_cb;
+	if (theme_cb != NULL && handle->themeObserver == nil) {
+		VulpiDarwinHandle *h = handle;
+		handle->themeObserver = [[NSDistributedNotificationCenter defaultCenter]
+		    addObserverForName:@"AppleInterfaceThemeChangedNotification"
+		                object:nil
+		                 queue:[NSOperationQueue mainQueue]
+		            usingBlock:^(NSNotification *note) {
+			            (void)note;
+			            if (h->closed || h->window == nil || h->themeCallback == NULL) return;
+			            int dark = vulpi_darwin_window_is_dark(h->window);
+			            if (dark != h->lastThemeIsDark) {
+				            h->lastThemeIsDark = dark;
+				            h->themeCallback(h->ctx, dark);
+			            }
+		            }];
+	}
+}
+
+int vulpi_darwin_start_dragging(void *handle_ptr) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return 0;
+	NSEvent *ev = [NSApp currentEvent];
+	if (ev == nil) return 0;
+	[handle->window performWindowDragWithEvent:ev];
+	return 1;
+}
+
+int vulpi_darwin_start_resize_dragging(void *handle_ptr, int dir) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return 0;
+	NSWindow *win = handle->window;
+	NSPoint startPt = [NSEvent mouseLocation];
+	NSRect startFrame = win.frame;
+	NSSize minSz = win.contentMinSize;
+	NSSize maxSz = win.contentMaxSize;
+	if (minSz.width < 1.0) minSz.width = 50.0;
+	if (minSz.height < 1.0) minSz.height = 50.0;
+	BOOL dragEast = (dir == 0 || dir == 2 || dir == 5);
+	BOOL dragWest = (dir == 7 || dir == 3 || dir == 6);
+	BOOL dragNorth = (dir == 1 || dir == 2 || dir == 3);
+	BOOL dragSouth = (dir == 4 || dir == 5 || dir == 6);
+	while (YES) {
+		NSEvent *ev = [win nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
+		                               untilDate:[NSDate distantFuture]
+		                                  inMode:NSEventTrackingRunLoopMode
+		                                 dequeue:YES];
+		if (ev == nil || ev.type == NSEventTypeLeftMouseUp) break;
+		NSPoint cur = [NSEvent mouseLocation];
+		CGFloat dx = cur.x - startPt.x;
+		CGFloat dy = cur.y - startPt.y;
+		NSRect f = startFrame;
+		if (dragEast) {
+			CGFloat nw = f.size.width + dx;
+			if (nw < minSz.width) nw = minSz.width;
+			if (maxSz.width > 0.0 && nw > maxSz.width) nw = maxSz.width;
+			f.size.width = nw;
+		} else if (dragWest) {
+			CGFloat nw = f.size.width - dx;
+			if (nw < minSz.width) nw = minSz.width;
+			if (maxSz.width > 0.0 && nw > maxSz.width) nw = maxSz.width;
+			f.origin.x = NSMaxX(startFrame) - nw;
+			f.size.width = nw;
+		}
+		if (dragNorth) {
+			CGFloat nh = f.size.height + dy;
+			if (nh < minSz.height) nh = minSz.height;
+			if (maxSz.height > 0.0 && nh > maxSz.height) nh = maxSz.height;
+			f.size.height = nh;
+		} else if (dragSouth) {
+			CGFloat nh = f.size.height - dy;
+			if (nh < minSz.height) nh = minSz.height;
+			if (maxSz.height > 0.0 && nh > maxSz.height) nh = maxSz.height;
+			f.origin.y = NSMaxY(startFrame) - nh;
+			f.size.height = nh;
+		}
+		[win setFrame:f display:YES];
+	}
+	return 1;
+}
+
+void vulpi_darwin_set_title_bar_style(void *handle_ptr, int style) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	NSWindow *window = handle->window;
+	if (style == 0) {
+		window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+		window.titlebarAppearsTransparent = NO;
+		window.titleVisibility = NSWindowTitleVisible;
+	} else if (style == 1) {
+		window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+		window.titlebarAppearsTransparent = YES;
+	} else if (style == 2) {
+		window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+		window.titlebarAppearsTransparent = YES;
+		window.titleVisibility = NSWindowTitleHidden;
+	}
+	vulpi_darwin_apply_traffic_lights(handle);
+}
+
+void vulpi_darwin_set_hidden_title(void *handle_ptr, int hidden) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	handle->window.titleVisibility = hidden ? NSWindowTitleHidden : NSWindowTitleVisible;
+}
+
+void vulpi_darwin_set_traffic_light_position(void *handle_ptr, double x, double y) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	handle->hasTrafficLightPos = 1;
+	handle->trafficLightX = x;
+	handle->trafficLightY = y;
+	vulpi_darwin_apply_traffic_lights(handle);
+}
+
+int vulpi_darwin_get_theme(void *handle_ptr) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	NSWindow *win = (handle != NULL && !handle->closed) ? handle->window : nil;
+	return vulpi_darwin_window_is_dark(win) ? 2 : 1;
+}
+
+void vulpi_darwin_set_theme(void *handle_ptr, int theme_code) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	if (theme_code == 1) {
+		handle->window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+	} else if (theme_code == 2) {
+		handle->window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+	} else {
+		handle->window.appearance = nil;
+	}
+	int dark = vulpi_darwin_window_is_dark(handle->window);
+	if (dark != handle->lastThemeIsDark) {
+		handle->lastThemeIsDark = dark;
+		if (handle->themeCallback != NULL) {
+			handle->themeCallback(handle->ctx, dark);
+		}
+	}
+}
+
+int vulpi_darwin_set_progress_bar(void *handle_ptr, int status, int progress) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed) return 0;
+	NSDockTile *tile = [[NSApplication sharedApplication] dockTile];
+	if (tile == nil) return 0;
+	if (status == 0) {
+		[tile setContentView:nil];
+		[tile display];
+		return 1;
+	}
+	if (status == 3 || status == 4) {
+		// macOS NSDockTile has no native paused/error progress style.
+		return -1;
+	}
+	NSSize sz = tile.size;
+	if (sz.width <= 0.0 || sz.height <= 0.0) sz = NSMakeSize(128.0, 128.0);
+	NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, sz.width, sz.height)];
+	iv.image = [NSApp applicationIconImage];
+	NSProgressIndicator *bar = [[NSProgressIndicator alloc]
+	    initWithFrame:NSMakeRect(8.0, 8.0, sz.width - 16.0, 14.0)];
+	bar.style = NSProgressIndicatorStyleBar;
+	bar.minValue = 0.0;
+	bar.maxValue = 100.0;
+	if (status == 2) {
+		bar.indeterminate = YES;
+		[bar startAnimation:nil];
+	} else {
+		bar.indeterminate = NO;
+		double v = (double)progress;
+		if (v < 0.0) v = 0.0;
+		if (v > 100.0) v = 100.0;
+		bar.doubleValue = v;
+	}
+	[iv addSubview:bar];
+	[bar release];
+	[tile setContentView:iv];
+	[iv release];
+	[tile display];
+	return 1;
+}
+
+void vulpi_darwin_set_badge_label(void *handle_ptr, const char *label) {
+	(void)handle_ptr;
+	NSDockTile *tile = [[NSApplication sharedApplication] dockTile];
+	if (tile == nil) return;
+	if (label == NULL || label[0] == '\0') {
+		[tile setBadgeLabel:nil];
+	} else {
+		[tile setBadgeLabel:[NSString stringWithUTF8String:label]];
+	}
+	[tile display];
+}
+
+void vulpi_darwin_request_user_attention(void *handle_ptr, int kind) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed) return;
+	if (handle->attentionRequestId != 0) {
+		[[NSApplication sharedApplication] cancelUserAttentionRequest:handle->attentionRequestId];
+		handle->attentionRequestId = 0;
+	}
+	if (kind == 1) {
+		handle->attentionRequestId = [[NSApplication sharedApplication]
+		    requestUserAttention:NSCriticalRequest];
+	} else if (kind == 2) {
+		handle->attentionRequestId = [[NSApplication sharedApplication]
+		    requestUserAttention:NSInformationalRequest];
+	}
+}
+
+int vulpi_darwin_set_effects(void *handle_ptr, int effect, double radius, int state_code) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil || handle->webView == nil) return 0;
+	NSWindow *win = handle->window;
+	if (effect == 0) {
+		if (handle->effectView != nil) {
+			[handle->effectView removeFromSuperview];
+			[handle->effectView release];
+			handle->effectView = nil;
+		}
+		return 1;
+	}
+	NSVisualEffectMaterial mat = NSVisualEffectMaterialSidebar;
+	switch (effect) {
+		case 7: mat = NSVisualEffectMaterialSidebar; break;
+		case 8: mat = NSVisualEffectMaterialHUDWindow; break;
+		case 9: mat = NSVisualEffectMaterialPopover; break;
+		case 10: mat = NSVisualEffectMaterialSheet; break;
+		case 11: mat = NSVisualEffectMaterialUnderWindowBackground; break;
+		case 12: mat = NSVisualEffectMaterialHeaderView; break;
+		case 13: mat = NSVisualEffectMaterialMenu; break;
+		case 14: mat = NSVisualEffectMaterialTitlebar; break;
+		default: return -1;
+	}
+	NSVisualEffectState st = NSVisualEffectStateFollowsWindowActiveState;
+	if (state_code == 1) st = NSVisualEffectStateActive;
+	else if (state_code == 2) st = NSVisualEffectStateInactive;
+	if (handle->effectView == nil) {
+		NSView *container = [[NSView alloc] initWithFrame:win.contentView.bounds];
+		container.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		NSVisualEffectView *ev = [[NSVisualEffectView alloc] initWithFrame:container.bounds];
+		ev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		ev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+		handle->webView.frame = container.bounds;
+		handle->webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+		[container addSubview:ev];
+		[container addSubview:handle->webView];
+		win.contentView = container;
+		[container release];
+		handle->effectView = ev;
+	}
+	handle->effectView.material = mat;
+	handle->effectView.state = st;
+	if (radius > 0.0) {
+		handle->effectView.wantsLayer = YES;
+		handle->effectView.layer.cornerRadius = (CGFloat)radius;
+		handle->effectView.layer.masksToBounds = YES;
+	}
+	[win setOpaque:NO];
+	[win setBackgroundColor:[NSColor clearColor]];
+	@try { [handle->webView setValue:@NO forKey:@"drawsBackground"]; } @catch (NSException *e) { (void)e; }
+	return 1;
+}
+
+void vulpi_darwin_set_content_protected(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	[handle->window setSharingType:enabled ? NSWindowSharingNone : NSWindowSharingReadOnly];
+}
+
+void vulpi_darwin_set_background_color(void *handle_ptr, int r, int g, int b, int a) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	NSColor *color = [NSColor colorWithSRGBRed:(CGFloat)r / 255.0
+	                                     green:(CGFloat)g / 255.0
+	                                      blue:(CGFloat)b / 255.0
+	                                     alpha:(CGFloat)a / 255.0];
+	[handle->window setBackgroundColor:color];
+	if (a < 255) {
+		[handle->window setOpaque:NO];
+		@try { [handle->webView setValue:@NO forKey:@"drawsBackground"]; } @catch (NSException *e) { (void)e; }
+	} else {
+		[handle->window setOpaque:YES];
+	}
+	if (@available(macOS 12.0, *)) {
+		handle->webView.underPageBackgroundColor = color;
+	}
+}
+
+void vulpi_darwin_set_cursor_icon(void *handle_ptr, const char *icon) {
+	(void)handle_ptr;
+	NSCursor *cur = [NSCursor arrowCursor];
+	if (icon != NULL) {
+		if (strcmp(icon, "hand") == 0 || strcmp(icon, "pointer") == 0) cur = [NSCursor pointingHandCursor];
+		else if (strcmp(icon, "crosshair") == 0) cur = [NSCursor crosshairCursor];
+		else if (strcmp(icon, "text") == 0) cur = [NSCursor IBeamCursor];
+		else if (strcmp(icon, "vertical_text") == 0) cur = [NSCursor IBeamCursorForVerticalLayout];
+		else if (strcmp(icon, "grab") == 0) cur = [NSCursor openHandCursor];
+		else if (strcmp(icon, "grabbing") == 0 || strcmp(icon, "move") == 0) cur = [NSCursor closedHandCursor];
+		else if (strcmp(icon, "not_allowed") == 0 || strcmp(icon, "no_drop") == 0) cur = [NSCursor operationNotAllowedCursor];
+		else if (strcmp(icon, "context_menu") == 0) cur = [NSCursor contextualMenuCursor];
+		else if (strcmp(icon, "copy") == 0) cur = [NSCursor dragCopyCursor];
+		else if (strcmp(icon, "alias") == 0) cur = [NSCursor dragLinkCursor];
+		else if (strcmp(icon, "e_resize") == 0) cur = [NSCursor resizeRightCursor];
+		else if (strcmp(icon, "w_resize") == 0) cur = [NSCursor resizeLeftCursor];
+		else if (strcmp(icon, "n_resize") == 0) cur = [NSCursor resizeUpCursor];
+		else if (strcmp(icon, "s_resize") == 0) cur = [NSCursor resizeDownCursor];
+		else if (strcmp(icon, "ew_resize") == 0 || strcmp(icon, "col_resize") == 0) cur = [NSCursor resizeLeftRightCursor];
+		else if (strcmp(icon, "ns_resize") == 0 || strcmp(icon, "row_resize") == 0) cur = [NSCursor resizeUpDownCursor];
+	}
+	[cur set];
+}
+
+void vulpi_darwin_set_cursor_visible(void *handle_ptr, int visible) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed) return;
+	if (!visible && !handle->cursorHidden) {
+		[NSCursor hide];
+		handle->cursorHidden = 1;
+	} else if (visible && handle->cursorHidden) {
+		[NSCursor unhide];
+		handle->cursorHidden = 0;
+	}
+}
+
+int vulpi_darwin_set_cursor_position(void *handle_ptr, double x, double y, int logical) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return 0;
+	NSWindow *win = handle->window;
+	CGFloat sf = logical ? 1.0 : (win.backingScaleFactor > 0.0 ? win.backingScaleFactor : 1.0);
+	CGFloat lx = (CGFloat)x / sf;
+	CGFloat ly = (CGFloat)y / sf;
+	NSRect frame = win.frame;
+	CGFloat primaryH = vulpi_darwin_primary_screen_height();
+	CGFloat gx = frame.origin.x + lx;
+	CGFloat gy = (primaryH - NSMaxY(frame)) + ly;
+	CGError err = CGWarpMouseCursorPosition(CGPointMake(gx, gy));
+	return err == kCGErrorSuccess ? 1 : 0;
+}
+
+int vulpi_darwin_set_cursor_grab(void *handle_ptr, int grab) {
+	(void)handle_ptr;
+	CGError err = CGAssociateMouseAndMouseCursorPosition(grab ? false : true);
+	return err == kCGErrorSuccess ? 1 : 0;
+}
+
+void vulpi_darwin_set_ignore_cursor_events(void *handle_ptr, int ignore) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	[handle->window setIgnoresMouseEvents:ignore ? YES : NO];
+}
+
+void vulpi_darwin_set_visible_on_all_workspaces(void *handle_ptr, int visible) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	if (visible) {
+		handle->window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces;
+	} else {
+		handle->window.collectionBehavior &= ~NSWindowCollectionBehaviorCanJoinAllSpaces;
+	}
+}
+
+void vulpi_darwin_set_shadow(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	[handle->window setHasShadow:enabled ? YES : NO];
+}
+
+void vulpi_darwin_set_simple_fullscreen(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil) return;
+	NSWindow *win = handle->window;
+	if (enabled && !handle->simpleFullscreen) {
+		handle->savedFrame = win.frame;
+		handle->savedStyleMask = win.styleMask;
+		handle->savedPresentationOptions = [NSApp presentationOptions];
+		NSScreen *scr = win.screen != nil ? win.screen : [NSScreen mainScreen];
+		[NSApp setPresentationOptions:(NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar)];
+		win.styleMask = NSWindowStyleMaskBorderless;
+		if (scr != nil) {
+			[win setFrame:scr.frame display:YES];
+		}
+		[win makeKeyAndOrderFront:nil];
+		handle->simpleFullscreen = 1;
+	} else if (!enabled && handle->simpleFullscreen) {
+		win.styleMask = handle->savedStyleMask;
+		[win setFrame:handle->savedFrame display:YES];
+		[NSApp setPresentationOptions:handle->savedPresentationOptions];
+		handle->simpleFullscreen = 0;
+	}
 }

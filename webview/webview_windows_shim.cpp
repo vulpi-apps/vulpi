@@ -538,6 +538,22 @@ struct VulpiWv2Handle {
     int always_on_top = 0;
     int always_on_bottom = 0;
     int closable = 1;
+    VulpiWv2FocusCallback focus_cb = nullptr;
+    VulpiWv2ScaleCallback scale_cb = nullptr;
+    VulpiWv2ThemeCallback theme_cb = nullptr;
+    VulpiWv2DestroyedCallback destroyed_cb = nullptr;
+    int has_bg_color = 0;
+    int bg_r = 255;
+    int bg_g = 255;
+    int bg_b = 255;
+    int bg_a = 255;
+    int theme_override = 0;
+    int last_theme_dark = 0;
+    int cursor_hidden = 0;
+    int cursor_grabbed = 0;
+    HCURSOR custom_cursor = nullptr;
+    HICON overlay_icon = nullptr;
+    void *taskbar_list = nullptr;
     int minimizable = 1;
     int maximizable = 1;
     int drag_drop_enabled = 1;
@@ -1121,6 +1137,67 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (handle != nullptr && handle->transparent) {
                 return 1;
             }
+            if (handle != nullptr && handle->has_bg_color) {
+                HDC hdc = reinterpret_cast<HDC>(wparam);
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                HBRUSH brush = CreateSolidBrush(RGB(handle->bg_r, handle->bg_g, handle->bg_b));
+                if (brush != nullptr) {
+                    FillRect(hdc, &rc, brush);
+                    DeleteObject(brush);
+                    return 1;
+                }
+            }
+            break;
+        case WM_ACTIVATE:
+            if (handle != nullptr && handle->create_done && !handle->closed && handle->focus_cb != nullptr) {
+                int focused = (LOWORD(wparam) != WA_INACTIVE) ? 1 : 0;
+                handle->focus_cb(handle->ctx, focused);
+            }
+            break;
+        case 0x02E0: // WM_DPICHANGED
+            if (handle != nullptr && !handle->closed) {
+                const RECT *suggested = reinterpret_cast<const RECT *>(lparam);
+                if (suggested != nullptr) {
+                    SetWindowPos(hwnd, nullptr,
+                        suggested->left, suggested->top,
+                        suggested->right - suggested->left,
+                        suggested->bottom - suggested->top,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                if (handle->scale_cb != nullptr) {
+                    UINT dpi = HIWORD(wparam);
+                    double sf = dpi > 0 ? (static_cast<double>(dpi) / 96.0) : 1.0;
+                    RECT wr{};
+                    GetWindowRect(hwnd, &wr);
+                    handle->scale_cb(handle->ctx, sf,
+                        static_cast<int>(wr.right - wr.left),
+                        static_cast<int>(wr.bottom - wr.top));
+                }
+                return 0;
+            }
+            break;
+        case WM_SETTINGCHANGE:
+            if (handle != nullptr && !handle->closed && handle->theme_override == 0 &&
+                handle->theme_cb != nullptr) {
+                int dark = vulpi_wv2_get_theme(handle) == 2 ? 1 : 0;
+                if (dark != handle->last_theme_dark) {
+                    handle->last_theme_dark = dark;
+                    handle->theme_cb(handle->ctx, dark);
+                }
+            }
+            break;
+        case WM_SETCURSOR:
+            if (handle != nullptr && LOWORD(lparam) == HTCLIENT) {
+                if (handle->cursor_hidden) {
+                    SetCursor(nullptr);
+                    return TRUE;
+                }
+                if (handle->custom_cursor != nullptr) {
+                    SetCursor(handle->custom_cursor);
+                    return TRUE;
+                }
+            }
             break;
         case WM_WINDOWPOSCHANGING:
             if (handle != nullptr && handle->always_on_bottom && !handle->always_on_top) {
@@ -1267,6 +1344,21 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 tray_remove(handle);
                 clear_pending_popup(handle);
+                vulpi_wv2_set_progress_bar(handle, 0, 0);
+                vulpi_wv2_clear_overlay_icon(handle);
+                vulpi_wv2_request_user_attention(handle, 0);
+                if (handle->cursor_grabbed) {
+                    ClipCursor(nullptr);
+                    handle->cursor_grabbed = 0;
+                }
+                if (handle->cursor_hidden) {
+                    ShowCursor(TRUE);
+                    handle->cursor_hidden = 0;
+                }
+                if (handle->taskbar_list != nullptr) {
+                    static_cast<IUnknown *>(handle->taskbar_list)->Release();
+                    handle->taskbar_list = nullptr;
+                }
                 if (handle->icon_big != nullptr) {
                     DestroyIcon(handle->icon_big);
                     handle->icon_big = nullptr;
@@ -1277,6 +1369,9 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 }
                 handle->menu_scripts.clear();
                 handle->closed = true;
+                if (handle->destroyed_cb != nullptr) {
+                    handle->destroyed_cb(handle->ctx);
+                }
                 handle->hwnd = nullptr;
                 vulpi_wv2_maybe_quit(handle);
             }
@@ -2150,14 +2245,23 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
                 return S_OK;
             }
         }
-        if (h->transparent) {
+        if (h->transparent || h->has_bg_color) {
             ICoreWebView2Controller2 *ctrl2 = nullptr;
             if (SUCCEEDED(controller->QueryInterface(IID_ICoreWebView2Controller2,
                 reinterpret_cast<void **>(&ctrl2))) && ctrl2 != nullptr) {
-                COREWEBVIEW2_COLOR clear_bg{0, 0, 0, 0};
-                ctrl2->put_DefaultBackgroundColor(clear_bg);
+                COREWEBVIEW2_COLOR bg = h->transparent
+                    ? COREWEBVIEW2_COLOR{0, 0, 0, 0}
+                    : COREWEBVIEW2_COLOR{
+                        static_cast<BYTE>(h->bg_a),
+                        static_cast<BYTE>(h->bg_r),
+                        static_cast<BYTE>(h->bg_g),
+                        static_cast<BYTE>(h->bg_b)};
+                ctrl2->put_DefaultBackgroundColor(bg);
                 ctrl2->Release();
             }
+        }
+        if (h->theme_override != 0) {
+            vulpi_wv2_set_theme(h, h->theme_override);
         }
         controller->put_IsVisible(h->visible_flag ? TRUE : FALSE);
         update_bounds(h);
@@ -2626,6 +2730,30 @@ extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int
     vulpi_win_apply_closable(hwnd, handle->closable);
     if (handle->transparent) {
         vulpi_win_enable_transparency(hwnd);
+    }
+    if (opts.has_background_color) {
+        handle->has_bg_color = 1;
+        handle->bg_r = opts.bg_r;
+        handle->bg_g = opts.bg_g;
+        handle->bg_b = opts.bg_b;
+        handle->bg_a = opts.bg_a;
+    }
+    if (opts.content_protected) {
+        vulpi_wv2_set_content_protected(handle, 1);
+    }
+    if (opts.has_shadow) {
+        vulpi_wv2_set_shadow(handle, opts.shadow_enabled);
+    }
+    if (opts.skip_taskbar) {
+        vulpi_wv2_set_skip_taskbar(handle, 1);
+    }
+    if (opts.effect != 0) {
+        vulpi_wv2_set_effects(handle, opts.effect);
+    }
+    handle->theme_override = opts.theme;
+    handle->last_theme_dark = (vulpi_wv2_get_theme(handle) == 2) ? 1 : 0;
+    if (opts.theme != 0) {
+        vulpi_wv2_set_theme(handle, opts.theme);
     }
     if (opts.center && !opts.has_position) {
         vulpi_wv2_center(handle);
@@ -3786,4 +3914,454 @@ extern "C" int vulpi_wv2_capture_snapshot(void *handle_ptr, int format_code, int
     *out_ptr = buf;
     *out_len = static_cast<int>(read_total);
     return 1;
+}
+
+// --- Wave 4 Track 1: Windows Polish, Events, Theme, Taskbar, and Attributes ---
+
+namespace {
+
+// Minimal COM vtable mirror for ITaskbarList3 so MinGW SDK version differences do not break builds.
+struct VulpiITaskbarList3 : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE HrInit() = 0;
+    virtual HRESULT STDMETHODCALLTYPE AddTab(HWND hwnd) = 0;
+    virtual HRESULT STDMETHODCALLTYPE DeleteTab(HWND hwnd) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ActivateTab(HWND hwnd) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetActiveAlt(HWND hwnd) = 0;
+    virtual HRESULT STDMETHODCALLTYPE MarkFullscreenWindow(HWND hwnd, BOOL fFullscreen) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProgressValue(HWND hwnd, ULONGLONG ullCompleted, ULONGLONG ullTotal) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProgressState(HWND hwnd, int tbpFlags) = 0;
+    virtual HRESULT STDMETHODCALLTYPE RegisterTab(HWND hwndTab, HWND hwndMDI) = 0;
+    virtual HRESULT STDMETHODCALLTYPE UnregisterTab(HWND hwndTab) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetTabOrder(HWND hwndTab, HWND hwndInsertBefore) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetTabActive(HWND hwndTab, HWND hwndMDI, DWORD dwReserved) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ThumbBarAddButtons(HWND hwnd, UINT cButtons, void *pButton) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ThumbBarUpdateButtons(HWND hwnd, UINT cButtons, void *pButton) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ThumbBarSetImageList(HWND hwnd, void *himl) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetOverlayIcon(HWND hwnd, HICON hIcon, LPCWSTR pszDescription) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetThumbnailTooltip(HWND hwnd, LPCWSTR pszTip) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetThumbnailClip(HWND hwnd, RECT *prcClip) = 0;
+};
+
+static const CLSID kClsidTaskbarList = {
+    0x56fdf344, 0xfd6d, 0x11d0, {0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90}
+};
+static const IID kIidTaskbarList3 = {
+    0xea1afb91, 0x9e28, 0x4b86, {0x90, 0xe9, 0x9e, 0x9f, 0x8a, 0x5e, 0xef, 0xaf}
+};
+
+static VulpiITaskbarList3 *vulpi_win_get_taskbar(VulpiWv2Handle *handle) {
+    if (handle == nullptr) return nullptr;
+    if (handle->taskbar_list != nullptr) {
+        return static_cast<VulpiITaskbarList3 *>(handle->taskbar_list);
+    }
+    VulpiITaskbarList3 *tb = nullptr;
+    if (SUCCEEDED(CoCreateInstance(kClsidTaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+        kIidTaskbarList3, reinterpret_cast<void **>(&tb))) && tb != nullptr) {
+        if (SUCCEEDED(tb->HrInit())) {
+            handle->taskbar_list = tb;
+            return tb;
+        }
+        tb->Release();
+    }
+    return nullptr;
+}
+
+static HRESULT vulpi_dwm_set_attr(HWND hwnd, DWORD attr, const void *val, DWORD size) {
+    using DwmSetAttrFn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+    static HMODULE dwmapi = LoadLibraryW(L"dwmapi.dll");
+    static auto fn = dwmapi != nullptr
+        ? reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwmapi, "DwmSetWindowAttribute"))
+        : nullptr;
+    if (fn == nullptr) return E_NOTIMPL;
+    return fn(hwnd, attr, val, size);
+}
+
+static int vulpi_win_system_is_dark() {
+    HKEY key = nullptr;
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        0, KEY_READ, &key) == ERROR_SUCCESS) {
+        RegQueryValueExW(key, L"AppsUseLightTheme", nullptr, nullptr,
+            reinterpret_cast<LPBYTE>(&value), &size);
+        RegCloseKey(key);
+    }
+    return value == 0 ? 1 : 0;
+}
+
+static HICON vulpi_win_create_hicon_rgba(const unsigned char *rgba, int w, int h) {
+    if (rgba == nullptr || w <= 0 || h <= 0) return nullptr;
+    BITMAPV5HEADER bi{};
+    bi.bV5Size = sizeof(BITMAPV5HEADER);
+    bi.bV5Width = w;
+    bi.bV5Height = -h;
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask = 0x00FF0000;
+    bi.bV5GreenMask = 0x0000FF00;
+    bi.bV5BlueMask = 0x000000FF;
+    bi.bV5AlphaMask = 0xFF000000;
+    void *bits = nullptr;
+    HDC hdc = GetDC(nullptr);
+    HBITMAP color_bmp = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO *>(&bi),
+        DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, hdc);
+    if (color_bmp == nullptr || bits == nullptr) {
+        if (color_bmp != nullptr) DeleteObject(color_bmp);
+        return nullptr;
+    }
+    auto *dst = static_cast<unsigned char *>(bits);
+    int px_count = w * h;
+    for (int i = 0; i < px_count; ++i) {
+        dst[i * 4 + 0] = rgba[i * 4 + 2];
+        dst[i * 4 + 1] = rgba[i * 4 + 1];
+        dst[i * 4 + 2] = rgba[i * 4 + 0];
+        dst[i * 4 + 3] = rgba[i * 4 + 3];
+    }
+    HBITMAP mask_bmp = CreateBitmap(w, h, 1, 1, nullptr);
+    ICONINFO ii{};
+    ii.fIcon = TRUE;
+    ii.hbmMask = mask_bmp;
+    ii.hbmColor = color_bmp;
+    HICON icon = CreateIconIndirect(&ii);
+    if (mask_bmp != nullptr) DeleteObject(mask_bmp);
+    DeleteObject(color_bmp);
+    return icon;
+}
+
+} // namespace
+
+extern "C" void vulpi_wv2_set_polish_callbacks(void *handle_ptr, VulpiWv2FocusCallback focus_cb,
+    VulpiWv2ScaleCallback scale_cb, VulpiWv2ThemeCallback theme_cb,
+    VulpiWv2DestroyedCallback destroyed_cb) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr) return;
+    handle->focus_cb = focus_cb;
+    handle->scale_cb = scale_cb;
+    handle->theme_cb = theme_cb;
+    handle->destroyed_cb = destroyed_cb;
+}
+
+extern "C" int vulpi_wv2_start_dragging(void *handle_ptr) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return 0;
+    POINT pt{};
+    GetCursorPos(&pt);
+    ReleaseCapture();
+    PostMessageW(handle->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(pt.x, pt.y));
+    return 1;
+}
+
+extern "C" int vulpi_wv2_start_resize_dragging(void *handle_ptr, int dir) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return 0;
+    WPARAM ht = HTBOTTOMRIGHT;
+    switch (dir) {
+        case 0: ht = HTRIGHT; break;
+        case 1: ht = HTTOP; break;
+        case 2: ht = HTTOPRIGHT; break;
+        case 3: ht = HTTOPLEFT; break;
+        case 4: ht = HTBOTTOM; break;
+        case 5: ht = HTBOTTOMRIGHT; break;
+        case 6: ht = HTBOTTOMLEFT; break;
+        case 7: ht = HTLEFT; break;
+        default: return 0;
+    }
+    POINT pt{};
+    GetCursorPos(&pt);
+    ReleaseCapture();
+    PostMessageW(handle->hwnd, WM_NCLBUTTONDOWN, ht, MAKELPARAM(pt.x, pt.y));
+    return 1;
+}
+
+extern "C" int vulpi_wv2_get_theme(void *handle_ptr) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle != nullptr && (handle->theme_override == 1 || handle->theme_override == 2)) {
+        return handle->theme_override;
+    }
+    return vulpi_win_system_is_dark() ? 2 : 1;
+}
+
+extern "C" void vulpi_wv2_set_theme(void *handle_ptr, int theme_code) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return;
+    handle->theme_override = theme_code;
+    int dark = (theme_code == 2) ? 1 : (theme_code == 1 ? 0 : vulpi_win_system_is_dark());
+    BOOL use_dark = dark ? TRUE : FALSE;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+/Win11), fallback 19 (Win10 1903-1909).
+    if (FAILED(vulpi_dwm_set_attr(handle->hwnd, 20, &use_dark, sizeof(use_dark)))) {
+        vulpi_dwm_set_attr(handle->hwnd, 19, &use_dark, sizeof(use_dark));
+    }
+#ifdef __ICoreWebView2_13_INTERFACE_DEFINED__
+    if (handle->webview != nullptr) {
+        ICoreWebView2_13 *wv13 = nullptr;
+        if (SUCCEEDED(handle->webview->QueryInterface(IID_ICoreWebView2_13,
+            reinterpret_cast<void **>(&wv13))) && wv13 != nullptr) {
+            ICoreWebView2Profile *profile = nullptr;
+            if (SUCCEEDED(wv13->get_Profile(&profile)) && profile != nullptr) {
+                COREWEBVIEW2_PREFERRED_COLOR_SCHEME scheme = COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO;
+                if (theme_code == 1) scheme = COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT;
+                else if (theme_code == 2) scheme = COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK;
+                profile->put_PreferredColorScheme(scheme);
+                profile->Release();
+            }
+            wv13->Release();
+        }
+    }
+#endif
+    if (dark != handle->last_theme_dark) {
+        handle->last_theme_dark = dark;
+        if (handle->theme_cb != nullptr) {
+            handle->theme_cb(handle->ctx, dark);
+        }
+    }
+}
+
+extern "C" int vulpi_wv2_set_progress_bar(void *handle_ptr, int status, int progress) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return 0;
+    VulpiITaskbarList3 *tb = vulpi_win_get_taskbar(handle);
+    if (tb == nullptr) return 0;
+    int flag = 0; // TBPF_NOPROGRESS
+    switch (status) {
+        case 0: flag = 0x0; break; // TBPF_NOPROGRESS
+        case 1: flag = 0x2; break; // TBPF_NORMAL
+        case 2: flag = 0x1; break; // TBPF_INDETERMINATE
+        case 3: flag = 0x8; break; // TBPF_PAUSED
+        case 4: flag = 0x4; break; // TBPF_ERROR
+        default: return 0;
+    }
+    tb->SetProgressState(handle->hwnd, flag);
+    if (status == 1 || status == 3 || status == 4) {
+        int clamped = progress < 0 ? 0 : (progress > 100 ? 100 : progress);
+        tb->SetProgressValue(handle->hwnd, static_cast<ULONGLONG>(clamped), 100ULL);
+    }
+    return 1;
+}
+
+extern "C" int vulpi_wv2_set_overlay_icon_file(void *handle_ptr, const char *path) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr || path == nullptr) return 0;
+    VulpiITaskbarList3 *tb = vulpi_win_get_taskbar(handle);
+    if (tb == nullptr) return 0;
+    std::wstring wpath = utf8_to_utf16(path);
+    HICON icon = static_cast<HICON>(LoadImageW(nullptr, wpath.c_str(), IMAGE_ICON, 16, 16,
+        LR_LOADFROMFILE));
+    if (icon == nullptr) return 0;
+    HRESULT hr = tb->SetOverlayIcon(handle->hwnd, icon, L"");
+    if (handle->overlay_icon != nullptr) DestroyIcon(handle->overlay_icon);
+    handle->overlay_icon = icon;
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" int vulpi_wv2_set_overlay_icon_rgba(void *handle_ptr, const unsigned char *rgba, int w, int h) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return 0;
+    VulpiITaskbarList3 *tb = vulpi_win_get_taskbar(handle);
+    if (tb == nullptr) return 0;
+    HICON icon = vulpi_win_create_hicon_rgba(rgba, w, h);
+    if (icon == nullptr) return 0;
+    HRESULT hr = tb->SetOverlayIcon(handle->hwnd, icon, L"");
+    if (handle->overlay_icon != nullptr) DestroyIcon(handle->overlay_icon);
+    handle->overlay_icon = icon;
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" void vulpi_wv2_clear_overlay_icon(void *handle_ptr) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    VulpiITaskbarList3 *tb = vulpi_win_get_taskbar(handle);
+    if (tb != nullptr) {
+        tb->SetOverlayIcon(handle->hwnd, nullptr, L"");
+    }
+    if (handle->overlay_icon != nullptr) {
+        DestroyIcon(handle->overlay_icon);
+        handle->overlay_icon = nullptr;
+    }
+}
+
+extern "C" void vulpi_wv2_request_user_attention(void *handle_ptr, int kind) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return;
+    FLASHWINFO fi{};
+    fi.cbSize = sizeof(fi);
+    fi.hwnd = handle->hwnd;
+    if (kind == 1) {
+        fi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+        fi.uCount = 0;
+    } else if (kind == 2) {
+        fi.dwFlags = FLASHW_TRAY;
+        fi.uCount = 3;
+    } else {
+        fi.dwFlags = FLASHW_STOP;
+        fi.uCount = 0;
+    }
+    FlashWindowEx(&fi);
+}
+
+extern "C" int vulpi_wv2_set_skip_taskbar(void *handle_ptr, int skip) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return 0;
+    VulpiITaskbarList3 *tb = vulpi_win_get_taskbar(handle);
+    if (tb != nullptr) {
+        HRESULT hr = skip ? tb->DeleteTab(handle->hwnd) : tb->AddTab(handle->hwnd);
+        return SUCCEEDED(hr) ? 1 : 0;
+    }
+    return 0;
+}
+
+extern "C" int vulpi_wv2_set_effects(void *handle_ptr, int effect) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return 0;
+    // DWMWA_SYSTEMBACKDROP_TYPE = 38 (Win11 22H2+): 1=NONE, 2=MAINWINDOW(Mica), 3=TRANSIENT(Acrylic), 4=TABBED.
+    int backdrop = 1;
+    switch (effect) {
+        case 0: backdrop = 1; break;
+        case 1: backdrop = 2; break;
+        case 2: backdrop = 2; vulpi_wv2_set_theme(handle, 2); break;
+        case 3: backdrop = 2; vulpi_wv2_set_theme(handle, 1); break;
+        case 4: backdrop = 4; break;
+        case 5: backdrop = 3; break;
+        case 6: backdrop = 3; break;
+        default: return -1;
+    }
+    if (effect != 0) {
+        vulpi_win_enable_transparency(handle->hwnd);
+    }
+    HRESULT hr = vulpi_dwm_set_attr(handle->hwnd, 38, &backdrop, sizeof(backdrop));
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" int vulpi_wv2_set_content_protected(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->hwnd == nullptr) return 0;
+    // WDA_EXCLUDEFROMCAPTURE = 0x11 (Win10 2004+), WDA_MONITOR = 0x01, WDA_NONE = 0x00.
+    DWORD aff = enabled ? 0x00000011U : 0x00000000U;
+    if (SetWindowDisplayAffinity(handle->hwnd, aff)) return 1;
+    if (enabled && SetWindowDisplayAffinity(handle->hwnd, 0x00000001U)) return 1;
+    return 0;
+}
+
+extern "C" void vulpi_wv2_set_background_color(void *handle_ptr, int r, int g, int b, int a) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return;
+    handle->has_bg_color = 1;
+    handle->bg_r = r;
+    handle->bg_g = g;
+    handle->bg_b = b;
+    handle->bg_a = a;
+    if (handle->controller != nullptr) {
+        ICoreWebView2Controller2 *ctrl2 = nullptr;
+        if (SUCCEEDED(handle->controller->QueryInterface(IID_ICoreWebView2Controller2,
+            reinterpret_cast<void **>(&ctrl2))) && ctrl2 != nullptr) {
+            COREWEBVIEW2_COLOR bg{
+                static_cast<BYTE>(a), static_cast<BYTE>(r),
+                static_cast<BYTE>(g), static_cast<BYTE>(b)};
+            ctrl2->put_DefaultBackgroundColor(bg);
+            ctrl2->Release();
+        }
+    }
+    InvalidateRect(handle->hwnd, nullptr, TRUE);
+}
+
+extern "C" void vulpi_wv2_set_cursor_icon(void *handle_ptr, const char *icon) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return;
+    LPCWSTR id = IDC_ARROW;
+    if (icon != nullptr) {
+        if (std::strcmp(icon, "hand") == 0 || std::strcmp(icon, "pointer") == 0) id = IDC_HAND;
+        else if (std::strcmp(icon, "crosshair") == 0) id = IDC_CROSS;
+        else if (std::strcmp(icon, "text") == 0) id = IDC_IBEAM;
+        else if (std::strcmp(icon, "wait") == 0) id = IDC_WAIT;
+        else if (std::strcmp(icon, "help") == 0) id = IDC_HELP;
+        else if (std::strcmp(icon, "progress") == 0) id = IDC_APPSTARTING;
+        else if (std::strcmp(icon, "not_allowed") == 0 || std::strcmp(icon, "no_drop") == 0) id = IDC_NO;
+        else if (std::strcmp(icon, "move") == 0 || std::strcmp(icon, "all_scroll") == 0) id = IDC_SIZEALL;
+        else if (std::strcmp(icon, "e_resize") == 0 || std::strcmp(icon, "w_resize") == 0 ||
+            std::strcmp(icon, "ew_resize") == 0 || std::strcmp(icon, "col_resize") == 0) id = IDC_SIZEWE;
+        else if (std::strcmp(icon, "n_resize") == 0 || std::strcmp(icon, "s_resize") == 0 ||
+            std::strcmp(icon, "ns_resize") == 0 || std::strcmp(icon, "row_resize") == 0) id = IDC_SIZENS;
+        else if (std::strcmp(icon, "ne_resize") == 0 || std::strcmp(icon, "sw_resize") == 0 ||
+            std::strcmp(icon, "nesw_resize") == 0) id = IDC_SIZENESW;
+        else if (std::strcmp(icon, "nw_resize") == 0 || std::strcmp(icon, "se_resize") == 0 ||
+            std::strcmp(icon, "nwse_resize") == 0) id = IDC_SIZENWSE;
+    }
+    handle->custom_cursor = LoadCursorW(nullptr, id);
+    if (handle->custom_cursor != nullptr && !handle->cursor_hidden) {
+        SetCursor(handle->custom_cursor);
+    }
+}
+
+extern "C" void vulpi_wv2_set_cursor_visible(void *handle_ptr, int visible) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed) return;
+    if (!visible && !handle->cursor_hidden) {
+        handle->cursor_hidden = 1;
+        ShowCursor(FALSE);
+    } else if (visible && handle->cursor_hidden) {
+        handle->cursor_hidden = 0;
+        ShowCursor(TRUE);
+    }
+}
+
+extern "C" int vulpi_wv2_set_cursor_position(void *handle_ptr, double x, double y, int logical) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return 0;
+    double sf = logical ? vulpi_wv2_scale_factor(handle) : 1.0;
+    POINT pt{static_cast<LONG>(x * sf), static_cast<LONG>(y * sf)};
+    ClientToScreen(handle->hwnd, &pt);
+    return SetCursorPos(pt.x, pt.y) ? 1 : 0;
+}
+
+extern "C" int vulpi_wv2_set_cursor_grab(void *handle_ptr, int grab) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return 0;
+    if (grab) {
+        RECT rc{};
+        if (!GetClientRect(handle->hwnd, &rc)) return 0;
+        POINT tl{rc.left, rc.top};
+        POINT br{rc.right, rc.bottom};
+        ClientToScreen(handle->hwnd, &tl);
+        ClientToScreen(handle->hwnd, &br);
+        RECT screen_rc{tl.x, tl.y, br.x, br.y};
+        if (ClipCursor(&screen_rc)) {
+            handle->cursor_grabbed = 1;
+            return 1;
+        }
+        return 0;
+    }
+    handle->cursor_grabbed = 0;
+    return ClipCursor(nullptr) ? 1 : 0;
+}
+
+extern "C" void vulpi_wv2_set_ignore_cursor_events(void *handle_ptr, int ignore) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return;
+    LONG_PTR ex = GetWindowLongPtrW(handle->hwnd, GWL_EXSTYLE);
+    if (ignore) {
+        ex |= (WS_EX_TRANSPARENT | WS_EX_LAYERED);
+    } else {
+        ex &= ~WS_EX_TRANSPARENT;
+    }
+    SetWindowLongPtrW(handle->hwnd, GWL_EXSTYLE, ex);
+    SetWindowPos(handle->hwnd, nullptr, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+}
+
+extern "C" void vulpi_wv2_set_shadow(void *handle_ptr, int enabled) {
+    auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (handle == nullptr || handle->closed || handle->hwnd == nullptr) return;
+    struct VulpiDwmMargins { int left, right, top, bottom; };
+    using DwmExtendFn = HRESULT(WINAPI *)(HWND, const VulpiDwmMargins *);
+    static HMODULE dwmapi = LoadLibraryW(L"dwmapi.dll");
+    static auto fn = dwmapi != nullptr
+        ? reinterpret_cast<DwmExtendFn>(GetProcAddress(dwmapi, "DwmExtendFrameIntoClientArea"))
+        : nullptr;
+    if (fn != nullptr) {
+        int m = enabled ? 1 : 0;
+        VulpiDwmMargins margins{m, m, m, m};
+        fn(handle->hwnd, &margins);
+    }
 }

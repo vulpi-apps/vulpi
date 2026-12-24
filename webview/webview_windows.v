@@ -387,6 +387,83 @@ $if windows {
 		return 0
 	}
 
+	fn on_windows_focus_changed(user_data voidptr, focused_code i32) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		focused := focused_code != 0
+		emit_window_focus_changed_event(ctx, focused)
+		mut reg := unsafe { g_windows_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_focus_changed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id), focused)
+		}
+	}
+
+	fn on_windows_scale_changed(user_data voidptr, scale f64, width i32, height i32) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		emit_window_scale_changed_event(ctx, scale, int(width), int(height))
+		mut reg := unsafe { g_windows_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_scale_changed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id), scale, int(width), int(height))
+		}
+	}
+
+	fn on_windows_theme_changed(user_data voidptr, is_dark i32) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		theme := if is_dark != 0 { WindowTheme.dark } else { WindowTheme.light }
+		emit_window_theme_changed_event(ctx, theme)
+		mut reg := unsafe { g_windows_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_theme_changed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id), theme)
+		}
+	}
+
+	fn on_windows_destroyed(user_data voidptr) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		mut reg := unsafe { g_windows_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_window_destroyed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id))
+		}
+	}
+
 	// on_windows_nav_policy enforces navigation allowlists, context filters, and popup denial.
 	fn on_windows_nav_policy(user_data voidptr, phase_code i32, c_url &char, is_main_frame i32) i32 {
 		unsafe {
@@ -531,29 +608,55 @@ $if windows {
 			mut hresult := i32(0)
 			mut harden_mask := i32(0)
 			native_opts := C.VulpiWindowOptions{
-				min_width:          i32(cfg.min_width)
-				min_height:         i32(cfg.min_height)
-				max_width:          i32(cfg.max_width)
-				max_height:         i32(cfg.max_height)
-				x:                  i32(cfg.x)
-				y:                  i32(cfg.y)
-				has_position:       if cfg.has_position { i32(1) } else { i32(0) }
-				center:             if cfg.center { i32(1) } else { i32(0) }
-				resizable:          resizable_flag
-				decorations:        if cfg.decorations { i32(1) } else { i32(0) }
-				transparent:        if cfg.transparent { i32(1) } else { i32(0) }
-				always_on_top:      if cfg.always_on_top { i32(1) } else { i32(0) }
-				always_on_bottom:   if cfg.always_on_bottom { i32(1) } else { i32(0) }
-				maximized:          if cfg.maximized { i32(1) } else { i32(0) }
-				fullscreen:         if cfg.fullscreen { i32(1) } else { i32(0) }
-				focused:            if cfg.focused { i32(1) } else { i32(0) }
-				closable:           if cfg.closable { i32(1) } else { i32(0) }
-				minimizable:        if cfg.minimizable { i32(1) } else { i32(0) }
-				maximizable:        if cfg.maximizable { i32(1) } else { i32(0) }
-				custom_titlebar:    if cfg.custom_titlebar { i32(1) } else { i32(0) }
-				autoplay:           if cfg.autoplay { i32(1) } else { i32(0) }
-				element_fullscreen: if cfg.element_fullscreen { i32(1) } else { i32(0) }
-				parent_window:      cfg.parent_window
+				min_width:                  i32(cfg.min_width)
+				min_height:                 i32(cfg.min_height)
+				max_width:                  i32(cfg.max_width)
+				max_height:                 i32(cfg.max_height)
+				x:                          i32(cfg.x)
+				y:                          i32(cfg.y)
+				has_position:               if cfg.has_position { i32(1) } else { i32(0) }
+				center:                     if cfg.center { i32(1) } else { i32(0) }
+				resizable:                  resizable_flag
+				decorations:                if cfg.decorations { i32(1) } else { i32(0) }
+				transparent:                if cfg.transparent { i32(1) } else { i32(0) }
+				always_on_top:              if cfg.always_on_top { i32(1) } else { i32(0) }
+				always_on_bottom:           if cfg.always_on_bottom { i32(1) } else { i32(0) }
+				maximized:                  if cfg.maximized { i32(1) } else { i32(0) }
+				fullscreen:                 if cfg.fullscreen { i32(1) } else { i32(0) }
+				focused:                    if cfg.focused { i32(1) } else { i32(0) }
+				closable:                   if cfg.closable { i32(1) } else { i32(0) }
+				minimizable:                if cfg.minimizable { i32(1) } else { i32(0) }
+				maximizable:                if cfg.maximizable { i32(1) } else { i32(0) }
+				custom_titlebar:            if cfg.custom_titlebar { i32(1) } else { i32(0) }
+				autoplay:                   if cfg.autoplay { i32(1) } else { i32(0) }
+				element_fullscreen:         if cfg.element_fullscreen { i32(1) } else { i32(0) }
+				parent_window:              cfg.parent_window
+				title_bar_style:            i32(int(cfg.title_bar_style))
+				hidden_title:               if cfg.hidden_title { i32(1) } else { i32(0) }
+				has_traffic_light_position: if cfg.has_traffic_light_position {
+					i32(1)
+				} else {
+					i32(0)
+				}
+				traffic_light_x:            cfg.traffic_light_x
+				traffic_light_y:            cfg.traffic_light_y
+				has_background_color:       if cfg.background_color.set { i32(1) } else { i32(0) }
+				bg_r:                       i32(cfg.background_color.r)
+				bg_g:                       i32(cfg.background_color.g)
+				bg_b:                       i32(cfg.background_color.b)
+				bg_a:                       i32(cfg.background_color.a)
+				content_protected:          if cfg.content_protected { i32(1) } else { i32(0) }
+				has_shadow:                 if cfg.has_shadow { i32(1) } else { i32(0) }
+				shadow_enabled:             if cfg.shadow { i32(1) } else { i32(0) }
+				skip_taskbar:               if cfg.skip_taskbar { i32(1) } else { i32(0) }
+				visible_on_all_workspaces:  if cfg.visible_on_all_workspaces {
+					i32(1)
+				} else {
+					i32(0)
+				}
+				effect:                     i32(int(cfg.effects.effect))
+				effect_radius:              cfg.effects.radius
+				theme:                      i32(int(cfg.theme))
 			}
 			handle := C.vulpi_wv2_create_with_options(cfg.title.str, i32(cfg.width),
 				i32(cfg.height), combined_script.str, eff_udf.str, cfg.app_id.str,
@@ -582,6 +685,9 @@ $if windows {
 			reg.mu.unlock()
 			C.vulpi_wv2_set_lifecycle_callbacks(handle, voidptr(on_windows_load_failed),
 				voidptr(on_windows_process_terminated))
+			C.vulpi_wv2_set_polish_callbacks(handle, voidptr(on_windows_focus_changed),
+				voidptr(on_windows_scale_changed), voidptr(on_windows_theme_changed),
+				voidptr(on_windows_destroyed))
 			C.vulpi_wv2_set_devtools_shortcut(handle,
 				if effective_devtools_shortcut_enabled(cfg) { i32(1) } else { i32(0) })
 			C.vulpi_wv2_set_menu_hooks(handle, voidptr(on_windows_menu_check_toggle),
@@ -1485,5 +1591,335 @@ $if windows {
 		}
 		raw := unsafe { cstring_to_vstring(&char(&buf[0])) }
 		return parse_engine_version('webview2', raw) or { return none }
+	}
+
+	// --- Wave 4 Track 1: Windows WindowPolishHost implementation ---
+
+	// start_dragging initiates a native window move drag.
+	pub fn (wv WindowsWebView) start_dragging() ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: start_dragging called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_wv2_start_dragging(wv.handle) } == 0 {
+			return BackendError{
+				message: 'webview: failed to start window drag on Windows'
+			}
+		}
+	}
+
+	// start_resize_dragging initiates a native window resize drag.
+	pub fn (wv WindowsWebView) start_resize_dragging(dir ResizeDirection) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: start_resize_dragging called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_wv2_start_resize_dragging(wv.handle, i32(int(dir))) } == 0 {
+			return BackendError{
+				message: 'webview: failed to start resize drag on Windows'
+			}
+		}
+	}
+
+	// set_title_bar_style updates the native title bar style where supported.
+	pub fn (wv WindowsWebView) set_title_bar_style(style TitleBarStyle) ! {
+		_ = style
+		return UnsupportedError{
+			message: 'webview: title_bar_style is macOS-only'
+		}
+	}
+
+	// set_hidden_title toggles hidden title text where supported.
+	pub fn (wv WindowsWebView) set_hidden_title(hidden bool) ! {
+		_ = hidden
+		return UnsupportedError{
+			message: 'webview: hidden_title is macOS-only'
+		}
+	}
+
+	// set_traffic_light_position repositions macOS window control buttons.
+	pub fn (wv WindowsWebView) set_traffic_light_position(x f64, y f64) ! {
+		_ = x
+		_ = y
+		return UnsupportedError{
+			message: 'webview: traffic_light_position is macOS-only'
+		}
+	}
+
+	// theme returns the resolved window color scheme (light or dark).
+	pub fn (wv WindowsWebView) theme() !WindowTheme {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: theme called on a closed webview'
+			}
+		}
+		code := unsafe { C.vulpi_wv2_get_theme(wv.handle) }
+		return if code == 2 { WindowTheme.dark } else { WindowTheme.light }
+	}
+
+	// set_theme forces light/dark theme or reverts to system appearance.
+	pub fn (wv WindowsWebView) set_theme(t WindowTheme) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_theme called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_set_theme(wv.handle, i32(int(t)))
+		}
+	}
+
+	// set_progress_bar updates the taskbar or dock progress indicator.
+	pub fn (wv WindowsWebView) set_progress_bar(state ProgressBarState) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_progress_bar called on a closed webview'
+			}
+		}
+		if unsafe {
+			C.vulpi_wv2_set_progress_bar(wv.handle, i32(int(state.status)), i32(state.progress))
+		} == 0 {
+			return BackendError{
+				message: 'webview: failed to update Windows taskbar progress bar'
+			}
+		}
+	}
+
+	// set_badge_count sets or clears the numeric taskbar/dock badge.
+	pub fn (wv WindowsWebView) set_badge_count(count ?int) ! {
+		_ = count
+		return UnsupportedError{
+			message: 'webview: set_badge_count is unsupported on Windows (use set_overlay_icon)'
+		}
+	}
+
+	// set_badge_label sets or clears the text dock badge label.
+	pub fn (wv WindowsWebView) set_badge_label(label ?string) ! {
+		_ = label
+		return UnsupportedError{
+			message: 'webview: set_badge_label is macOS-only'
+		}
+	}
+
+	// set_overlay_icon sets or clears the Windows taskbar overlay icon.
+	pub fn (wv WindowsWebView) set_overlay_icon(icon ?WindowIcon) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_overlay_icon called on a closed webview'
+			}
+		}
+		if ic := icon {
+			if ic.rgba.len >= 4 && ic.width > 0 && ic.height > 0 {
+				if unsafe {
+					C.vulpi_wv2_set_overlay_icon_rgba(wv.handle, ic.rgba.data, i32(ic.width),
+						i32(ic.height))
+				} == 0 {
+					return BackendError{
+						message: 'webview: failed to set RGBA taskbar overlay icon on Windows'
+					}
+				}
+				return
+			}
+			if ic.path.trim_space() != '' {
+				if unsafe { C.vulpi_wv2_set_overlay_icon_file(wv.handle, ic.path.trim_space().str) } == 0 {
+					return BackendError{
+						message: 'webview: failed to load taskbar overlay icon from "${ic.path}"'
+					}
+				}
+				return
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_clear_overlay_icon(wv.handle)
+		}
+	}
+
+	// request_user_attention requests or cancels OS user attention.
+	pub fn (wv WindowsWebView) request_user_attention(kind AttentionType) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: request_user_attention called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_request_user_attention(wv.handle, i32(int(kind)))
+		}
+	}
+
+	// set_skip_taskbar hides or shows the window in the OS taskbar.
+	pub fn (wv WindowsWebView) set_skip_taskbar(skip bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_skip_taskbar called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_wv2_set_skip_taskbar(wv.handle, if skip { i32(1) } else { i32(0) }) } == 0 {
+			return BackendError{
+				message: 'webview: failed to update taskbar visibility on Windows'
+			}
+		}
+	}
+
+	// set_effects applies or clears native window backdrop/vibrancy effects.
+	pub fn (wv WindowsWebView) set_effects(cfg WindowEffectsConfig) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_effects called on a closed webview'
+			}
+		}
+		rc := unsafe { C.vulpi_wv2_set_effects(wv.handle, i32(int(cfg.effect))) }
+		if rc == -1 {
+			return UnsupportedError{
+				message: 'webview: requested window effect is unsupported on Windows'
+			}
+		}
+		if rc == 0 {
+			return BackendError{
+				message: 'webview: DWM backdrop effect requires Windows 11 22H2 or later'
+			}
+		}
+	}
+
+	// set_content_protected toggles screen-capture exclusion on the window.
+	pub fn (wv WindowsWebView) set_content_protected(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_content_protected called on a closed webview'
+			}
+		}
+		if unsafe {
+			C.vulpi_wv2_set_content_protected(wv.handle, if enabled { i32(1) } else { i32(0) })
+		} == 0 {
+			return BackendError{
+				message: 'webview: SetWindowDisplayAffinity failed on Windows'
+			}
+		}
+	}
+
+	// set_background_color updates the native window and webview background color.
+	pub fn (wv WindowsWebView) set_background_color(color RgbaColor) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_background_color called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_set_background_color(wv.handle, i32(color.r), i32(color.g),
+				i32(color.b), i32(color.a))
+		}
+	}
+
+	// set_cursor_icon sets the window cursor icon.
+	pub fn (wv WindowsWebView) set_cursor_icon(icon string) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_icon called on a closed webview'
+			}
+		}
+		norm := normalize_cursor_icon(icon)!
+		unsafe {
+			C.vulpi_wv2_set_cursor_icon(wv.handle, norm.str)
+		}
+	}
+
+	// set_cursor_visible hides or shows the cursor over the window.
+	pub fn (wv WindowsWebView) set_cursor_visible(visible bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_visible called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_set_cursor_visible(wv.handle, if visible { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_cursor_position warps the cursor relative to the window.
+	pub fn (wv WindowsWebView) set_cursor_position(x f64, y f64, logical bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_position called on a closed webview'
+			}
+		}
+		if unsafe {
+			C.vulpi_wv2_set_cursor_position(wv.handle, x, y, if logical { i32(1) } else { i32(0) })
+		} == 0 {
+			return BackendError{
+				message: 'webview: SetCursorPos failed on Windows'
+			}
+		}
+	}
+
+	// set_cursor_grab confines or releases the cursor within the window.
+	pub fn (wv WindowsWebView) set_cursor_grab(grab bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_grab called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_wv2_set_cursor_grab(wv.handle, if grab { i32(1) } else { i32(0) }) } == 0 {
+			return BackendError{
+				message: 'webview: ClipCursor failed on Windows'
+			}
+		}
+	}
+
+	// set_ignore_cursor_events toggles click-through pointer passthrough.
+	pub fn (wv WindowsWebView) set_ignore_cursor_events(ignore bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_ignore_cursor_events called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_set_ignore_cursor_events(wv.handle, if ignore { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_visible_on_all_workspaces pins or unpins the window across workspaces.
+	pub fn (wv WindowsWebView) set_visible_on_all_workspaces(visible bool) ! {
+		_ = visible
+		return UnsupportedError{
+			message: 'webview: set_visible_on_all_workspaces is unsupported on Windows'
+		}
+	}
+
+	// set_shadow toggles the native OS window drop shadow.
+	pub fn (wv WindowsWebView) set_shadow(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_shadow called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_wv2_set_shadow(wv.handle, if enabled { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_simple_fullscreen toggles macOS borderless simple fullscreen.
+	pub fn (wv WindowsWebView) set_simple_fullscreen(enabled bool) ! {
+		_ = enabled
+		return UnsupportedError{
+			message: 'webview: set_simple_fullscreen is macOS-only'
+		}
 	}
 }

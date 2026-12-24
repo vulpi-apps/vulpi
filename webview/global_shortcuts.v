@@ -1,6 +1,8 @@
 // Explicitly registered system-wide keyboard shortcuts.
 module webview
 
+import sync
+
 // ShortcutOptions identifies one user-facing keyboard shortcut.
 pub struct ShortcutOptions {
 pub:
@@ -27,11 +29,78 @@ pub enum ShortcutState {
 	failed
 }
 
+// ShortcutEventState distinguishes key press from key release for callbacks.
+pub enum ShortcutEventState {
+	pressed
+	released
+}
+
+// ShortcutCallback receives main-thread global shortcut activation events.
+pub type ShortcutCallback = fn (id string, state ShortcutEventState)
+
+@[heap]
+struct ShortcutCallbackSlot {
+	cb ShortcutCallback = unsafe { nil }
+}
+
+@[heap]
+struct ShortcutSlotRegistry {
+mut:
+	mu    &sync.Mutex = sync.new_mutex()
+	slots map[u64]&ShortcutCallbackSlot
+}
+
+const g_shortcut_slots = &ShortcutSlotRegistry{
+	mu: sync.new_mutex()
+}
+
+fn retain_shortcut_slot(cb ShortcutCallback) voidptr {
+	slot := &ShortcutCallbackSlot{
+		cb: cb
+	}
+	key := u64(voidptr(slot))
+	mut reg := unsafe { g_shortcut_slots }
+	reg.mu.lock()
+	reg.slots[key] = slot
+	reg.mu.unlock()
+	return voidptr(slot)
+}
+
+fn release_shortcut_slot(slot_ptr voidptr) {
+	if slot_ptr == unsafe { nil } {
+		return
+	}
+	key := u64(slot_ptr)
+	mut reg := unsafe { g_shortcut_slots }
+	reg.mu.lock()
+	reg.slots.delete(key)
+	reg.mu.unlock()
+}
+
+fn dispatch_shortcut_callback(slot_ptr voidptr, id string, state ShortcutEventState) {
+	if slot_ptr == unsafe { nil } {
+		return
+	}
+	key := u64(slot_ptr)
+	mut reg := unsafe { g_shortcut_slots }
+	reg.mu.lock()
+	slot := reg.slots[key] or {
+		reg.mu.unlock()
+		return
+	}
+	cb := slot.cb
+	reg.mu.unlock()
+	if cb != unsafe { nil } {
+		cb(id, state)
+	}
+}
+
 // GlobalShortcut owns one registration. Do not copy it. Call all
 // methods and close on the UI thread that registered the shortcut.
 pub struct GlobalShortcut {
 mut:
-	handle voidptr
+	handle  voidptr
+	cb_slot voidptr
 }
 
 fn (opts ShortcutOptions) modifier_mask() int {
@@ -104,6 +173,24 @@ pub fn register_global_shortcut(opts ShortcutOptions) !GlobalShortcut {
 	}
 }
 
+// register_global_shortcut_with_callback requests one explicit native hotkey
+// and invokes `cb` directly on the main UI thread when pressed or released,
+// without requiring polling.
+pub fn register_global_shortcut_with_callback(opts ShortcutOptions, cb ShortcutCallback) !GlobalShortcut {
+	opts.validate()!
+	$if linux || darwin || windows {
+		slot := retain_shortcut_slot(cb)
+		return native_shortcut_register_with_callback(opts, slot) or {
+			release_shortcut_slot(slot)
+			return err
+		}
+	} $else {
+		return UnsupportedError{
+			message: 'webview: global shortcuts are unsupported on this platform'
+		}
+	}
+}
+
 // state reports pending, registered or failed. A failed registration
 // may mean denial, revocation, an unavailable desktop or a key conflict.
 pub fn (shortcut GlobalShortcut) state() !ShortcutState {
@@ -139,10 +226,14 @@ pub fn (shortcut GlobalShortcut) take_activation() !bool {
 // releases the native handle. It is idempotent.
 pub fn (mut shortcut GlobalShortcut) close() {
 	if shortcut.handle == unsafe { nil } {
+		release_shortcut_slot(shortcut.cb_slot)
+		shortcut.cb_slot = unsafe { nil }
 		return
 	}
 	$if linux || darwin || windows {
 		native_shortcut_close(shortcut.handle)
 	}
+	release_shortcut_slot(shortcut.cb_slot)
+	shortcut.cb_slot = unsafe { nil }
 	shortcut.handle = unsafe { nil }
 }

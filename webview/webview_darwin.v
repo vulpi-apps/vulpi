@@ -553,6 +553,83 @@ $if darwin {
 		return 0
 	}
 
+	fn on_darwin_focus_changed(user_data voidptr, focused_code i32) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		focused := focused_code != 0
+		emit_window_focus_changed_event(ctx, focused)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_focus_changed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id), focused)
+		}
+	}
+
+	fn on_darwin_scale_changed(user_data voidptr, scale f64, width i32, height i32) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		emit_window_scale_changed_event(ctx, scale, int(width), int(height))
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_scale_changed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id), scale, int(width), int(height))
+		}
+	}
+
+	fn on_darwin_theme_changed(user_data voidptr, is_dark i32) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		theme := if is_dark != 0 { WindowTheme.dark } else { WindowTheme.light }
+		emit_window_theme_changed_event(ctx, theme)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_theme_changed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id), theme)
+		}
+	}
+
+	fn on_darwin_destroyed(user_data voidptr) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		cb := g.cfg.on_window_destroyed
+		reg.mu.unlock()
+		if cb_fn := cb {
+			cb_fn(int(ctx.view_id))
+		}
+	}
+
 	fn on_darwin_open_panel_policy(user_data voidptr, is_main_frame i32, c_origin &char) i32 {
 		if is_main_frame != 0 {
 			return 1
@@ -730,29 +807,55 @@ $if darwin {
 			}
 			mut harden_mask := i32(0)
 			native_opts := C.VulpiWindowOptions{
-				min_width:          i32(cfg.min_width)
-				min_height:         i32(cfg.min_height)
-				max_width:          i32(cfg.max_width)
-				max_height:         i32(cfg.max_height)
-				x:                  i32(cfg.x)
-				y:                  i32(cfg.y)
-				has_position:       if cfg.has_position { i32(1) } else { i32(0) }
-				center:             if cfg.center { i32(1) } else { i32(0) }
-				resizable:          resizable_flag
-				decorations:        if cfg.decorations { i32(1) } else { i32(0) }
-				transparent:        if cfg.transparent { i32(1) } else { i32(0) }
-				always_on_top:      if cfg.always_on_top { i32(1) } else { i32(0) }
-				always_on_bottom:   if cfg.always_on_bottom { i32(1) } else { i32(0) }
-				maximized:          if cfg.maximized { i32(1) } else { i32(0) }
-				fullscreen:         if cfg.fullscreen { i32(1) } else { i32(0) }
-				focused:            if cfg.focused { i32(1) } else { i32(0) }
-				closable:           if cfg.closable { i32(1) } else { i32(0) }
-				minimizable:        if cfg.minimizable { i32(1) } else { i32(0) }
-				maximizable:        if cfg.maximizable { i32(1) } else { i32(0) }
-				custom_titlebar:    if cfg.custom_titlebar { i32(1) } else { i32(0) }
-				autoplay:           if cfg.autoplay { i32(1) } else { i32(0) }
-				element_fullscreen: if cfg.element_fullscreen { i32(1) } else { i32(0) }
-				parent_window:      cfg.parent_window
+				min_width:                  i32(cfg.min_width)
+				min_height:                 i32(cfg.min_height)
+				max_width:                  i32(cfg.max_width)
+				max_height:                 i32(cfg.max_height)
+				x:                          i32(cfg.x)
+				y:                          i32(cfg.y)
+				has_position:               if cfg.has_position { i32(1) } else { i32(0) }
+				center:                     if cfg.center { i32(1) } else { i32(0) }
+				resizable:                  resizable_flag
+				decorations:                if cfg.decorations { i32(1) } else { i32(0) }
+				transparent:                if cfg.transparent { i32(1) } else { i32(0) }
+				always_on_top:              if cfg.always_on_top { i32(1) } else { i32(0) }
+				always_on_bottom:           if cfg.always_on_bottom { i32(1) } else { i32(0) }
+				maximized:                  if cfg.maximized { i32(1) } else { i32(0) }
+				fullscreen:                 if cfg.fullscreen { i32(1) } else { i32(0) }
+				focused:                    if cfg.focused { i32(1) } else { i32(0) }
+				closable:                   if cfg.closable { i32(1) } else { i32(0) }
+				minimizable:                if cfg.minimizable { i32(1) } else { i32(0) }
+				maximizable:                if cfg.maximizable { i32(1) } else { i32(0) }
+				custom_titlebar:            if cfg.custom_titlebar { i32(1) } else { i32(0) }
+				autoplay:                   if cfg.autoplay { i32(1) } else { i32(0) }
+				element_fullscreen:         if cfg.element_fullscreen { i32(1) } else { i32(0) }
+				parent_window:              cfg.parent_window
+				title_bar_style:            i32(int(cfg.title_bar_style))
+				hidden_title:               if cfg.hidden_title { i32(1) } else { i32(0) }
+				has_traffic_light_position: if cfg.has_traffic_light_position {
+					i32(1)
+				} else {
+					i32(0)
+				}
+				traffic_light_x:            cfg.traffic_light_x
+				traffic_light_y:            cfg.traffic_light_y
+				has_background_color:       if cfg.background_color.set { i32(1) } else { i32(0) }
+				bg_r:                       i32(cfg.background_color.r)
+				bg_g:                       i32(cfg.background_color.g)
+				bg_b:                       i32(cfg.background_color.b)
+				bg_a:                       i32(cfg.background_color.a)
+				content_protected:          if cfg.content_protected { i32(1) } else { i32(0) }
+				has_shadow:                 if cfg.has_shadow { i32(1) } else { i32(0) }
+				shadow_enabled:             if cfg.shadow { i32(1) } else { i32(0) }
+				skip_taskbar:               if cfg.skip_taskbar { i32(1) } else { i32(0) }
+				visible_on_all_workspaces:  if cfg.visible_on_all_workspaces {
+					i32(1)
+				} else {
+					i32(0)
+				}
+				effect:                     i32(int(cfg.effects.effect))
+				effect_radius:              cfg.effects.radius
+				theme:                      i32(int(cfg.theme))
 			}
 			handle := C.vulpi_darwin_create_with_options(cfg.title.str, i32(cfg.width),
 				i32(cfg.height), source.str, bridge_handler_name.str, schemes_csv.str,
@@ -780,6 +883,18 @@ $if darwin {
 			reg.mu.unlock()
 			C.vulpi_darwin_set_lifecycle_callbacks(handle, voidptr(on_darwin_load_failed),
 				voidptr(on_darwin_process_terminated))
+			C.vulpi_darwin_set_polish_callbacks(handle, voidptr(on_darwin_focus_changed),
+				voidptr(on_darwin_scale_changed), voidptr(on_darwin_theme_changed),
+				voidptr(on_darwin_destroyed))
+			if cfg.effects.effect != .none {
+				st_code := match cfg.effects.state.trim_space().to_lower() {
+					'active' { i32(1) }
+					'inactive' { i32(2) }
+					else { i32(0) }
+				}
+				C.vulpi_darwin_set_effects(handle, i32(int(cfg.effects.effect)), cfg.effects.radius,
+					st_code)
+			}
 			C.vulpi_darwin_set_open_panel_callback(handle, voidptr(on_darwin_open_panel_policy))
 			C.vulpi_darwin_set_devtools_shortcut(handle,
 				if effective_devtools_shortcut_enabled(cfg) { i32(1) } else { i32(0) })
@@ -1707,6 +1822,356 @@ $if darwin {
 			minor:  int(minor)
 			micro:  int(patch)
 			raw:    '${major}.${minor}.${patch}'
+		}
+	}
+
+	// --- Wave 4 Track 1: macOS WindowPolishHost implementation ---
+
+	// start_dragging initiates a native window move drag.
+	pub fn (wv DarwinWebView) start_dragging() ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: start_dragging called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_darwin_start_dragging(wv.handle) } == 0 {
+			return BackendError{
+				message: 'webview: start_dragging requires an active mouse event on macOS'
+			}
+		}
+	}
+
+	// start_resize_dragging initiates a native window resize drag.
+	pub fn (wv DarwinWebView) start_resize_dragging(dir ResizeDirection) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: start_resize_dragging called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_darwin_start_resize_dragging(wv.handle, i32(int(dir))) } == 0 {
+			return BackendError{
+				message: 'webview: failed to start resize drag on macOS'
+			}
+		}
+	}
+
+	// set_title_bar_style updates the native title bar style where supported.
+	pub fn (wv DarwinWebView) set_title_bar_style(style TitleBarStyle) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_title_bar_style called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_title_bar_style(wv.handle, i32(int(style)))
+		}
+	}
+
+	// set_hidden_title toggles hidden title text where supported.
+	pub fn (wv DarwinWebView) set_hidden_title(hidden bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_hidden_title called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_hidden_title(wv.handle, if hidden { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_traffic_light_position repositions macOS window control buttons.
+	pub fn (wv DarwinWebView) set_traffic_light_position(x f64, y f64) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_traffic_light_position called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_traffic_light_position(wv.handle, x, y)
+		}
+	}
+
+	// theme returns the resolved window color scheme (light or dark).
+	pub fn (wv DarwinWebView) theme() !WindowTheme {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: theme called on a closed webview'
+			}
+		}
+		code := unsafe { C.vulpi_darwin_get_theme(wv.handle) }
+		return if code == 2 { WindowTheme.dark } else { WindowTheme.light }
+	}
+
+	// set_theme forces light/dark theme or reverts to system appearance.
+	pub fn (wv DarwinWebView) set_theme(t WindowTheme) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_theme called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_theme(wv.handle, i32(int(t)))
+		}
+	}
+
+	// set_progress_bar updates the taskbar or dock progress indicator.
+	pub fn (wv DarwinWebView) set_progress_bar(state ProgressBarState) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_progress_bar called on a closed webview'
+			}
+		}
+		rc := unsafe {
+			C.vulpi_darwin_set_progress_bar(wv.handle, i32(int(state.status)), i32(state.progress))
+		}
+		if rc == -1 {
+			return UnsupportedError{
+				message: 'webview: macOS NSDockTile does not support paused or error progress bar states'
+			}
+		}
+		if rc == 0 {
+			return BackendError{
+				message: 'webview: failed to update macOS dock progress bar'
+			}
+		}
+	}
+
+	// set_badge_count sets or clears the numeric taskbar/dock badge.
+	pub fn (wv DarwinWebView) set_badge_count(count ?int) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_badge_count called on a closed webview'
+			}
+		}
+		label := if c := count { '${c}' } else { '' }
+		unsafe {
+			C.vulpi_darwin_set_badge_label(wv.handle, label.str)
+		}
+	}
+
+	// set_badge_label sets or clears the text dock badge label.
+	pub fn (wv DarwinWebView) set_badge_label(label ?string) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_badge_label called on a closed webview'
+			}
+		}
+		val := label or { '' }
+		unsafe {
+			C.vulpi_darwin_set_badge_label(wv.handle, val.str)
+		}
+	}
+
+	// set_overlay_icon sets or clears the Windows taskbar overlay icon.
+	pub fn (wv DarwinWebView) set_overlay_icon(icon ?WindowIcon) ! {
+		_ = icon
+		return UnsupportedError{
+			message: 'webview: set_overlay_icon is Windows-only'
+		}
+	}
+
+	// request_user_attention requests or cancels OS user attention.
+	pub fn (wv DarwinWebView) request_user_attention(kind AttentionType) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: request_user_attention called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_request_user_attention(wv.handle, i32(int(kind)))
+		}
+	}
+
+	// set_skip_taskbar hides or shows the window in the OS taskbar.
+	pub fn (wv DarwinWebView) set_skip_taskbar(skip bool) ! {
+		_ = skip
+		return UnsupportedError{
+			message: 'webview: set_skip_taskbar is unsupported on macOS (dock visibility is app-wide)'
+		}
+	}
+
+	// set_effects applies or clears native window backdrop/vibrancy effects.
+	pub fn (wv DarwinWebView) set_effects(cfg WindowEffectsConfig) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_effects called on a closed webview'
+			}
+		}
+		st_code := match cfg.state.trim_space().to_lower() {
+			'active' { i32(1) }
+			'inactive' { i32(2) }
+			else { i32(0) }
+		}
+		rc := unsafe {
+			C.vulpi_darwin_set_effects(wv.handle, i32(int(cfg.effect)), cfg.radius, st_code)
+		}
+		if rc == -1 {
+			return UnsupportedError{
+				message: 'webview: requested window effect is unsupported on macOS'
+			}
+		}
+		if rc == 0 {
+			return BackendError{
+				message: 'webview: failed to apply macOS vibrancy effect'
+			}
+		}
+	}
+
+	// set_content_protected toggles screen-capture exclusion on the window.
+	pub fn (wv DarwinWebView) set_content_protected(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_content_protected called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_content_protected(wv.handle, if enabled { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_background_color updates the native window and webview background color.
+	pub fn (wv DarwinWebView) set_background_color(color RgbaColor) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_background_color called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_background_color(wv.handle, i32(color.r), i32(color.g),
+				i32(color.b), i32(color.a))
+		}
+	}
+
+	// set_cursor_icon sets the window cursor icon.
+	pub fn (wv DarwinWebView) set_cursor_icon(icon string) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_icon called on a closed webview'
+			}
+		}
+		norm := normalize_cursor_icon(icon)!
+		unsafe {
+			C.vulpi_darwin_set_cursor_icon(wv.handle, norm.str)
+		}
+	}
+
+	// set_cursor_visible hides or shows the cursor over the window.
+	pub fn (wv DarwinWebView) set_cursor_visible(visible bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_visible called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_cursor_visible(wv.handle, if visible { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_cursor_position warps the cursor relative to the window.
+	pub fn (wv DarwinWebView) set_cursor_position(x f64, y f64, logical bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_position called on a closed webview'
+			}
+		}
+		if unsafe {
+			C.vulpi_darwin_set_cursor_position(wv.handle, x, y, if logical {
+				i32(1)
+			} else {
+				i32(0)
+			})
+		} == 0 {
+			return BackendError{
+				message: 'webview: failed to warp cursor position on macOS'
+			}
+		}
+	}
+
+	// set_cursor_grab confines or releases the cursor within the window.
+	pub fn (wv DarwinWebView) set_cursor_grab(grab bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cursor_grab called on a closed webview'
+			}
+		}
+		if unsafe { C.vulpi_darwin_set_cursor_grab(wv.handle, if grab { i32(1) } else { i32(0) }) } == 0 {
+			return BackendError{
+				message: 'webview: failed to update cursor grab on macOS'
+			}
+		}
+	}
+
+	// set_ignore_cursor_events toggles click-through pointer passthrough.
+	pub fn (wv DarwinWebView) set_ignore_cursor_events(ignore bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_ignore_cursor_events called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_ignore_cursor_events(wv.handle, if ignore { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_visible_on_all_workspaces pins or unpins the window across workspaces.
+	pub fn (wv DarwinWebView) set_visible_on_all_workspaces(visible bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_visible_on_all_workspaces called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_visible_on_all_workspaces(wv.handle, if visible {
+				i32(1)
+			} else {
+				i32(0)
+			})
+		}
+	}
+
+	// set_shadow toggles the native OS window drop shadow.
+	pub fn (wv DarwinWebView) set_shadow(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_shadow called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_shadow(wv.handle, if enabled { i32(1) } else { i32(0) })
+		}
+	}
+
+	// set_simple_fullscreen toggles macOS borderless simple fullscreen.
+	pub fn (wv DarwinWebView) set_simple_fullscreen(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_simple_fullscreen called on a closed webview'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_set_simple_fullscreen(wv.handle, if enabled { i32(1) } else { i32(0) })
 		}
 	}
 }

@@ -485,29 +485,47 @@ fn C.vulpi_gtk_install_content_rules(manager voidptr, store_dir &char, identifie
 // C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
 pub struct C.VulpiWindowOptions {
 pub mut:
-	min_width          i32
-	min_height         i32
-	max_width          i32
-	max_height         i32
-	x                  i32
-	y                  i32
-	has_position       i32
-	center             i32
-	resizable          i32
-	decorations        i32
-	transparent        i32
-	always_on_top      i32
-	always_on_bottom   i32
-	maximized          i32
-	fullscreen         i32
-	focused            i32
-	closable           i32
-	minimizable        i32
-	maximizable        i32
-	custom_titlebar    i32
-	autoplay           i32
-	element_fullscreen i32
-	parent_window      voidptr
+	min_width                  i32
+	min_height                 i32
+	max_width                  i32
+	max_height                 i32
+	x                          i32
+	y                          i32
+	has_position               i32
+	center                     i32
+	resizable                  i32
+	decorations                i32
+	transparent                i32
+	always_on_top              i32
+	always_on_bottom           i32
+	maximized                  i32
+	fullscreen                 i32
+	focused                    i32
+	closable                   i32
+	minimizable                i32
+	maximizable                i32
+	custom_titlebar            i32
+	autoplay                   i32
+	element_fullscreen         i32
+	parent_window              voidptr
+	title_bar_style            i32
+	hidden_title               i32
+	has_traffic_light_position i32
+	traffic_light_x            f64
+	traffic_light_y            f64
+	has_background_color       i32
+	bg_r                       i32
+	bg_g                       i32
+	bg_b                       i32
+	bg_a                       i32
+	content_protected          i32
+	has_shadow                 i32
+	shadow_enabled             i32
+	skip_taskbar               i32
+	visible_on_all_workspaces  i32
+	effect                     i32
+	effect_radius              f64
+	theme                      i32
 }
 
 // vulpi_gtk_set_window_constraints configures min width/height and resizability.
@@ -615,3 +633,22 @@ fn C.vulpi_gtk_permission_respond(request voidptr, allow i32)
 
 // vulpi_gtk_capture_snapshot captures the visible WebKitGTK viewport as PNG/JPEG bytes.
 fn C.vulpi_gtk_capture_snapshot(view voidptr, format_code i32, quality i32, target_w i32, target_h i32, out_ptr &voidptr, out_len &i32) i32
+
+// Wave 4 Track 1 Linux native bindings.
+fn C.vulpi_gtk_start_dragging(window voidptr) i32
+fn C.vulpi_gtk_start_resize_dragging(window voidptr, dir i32) i32
+fn C.vulpi_gtk_connect_focus(window voidptr, fn_cb voidptr, user_data voidptr) u64
+fn C.vulpi_gtk_connect_scale(window voidptr, fn_cb voidptr, user_data voidptr) u64
+fn C.vulpi_gtk_connect_theme(window voidptr, fn_cb voidptr, user_data voidptr)
+fn C.vulpi_gtk_get_theme(window voidptr) i32
+fn C.vulpi_gtk_set_theme(window voidptr, theme_code i32)
+fn C.vulpi_gtk_unity_launcher_update(app_id &char, has_progress i32, progress f64, progress_visible i32, has_count i32, count i64, count_visible i32) i32
+fn C.vulpi_gtk_request_user_attention(window voidptr, kind i32)
+fn C.vulpi_gtk_set_skip_taskbar(window voidptr, skip i32)
+fn C.vulpi_gtk_set_background_color(window voidptr, view voidptr, r i32, g i32, b i32, a i32)
+fn C.vulpi_gtk_set_cursor_icon(window voidptr, icon &char)
+fn C.vulpi_gtk_set_cursor_visible(window voidptr, visible i32)
+fn C.vulpi_gtk_set_cursor_position(window voidptr, x f64, y f64, logical i32) i32
+fn C.vulpi_gtk_set_cursor_grab(window voidptr, grab i32) i32
+fn C.vulpi_gtk_set_ignore_cursor_events(window voidptr, ignore i32)
+fn C.vulpi_gtk_set_visible_on_all_workspaces(window voidptr, visible i32)

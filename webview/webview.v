@@ -405,6 +405,40 @@ pub:
 	// freeze_prototype freezes core JavaScript prototypes (`Object.prototype`,
 	// `Array.prototype`, etc.) at document start to mitigate prototype pollution.
 	freeze_prototype bool
+	// title_bar_style selects macOS title bar style (`visible`, `transparent`, `overlay`).
+	title_bar_style TitleBarStyle = .visible
+	// hidden_title hides the native title text while keeping title bar controls (macOS).
+	hidden_title bool
+	// traffic_light_x sets optional macOS traffic light horizontal offset.
+	traffic_light_x f64
+	// traffic_light_y sets optional macOS traffic light vertical offset.
+	traffic_light_y f64
+	// has_traffic_light_position applies `traffic_light_x`/`traffic_light_y` at creation when true.
+	has_traffic_light_position bool
+	// background_color sets the initial native window and webview background color before first paint.
+	background_color RgbaColor
+	// content_protected excludes the window from screen capture where supported.
+	content_protected bool
+	// shadow controls whether OS window drop shadows are enabled (default true).
+	shadow bool = true
+	// has_shadow indicates whether `shadow` was explicitly configured.
+	has_shadow bool
+	// skip_taskbar hides the window from the OS taskbar where supported.
+	skip_taskbar bool
+	// visible_on_all_workspaces pins the window across all workspaces/Spaces where supported.
+	visible_on_all_workspaces bool
+	// effects configures native backdrop or vibrancy effects at creation time.
+	effects WindowEffectsConfig
+	// theme selects initial window color scheme (`system`, `light`, or `dark`).
+	theme WindowTheme = .system
+	// on_focus_changed receives native window focus/blur transitions.
+	on_focus_changed ?fn (window_id int, focused bool)
+	// on_scale_changed receives native DPI scale factor transitions.
+	on_scale_changed ?fn (window_id int, scale f64, width int, height int)
+	// on_theme_changed receives native system/window theme changes.
+	on_theme_changed ?fn (window_id int, theme WindowTheme)
+	// on_window_destroyed is invoked when the native window is destroyed.
+	on_window_destroyed ?fn (window_id int)
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
@@ -1087,6 +1121,43 @@ pub const bridge_script_source = '(function () {
       // Fall back silently to eval-based delivery if the stream closes.
     });
   }
+  function installDragRegions() {
+    if (typeof document === "undefined" || !document.addEventListener) {
+      return;
+    }
+    var interactiveSelector = "a,button,input,select,textarea,label,summary,option,[role=\\"button\\"],[role=\\"link\\"],[role=\\"textbox\\"],[role=\\"checkbox\\"],[role=\\"radio\\"],[role=\\"switch\\"],[role=\\"slider\\"],[role=\\"tab\\"],[contenteditable=\\"\\"],[contenteditable=\\"true\\"],[data-vulpi-drag-region=\\"false\\"]";
+    function findDragRegion(target) {
+      if (!target || target.nodeType !== 1) return null;
+      var el = target;
+      while (el && el.nodeType === 1) {
+        if (typeof el.matches === "function" && el.matches(interactiveSelector)) {
+          return null;
+        }
+        if (el.hasAttribute && el.hasAttribute("data-vulpi-drag-region")) {
+          if (el.getAttribute("data-vulpi-drag-region") === "false") {
+            return null;
+          }
+          return el;
+        }
+        el = el.parentElement;
+      }
+      return null;
+    }
+    document.addEventListener("mousedown", function (e) {
+      if (!e || e.button !== 0 || e.defaultPrevented) return;
+      if (!findDragRegion(e.target)) return;
+      if (e.detail === 2) {
+        invoke("window.is_maximized", {}).then(function (raw) {
+          var isMax = raw === true || String(raw).trim().toLowerCase() === "true";
+          return invoke(isMax ? "window.unmaximize" : "window.maximize", {});
+        }).catch(function () {});
+        return;
+      }
+      if (e.detail === 1) {
+        invoke("window.start_dragging", {}).catch(function () {});
+      }
+    });
+  }
   window.__vulpi__ = Object.freeze({
     invoke: invoke,
     invokeBinary: invokeBinary,
@@ -1101,6 +1172,7 @@ pub const bridge_script_source = '(function () {
     _resolve: _resolve,
     _reject: _reject
   });
+  installDragRegions();
   startEventStream();
 })();
 '

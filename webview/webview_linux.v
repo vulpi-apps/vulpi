@@ -819,6 +819,65 @@ fn on_linux_geometry_event(user_data voidptr, is_resize int, a int, b int) {
 	}
 }
 
+fn on_linux_focus_event(user_data voidptr, focused_code i32) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	ctx := &BridgeContext(user_data)
+	focused := focused_code != 0
+	emit_window_focus_changed_event(ctx, focused)
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[ctx.view_id] or {
+		reg.mu.unlock()
+		return
+	}
+	cb := st.cfg.on_focus_changed
+	reg.mu.unlock()
+	if cb_fn := cb {
+		cb_fn(int(ctx.view_id), focused)
+	}
+}
+
+fn on_linux_scale_event(user_data voidptr, scale f64, width i32, height i32) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	ctx := &BridgeContext(user_data)
+	emit_window_scale_changed_event(ctx, scale, int(width), int(height))
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[ctx.view_id] or {
+		reg.mu.unlock()
+		return
+	}
+	cb := st.cfg.on_scale_changed
+	reg.mu.unlock()
+	if cb_fn := cb {
+		cb_fn(int(ctx.view_id), scale, int(width), int(height))
+	}
+}
+
+fn on_linux_theme_event(user_data voidptr, is_dark i32) {
+	if user_data == unsafe { nil } {
+		return
+	}
+	ctx := &BridgeContext(user_data)
+	theme := if is_dark != 0 { WindowTheme.dark } else { WindowTheme.light }
+	emit_window_theme_changed_event(ctx, theme)
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[ctx.view_id] or {
+		reg.mu.unlock()
+		return
+	}
+	cb := st.cfg.on_theme_changed
+	reg.mu.unlock()
+	if cb_fn := cb {
+		cb_fn(int(ctx.view_id), theme)
+	}
+}
+
 // on_linux_dnd_event maps GTK3 drag signals onto `FileDropEvent`.
 fn on_linux_dnd_event(user_data voidptr, kind int, paths_ptr &&char, count int, x f64, y f64) {
 	if user_data == unsafe { nil } {
@@ -1033,18 +1092,30 @@ fn cleanup_linux_view_state(view_id u64) {
 	reg.mu.lock()
 	state := reg.guards[view_id] or { &LinuxViewState{} }
 	view_ptr := state.view
+	win_ptr := state.window
 	ev_stream := state.event_stream
+	app_id := effective_app_id(state.cfg)
+	destroyed_cb := state.cfg.on_window_destroyed
 	reg.guards.delete(view_id)
 	if view_ptr != unsafe { nil } {
 		reg.view_ptr_to_id.delete(u64(view_ptr))
 	}
 	reg.mu.unlock()
+	if win_ptr != unsafe { nil } {
+		unsafe {
+			C.vulpi_gtk_request_user_attention(win_ptr, 0)
+			C.vulpi_gtk_unity_launcher_update(app_id.str, 1, 0.0, 0, 1, 0, 0)
+		}
+	}
 	if ev_stream != unsafe { nil } {
 		unsafe {
 			C.vulpi_gtk_event_stream_close_and_unref(ev_stream)
 		}
 	}
 	default_protocol_registry().unregister_webview_schemes(view_id)
+	if cb := destroyed_cb {
+		cb(int(view_id))
+	}
 }
 
 // on_linux_delete_event checks any `on_close_requested` veto hook, then cleans up
@@ -1513,29 +1584,47 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		C.gtk_window_set_title(window, cfg.title.str)
 		C.gtk_window_set_default_size(window, i32(cfg.width), i32(cfg.height))
 		native_opts := C.VulpiWindowOptions{
-			min_width:          i32(cfg.min_width)
-			min_height:         i32(cfg.min_height)
-			max_width:          i32(cfg.max_width)
-			max_height:         i32(cfg.max_height)
-			x:                  i32(cfg.x)
-			y:                  i32(cfg.y)
-			has_position:       if cfg.has_position { i32(1) } else { i32(0) }
-			center:             if cfg.center { i32(1) } else { i32(0) }
-			resizable:          if cfg.resizable { i32(1) } else { i32(0) }
-			decorations:        if cfg.decorations { i32(1) } else { i32(0) }
-			transparent:        if cfg.transparent { i32(1) } else { i32(0) }
-			always_on_top:      if cfg.always_on_top { i32(1) } else { i32(0) }
-			always_on_bottom:   if cfg.always_on_bottom { i32(1) } else { i32(0) }
-			maximized:          if cfg.maximized { i32(1) } else { i32(0) }
-			fullscreen:         if cfg.fullscreen { i32(1) } else { i32(0) }
-			focused:            if cfg.focused { i32(1) } else { i32(0) }
-			closable:           if cfg.closable { i32(1) } else { i32(0) }
-			minimizable:        if cfg.minimizable { i32(1) } else { i32(0) }
-			maximizable:        if cfg.maximizable { i32(1) } else { i32(0) }
-			custom_titlebar:    if cfg.custom_titlebar { i32(1) } else { i32(0) }
-			autoplay:           if cfg.autoplay { i32(1) } else { i32(0) }
-			element_fullscreen: if cfg.element_fullscreen { i32(1) } else { i32(0) }
-			parent_window:      cfg.parent_window
+			min_width:                  i32(cfg.min_width)
+			min_height:                 i32(cfg.min_height)
+			max_width:                  i32(cfg.max_width)
+			max_height:                 i32(cfg.max_height)
+			x:                          i32(cfg.x)
+			y:                          i32(cfg.y)
+			has_position:               if cfg.has_position { i32(1) } else { i32(0) }
+			center:                     if cfg.center { i32(1) } else { i32(0) }
+			resizable:                  if cfg.resizable { i32(1) } else { i32(0) }
+			decorations:                if cfg.decorations { i32(1) } else { i32(0) }
+			transparent:                if cfg.transparent { i32(1) } else { i32(0) }
+			always_on_top:              if cfg.always_on_top { i32(1) } else { i32(0) }
+			always_on_bottom:           if cfg.always_on_bottom { i32(1) } else { i32(0) }
+			maximized:                  if cfg.maximized { i32(1) } else { i32(0) }
+			fullscreen:                 if cfg.fullscreen { i32(1) } else { i32(0) }
+			focused:                    if cfg.focused { i32(1) } else { i32(0) }
+			closable:                   if cfg.closable { i32(1) } else { i32(0) }
+			minimizable:                if cfg.minimizable { i32(1) } else { i32(0) }
+			maximizable:                if cfg.maximizable { i32(1) } else { i32(0) }
+			custom_titlebar:            if cfg.custom_titlebar { i32(1) } else { i32(0) }
+			autoplay:                   if cfg.autoplay { i32(1) } else { i32(0) }
+			element_fullscreen:         if cfg.element_fullscreen { i32(1) } else { i32(0) }
+			parent_window:              cfg.parent_window
+			title_bar_style:            i32(int(cfg.title_bar_style))
+			hidden_title:               if cfg.hidden_title { i32(1) } else { i32(0) }
+			has_traffic_light_position: if cfg.has_traffic_light_position { i32(1) } else { i32(0) }
+			traffic_light_x:            cfg.traffic_light_x
+			traffic_light_y:            cfg.traffic_light_y
+			has_background_color:       if cfg.background_color.set { i32(1) } else { i32(0) }
+			bg_r:                       i32(cfg.background_color.r)
+			bg_g:                       i32(cfg.background_color.g)
+			bg_b:                       i32(cfg.background_color.b)
+			bg_a:                       i32(cfg.background_color.a)
+			content_protected:          if cfg.content_protected { i32(1) } else { i32(0) }
+			has_shadow:                 if cfg.has_shadow { i32(1) } else { i32(0) }
+			shadow_enabled:             if cfg.shadow { i32(1) } else { i32(0) }
+			skip_taskbar:               if cfg.skip_taskbar { i32(1) } else { i32(0) }
+			visible_on_all_workspaces:  if cfg.visible_on_all_workspaces { i32(1) } else { i32(0) }
+			effect:                     i32(int(cfg.effects.effect))
+			effect_radius:              cfg.effects.radius
+			theme:                      i32(int(cfg.theme))
 		}
 		C.vulpi_gtk_apply_window_options(window, view, &native_opts)
 		if cfg.icon_rgba.len >= 4 && cfg.icon_width > 0 && cfg.icon_height > 0 {
@@ -1547,6 +1636,9 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		C.vulpi_gtk_menu_layout(window, view)
 		configure_id := C.vulpi_gtk_connect_configure(window,
 			voidptr(on_linux_geometry_event), voidptr(bridge_ctx))
+		C.vulpi_gtk_connect_focus(window, voidptr(on_linux_focus_event), voidptr(bridge_ctx))
+		C.vulpi_gtk_connect_scale(window, voidptr(on_linux_scale_event), voidptr(bridge_ctx))
+		C.vulpi_gtk_connect_theme(window, voidptr(on_linux_theme_event), voidptr(bridge_ctx))
 		destroy_id := C.g_signal_connect_data(window, c'destroy',
 			voidptr(on_linux_window_destroy), voidptr(bridge_ctx), nil, 0)
 		if cfg.visible {
@@ -2976,5 +3068,309 @@ fn linux_engine_version() ?EngineVersion {
 		minor:  minor
 		micro:  micro
 		raw:    '${major}.${minor}.${micro}'
+	}
+}
+
+// --- Wave 4 Track 1: Linux WindowPolishHost implementation ---
+
+// start_dragging initiates a native window move drag.
+pub fn (wv LinuxWebView) start_dragging() ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: start_dragging called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_start_dragging(wv.window) } == 0 {
+		return BackendError{
+			message: 'webview: failed to start window drag on GTK'
+		}
+	}
+}
+
+// start_resize_dragging initiates a native window resize drag.
+pub fn (wv LinuxWebView) start_resize_dragging(dir ResizeDirection) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: start_resize_dragging called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_start_resize_dragging(wv.window, i32(int(dir))) } == 0 {
+		return BackendError{
+			message: 'webview: failed to start resize drag on GTK'
+		}
+	}
+}
+
+// set_title_bar_style updates the native title bar style where supported.
+pub fn (wv LinuxWebView) set_title_bar_style(style TitleBarStyle) ! {
+	_ = style
+	return UnsupportedError{
+		message: 'webview: title_bar_style is macOS-only'
+	}
+}
+
+// set_hidden_title toggles hidden title text where supported.
+pub fn (wv LinuxWebView) set_hidden_title(hidden bool) ! {
+	_ = hidden
+	return UnsupportedError{
+		message: 'webview: hidden_title is macOS-only'
+	}
+}
+
+// set_traffic_light_position repositions macOS window control buttons.
+pub fn (wv LinuxWebView) set_traffic_light_position(x f64, y f64) ! {
+	_ = x
+	_ = y
+	return UnsupportedError{
+		message: 'webview: traffic_light_position is macOS-only'
+	}
+}
+
+// theme returns the resolved window color scheme (light or dark).
+pub fn (wv LinuxWebView) theme() !WindowTheme {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: theme called on a closed webview'
+		}
+	}
+	code := unsafe { C.vulpi_gtk_get_theme(wv.window) }
+	return if code == 2 { WindowTheme.dark } else { WindowTheme.light }
+}
+
+// set_theme forces light/dark theme or reverts to system appearance.
+pub fn (wv LinuxWebView) set_theme(t WindowTheme) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_theme called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_theme(wv.window, i32(int(t)))
+	}
+}
+
+// set_progress_bar updates the taskbar or dock progress indicator.
+pub fn (wv LinuxWebView) set_progress_bar(state ProgressBarState) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_progress_bar called on a closed webview'
+		}
+	}
+	if state.status in [.indeterminate, .paused, .error] {
+		return UnsupportedError{
+			message: 'webview: Linux Unity LauncherEntry D-Bus supports only none and normal progress bar states'
+		}
+	}
+	app_id := effective_app_id(wv.cfg)
+	visible := if state.status == .normal { i32(1) } else { i32(0) }
+	pct := if state.progress < 0 {
+		0.0
+	} else if state.progress > 100 {
+		1.0
+	} else {
+		f64(state.progress) / 100.0
+	}
+	unsafe {
+		C.vulpi_gtk_unity_launcher_update(app_id.str, 1, pct, visible, 0, 0, 0)
+	}
+}
+
+// set_badge_count sets or clears the numeric taskbar/dock badge.
+pub fn (wv LinuxWebView) set_badge_count(count ?int) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_badge_count called on a closed webview'
+		}
+	}
+	app_id := effective_app_id(wv.cfg)
+	if c := count {
+		unsafe {
+			C.vulpi_gtk_unity_launcher_update(app_id.str, 0, 0.0, 0, 1, i64(c), 1)
+		}
+	} else {
+		unsafe {
+			C.vulpi_gtk_unity_launcher_update(app_id.str, 0, 0.0, 0, 1, 0, 0)
+		}
+	}
+}
+
+// set_badge_label sets or clears the text dock badge label.
+pub fn (wv LinuxWebView) set_badge_label(label ?string) ! {
+	_ = label
+	return UnsupportedError{
+		message: 'webview: set_badge_label is macOS-only'
+	}
+}
+
+// set_overlay_icon sets or clears the Windows taskbar overlay icon.
+pub fn (wv LinuxWebView) set_overlay_icon(icon ?WindowIcon) ! {
+	_ = icon
+	return UnsupportedError{
+		message: 'webview: set_overlay_icon is Windows-only'
+	}
+}
+
+// request_user_attention requests or cancels OS user attention.
+pub fn (wv LinuxWebView) request_user_attention(kind AttentionType) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: request_user_attention called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_request_user_attention(wv.window, i32(int(kind)))
+	}
+}
+
+// set_skip_taskbar hides or shows the window in the OS taskbar.
+pub fn (wv LinuxWebView) set_skip_taskbar(skip bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_skip_taskbar called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_skip_taskbar(wv.window, if skip { i32(1) } else { i32(0) })
+	}
+}
+
+// set_effects applies or clears native window backdrop/vibrancy effects.
+pub fn (wv LinuxWebView) set_effects(cfg WindowEffectsConfig) ! {
+	if cfg.effect == .none {
+		return
+	}
+	return UnsupportedError{
+		message: 'webview: native window backdrop effects are unsupported on Linux'
+	}
+}
+
+// set_content_protected toggles screen-capture exclusion on the window.
+pub fn (wv LinuxWebView) set_content_protected(enabled bool) ! {
+	_ = enabled
+	return UnsupportedError{
+		message: 'webview: screen-capture content protection is unsupported on Linux'
+	}
+}
+
+// set_background_color updates the native window and webview background color.
+pub fn (wv LinuxWebView) set_background_color(color RgbaColor) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_background_color called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_background_color(wv.window, wv.view, i32(color.r), i32(color.g),
+			i32(color.b), i32(color.a))
+	}
+}
+
+// set_cursor_icon sets the window cursor icon.
+pub fn (wv LinuxWebView) set_cursor_icon(icon string) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_cursor_icon called on a closed webview'
+		}
+	}
+	norm := normalize_cursor_icon(icon)!
+	unsafe {
+		C.vulpi_gtk_set_cursor_icon(wv.window, norm.str)
+	}
+}
+
+// set_cursor_visible hides or shows the cursor over the window.
+pub fn (wv LinuxWebView) set_cursor_visible(visible bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_cursor_visible called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_cursor_visible(wv.window, if visible { i32(1) } else { i32(0) })
+	}
+}
+
+// set_cursor_position warps the cursor relative to the window.
+pub fn (wv LinuxWebView) set_cursor_position(x f64, y f64, logical bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_cursor_position called on a closed webview'
+		}
+	}
+	if unsafe {
+		C.vulpi_gtk_set_cursor_position(wv.window, x, y, if logical { i32(1) } else { i32(0) })
+	} == 0 {
+		return UnsupportedError{
+			message: 'webview: set_cursor_position is unsupported on Wayland'
+		}
+	}
+}
+
+// set_cursor_grab confines or releases the cursor within the window.
+pub fn (wv LinuxWebView) set_cursor_grab(grab bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_cursor_grab called on a closed webview'
+		}
+	}
+	if unsafe { C.vulpi_gtk_set_cursor_grab(wv.window, if grab { i32(1) } else { i32(0) }) } == 0 {
+		return BackendError{
+			message: 'webview: failed to update cursor grab on GTK'
+		}
+	}
+}
+
+// set_ignore_cursor_events toggles click-through pointer passthrough.
+pub fn (wv LinuxWebView) set_ignore_cursor_events(ignore bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_ignore_cursor_events called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_ignore_cursor_events(wv.window, if ignore { i32(1) } else { i32(0) })
+	}
+}
+
+// set_visible_on_all_workspaces pins or unpins the window across workspaces.
+pub fn (wv LinuxWebView) set_visible_on_all_workspaces(visible bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: set_visible_on_all_workspaces called on a closed webview'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_visible_on_all_workspaces(wv.window, if visible { i32(1) } else { i32(0) })
+	}
+}
+
+// set_shadow toggles the native OS window drop shadow.
+pub fn (wv LinuxWebView) set_shadow(enabled bool) ! {
+	_ = enabled
+	return UnsupportedError{
+		message: 'webview: window drop shadow control is unsupported on Linux'
+	}
+}
+
+// set_simple_fullscreen toggles macOS borderless simple fullscreen.
+pub fn (wv LinuxWebView) set_simple_fullscreen(enabled bool) ! {
+	_ = enabled
+	return UnsupportedError{
+		message: 'webview: set_simple_fullscreen is macOS-only'
 	}
 }

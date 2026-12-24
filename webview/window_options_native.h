@@ -31,6 +31,24 @@ typedef struct VulpiWindowOptions {
     int autoplay;
     int element_fullscreen;
     void *parent_window;
+    int title_bar_style;
+    int hidden_title;
+    int has_traffic_light_position;
+    double traffic_light_x;
+    double traffic_light_y;
+    int has_background_color;
+    int bg_r;
+    int bg_g;
+    int bg_b;
+    int bg_a;
+    int content_protected;
+    int has_shadow;
+    int shadow_enabled;
+    int skip_taskbar;
+    int visible_on_all_workspaces;
+    int effect;
+    double effect_radius;
+    int theme;
 } VulpiWindowOptions;
 
 #ifdef __cplusplus

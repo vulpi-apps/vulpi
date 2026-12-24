@@ -1750,6 +1750,47 @@ static void vulpi_gtk_apply_window_options(void *win_ptr, void *view_ptr,
         vulpi_gtk_center(win_ptr);
     }
 
+    if (opts->has_background_color) {
+        GdkRGBA bg = {
+            (double)opts->bg_r / 255.0,
+            (double)opts->bg_g / 255.0,
+            (double)opts->bg_b / 255.0,
+            (double)opts->bg_a / 255.0
+        };
+        if (opts->bg_a < 255 && !opts->transparent) {
+            GdkScreen *screen = gtk_widget_get_screen(widget);
+            GdkVisual *visual = screen != NULL ? gdk_screen_get_rgba_visual(screen) : NULL;
+            if (visual != NULL) {
+                gtk_widget_set_visual(widget, visual);
+            }
+        }
+        if (view_ptr != NULL) {
+            webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view_ptr), &bg);
+        }
+        GtkCssProvider *prov = gtk_css_provider_new();
+        char css[128];
+        snprintf(css, sizeof css, "window { background-color: rgba(%d, %d, %d, %.4f); }",
+            opts->bg_r, opts->bg_g, opts->bg_b, (double)opts->bg_a / 255.0);
+        gtk_css_provider_load_from_data(prov, css, -1, NULL);
+        gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+            GTK_STYLE_PROVIDER(prov), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        g_object_set_data_full(G_OBJECT(widget), "vulpi-bg-css", prov, g_object_unref);
+    }
+
+    if (opts->skip_taskbar) {
+        gtk_window_set_skip_taskbar_hint(window, TRUE);
+    }
+    if (opts->visible_on_all_workspaces) {
+        gtk_window_stick(window);
+    }
+    if (opts->theme == 1 || opts->theme == 2) {
+        GtkSettings *settings = gtk_settings_get_default();
+        if (settings != NULL) {
+            g_object_set(settings, "gtk-application-prefer-dark-theme",
+                opts->theme == 2 ? TRUE : FALSE, NULL);
+        }
+    }
+
     if (opts->maximized) {
         gtk_window_maximize(window);
     }
@@ -2315,6 +2356,359 @@ static int vulpi_gtk_capture_snapshot(void *view_ptr, int format_code, int quali
     *out_ptr = (void *)st.out_buf;
     *out_len = (int)st.out_len;
     return 1;
+}
+
+// --- Wave 4 Track 1: Dragging, Events, Theme, Taskbar, and Attributes ---
+
+typedef void (*VulpiLinuxFocusFn)(void *user_data, int focused);
+typedef void (*VulpiLinuxScaleFn)(void *user_data, double scale, int w, int h);
+typedef void (*VulpiLinuxThemeFn)(void *user_data, int is_dark);
+
+static int vulpi_gtk_start_dragging(void *win_ptr) {
+    if (win_ptr == NULL) return 0;
+    GtkWindow *window = GTK_WINDOW(win_ptr);
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkWindow *gdk_win = gtk_widget_get_window(widget);
+    if (gdk_win == NULL) return 0;
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    GdkSeat *seat = display != NULL ? gdk_display_get_default_seat(display) : NULL;
+    GdkDevice *pointer = seat != NULL ? gdk_seat_get_pointer(seat) : NULL;
+    gint rx = 0, ry = 0;
+    if (pointer != NULL) {
+        gdk_device_get_position(pointer, NULL, &rx, &ry);
+        gdk_window_begin_move_drag_for_device(gdk_win, pointer, 1, rx, ry,
+            gtk_get_current_event_time());
+        return 1;
+    }
+    gtk_window_begin_move_drag(window, 1, rx, ry, gtk_get_current_event_time());
+    return 1;
+}
+
+static int vulpi_gtk_start_resize_dragging(void *win_ptr, int dir) {
+    if (win_ptr == NULL) return 0;
+    GtkWindow *window = GTK_WINDOW(win_ptr);
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkWindow *gdk_win = gtk_widget_get_window(widget);
+    if (gdk_win == NULL) return 0;
+    GdkWindowEdge edge = GDK_WINDOW_EDGE_SOUTH_EAST;
+    switch (dir) {
+        case 0: edge = GDK_WINDOW_EDGE_EAST; break;
+        case 1: edge = GDK_WINDOW_EDGE_NORTH; break;
+        case 2: edge = GDK_WINDOW_EDGE_NORTH_EAST; break;
+        case 3: edge = GDK_WINDOW_EDGE_NORTH_WEST; break;
+        case 4: edge = GDK_WINDOW_EDGE_SOUTH; break;
+        case 5: edge = GDK_WINDOW_EDGE_SOUTH_EAST; break;
+        case 6: edge = GDK_WINDOW_EDGE_SOUTH_WEST; break;
+        case 7: edge = GDK_WINDOW_EDGE_WEST; break;
+        default: return 0;
+    }
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    GdkSeat *seat = display != NULL ? gdk_display_get_default_seat(display) : NULL;
+    GdkDevice *pointer = seat != NULL ? gdk_seat_get_pointer(seat) : NULL;
+    gint rx = 0, ry = 0;
+    if (pointer != NULL) {
+        gdk_device_get_position(pointer, NULL, &rx, &ry);
+        gdk_window_begin_resize_drag_for_device(gdk_win, edge, pointer, 1, rx, ry,
+            gtk_get_current_event_time());
+        return 1;
+    }
+    gtk_window_begin_resize_drag(window, edge, 1, rx, ry, gtk_get_current_event_time());
+    return 1;
+}
+
+static void vulpi_gtk_focus_notify_cb(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+    (void)pspec;
+    VulpiLinuxFocusFn fn = (VulpiLinuxFocusFn)g_object_get_data(obj, "vulpi-focus-fn");
+    if (fn != NULL) {
+        int active = gtk_window_is_active(GTK_WINDOW(obj)) ? 1 : 0;
+        fn(user_data, active);
+    }
+}
+
+static gulong vulpi_gtk_connect_focus(void *win_ptr, VulpiLinuxFocusFn fn, void *user_data) {
+    if (win_ptr == NULL || fn == NULL) return 0;
+    g_object_set_data(G_OBJECT(win_ptr), "vulpi-focus-fn", (gpointer)fn);
+    return g_signal_connect_data(win_ptr, "notify::is-active",
+        G_CALLBACK(vulpi_gtk_focus_notify_cb), user_data, NULL, (GConnectFlags)0);
+}
+
+static void vulpi_gtk_scale_notify_cb(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+    (void)pspec;
+    VulpiLinuxScaleFn fn = (VulpiLinuxScaleFn)g_object_get_data(obj, "vulpi-scale-fn");
+    if (fn != NULL) {
+        double s = vulpi_gtk_scale_factor(obj);
+        int w = 0, h = 0;
+        gtk_window_get_size(GTK_WINDOW(obj), &w, &h);
+        fn(user_data, s, (int)((double)w * s), (int)((double)h * s));
+    }
+}
+
+static gulong vulpi_gtk_connect_scale(void *win_ptr, VulpiLinuxScaleFn fn, void *user_data) {
+    if (win_ptr == NULL || fn == NULL) return 0;
+    g_object_set_data(G_OBJECT(win_ptr), "vulpi-scale-fn", (gpointer)fn);
+    return g_signal_connect_data(win_ptr, "notify::scale-factor",
+        G_CALLBACK(vulpi_gtk_scale_notify_cb), user_data, NULL, (GConnectFlags)0);
+}
+
+static int vulpi_gtk_get_theme(void *win_ptr) {
+    (void)win_ptr;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings == NULL) return 1;
+    gboolean prefer_dark = FALSE;
+    gchar *theme_name = NULL;
+    g_object_get(settings,
+        "gtk-application-prefer-dark-theme", &prefer_dark,
+        "gtk-theme-name", &theme_name,
+        NULL);
+    int is_dark = prefer_dark ? 1 : 0;
+    if (!is_dark && theme_name != NULL) {
+        gchar *lower = g_ascii_strdown(theme_name, -1);
+        if (lower != NULL) {
+            if (strstr(lower, "-dark") != NULL || strstr(lower, ":dark") != NULL ||
+                strcmp(lower, "dark") == 0) {
+                is_dark = 1;
+            }
+            g_free(lower);
+        }
+    }
+    if (theme_name != NULL) g_free(theme_name);
+    return is_dark ? 2 : 1;
+}
+
+static void vulpi_gtk_set_theme(void *win_ptr, int theme_code) {
+    (void)win_ptr;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings == NULL) return;
+    if (theme_code == 0) {
+        gtk_settings_reset_property(settings, "gtk-application-prefer-dark-theme");
+    } else {
+        g_object_set(settings, "gtk-application-prefer-dark-theme",
+            theme_code == 2 ? TRUE : FALSE, NULL);
+    }
+}
+
+typedef struct {
+    VulpiLinuxThemeFn fn;
+    void *user_data;
+    int last_theme;
+    gulong dark_sig;
+    gulong name_sig;
+} VulpiGtkThemeWatch;
+
+static void vulpi_gtk_theme_watch_cb(GObject *obj, GParamSpec *pspec, gpointer user_data) {
+    (void)obj;
+    (void)pspec;
+    VulpiGtkThemeWatch *w = (VulpiGtkThemeWatch *)user_data;
+    if (w == NULL || w->fn == NULL) return;
+    int current = vulpi_gtk_get_theme(NULL);
+    if (current != w->last_theme) {
+        w->last_theme = current;
+        w->fn(w->user_data, current == 2 ? 1 : 0);
+    }
+}
+
+static void vulpi_gtk_theme_watch_free(gpointer data) {
+    VulpiGtkThemeWatch *w = (VulpiGtkThemeWatch *)data;
+    if (w == NULL) return;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings != NULL) {
+        if (w->dark_sig != 0) g_signal_handler_disconnect(settings, w->dark_sig);
+        if (w->name_sig != 0) g_signal_handler_disconnect(settings, w->name_sig);
+    }
+    g_free(w);
+}
+
+static void vulpi_gtk_connect_theme(void *win_ptr, VulpiLinuxThemeFn fn, void *user_data) {
+    if (win_ptr == NULL || fn == NULL) return;
+    GtkSettings *settings = gtk_settings_get_default();
+    if (settings == NULL) return;
+    VulpiGtkThemeWatch *w = g_new0(VulpiGtkThemeWatch, 1);
+    w->fn = fn;
+    w->user_data = user_data;
+    w->last_theme = vulpi_gtk_get_theme(win_ptr);
+    w->dark_sig = g_signal_connect(settings, "notify::gtk-application-prefer-dark-theme",
+        G_CALLBACK(vulpi_gtk_theme_watch_cb), w);
+    w->name_sig = g_signal_connect(settings, "notify::gtk-theme-name",
+        G_CALLBACK(vulpi_gtk_theme_watch_cb), w);
+    g_object_set_data_full(G_OBJECT(win_ptr), "vulpi-theme-watch", w, vulpi_gtk_theme_watch_free);
+}
+
+static int vulpi_gtk_unity_launcher_update(const char *app_id, int has_progress, double progress,
+    int progress_visible, int has_count, long long count, int count_visible) {
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (bus == NULL) return 0;
+    const char *id = (app_id != NULL && app_id[0] != '\0') ? app_id : "vulpi";
+    char uri[256];
+    snprintf(uri, sizeof uri, "application://%s.desktop", id);
+    GVariantBuilder props;
+    g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
+    if (has_progress) {
+        g_variant_builder_add(&props, "{sv}", "progress", g_variant_new_double(progress));
+        g_variant_builder_add(&props, "{sv}", "progress-visible",
+            g_variant_new_boolean(progress_visible != 0 ? TRUE : FALSE));
+    }
+    if (has_count) {
+        g_variant_builder_add(&props, "{sv}", "count", g_variant_new_int64((gint64)count));
+        g_variant_builder_add(&props, "{sv}", "count-visible",
+            g_variant_new_boolean(count_visible != 0 ? TRUE : FALSE));
+    }
+    gboolean ok = g_dbus_connection_emit_signal(
+        bus, NULL, "/com/canonical/unity/launcherentry/vulpi",
+        "com.canonical.Unity.LauncherEntry", "Update",
+        g_variant_new("(s@a{sv})", uri, g_variant_builder_end(&props)), NULL);
+    g_object_unref(bus);
+    return ok ? 1 : 0;
+}
+
+static void vulpi_gtk_request_user_attention(void *win_ptr, int kind) {
+    if (win_ptr == NULL) return;
+    gtk_window_set_urgency_hint(GTK_WINDOW(win_ptr), kind != 0 ? TRUE : FALSE);
+}
+
+static void vulpi_gtk_set_skip_taskbar(void *win_ptr, int skip) {
+    if (win_ptr == NULL) return;
+    gtk_window_set_skip_taskbar_hint(GTK_WINDOW(win_ptr), skip != 0 ? TRUE : FALSE);
+}
+
+static void vulpi_gtk_set_background_color(void *win_ptr, void *view_ptr, int r, int g, int b, int a) {
+    if (win_ptr == NULL) return;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkRGBA bg = { (double)r / 255.0, (double)g / 255.0, (double)b / 255.0, (double)a / 255.0 };
+    if (view_ptr != NULL) {
+        webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view_ptr), &bg);
+    }
+    GtkCssProvider *prev = (GtkCssProvider *)g_object_get_data(G_OBJECT(widget), "vulpi-bg-css");
+    if (prev != NULL) {
+        gtk_style_context_remove_provider(gtk_widget_get_style_context(widget),
+            GTK_STYLE_PROVIDER(prev));
+    }
+    GtkCssProvider *prov = gtk_css_provider_new();
+    char css[128];
+    snprintf(css, sizeof css, "window { background-color: rgba(%d, %d, %d, %.4f); }",
+        r, g, b, (double)a / 255.0);
+    gtk_css_provider_load_from_data(prov, css, -1, NULL);
+    gtk_style_context_add_provider(gtk_widget_get_style_context(widget),
+        GTK_STYLE_PROVIDER(prov), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_set_data_full(G_OBJECT(widget), "vulpi-bg-css", prov, g_object_unref);
+}
+
+static const char *vulpi_gtk_css_cursor_name(const char *icon) {
+    if (icon == NULL || strcmp(icon, "default") == 0 || strcmp(icon, "arrow") == 0) return "default";
+    if (strcmp(icon, "hand") == 0 || strcmp(icon, "pointer") == 0) return "pointer";
+    if (strcmp(icon, "crosshair") == 0) return "crosshair";
+    if (strcmp(icon, "move") == 0) return "move";
+    if (strcmp(icon, "text") == 0) return "text";
+    if (strcmp(icon, "wait") == 0) return "wait";
+    if (strcmp(icon, "help") == 0) return "help";
+    if (strcmp(icon, "progress") == 0) return "progress";
+    if (strcmp(icon, "not_allowed") == 0) return "not-allowed";
+    if (strcmp(icon, "context_menu") == 0) return "context-menu";
+    if (strcmp(icon, "cell") == 0) return "cell";
+    if (strcmp(icon, "vertical_text") == 0) return "vertical-text";
+    if (strcmp(icon, "alias") == 0) return "alias";
+    if (strcmp(icon, "copy") == 0) return "copy";
+    if (strcmp(icon, "no_drop") == 0) return "no-drop";
+    if (strcmp(icon, "grab") == 0) return "grab";
+    if (strcmp(icon, "grabbing") == 0) return "grabbing";
+    if (strcmp(icon, "all_scroll") == 0) return "all-scroll";
+    if (strcmp(icon, "zoom_in") == 0) return "zoom-in";
+    if (strcmp(icon, "zoom_out") == 0) return "zoom-out";
+    if (strcmp(icon, "e_resize") == 0) return "e-resize";
+    if (strcmp(icon, "n_resize") == 0) return "n-resize";
+    if (strcmp(icon, "ne_resize") == 0) return "ne-resize";
+    if (strcmp(icon, "nw_resize") == 0) return "nw-resize";
+    if (strcmp(icon, "s_resize") == 0) return "s-resize";
+    if (strcmp(icon, "se_resize") == 0) return "se-resize";
+    if (strcmp(icon, "sw_resize") == 0) return "sw-resize";
+    if (strcmp(icon, "w_resize") == 0) return "w-resize";
+    if (strcmp(icon, "ew_resize") == 0) return "ew-resize";
+    if (strcmp(icon, "ns_resize") == 0) return "ns-resize";
+    if (strcmp(icon, "nesw_resize") == 0) return "nesw-resize";
+    if (strcmp(icon, "nwse_resize") == 0) return "nwse-resize";
+    if (strcmp(icon, "col_resize") == 0) return "col-resize";
+    if (strcmp(icon, "row_resize") == 0) return "row-resize";
+    return "default";
+}
+
+static void vulpi_gtk_set_cursor_icon(void *win_ptr, const char *icon) {
+    if (win_ptr == NULL) return;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkWindow *gdk_win = gtk_widget_get_window(widget);
+    if (gdk_win == NULL) return;
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    if (display == NULL) return;
+    GdkCursor *cursor = gdk_cursor_new_from_name(display, vulpi_gtk_css_cursor_name(icon));
+    gdk_window_set_cursor(gdk_win, cursor);
+    if (cursor != NULL) g_object_unref(cursor);
+}
+
+static void vulpi_gtk_set_cursor_visible(void *win_ptr, int visible) {
+    if (win_ptr == NULL) return;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkWindow *gdk_win = gtk_widget_get_window(widget);
+    if (gdk_win == NULL) return;
+    if (visible) {
+        gdk_window_set_cursor(gdk_win, NULL);
+        return;
+    }
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    if (display == NULL) return;
+    GdkCursor *blank = gdk_cursor_new_for_display(display, GDK_BLANK_CURSOR);
+    gdk_window_set_cursor(gdk_win, blank);
+    if (blank != NULL) g_object_unref(blank);
+}
+
+static int vulpi_gtk_set_cursor_position(void *win_ptr, double x, double y, int logical) {
+    if (win_ptr == NULL || vulpi_gtk_is_wayland_window(win_ptr)) return 0;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    GdkScreen *screen = gtk_widget_get_screen(widget);
+    if (display == NULL || screen == NULL) return 0;
+    GdkSeat *seat = gdk_display_get_default_seat(display);
+    GdkDevice *pointer = seat != NULL ? gdk_seat_get_pointer(seat) : NULL;
+    if (pointer == NULL) return 0;
+    double scale = logical ? 1.0 : vulpi_gtk_scale_factor(win_ptr);
+    int wx = 0, wy = 0;
+    gtk_window_get_position(GTK_WINDOW(win_ptr), &wx, &wy);
+    int tx = wx + (int)(x / scale);
+    int ty = wy + (int)(y / scale);
+    gdk_device_warp(pointer, screen, tx, ty);
+    return 1;
+}
+
+static int vulpi_gtk_set_cursor_grab(void *win_ptr, int grab) {
+    if (win_ptr == NULL) return 0;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    GdkWindow *gdk_win = gtk_widget_get_window(widget);
+    GdkDisplay *display = gtk_widget_get_display(widget);
+    if (gdk_win == NULL || display == NULL) return 0;
+    GdkSeat *seat = gdk_display_get_default_seat(display);
+    if (seat == NULL) return 0;
+    if (grab) {
+        GdkGrabStatus st = gdk_seat_grab(seat, gdk_win, GDK_SEAT_CAPABILITY_ALL_POINTING,
+            TRUE, NULL, NULL, NULL, NULL);
+        return st == GDK_GRAB_SUCCESS ? 1 : 0;
+    }
+    gdk_seat_ungrab(seat);
+    return 1;
+}
+
+static void vulpi_gtk_set_ignore_cursor_events(void *win_ptr, int ignore) {
+    if (win_ptr == NULL) return;
+    GtkWidget *widget = GTK_WIDGET(win_ptr);
+    if (ignore) {
+        cairo_region_t *empty = cairo_region_create();
+        gtk_widget_input_shape_combine_region(widget, empty);
+        cairo_region_destroy(empty);
+    } else {
+        gtk_widget_input_shape_combine_region(widget, NULL);
+    }
+}
+
+static void vulpi_gtk_set_visible_on_all_workspaces(void *win_ptr, int visible) {
+    if (win_ptr == NULL) return;
+    if (visible) gtk_window_stick(GTK_WINDOW(win_ptr));
+    else gtk_window_unstick(GTK_WINDOW(win_ptr));
 }
 
 #endif

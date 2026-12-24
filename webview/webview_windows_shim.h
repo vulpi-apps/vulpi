@@ -61,6 +61,12 @@ typedef void (*VulpiWv2GeometryCallback)(void *ctx, int is_resize, int a, int b)
 // VulpiWv2DndCallback notifies V of main-webview OS file drag-and-drop transitions.
 typedef void (*VulpiWv2DndCallback)(void *ctx, int kind, const char * const *paths, int count, double x, double y);
 
+// Wave 4 Track 1 window event callbacks.
+typedef void (*VulpiWv2FocusCallback)(void *ctx, int focused);
+typedef void (*VulpiWv2ScaleCallback)(void *ctx, double scale, int width, int height);
+typedef void (*VulpiWv2ThemeCallback)(void *ctx, int is_dark);
+typedef void (*VulpiWv2DestroyedCallback)(void *ctx);
+
 // vulpi_wv2_runtime_version writes the installed WebView2 runtime version as
 // UTF-8 into `buf`; returns 0 on success.
 int vulpi_wv2_runtime_version(char *buf, int buf_len);
@@ -306,6 +312,30 @@ int vulpi_wv2_bounds_get(void *handle, int *x, int *y, int *w, int *h, int *posi
 int vulpi_wv2_bounds_set(void *handle, int x, int y, int w, int h, int position);
 int vulpi_wv2_capture_snapshot(void *handle, int format_code, int quality, void **out_ptr, int *out_len);
 void vulpi_wv2_free_bytes(void *ptr);
+
+// Wave 4 Track 1 Windows native bindings.
+void vulpi_wv2_set_polish_callbacks(void *handle, VulpiWv2FocusCallback focus_cb,
+    VulpiWv2ScaleCallback scale_cb, VulpiWv2ThemeCallback theme_cb,
+    VulpiWv2DestroyedCallback destroyed_cb);
+int vulpi_wv2_start_dragging(void *handle);
+int vulpi_wv2_start_resize_dragging(void *handle, int dir);
+int vulpi_wv2_get_theme(void *handle);
+void vulpi_wv2_set_theme(void *handle, int theme_code);
+int vulpi_wv2_set_progress_bar(void *handle, int status, int progress);
+int vulpi_wv2_set_overlay_icon_file(void *handle, const char *path);
+int vulpi_wv2_set_overlay_icon_rgba(void *handle, const unsigned char *rgba, int w, int h);
+void vulpi_wv2_clear_overlay_icon(void *handle);
+void vulpi_wv2_request_user_attention(void *handle, int kind);
+int vulpi_wv2_set_skip_taskbar(void *handle, int skip);
+int vulpi_wv2_set_effects(void *handle, int effect);
+int vulpi_wv2_set_content_protected(void *handle, int enabled);
+void vulpi_wv2_set_background_color(void *handle, int r, int g, int b, int a);
+void vulpi_wv2_set_cursor_icon(void *handle, const char *icon);
+void vulpi_wv2_set_cursor_visible(void *handle, int visible);
+int vulpi_wv2_set_cursor_position(void *handle, double x, double y, int logical);
+int vulpi_wv2_set_cursor_grab(void *handle, int grab);
+void vulpi_wv2_set_ignore_cursor_events(void *handle, int ignore);
+void vulpi_wv2_set_shadow(void *handle, int enabled);
 
 #ifdef __cplusplus
 }

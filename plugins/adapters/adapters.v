@@ -323,6 +323,7 @@ mut:
 	json_store_mgr           &storage.JsonStoreManager = unsafe { nil }
 	json_store_wired         bool
 	clipboard_mgr            &clipboard_plugin.ClipboardManager = unsafe { nil }
+	wave4_t1                 &Wave4Track1State                  = unsafe { nil }
 }
 
 // AdaptersOptions configures selective or partial `Adapters` construction (`IPC-12`, `IPC-11`).
@@ -567,6 +568,7 @@ pub fn (a Adapters) close_resources() {
 	a.close_sidecar_resources()
 	a.close_single_instance_resources()
 	a.close_wave4_track2_resources()
+	a.close_wave4_track1_resources()
 }
 
 // require_capability returns an error unless the permission set allows
@@ -672,6 +674,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 	register_wave2_track2_adapters(mut router, a)
 	register_wave3_track3_adapters(mut router, a)
 	register_wave4_track2_adapters(mut router, a)
+	register_wave4_track1_adapters(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {

@@ -108,14 +108,15 @@ pub:
 // EmbeddedAppConfig holds the resolved runtime-relevant fields from `vulpi.config.json`.
 pub struct EmbeddedAppConfig {
 pub:
-	loaded   bool
-	app_id   string
-	app_name string
-	dev_url  string
-	window   EmbeddedWindowConfig
-	windows  []EmbeddedWindowConfig
-	webview  EmbeddedWebviewConfig
-	updater  EmbeddedUpdaterConfig
+	loaded       bool
+	app_id       string
+	app_name     string
+	dev_url      string
+	window       EmbeddedWindowConfig
+	windows      []EmbeddedWindowConfig
+	webview      EmbeddedWebviewConfig
+	updater      EmbeddedUpdaterConfig
+	window_state bool
 }
 
 struct EmbeddedConfigRegistry {
@@ -386,14 +387,15 @@ pub fn parse_embedded_config_json(raw_json string) !EmbeddedAppConfig {
 	}
 
 	return EmbeddedAppConfig{
-		loaded:   true
-		app_id:   app_id
-		app_name: app_name
-		dev_url:  dev_url
-		window:   window_cfg
-		windows:  windows_cfg
-		webview:  webview_cfg
-		updater:  updater_cfg
+		loaded:       true
+		app_id:       app_id
+		app_name:     app_name
+		dev_url:      dev_url
+		window:       window_cfg
+		windows:      windows_cfg
+		webview:      webview_cfg
+		updater:      updater_cfg
+		window_state: emb_bool(root, 'window_state') || emb_bool(root, 'windowState')
 	}
 }
 
@@ -629,6 +631,7 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		devtools_shortcut_enabled: devtools_shortcut_enabled
 		allowed_schemes:           allowed_schemes
 		trusted_origins:           trusted_origins
+		window_state:              cfg.window_state || emb.window_state
 	}
 }
 

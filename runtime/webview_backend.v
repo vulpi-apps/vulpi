@@ -291,6 +291,45 @@ pub:
 	// on_emit_error receives asynchronous `emit_event` / `emit_event_raw` failures
 	// marshaled from background worker threads.
 	on_emit_error ?fn (window_id int, event string, err_msg string)
+	// window_state automatically restores saved window bounds/flags before show
+	// and persists them on close and quit (`#271`).
+	window_state bool
+	// window_state_path optionally overrides the JSON persistence path for `window_state`.
+	window_state_path string
+	// title_bar_style selects macOS title bar style (`visible`, `transparent`, `overlay`).
+	title_bar_style webview.TitleBarStyle = .visible
+	// hidden_title hides native title text on macOS title bars.
+	hidden_title bool
+	// traffic_light_x sets optional macOS traffic light horizontal offset.
+	traffic_light_x f64
+	// traffic_light_y sets optional macOS traffic light vertical offset.
+	traffic_light_y f64
+	// has_traffic_light_position applies `traffic_light_x`/`traffic_light_y` at creation.
+	has_traffic_light_position bool
+	// background_color sets the initial native window and webview background color before paint.
+	background_color webview.RgbaColor
+	// content_protected excludes created windows from screen capture where supported.
+	content_protected bool
+	// shadow controls OS drop shadows on created windows (default true).
+	shadow bool = true
+	// has_shadow indicates whether `shadow` was explicitly configured.
+	has_shadow bool
+	// skip_taskbar hides created windows from the OS taskbar where supported.
+	skip_taskbar bool
+	// visible_on_all_workspaces pins created windows across all workspaces where supported.
+	visible_on_all_workspaces bool
+	// effects configures initial native backdrop or vibrancy effects.
+	effects webview.WindowEffectsConfig
+	// theme selects initial window color scheme (`system`, `light`, or `dark`).
+	theme webview.WindowTheme = .system
+	// on_focus_changed receives native window focus/blur transitions.
+	on_focus_changed ?fn (window_id int, focused bool)
+	// on_scale_changed receives native DPI scale factor transitions.
+	on_scale_changed ?fn (window_id int, scale f64, width int, height int)
+	// on_theme_changed receives native system/window theme changes.
+	on_theme_changed ?fn (window_id int, theme webview.WindowTheme)
+	// on_window_destroyed is invoked when a native window is destroyed.
+	on_window_destroyed ?fn (window_id int)
 }
 
 // WindowCreateOptions configures a single window created via `create_window_with`.
@@ -449,6 +488,7 @@ mut:
 	notification_focus_window_id     int
 	ipc_bin_frame_token              string
 	darwin_terminate_hook_registered bool
+	w4                               &Wave4RuntimeState = unsafe { nil }
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -1336,6 +1376,23 @@ pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !w
 		graceful_signal_quit:       b.cfg.graceful_signal_quit
 		graceful_webdriver_quit:    b.cfg.graceful_webdriver_quit
 		freeze_prototype:           b.cfg.freeze_prototype
+		title_bar_style:            b.cfg.title_bar_style
+		hidden_title:               b.cfg.hidden_title
+		traffic_light_x:            b.cfg.traffic_light_x
+		traffic_light_y:            b.cfg.traffic_light_y
+		has_traffic_light_position: b.cfg.has_traffic_light_position
+		background_color:           b.cfg.background_color
+		content_protected:          b.cfg.content_protected
+		shadow:                     b.cfg.shadow
+		has_shadow:                 b.cfg.has_shadow
+		skip_taskbar:               b.cfg.skip_taskbar
+		visible_on_all_workspaces:  b.cfg.visible_on_all_workspaces
+		effects:                    b.cfg.effects
+		theme:                      b.cfg.theme
+		on_focus_changed:           b.cfg.on_focus_changed
+		on_scale_changed:           b.cfg.on_scale_changed
+		on_theme_changed:           b.cfg.on_theme_changed
+		on_window_destroyed:        b.cfg.on_window_destroyed
 	}
 	return wv_cfg
 }
@@ -1405,11 +1462,12 @@ pub fn (mut b WebviewBackend) create_window_with(opts WindowCreateOptions) !int 
 	}
 	b.mu.unlock()
 
-	base_cfg := b.build_webview_config_for(WindowCreateOptions{
+	raw_base_cfg := b.build_webview_config_for(WindowCreateOptions{
 		...opts
 		label:     label
 		parent_id: parent_id
 	})!
+	base_cfg := b.apply_saved_window_state_to_config(label, raw_base_cfg)
 	mut win := window.new_window(window.WindowConfig{
 		label:            label
 		url:              base_cfg.url
@@ -1460,9 +1518,10 @@ pub fn (mut b WebviewBackend) create_window_with(opts WindowCreateOptions) !int 
 	mut b_ref := &b
 	user_page_load := b.cfg.on_page_load
 	user_ready := b.cfg.on_webview_ready
+	user_destroyed := b.cfg.on_window_destroyed
 	wv_cfg := webview.Config{
 		...base_cfg
-		on_webview_ready: fn [mut b_ref, id, user_ready, label] (native_id int, native_ptr voidptr) {
+		on_webview_ready:    fn [mut b_ref, id, user_ready, label] (native_id int, native_ptr voidptr) {
 			if native_id > 0 {
 				b_ref.mu.lock()
 				b_ref.view_ids[id] = u64(native_id)
@@ -1474,8 +1533,17 @@ pub fn (mut b WebviewBackend) create_window_with(opts WindowCreateOptions) !int 
 				cb(id, native_ptr)
 			}
 		}
-		on_page_load:     fn [mut b_ref, id, user_page_load] (_win_id int, ev webview.PageLoadEvent) {
+		on_page_load:        fn [mut b_ref, id, user_page_load] (_win_id int, ev webview.PageLoadEvent) {
 			b_ref.handle_page_load_event(id, ev, user_page_load)
+		}
+		on_close_requested:  fn [mut b_ref, id, label] (_win_id int) bool {
+			return b_ref.handle_window_close_requested(id, label)
+		}
+		on_window_destroyed: fn [mut b_ref, id, label, user_destroyed] (_win_id int) {
+			b_ref.broadcast_window_destroyed(id, label)
+			if cb := user_destroyed {
+				cb(id)
+			}
 		}
 	}
 	mut view := webview.create(wv_cfg)!
@@ -1767,6 +1835,10 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	for child_id in children {
 		b.destroy_window(child_id) or {}
 	}
+	if b.cfg.window_state {
+		b.save_window_state(id, '') or {}
+	}
+	b.cleanup_wave4_window_state(id)
 
 	b.mu.lock()
 	mut view := b.views[id] or {
@@ -1824,6 +1896,10 @@ pub fn (mut b WebviewBackend) destroy_window(id int) ! {
 	}
 	if clear_notif_focus {
 		webview.set_notification_focus_window(unsafe { nil })
+	}
+	b.broadcast_window_destroyed(id, label)
+	if no_more {
+		b.cleanup_wave4_shutdown()
 	}
 	if !win.is_closed() {
 		win.close() or {}
@@ -3993,6 +4069,16 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 	}
 	if ads is hosts.SnapshotHostBinder {
 		ads.set_snapshot_host(b.as_snapshot_host())
+	}
+	if ads is hosts.Wave4Track1Binder {
+		w4_host := WebviewWave4Host{
+			backend: b
+		}
+		ads.set_window_polish_host(w4_host)
+		ads.set_positioner_host(w4_host)
+		ads.set_window_state_host(w4_host)
+		ads.set_global_shortcut_host(w4_host)
+		ads.set_autostart_host(w4_host)
 	}
 	ads.set_binary_store(mut b.binary_store)
 	if !isnil(b.grants) {

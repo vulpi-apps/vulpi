@@ -37,29 +37,47 @@ $if windows {
 	// C.VulpiWindowOptions mirrors `VulpiWindowOptions` in `window_options_native.h`.
 	pub struct C.VulpiWindowOptions {
 	pub mut:
-		min_width          i32
-		min_height         i32
-		max_width          i32
-		max_height         i32
-		x                  i32
-		y                  i32
-		has_position       i32
-		center             i32
-		resizable          i32
-		decorations        i32
-		transparent        i32
-		always_on_top      i32
-		always_on_bottom   i32
-		maximized          i32
-		fullscreen         i32
-		focused            i32
-		closable           i32
-		minimizable        i32
-		maximizable        i32
-		custom_titlebar    i32
-		autoplay           i32
-		element_fullscreen i32
-		parent_window      voidptr
+		min_width                  i32
+		min_height                 i32
+		max_width                  i32
+		max_height                 i32
+		x                          i32
+		y                          i32
+		has_position               i32
+		center                     i32
+		resizable                  i32
+		decorations                i32
+		transparent                i32
+		always_on_top              i32
+		always_on_bottom           i32
+		maximized                  i32
+		fullscreen                 i32
+		focused                    i32
+		closable                   i32
+		minimizable                i32
+		maximizable                i32
+		custom_titlebar            i32
+		autoplay                   i32
+		element_fullscreen         i32
+		parent_window              voidptr
+		title_bar_style            i32
+		hidden_title               i32
+		has_traffic_light_position i32
+		traffic_light_x            f64
+		traffic_light_y            f64
+		has_background_color       i32
+		bg_r                       i32
+		bg_g                       i32
+		bg_b                       i32
+		bg_a                       i32
+		content_protected          i32
+		has_shadow                 i32
+		shadow_enabled             i32
+		skip_taskbar               i32
+		visible_on_all_workspaces  i32
+		effect                     i32
+		effect_radius              f64
+		theme                      i32
 	}
 
 	// vulpi_wv2_create_with_options builds the Win32 window and WebView2 controller with full options.
@@ -258,4 +276,26 @@ $if windows {
 
 	// vulpi_wv2_free_bytes frees buffers allocated by `vulpi_wv2_capture_snapshot`.
 	fn C.vulpi_wv2_free_bytes(ptr voidptr)
+
+	// Wave 4 Track 1 Windows native bindings.
+	fn C.vulpi_wv2_set_polish_callbacks(handle voidptr, focus_cb voidptr, scale_cb voidptr, theme_cb voidptr, destroyed_cb voidptr)
+	fn C.vulpi_wv2_start_dragging(handle voidptr) i32
+	fn C.vulpi_wv2_start_resize_dragging(handle voidptr, dir i32) i32
+	fn C.vulpi_wv2_get_theme(handle voidptr) i32
+	fn C.vulpi_wv2_set_theme(handle voidptr, theme_code i32)
+	fn C.vulpi_wv2_set_progress_bar(handle voidptr, status i32, progress i32) i32
+	fn C.vulpi_wv2_set_overlay_icon_file(handle voidptr, path &char) i32
+	fn C.vulpi_wv2_set_overlay_icon_rgba(handle voidptr, rgba &u8, w i32, h i32) i32
+	fn C.vulpi_wv2_clear_overlay_icon(handle voidptr)
+	fn C.vulpi_wv2_request_user_attention(handle voidptr, kind i32)
+	fn C.vulpi_wv2_set_skip_taskbar(handle voidptr, skip i32) i32
+	fn C.vulpi_wv2_set_effects(handle voidptr, effect i32) i32
+	fn C.vulpi_wv2_set_content_protected(handle voidptr, enabled i32) i32
+	fn C.vulpi_wv2_set_background_color(handle voidptr, r i32, g i32, b i32, a i32)
+	fn C.vulpi_wv2_set_cursor_icon(handle voidptr, icon &char)
+	fn C.vulpi_wv2_set_cursor_visible(handle voidptr, visible i32)
+	fn C.vulpi_wv2_set_cursor_position(handle voidptr, x f64, y f64, logical i32) i32
+	fn C.vulpi_wv2_set_cursor_grab(handle voidptr, grab i32) i32
+	fn C.vulpi_wv2_set_ignore_cursor_events(handle voidptr, ignore i32)
+	fn C.vulpi_wv2_set_shadow(handle voidptr, enabled i32)
 }

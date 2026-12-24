@@ -135,6 +135,48 @@ that affect desktop Vulpi applications.
   registered`) from denied capability grants (`not granted`), whereas release builds coalesce
   unknown and denied error detail to avoid exposing internal command topology.
 
+## 13. Taskbar, Dock, and Advanced Window Attributes Support Matrix (`#262`-`#265`)
+
+Unsupported platform/feature combinations fail with typed `UnsupportedError` rather than
+silently succeeding:
+
+- **macOS-only chrome & presentation**: `set_title_bar_style` (`visible`, `transparent`,
+  `overlay`), `set_hidden_title`, `set_traffic_light_position`, `set_badge_label`, and
+  `set_simple_fullscreen` are implemented on macOS and return `UnsupportedError` on Linux
+  and Windows.
+- **Taskbar & dock progress (`set_progress_bar`)**:
+  - Windows (`ITaskbarList3`): supports `none`, `normal`, `indeterminate`, `paused`, `error`.
+  - macOS (`NSDockTile`): supports `none`, `normal`, `indeterminate`; `paused` and `error`
+    return `UnsupportedError`.
+  - Linux (`com.canonical.Unity.LauncherEntry` D-Bus signal): supports `none` and `normal`;
+    `indeterminate`, `paused`, and `error` return `UnsupportedError`.
+- **Badges & overlay icons**:
+  - `set_badge_count`: supported on macOS (`NSDockTile`) and Linux (Unity LauncherEntry);
+    returns `UnsupportedError` on Windows (use `set_overlay_icon`).
+  - `set_overlay_icon`: supported on Windows (`ITaskbarList3`); returns `UnsupportedError`
+    on macOS and Linux.
+  - `set_skip_taskbar`: supported on Linux (GTK) and Windows (`ITaskbarList3`); returns
+    `UnsupportedError` on macOS (Dock visibility is application-wide).
+  - All progress, badge, overlay icon, and user-attention states are cleared automatically
+    when the window closes.
+- **Advanced window attributes (`#265`)**:
+  - `set_background_color`: supported on Linux, macOS, and Windows (applied before initial
+    show to eliminate white flash before first paint).
+  - `set_content_protected`: supported on macOS (`NSWindowSharingNone`) and Windows
+    (`SetWindowDisplayAffinity` with `WDA_EXCLUDEFROMCAPTURE`); returns `UnsupportedError`
+    on Linux where X11/Wayland compositors do not enforce client screen-capture exclusion.
+  - `set_effects`: macOS supports `vibrancy_*` materials (`NSVisualEffectView`); Windows 11
+    22H2+ supports `mica`, `mica_dark`, `mica_light`, `tabbed`, `acrylic`, `blur`
+    (`DWMWA_SYSTEMBACKDROP_TYPE`). Cross-OS effects and Linux backdrop effects return
+    `UnsupportedError`.
+  - `set_visible_on_all_workspaces`: supported on Linux (`gtk_window_stick`) and macOS
+    (`NSWindowCollectionBehaviorCanJoinAllSpaces`); returns `UnsupportedError` on Windows
+    (virtual desktop pinning requires undocumented COM interfaces).
+  - `set_shadow`: supported on macOS (`setHasShadow:`) and Windows (DWM frame margins);
+    returns `UnsupportedError` on Linux where shadows are compositor-managed.
+  - `set_cursor_position`: supported on X11, macOS, and Windows; returns `UnsupportedError`
+    on Linux Wayland where compositors disallow arbitrary pointer warping.
+
 ---
 
 ## V Compiler and Stdlib Guidance (`V-1` .. `V-10`)
