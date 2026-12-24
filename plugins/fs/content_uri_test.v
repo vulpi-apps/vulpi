@@ -133,7 +133,12 @@ fn test_file_uri_security_scoped_read_write_through_grant() ! {
 	defer { os.rmdir_all(tmp) or {} }
 
 	picked := os.join_path(tmp, 'picked note.txt')
-	file_url := 'file://${tmp}/picked%20note.txt'
+	tmp_norm := tmp.replace('\\', '/')
+	file_url := if tmp_norm.starts_with('/') {
+		'file://${tmp_norm}/picked%20note.txt'
+	} else {
+		'file:///${tmp_norm}/picked%20note.txt'
+	}
 
 	mut grants := capabilities.new_grant_registry()
 	mut mr := new_multi_root_fs(RootConfig{

@@ -343,7 +343,12 @@ fn main() {
 	wb.register_command('probe.dialog_grant_rw', fn [probe_root] (_msg ipc.Message) !string {
 		mut grants := capabilities.new_grant_registry()
 		doc_path := os.join_path(probe_root, 'picked-doc.txt')
-		file_url := 'file://${doc_path}'
+		doc_norm := doc_path.replace('\\', '/')
+		file_url := if doc_norm.starts_with('/') {
+			'file://${doc_norm}'
+		} else {
+			'file:///${doc_norm}'
+		}
 		_ := grants.grant_dialog_paths([file_url], .read_write, 'main', false)!
 		content_uri := 'content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fprobe.txt'
 		_ := grants.grant_dialog_paths([content_uri], .read_write, 'main', false)!

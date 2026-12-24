@@ -81,7 +81,12 @@ fn test_mobile_dialog_content_and_file_uri_grants_ipc() ! {
 	open_uri := 'content://com.android.externalstorage.documents/document/primary%3ADocs%2Finput.txt'
 	save_uri := 'content://com.android.externalstorage.documents/document/primary%3ADocs%2Foutput.txt'
 	exact_uri := 'content://com.android.externalstorage.documents/document/primary%3ADocs%2Fexact.txt'
-	file_url := 'file://${picked_dir}/ios%20note.txt'
+	picked_norm := picked_dir.replace('\\', '/')
+	file_url := if picked_norm.starts_with('/') {
+		'file://${picked_norm}/ios%20note.txt'
+	} else {
+		'file:///${picked_norm}/ios%20note.txt'
+	}
 
 	mut prov := &AdapterMemoryContentProvider{
 		files: {
