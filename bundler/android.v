@@ -256,6 +256,7 @@ public class VulpiActivity extends Activity {
         this.bridge = new VulpiBridge(this);
         handleDeepLinkIntent(getIntent());
         VulpiBridge.nativeInit(this, this.bridge);
+        handleNotificationIntent(getIntent());
         VulpiBridge.nativeOnLifecycle(0);
         if (Build.VERSION.SDK_INT >= 33) {
             OnBackInvokedCallback cb = new OnBackInvokedCallback() {
@@ -279,6 +280,17 @@ public class VulpiActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleDeepLinkIntent(intent);
+        handleNotificationIntent(intent);
+    }
+
+    private void handleNotificationIntent(Intent intent) {
+        if (intent == null) return;
+        String notifId = intent.getStringExtra("vulpi_notif_id");
+        if (notifId != null && !notifId.isEmpty()) {
+            String notifAction = intent.getStringExtra("vulpi_notif_action");
+            VulpiBridge.nativeOnNotificationActivated(notifId,
+                    notifAction != null && !notifAction.isEmpty() ? notifAction : "default");
+        }
     }
 
     private void handleDeepLinkIntent(Intent intent) {
@@ -520,11 +532,21 @@ pub fn vulpi_bridge_java() string {
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.KeyguardManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -548,7 +570,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
@@ -557,6 +581,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.ValueCallback;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -568,6 +593,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -586,6 +612,10 @@ public class VulpiBridge {
     private static final int REQ_CAPTURE_PHOTO = 4201;
     private static final int REQ_PICK_IMAGES = 4202;
     private static final int REQ_SCAN_BARCODE = 4203;
+    private static final int REQ_DIALOG_OPEN = 4210;
+    private static final int REQ_DIALOG_SAVE = 4211;
+    private static final int REQ_DIALOG_FOLDER = 4212;
+    private static final String NOTIF_CHANNEL_ID = "vulpi_default";
     private static final Object PERM_LOCK = new Object();
     private static final Object ACT_LOCK = new Object();
     private static final ConcurrentHashMap<String, LocationListener> GEO_WATCHES = new ConcurrentHashMap<>();
@@ -1935,6 +1965,467 @@ public class VulpiBridge {
     public static native void nativeOnPushToken(String endpoint, String token, String transport, String distributor);
     public static native void nativeOnPushMessage(String id, String title, String body, String transport,
             int encrypted, String encoding, String ciphertext, int opened);
+    public static native void nativeOnNotificationActivated(String id, String action);
+
+    // ---------- Native Dialogs (SAF & AlertDialog) ----------
+    private static String[] parseFilterMimeTypes(String filtersSpec) {
+        if (filtersSpec == null || filtersSpec.isEmpty()) return new String[0];
+        ArrayList<String> mimes = new ArrayList<>();
+        MimeTypeMap mtm = MimeTypeMap.getSingleton();
+        String[] lines = filtersSpec.split("\\\\r?\\\\n");
+        for (String line : lines) {
+            int bar = line.indexOf("|");
+            if (bar < 0 || bar + 1 >= line.length()) continue;
+            String[] exts = line.substring(bar + 1).split(",");
+            for (String rawExt : exts) {
+                String ext = rawExt.trim().toLowerCase(Locale.ROOT);
+                if (ext.isEmpty()) continue;
+                String mime = mtm != null ? mtm.getMimeTypeFromExtension(ext) : null;
+                if (mime != null && !mime.isEmpty() && !mimes.contains(mime)) {
+                    mimes.add(mime);
+                }
+            }
+        }
+        return mimes.toArray(new String[0]);
+    }
+
+    private static void takePersistablePermissionBestEffort(ContentResolver cr, Uri uri, int flags) {
+        if (cr == null || uri == null) return;
+        int takeFlags = flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        if (takeFlags == 0) {
+            takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        }
+        try {
+            cr.takePersistableUriPermission(uri, takeFlags);
+        } catch (Exception ignored) {
+            try {
+                cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored2) {
+            }
+        }
+    }
+
+    public static String[] dialogPick(final int kind, final String title, final String defaultPath,
+            final String defaultName, final String filtersSpec, final boolean multiple) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return new String[] { "error" };
+        try {
+            Intent intent;
+            int reqCode;
+            if (kind == 1) {
+                intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                String[] mimes = parseFilterMimeTypes(filtersSpec);
+                String mime = mimes.length > 0 ? mimes[0] : null;
+                if ((mime == null || mime.isEmpty()) && defaultName != null) {
+                    int dot = defaultName.lastIndexOf(".");
+                    if (dot >= 0 && dot + 1 < defaultName.length()) {
+                        MimeTypeMap mtm = MimeTypeMap.getSingleton();
+                        if (mtm != null) {
+                            mime = mtm.getMimeTypeFromExtension(defaultName.substring(dot + 1).toLowerCase(Locale.ROOT));
+                        }
+                    }
+                }
+                intent.setType(mime != null && !mime.isEmpty() ? mime : "application/octet-stream");
+                if (defaultName != null && !defaultName.isEmpty()) {
+                    intent.putExtra(Intent.EXTRA_TITLE, defaultName);
+                }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                reqCode = REQ_DIALOG_SAVE;
+            } else if (kind == 2) {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                reqCode = REQ_DIALOG_FOLDER;
+            } else {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                String[] mimes = parseFilterMimeTypes(filtersSpec);
+                if (mimes.length == 1) {
+                    intent.setType(mimes[0]);
+                } else {
+                    intent.setType("*/*");
+                    if (mimes.length > 1) {
+                        intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+                    }
+                }
+                if (multiple) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                reqCode = REQ_DIALOG_OPEN;
+            }
+            if (title != null && !title.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_TITLE,
+                        (kind == 1 && defaultName != null && !defaultName.isEmpty()) ? defaultName : title);
+            }
+            if (!startActivityForResultSync(target.activity, intent, reqCode)) {
+                return new String[] { "cancelled" };
+            }
+            if (pendingActResultCode != Activity.RESULT_OK || pendingActData == null) {
+                return new String[] { "cancelled" };
+            }
+            ContentResolver cr = target.activity.getContentResolver();
+            int resFlags = pendingActData.getFlags();
+            ArrayList<String> uris = new ArrayList<>();
+            ClipData clip = pendingActData.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i) != null ? clip.getItemAt(i).getUri() : null;
+                    if (u != null) {
+                        takePersistablePermissionBestEffort(cr, u, resFlags);
+                        uris.add(u.toString());
+                    }
+                }
+            } else {
+                Uri u = pendingActData.getData();
+                if (u != null) {
+                    takePersistablePermissionBestEffort(cr, u, resFlags);
+                    uris.add(u.toString());
+                }
+            }
+            if (uris.isEmpty()) {
+                return new String[] { "cancelled" };
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < uris.size(); i++) {
+                if (i > 0) sb.append("\\u001e");
+                sb.append(uris.get(i));
+            }
+            return new String[] { "ok", sb.toString() };
+        } catch (Exception e) {
+            return new String[] { "error" };
+        }
+    }
+
+    public static int showMessageDialog(final int kind, final int buttons, final String title,
+            final String message, final String okLabel, final String cancelLabel) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return -1;
+        if (Looper.myLooper() == Looper.getMainLooper()) return -1;
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicInteger res = new AtomicInteger(-1);
+        final String posText = (okLabel != null && !okLabel.isEmpty())
+                ? okLabel : (buttons == 2 ? "Yes" : "OK");
+        final String negText = (cancelLabel != null && !cancelLabel.isEmpty())
+                ? cancelLabel : (buttons == 2 ? "No" : "Cancel");
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    AlertDialog.Builder builder = new AlertDialog.Builder(target.activity);
+                    if (title != null && !title.isEmpty()) {
+                        builder.setTitle(title);
+                    }
+                    if (message != null && !message.isEmpty()) {
+                        builder.setMessage(message);
+                    }
+                    builder.setPositiveButton(posText, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            res.compareAndSet(-1, 1);
+                            latch.countDown();
+                        }
+                    });
+                    if (buttons == 1 || buttons == 2) {
+                        builder.setNegativeButton(negText, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                res.compareAndSet(-1, 0);
+                                latch.countDown();
+                            }
+                        });
+                    }
+                    builder.setOnCancelListener(new DialogInterface.OnCancelListener() {
+                        @Override
+                        public void onCancel(DialogInterface dialog) {
+                            res.compareAndSet(-1, 0);
+                            latch.countDown();
+                        }
+                    });
+                    builder.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                        @Override
+                        public void onDismiss(DialogInterface dialog) {
+                            res.compareAndSet(-1, 0);
+                            latch.countDown();
+                        }
+                    });
+                    builder.show();
+                } catch (Exception e) {
+                    res.set(-1);
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            if (!latch.await(300, TimeUnit.SECONDS)) {
+                return 0;
+            }
+        } catch (InterruptedException e) {
+            return -1;
+        }
+        return res.get();
+    }
+
+    // ---------- Native Clipboard (ClipboardManager) ----------
+    private static String readClipboardOnMain(Activity act) {
+        try {
+            ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return null;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return null;
+            ClipData.Item item = clip.getItemAt(0);
+            if (item == null) return null;
+            CharSequence cs = item.coerceToText(act);
+            return cs != null ? cs.toString() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String clipboardReadText() {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return null;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return readClipboardOnMain(target.activity);
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> ref = new AtomicReference<>(null);
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                ref.set(readClipboardOnMain(target.activity));
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return ref.get();
+    }
+
+    private static boolean writeClipboardOnMain(Activity act, String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null) return false;
+            ClipData clip = ClipData.newPlainText("vulpi", text != null ? text : "");
+            cm.setPrimaryClip(clip);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean clipboardWriteText(final String text) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return false;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return writeClipboardOnMain(target.activity, text);
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicInteger ok = new AtomicInteger(0);
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                ok.set(writeClipboardOnMain(target.activity, text) ? 1 : 0);
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return ok.get() == 1;
+    }
+
+    // ---------- Local Notifications (NotificationChannel + Android 13+ permission) ----------
+    @SuppressWarnings("deprecation")
+    public static String showLocalNotification(final String id, final String title, final String body,
+            final String actionLabel, final String appName) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return "Android activity unavailable";
+        Activity act = target.activity;
+        Context ctx = act.getApplicationContext();
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (act.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                int granted = requestPermission(4);
+                if (granted != 1) {
+                    return "POST_NOTIFICATIONS permission denied";
+                }
+            }
+        }
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return "NotificationManager unavailable";
+            String effApp = (appName != null && !appName.isEmpty()) ? appName : "Vulpi";
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = new NotificationChannel(
+                        NOTIF_CHANNEL_ID, effApp, NotificationManager.IMPORTANCE_DEFAULT);
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder builder = (Build.VERSION.SDK_INT >= 26)
+                    ? new Notification.Builder(ctx, NOTIF_CHANNEL_ID)
+                    : new Notification.Builder(ctx);
+            int iconRes = ctx.getApplicationInfo() != null ? ctx.getApplicationInfo().icon : 0;
+            if (iconRes == 0) {
+                iconRes = android.R.drawable.ic_dialog_info;
+            }
+            String effId = (id != null && !id.isEmpty()) ? id : ("notif-" + System.currentTimeMillis());
+            int intId = effId.hashCode();
+            Intent tapIntent = new Intent(ctx, act.getClass());
+            tapIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            tapIntent.putExtra("vulpi_notif_id", effId);
+            tapIntent.putExtra("vulpi_notif_action", "default");
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getActivity(ctx, intId, tapIntent, piFlags);
+            builder.setSmallIcon(iconRes)
+                    .setContentTitle(title != null ? title : "")
+                    .setContentText(body != null ? body : "")
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            if (actionLabel != null && !actionLabel.isEmpty()) {
+                Intent actIntent = new Intent(ctx, act.getClass());
+                actIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                actIntent.putExtra("vulpi_notif_id", effId);
+                actIntent.putExtra("vulpi_notif_action", actionLabel);
+                PendingIntent actPi = PendingIntent.getActivity(ctx, intId ^ 0x5a5a, actIntent, piFlags);
+                builder.addAction(new Notification.Action.Builder(iconRes, actionLabel, actPi).build());
+            }
+            nm.notify(effId, intId, builder.build());
+            return "ok";
+        } catch (Exception e) {
+            return e.getMessage() != null ? e.getMessage() : "notification failed";
+        }
+    }
+
+    // ---------- Granted SAF content:// URI ContentResolver bridge ----------
+    public static byte[] contentReadBytes(final String uriStr) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || uriStr == null || uriStr.isEmpty()) return null;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            try (InputStream in = target.activity.getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                }
+                return bos.toByteArray();
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static boolean contentWriteBytes(final String uriStr, final byte[] data) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || uriStr == null || uriStr.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            try (OutputStream out = target.activity.getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) return false;
+                if (data != null && data.length > 0) {
+                    out.write(data);
+                }
+                out.flush();
+                return true;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static long[] contentStat(final String uriStr) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || uriStr == null || uriStr.isEmpty()) return null;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            ContentResolver cr = target.activity.getContentResolver();
+            long size = 0L;
+            long isDir = 0L;
+            long modSec = 0L;
+            String[] cols = new String[] {
+                    OpenableColumns.SIZE,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+            };
+            try (Cursor cur = cr.query(uri, cols, null, null, null)) {
+                if (cur == null || !cur.moveToFirst()) return null;
+                int sizeIdx = cur.getColumnIndex(OpenableColumns.SIZE);
+                if (sizeIdx >= 0 && !cur.isNull(sizeIdx)) {
+                    size = cur.getLong(sizeIdx);
+                }
+                int mimeIdx = cur.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+                if (mimeIdx >= 0 && !cur.isNull(mimeIdx)) {
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cur.getString(mimeIdx))) {
+                        isDir = 1L;
+                    }
+                }
+                int modIdx = cur.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+                if (modIdx >= 0 && !cur.isNull(modIdx)) {
+                    modSec = cur.getLong(modIdx) / 1000L;
+                }
+            }
+            return new long[] { size, isDir, modSec };
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String contentList(final String uriStr) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || uriStr == null || uriStr.isEmpty()) return null;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            ContentResolver cr = target.activity.getContentResolver();
+            String docId = DocumentsContract.isTreeUri(uri)
+                    ? DocumentsContract.getTreeDocumentId(uri)
+                    : DocumentsContract.getDocumentId(uri);
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(uri, docId);
+            StringBuilder sb = new StringBuilder();
+            String[] cols = new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME };
+            try (Cursor cur = cr.query(childrenUri, cols, null, null, null)) {
+                if (cur == null) return "";
+                int nameIdx = cur.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                while (cur.moveToNext()) {
+                    String name = nameIdx >= 0 ? cur.getString(nameIdx) : null;
+                    if (name != null && !name.isEmpty()) {
+                        if (sb.length() > 0) sb.append("\\n");
+                        sb.append(name);
+                    }
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static boolean contentExists(final String uriStr) {
+        return contentStat(uriStr) != null;
+    }
+
+    public static boolean contentDelete(final String uriStr) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || uriStr == null || uriStr.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(uriStr);
+            return DocumentsContract.deleteDocument(target.activity.getContentResolver(), uri);
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
     private static volatile String sPushEndpoint = "";
     private static volatile String sPushDistributor = "";

@@ -9,6 +9,7 @@ import vulpi.capabilities
 import vulpi.ipc
 import vulpi.plugins.biometrics
 import vulpi.plugins.connectivity
+import vulpi.plugins.fs
 import vulpi.plugins.haptics
 import vulpi.plugins.hosts
 import vulpi.plugins.osinfo
@@ -44,6 +45,9 @@ const mobile_probe_js = 'window.addEventListener("load", async function () {
     haptics: null,
     can_share: null,
     biometrics: null,
+    clipboard: null,
+    notification: null,
+    dialog_grant_rw: null,
     viewport: ""
   };
   if (window.__vulpi__ && typeof window.__vulpi__.listen === "function") {
@@ -100,6 +104,33 @@ const mobile_probe_js = 'window.addEventListener("load", async function () {
     out.biometrics = await window.__vulpi__.invoke("biometrics.is_available", {});
   } catch (e) {
     out.biometrics = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    await window.__vulpi__.invoke("clipboard.write_text", { text: "vulpi-mobile-clip-ok" });
+    var clipRes = await window.__vulpi__.invoke("clipboard.read_text", {});
+    var clipObj = (typeof clipRes === "string") ? JSON.parse(clipRes) : clipRes;
+    out.clipboard = (clipObj && clipObj.has_text && clipObj.text === "vulpi-mobile-clip-ok")
+      ? "ok" : ("MISMATCH:" + JSON.stringify(clipObj));
+  } catch (e) {
+    out.clipboard = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    var notifRes = await window.__vulpi__.invoke("notification.show", {
+      id: "probe-local-notif",
+      title: "Vulpi Mobile Probe",
+      body: "Local notification smoke test"
+    });
+    var notifObj = (typeof notifRes === "string") ? JSON.parse(notifRes) : notifRes;
+    out.notification = (notifObj && notifObj.id === "probe-local-notif")
+      ? "ok" : ("BAD:" + JSON.stringify(notifObj));
+  } catch (e) {
+    out.notification = "ERROR:" + (e && e.message ? e.message : String(e));
+  }
+  try {
+    var rwRes = await window.__vulpi__.invoke("probe.dialog_grant_rw", {});
+    out.dialog_grant_rw = rwRes;
+  } catch (e) {
+    out.dialog_grant_rw = "ERROR:" + (e && e.message ? e.message : String(e));
   }
   try {
     var meta = document.querySelector("meta[name=\\"viewport\\"]");
@@ -180,7 +211,9 @@ fn main() {
 	mut perms := capabilities.new_permission_set()
 	for cmd in ['os.info', 'storage.set', 'storage.get', 'power.info', 'connectivity.info',
 		'permissions.check', 'window.set_status_bar', 'haptics.impact', 'share.can_share',
-		'biometrics.is_available', 'probe.done', 'probe.deeplink'] {
+		'biometrics.is_available', 'clipboard.write_text', 'clipboard.read_text', 'notification.show',
+		'dialog.open', 'dialog.save', 'dialog.message', 'probe.dialog_grant_rw', 'probe.done',
+		'probe.deeplink'] {
 		perms.grant(capabilities.Capability{
 			window:  'main'
 			command: cmd
@@ -252,6 +285,83 @@ fn main() {
 	})
 	wb.register_command('biometrics.is_available', fn (_msg ipc.Message) !string {
 		return json2.encode(biometrics.is_available())
+	})
+	wb.register_command('clipboard.write_text', fn (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		text := (m['text'] or { json2.Any('') }).str()
+		webview.write_clipboard_text(text)!
+		return 'ok'
+	})
+	wb.register_command('clipboard.read_text', fn (_msg ipc.Message) !string {
+		res := webview.read_clipboard_text()!
+		return json2.encode(res)
+	})
+	wb.register_command('notification.show', fn (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		mut ticket := webview.show_notification(webview.NotificationOptions{
+			id:    (m['id'] or { json2.Any('') }).str()
+			title: (m['title'] or { json2.Any('') }).str()
+			body:  (m['body'] or { json2.Any('') }).str()
+		})!
+		nid := ticket.notification_id()
+		ticket.close()
+		return json2.encode({
+			'id': nid
+		})
+	})
+	wb.register_command('dialog.open', fn (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		res := webview.pick_path(webview.DialogOptions{
+			kind:     .open_file
+			title:    (m['title'] or { json2.Any('') }).str()
+			multiple: (m['multiple'] or { json2.Any(false) }).bool()
+		})!
+		return json2.encode(res)
+	})
+	wb.register_command('dialog.save', fn (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		res := webview.pick_path(webview.DialogOptions{
+			kind:         .save_file
+			title:        (m['title'] or { json2.Any('') }).str()
+			default_name: (m['default_name'] or { json2.Any('') }).str()
+		})!
+		return json2.encode(res)
+	})
+	wb.register_command('dialog.message', fn (msg ipc.Message) !string {
+		any := json2.decode[json2.Any](msg.payload) or { json2.Any(map[string]json2.Any{}) }
+		m := any.as_map()
+		res := webview.show_message_dialog(webview.MessageDialogOptions{
+			title:   (m['title'] or { json2.Any('') }).str()
+			message: (m['message'] or { json2.Any('') }).str()
+		})!
+		return json2.encode(res)
+	})
+	wb.register_command('probe.dialog_grant_rw', fn [probe_root] (_msg ipc.Message) !string {
+		mut grants := capabilities.new_grant_registry()
+		doc_path := os.join_path(probe_root, 'picked-doc.txt')
+		file_url := 'file://${doc_path}'
+		_ := grants.grant_dialog_paths([file_url], .read_write, 'main', false)!
+		content_uri := 'content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fprobe.txt'
+		_ := grants.grant_dialog_paths([content_uri], .read_write, 'main', false)!
+		if !grants.check(content_uri, .read, 'main') || !grants.check(content_uri, .write, 'main') {
+			return error('content:// grant check failed')
+		}
+		mut mr := fs.new_multi_root_fs(fs.RootConfig{
+			app_dir: probe_root
+		})
+		mr.attach_grants(grants)
+		w_scoped, w_rel := mr.resolve_access('', file_url, .write, 'main')!
+		w_scoped.write(w_rel, 'granted-mobile-doc-ok')!
+		r_scoped, r_rel := mr.resolve_access('', file_url, .read, 'main')!
+		got := r_scoped.read(r_rel)!
+		if got != 'granted-mobile-doc-ok' {
+			return error('unexpected content: ${got}')
+		}
+		return 'ok'
 	})
 	wb.register_command('probe.done', probe_done)
 	wb.register_command('probe.deeplink', probe_deeplink)

@@ -218,3 +218,69 @@ fn test_exact_picked_target_token_issue_mismatch_and_replay() ! {
 	}
 	assert id_replay
 }
+
+fn test_content_uri_and_file_uri_grants() ! {
+	doc_uri := 'content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fnote.txt'
+	tree_uri := 'content://com.android.externalstorage.documents/tree/primary%3ADocuments'
+	child_uri := 'content://com.android.externalstorage.documents/tree/primary%3ADocuments/document/primary%3ADocuments%2Fsub.txt'
+	other_tree_uri := 'content://com.android.externalstorage.documents/tree/primary%3ADownloads/document/primary%3ADownloads%2Fsecret.txt'
+
+	assert is_content_uri(doc_uri)
+	assert !is_content_uri('/tmp/foo.txt')
+	assert clean_grant_path(doc_uri)! == doc_uri
+
+	// Reject malformed content:// URIs and traversal.
+	for bad in ['content://', 'content:///no-authority', 'content://auth/a/../b',
+		'content://auth/a/%2e%2e/b', 'content://auth/has space', 'content://auth/a\x00b'] {
+		mut rejected := false
+		clean_grant_path(bad) or { rejected = true }
+		assert rejected, 'expected bad content URI to be rejected: ${bad}'
+	}
+
+	mut reg := new_grant_registry()
+	issued := reg.grant_dialog_paths([doc_uri], .read_write, 'main', true)!
+	assert issued.len == 1
+	assert issued[0].path == doc_uri
+	assert reg.check(doc_uri, .read, 'main')
+	assert reg.check(doc_uri, .write, 'main')
+	assert !reg.check(doc_uri, .read, 'other-wv')
+	assert !reg.check(other_tree_uri, .read, 'main')
+
+	// SAF tree grant via dialog read-only must grant dir_read (never write).
+	tree_ro := reg.grant_dialog_paths([tree_uri], .read, 'main', false)!
+	assert tree_ro.len == 1
+	assert tree_ro[0].mode == 'dir_read'
+	assert reg.check(child_uri, .read, 'main')
+	assert !reg.check(child_uri, .write, 'main')
+	assert !reg.check(other_tree_uri, .read, 'main')
+	assert !reg.check('/tmp/etc/passwd', .read, 'main')
+
+	// Security-scoped file:// URLs normalize and match both file:// and POSIX path.
+	assert is_file_uri('file:///tmp/my%20doc.txt')
+	assert file_uri_to_path('file:///tmp/my%20doc.txt')! == '/tmp/my doc.txt'
+	assert file_uri_to_path('file://localhost/tmp/doc.txt')! == '/tmp/doc.txt'
+
+	mut remote_rejected := false
+	file_uri_to_path('file://evil.example/etc/passwd') or { remote_rejected = true }
+	assert remote_rejected
+
+	mut trav_rejected := false
+	file_uri_to_path('file:///tmp/%2e%2e/etc/passwd') or { trav_rejected = true }
+	assert trav_rejected
+
+	_ := reg.grant_dialog_paths(['file:///tmp/scoped%20file.txt'], .read_write, 'main', false)!
+	assert reg.check('file:///tmp/scoped%20file.txt', .read, 'main')
+	assert reg.check('/tmp/scoped file.txt', .write, 'main')
+
+	// Persistent save/load preserves content:// grants verbatim.
+	tmp_dir := os.join_path(os.temp_dir(), 'vulpi_content_grants_${os.getpid()}')
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir)!
+	defer { os.rmdir_all(tmp_dir) or {} }
+	store_file := os.join_path(tmp_dir, 'grants.json')
+	reg.save_persistent(store_file)!
+	mut reg2 := new_grant_registry()
+	loaded := reg2.load_persistent(store_file)!
+	assert loaded == 1
+	assert reg2.check(doc_uri, .write, 'main')
+}

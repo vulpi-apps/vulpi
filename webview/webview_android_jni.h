@@ -52,6 +52,7 @@ void vulpi_android_scheme_reply(void *resp_ctx, int64_t status, const char *reas
 int64_t vulpi_android_webview_version(char *buf, int64_t buf_len);
 int64_t vulpi_android_capture_snapshot(void *handle_ptr, int64_t format_code, int64_t quality,
     int64_t target_w, int64_t target_h, void **out_ptr, int64_t *out_len);
+void vulpi_android_register_notification_cb(void *cb);
 void vulpi_android_free_bytes(void *ptr);
 
 #endif

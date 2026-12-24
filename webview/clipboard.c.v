@@ -9,9 +9,14 @@ $if linux {
 } $else $if windows {
 	#flag windows -luser32
 	#include "@VMODROOT/clipboard_native.h"
+} $else $if android {
+	#include "@VMODROOT/clipboard_android.h"
+} $else $if ios {
+	#flag ios -framework UIKit -framework Foundation
+	#include "@VMODROOT/clipboard_ios.h"
 }
 
-$if linux || darwin || windows {
+$if linux || darwin || windows || android || ios {
 	fn C.vulpi_clipboard_read(limit int, status &i32) &char
 	fn C.vulpi_clipboard_write(text &char) int
 	fn C.vulpi_clipboard_free(text &char)

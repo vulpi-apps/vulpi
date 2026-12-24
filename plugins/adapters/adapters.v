@@ -2314,10 +2314,12 @@ fn (a Adapters) path_resolver() paths.PathResolver {
 
 // resolve_fs_scope resolves `(root_name, path)` using `a.scoped` for standard
 // relative default-root requests and `MultiRootFs` + `GrantRegistry` for named
-// roots or dynamic-granted absolute paths.
+// roots, dynamic-granted absolute paths, Android `content://` URIs, or
+// `file://` security-scoped URLs.
 fn (a Adapters) resolve_fs_scope(root_name string, path string, mode capabilities.GrantMode) !(fs.ScopedFs, string) {
 	trimmed_root := root_name.trim_space()
-	if trimmed_root == '' && !os.is_abs_path(path) {
+	if trimmed_root == '' && !os.is_abs_path(path) && !capabilities.is_content_uri(path)
+		&& !capabilities.is_file_uri(path) {
 		if a.state != unsafe { nil } && !a.state.has_scoped_fs {
 			return error('vulpi.plugins.adapters: fs_root is not configured')
 		}
@@ -2339,17 +2341,25 @@ fn (a Adapters) resolve_fs_token_scope(root_name string, raw_path string, token 
 		return error('vulpi.plugins.adapters: GrantRegistry unavailable for picked target token validation')
 	}
 	consumed := gr.consume_picked_target_token_by_id(token, raw_path, mode, a.window)!
-	if os.is_dir(consumed.raw_path) {
+	if capabilities.is_content_uri(consumed.raw_path) {
+		return fs.new_content_uri_fs(consumed.raw_path)!, ''
+	}
+	resolved_raw := if capabilities.is_file_uri(consumed.raw_path) {
+		capabilities.clean_grant_path(consumed.raw_path)!
+	} else {
+		consumed.raw_path
+	}
+	if os.is_dir(resolved_raw) {
 		return error('vulpi.plugins.adapters: exact picked target token path must not be a directory')
 	}
-	if !os.is_abs_path(consumed.raw_path) {
+	if !os.is_abs_path(resolved_raw) {
 		if a.state != unsafe { nil } && !a.state.has_scoped_fs {
 			return error('vulpi.plugins.adapters: fs_root is not configured')
 		}
-		return a.scoped, consumed.raw_path
+		return a.scoped, resolved_raw
 	}
-	parent := os.dir(consumed.raw_path)
-	leaf := os.file_name(consumed.raw_path)
+	parent := os.dir(resolved_raw)
+	leaf := os.file_name(resolved_raw)
 	if leaf == '' || leaf == '.' || leaf == '..' {
 		return error('vulpi.plugins.adapters: invalid exact picked target filename "${consumed.raw_path}"')
 	}
@@ -2553,7 +2563,9 @@ fn (a Adapters) handle_fs_copy_json(trimmed string) !string {
 		return error('vulpi.plugins.adapters: invalid fs.copy JSON: ${err.msg()}')
 	}
 	if inp.root.trim_space() == '' && inp.dst_root.trim_space() == ''
-		&& !os.is_abs_path(inp.src) && !os.is_abs_path(inp.dst) {
+		&& !os.is_abs_path(inp.src) && !os.is_abs_path(inp.dst)
+		&& !capabilities.is_content_uri(inp.src) && !capabilities.is_content_uri(inp.dst)
+		&& !capabilities.is_file_uri(inp.src) && !capabilities.is_file_uri(inp.dst) {
 		a.scoped.copy(inp.src, inp.dst)!
 		return 'ok'
 	}
@@ -2569,7 +2581,9 @@ pub fn (a Adapters) handle_fs_move(msg ipc.Message) !string {
 		return error('vulpi.plugins.adapters: invalid fs.move JSON: ${err.msg()}')
 	}
 	if inp.root.trim_space() == '' && inp.dst_root.trim_space() == ''
-		&& !os.is_abs_path(inp.src) && !os.is_abs_path(inp.dst) {
+		&& !os.is_abs_path(inp.src) && !os.is_abs_path(inp.dst)
+		&& !capabilities.is_content_uri(inp.src) && !capabilities.is_content_uri(inp.dst)
+		&& !capabilities.is_file_uri(inp.src) && !capabilities.is_file_uri(inp.dst) {
 		a.scoped.move(inp.src, inp.dst)!
 		return 'ok'
 	}
@@ -2640,7 +2654,8 @@ pub fn (a Adapters) handle_fs_export_file(msg ipc.Message) !string {
 		dst_scope.write_bytes_atomic(dst_leaf, data, 0o600)!
 		return dst_scope.canonical_path(dst_leaf)
 	}
-	if inp.root.trim_space() == '' && !os.is_abs_path(inp.src) {
+	if inp.root.trim_space() == '' && !os.is_abs_path(inp.src)
+		&& !capabilities.is_content_uri(inp.src) && !capabilities.is_file_uri(inp.src) {
 		mr := a.multi_root()
 		if !isnil(a.grants()) && !a.grants().check(inp.dst, .write, a.window) {
 			return error('vulpi.plugins.fs: export destination denied by grant registry: "${inp.dst}"')

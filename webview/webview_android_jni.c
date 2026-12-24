@@ -99,11 +99,13 @@ typedef void (*VulpiGeoWatchNativeCb)(const char *, double, double, double, doub
 typedef void (*VulpiKeyboardNativeCb)(int, int, int);
 typedef void (*VulpiPushTokenNativeCb)(const char *, const char *, const char *, const char *);
 typedef void (*VulpiPushMsgNativeCb)(const char *, const char *, const char *, const char *, int, const char *, const char *, int);
+typedef void (*VulpiNotifActivatedNativeCb)(const char *, const char *);
 
 static VulpiGeoWatchNativeCb g_geo_watch_cb = NULL;
 static VulpiKeyboardNativeCb g_keyboard_ev_cb = NULL;
 static VulpiPushTokenNativeCb g_push_token_cb = NULL;
 static VulpiPushMsgNativeCb g_push_msg_cb = NULL;
+static VulpiNotifActivatedNativeCb g_notif_activated_cb = NULL;
 
 static jmethodID g_m_create_webview = NULL;
 static jmethodID g_m_navigate = NULL;
@@ -1235,6 +1237,30 @@ void vulpi_android_register_push_message_cb(void *cb) {
 	pthread_mutex_lock(&g_jni_mu);
 	g_push_msg_cb = (VulpiPushMsgNativeCb)cb;
 	pthread_mutex_unlock(&g_jni_mu);
+}
+
+void vulpi_android_register_notification_cb(void *cb) {
+	pthread_mutex_lock(&g_jni_mu);
+	g_notif_activated_cb = (VulpiNotifActivatedNativeCb)cb;
+	pthread_mutex_unlock(&g_jni_mu);
+}
+
+JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnNotificationActivated(
+    JNIEnv *env, jclass clazz, jstring id, jstring action) {
+	(void)clazz;
+	pthread_mutex_lock(&g_jni_mu);
+	VulpiNotifActivatedNativeCb cb = g_notif_activated_cb;
+	pthread_mutex_unlock(&g_jni_mu);
+	if (env == NULL || cb == NULL) {
+		return;
+	}
+	char *id_copy = vulpi_dup_jstring(env, id, NULL);
+	char *act_copy = vulpi_dup_jstring(env, action, NULL);
+	VulpiGcGuard gc = vulpi_gc_enter();
+	cb(id_copy != NULL ? id_copy : "", act_copy != NULL ? act_copy : "default");
+	vulpi_gc_leave(gc);
+	free(id_copy);
+	free(act_copy);
 }
 
 JNIEXPORT void JNICALL Java_dev_vulpi_runtime_VulpiBridge_nativeOnLocationUpdate(

@@ -98,19 +98,118 @@ pub:
 	created_at i64
 }
 
+// is_content_uri reports whether `raw` is an Android Storage Access Framework
+// `content://` URI.
+pub fn is_content_uri(raw string) bool {
+	trimmed := raw.trim_space()
+	return trimmed.len >= 10 && trimmed[..10].to_lower() == 'content://'
+}
+
+// is_file_uri reports whether `raw` is a `file://` URL (such as an iOS
+// security-scoped document URL).
+pub fn is_file_uri(raw string) bool {
+	trimmed := raw.trim_space()
+	return trimmed.len >= 7 && trimmed[..7].to_lower() == 'file://'
+}
+
+// clean_content_uri validates and normalizes an Android `content://` URI while
+// preserving percent-encoded SAF document identifiers and rejecting traversal,
+// control characters, and missing authorities.
+pub fn clean_content_uri(raw string) !string {
+	trimmed := raw.trim_space()
+	if !is_content_uri(trimmed) {
+		return error('capabilities.grants: expected content:// URI')
+	}
+	check_decoded_traversal(trimmed)!
+	for ch in trimmed {
+		if ch < 0x20 || ch == ` ` || ch == `\t` || ch == `\r` || ch == `\n` {
+			return error('capabilities.grants: invalid whitespace or control character in content:// URI')
+		}
+	}
+	rest := trimmed[10..]
+	slash_idx := rest.index('/') or { -1 }
+	authority := if slash_idx >= 0 { rest[..slash_idx] } else { rest }
+	if authority == '' || authority.contains('?') || authority.contains('#')
+		|| authority.contains('@') || authority.contains(':') {
+		return error('capabilities.grants: invalid authority in content:// URI "${raw}"')
+	}
+	if slash_idx < 0 {
+		return 'content://${authority}'
+	}
+	raw_path := rest[slash_idx + 1..]
+	mut parts := []string{}
+	for seg in raw_path.split('/') {
+		if seg == '' || seg == '.' {
+			continue
+		}
+		if seg == '..' {
+			return error('capabilities.grants: path traversal denied in "${raw}"')
+		}
+		parts << seg
+	}
+	if parts.len == 0 {
+		return 'content://${authority}'
+	}
+	return 'content://${authority}/${parts.join('/')}'
+}
+
+// file_uri_to_path converts a local `file://` URL (`file:///...` or
+// `file://localhost/...`) into a normalized local filesystem path, rejecting
+// remote hosts, NUL bytes, and traversal segments.
+pub fn file_uri_to_path(raw string) !string {
+	trimmed := raw.trim_space()
+	if !is_file_uri(trimmed) {
+		return error('capabilities.grants: expected file:// URL')
+	}
+	check_decoded_traversal(trimmed)!
+	rest := trimmed[7..]
+	mut path_part := ''
+	if rest.starts_with('/') {
+		path_part = rest
+	} else if rest.len >= 10 && rest[..10].to_lower() == 'localhost/' {
+		path_part = rest[9..]
+	} else {
+		return error('capabilities.grants: remote host denied in file:// URL "${raw}"')
+	}
+	if q := path_part.index('?') {
+		path_part = path_part[..q]
+	}
+	if h := path_part.index('#') {
+		path_part = path_part[..h]
+	}
+	decoded := percent_decode_once(path_part)
+	check_decoded_traversal(decoded)!
+	$if windows {
+		if decoded.len >= 3 && decoded[0] == `/`
+			&& ((decoded[1] >= `a` && decoded[1] <= `z`) || (decoded[1] >= `A` && decoded[1] <= `Z`))
+			&& decoded[2] == `:` {
+			return decoded[1..]
+		}
+	}
+	return decoded
+}
+
 // clean_grant_path removes redundant `/` and `.` segments, preserves leading `/`
-// (and Windows drive letter + `/` separator normalization on Windows only), and
-// rejects `\0`, `..` traversal, and percent-encoded traversal. Backslashes are
-// treated as literal filename bytes on POSIX (`!windows`).
+// (and Windows drive letter + `/` separator normalization on Windows only),
+// supports Android `content://` URIs and local `file://` security-scoped URLs,
+// and rejects `\0`, `..` traversal, and percent-encoded traversal. Backslashes
+// are treated as literal filename bytes on POSIX (`!windows`).
 pub fn clean_grant_path(raw string) !string {
 	trimmed := raw.trim_space()
 	if trimmed == '' {
 		return error('capabilities.grants: grant path must not be empty')
 	}
-	check_decoded_traversal(trimmed)!
-	mut norm := trimmed
+	if is_content_uri(trimmed) {
+		return clean_content_uri(trimmed)
+	}
+	mut effective := trimmed
+	if is_file_uri(trimmed) {
+		effective = file_uri_to_path(trimmed)!
+	}
+	check_decoded_traversal(effective)!
+	mut norm := effective
 	$if windows {
-		norm = trimmed.replace('\\', '/')
+		norm = effective.replace('\\', '/')
 	}
 	is_abs_posix := norm.starts_with('/')
 	mut drive := ''
@@ -515,6 +614,23 @@ fn grant_mode_satisfies(held GrantMode, requested GrantMode) bool {
 }
 
 fn grant_path_within_dir(candidate string, dir_path string) bool {
+	if is_content_uri(dir_path) {
+		if !is_content_uri(candidate) {
+			return false
+		}
+		norm_dir := dir_path.trim_right('/')
+		if candidate == norm_dir || candidate.starts_with('${norm_dir}/') {
+			return true
+		}
+		if norm_dir.contains('/tree/') && norm_dir.contains('/document/') {
+			return candidate.starts_with('${norm_dir}%2F')
+				|| candidate.starts_with('${norm_dir}%2f')
+		}
+		return false
+	}
+	if is_content_uri(candidate) {
+		return false
+	}
 	norm_dir := dir_path.trim_right('/')
 	if norm_dir == '' {
 		return candidate.starts_with('/')
@@ -556,14 +672,31 @@ pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, 
 		}
 		eff_mode := if mode in [.dir, .dir_read, .dir_read_write] {
 			mode
-		} else if os.is_dir(trimmed) {
-			if mode == .read {
-				GrantMode.dir_read
+		} else if is_content_uri(trimmed) {
+			if trimmed.contains('/tree/') && !trimmed.contains('/document/') {
+				if mode == .read {
+					GrantMode.dir_read
+				} else {
+					GrantMode.dir_read_write
+				}
 			} else {
-				GrantMode.dir_read_write
+				mode
 			}
 		} else {
-			mode
+			local_check := if is_file_uri(trimmed) {
+				file_uri_to_path(trimmed) or { trimmed }
+			} else {
+				trimmed
+			}
+			if os.is_dir(local_check) {
+				if mode == .read {
+					GrantMode.dir_read
+				} else {
+					GrantMode.dir_read_write
+				}
+			} else {
+				mode
+			}
 		}
 		out << r.grant(GrantRequest{
 			path:       trimmed
@@ -576,8 +709,12 @@ pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, 
 }
 
 // canonicalize_grant_path resolves existing ancestor symlinks (e.g. macOS
-// `/tmp` -> `/private/tmp`) while keeping non-existent suffixes normalized.
+// `/tmp` -> `/private/tmp`) while keeping non-existent suffixes normalized and
+// preserving Android `content://` URIs verbatim.
 fn canonicalize_grant_path(cleaned string) string {
+	if is_content_uri(cleaned) {
+		return cleaned
+	}
 	if os.exists(cleaned) {
 		real := os.real_path(cleaned)
 		if real != '' {

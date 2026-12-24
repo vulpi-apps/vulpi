@@ -250,7 +250,8 @@ pub fn (m MultiRootFs) fs_for(root_name string) !ScopedFs {
 }
 
 // resolve_access resolves `(root_name, path)` into a confined `ScopedFs` and a
-// root-relative path, enforcing `GrantRegistry` checks for absolute paths when
+// root-relative path, enforcing `GrantRegistry` checks for absolute paths,
+// Android `content://` URIs, and `file://` security-scoped URLs when
 // `root_name` is empty.
 pub fn (m MultiRootFs) resolve_access(root_name string, path string, mode capabilities.GrantMode, webview_id string) !(ScopedFs, string) {
 	trimmed_root := root_name.trim_space()
@@ -259,7 +260,17 @@ pub fn (m MultiRootFs) resolve_access(root_name string, path string, mode capabi
 		m.check_named_root_policy(scoped, trimmed_root, path, mode, webview_id)!
 		return scoped, path
 	}
-	if os.is_abs_path(path) {
+	if capabilities.is_content_uri(path) {
+		if isnil(m.grants) {
+			return error('vulpi.plugins.fs: content URI "${path}" requires a dynamic grant')
+		}
+		if !m.grants.check(path, mode, webview_id) {
+			return error('vulpi.plugins.fs: dynamic grant denied (${mode}) for "${path}"')
+		}
+		norm_uri := capabilities.clean_content_uri(path)!
+		return new_content_uri_fs(norm_uri)!, ''
+	}
+	if os.is_abs_path(path) || capabilities.is_file_uri(path) {
 		if isnil(m.grants) {
 			return error('vulpi.plugins.fs: absolute path "${path}" requires an explicit root or dynamic grant')
 		}

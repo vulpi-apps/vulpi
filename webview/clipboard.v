@@ -25,7 +25,7 @@ fn validate_clipboard_text(text string) ! {
 // It performs a single explicit read, never observes clipboard changes,
 // and returns has_text=false if no supported text format is present.
 pub fn read_clipboard_text() !ClipboardText {
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		return native_clipboard_read()
 	} $else {
 		return UnsupportedError{
@@ -38,7 +38,7 @@ pub fn read_clipboard_text() !ClipboardText {
 // Call on the main UI thread. An empty string is a valid text value.
 pub fn write_clipboard_text(text string) ! {
 	validate_clipboard_text(text)!
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		native_clipboard_write(text)!
 	} $else {
 		return UnsupportedError{

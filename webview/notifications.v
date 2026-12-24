@@ -10,7 +10,7 @@ pub const notification_activated_event = 'notification:activated'
 // notification_closed_event is the bridge event emitted when a desktop notification closes (`DESK-2`).
 pub const notification_closed_event = 'notification:closed'
 
-$if linux || darwin || windows {
+$if linux || darwin || windows || android || ios {
 	fn C.vulpi_notification_set_click_actions(actions_csv &char)
 }
 
@@ -141,7 +141,7 @@ pub fn clear_notification_callbacks() {
 // set_notification_focus_window registers the native window handle raised on
 // notification activation (used on Wayland with `xdg-activation` startup IDs).
 pub fn set_notification_focus_window(window_handle voidptr) {
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		native_notification_set_focus_window(window_handle)
 	}
 }
@@ -153,13 +153,13 @@ pub fn set_notification_app_name(name string) {
 	if trimmed.contains('\x00') || trimmed.len > 127 {
 		return
 	}
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		native_notification_set_app_name(if trimmed != '' { trimmed } else { 'Vulpi' })
 	}
 }
 
 fn notification_app_name() string {
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		return native_notification_get_app_name()
 	} $else {
 		return 'Vulpi'
@@ -278,13 +278,14 @@ fn encode_click_actions_csv(actions []string) string {
 	return filtered.join(',')
 }
 
-// show_notification submits a plain-text notification to the desktop.
-// On Linux and macOS it submits asynchronously without blocking the UI loop.
+// show_notification submits a plain-text local notification to the OS.
+// On Linux, macOS, and iOS it submits asynchronously without blocking the UI loop.
+// On Android it creates a notification channel and checks/requests POST_NOTIFICATIONS on API 33+.
 // No page permission is granted by this host API.
 pub fn show_notification(opts NotificationOptions) !NotificationTicket {
 	opts.validate()!
 	norm := opts.normalized()
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		actions_csv := encode_click_actions_csv(norm.click_actions)
 		C.vulpi_notification_set_click_actions(actions_csv.str)
 		return native_notification_show(norm)
@@ -303,7 +304,7 @@ pub fn (ticket NotificationTicket) state() !NotificationState {
 			message: 'webview: notification ticket is closed'
 		}
 	}
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		return native_notification_state(ticket.handle)
 	} $else {
 		return UnsupportedError{
@@ -318,7 +319,7 @@ pub fn (ticket NotificationTicket) error_message() string {
 	if ticket.handle == unsafe { nil } {
 		return ''
 	}
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		return native_notification_error(ticket.handle)
 	} $else {
 		return ''
@@ -326,13 +327,13 @@ pub fn (ticket NotificationTicket) error_message() string {
 }
 
 // close releases the ticket. Idempotent. Closing does not retract a
-// previously submitted Linux or macOS notification. Windows removes the
-// temporary notification icon and may dismiss its balloon.
+// previously submitted Linux, macOS, Android, or iOS notification. Windows removes
+// the temporary notification icon and may dismiss its balloon.
 pub fn (mut ticket NotificationTicket) close() {
 	if ticket.handle == unsafe { nil } {
 		return
 	}
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		native_notification_close(ticket.handle)
 	}
 	ticket.handle = unsafe { nil }

@@ -202,9 +202,14 @@ pub fn (s ScopedFs) read(path string) !string {
 }
 
 // read_bytes returns the raw bytes of the file at the relative `path`.
-// It uses descriptor-relative `openat` + `O_NOFOLLOW` on POSIX.
+// It uses descriptor-relative `openat` + `O_NOFOLLOW` on POSIX, or Android
+// `ContentResolver` for `content://` URIs.
 pub fn (s ScopedFs) read_bytes(path string) ![]u8 {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		return content_uri_read_bytes(target)
+	}
 	return platform_read_bytes(s.root, cleaned, path)
 }
 
@@ -217,9 +222,15 @@ pub fn (s ScopedFs) write(path string, content string) ! {
 
 // write_bytes writes raw `data` to the file at the relative `path`,
 // creating missing parent directories inside the root via
-// descriptor-relative traversal (`openat` + `O_NOFOLLOW` + `mkdirat`).
+// descriptor-relative traversal (`openat` + `O_NOFOLLOW` + `mkdirat`),
+// or Android `ContentResolver` for `content://` URIs.
 pub fn (s ScopedFs) write_bytes(path string, data []u8) ! {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		content_uri_write_bytes(target, data)!
+		return
+	}
 	if cleaned == '' {
 		return error('vulpi.plugins.fs: cannot write to root directory')
 	}
@@ -231,6 +242,12 @@ pub fn (s ScopedFs) write_bytes(path string, data []u8) ! {
 // error when the path escapes the root or cannot be listed.
 pub fn (s ScopedFs) list(path string) ![]string {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		mut entries := content_uri_list(target)!
+		entries.sort()
+		return entries
+	}
 	mut entries := platform_list_dir(s.root, cleaned, path)!
 	entries.sort()
 	return entries
@@ -240,6 +257,10 @@ pub fn (s ScopedFs) list(path string) ![]string {
 // A path that escapes the root never exists for this handle.
 pub fn (s ScopedFs) exists(path string) bool {
 	cleaned := clean_relative(path) or { return false }
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned) or { return false }
+		return content_uri_exists(target)
+	}
 	return platform_exists(s.root, cleaned, path)
 }
 
@@ -247,6 +268,10 @@ pub fn (s ScopedFs) exists(path string) bool {
 // symlinks while rejecting symlink escapes outside the root.
 pub fn (s ScopedFs) stat(path string) !FileStat {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		return content_uri_stat(target)
+	}
 	return platform_stat(s.root, cleaned, path)
 }
 
@@ -255,6 +280,10 @@ pub fn (s ScopedFs) stat(path string) !FileStat {
 // directory symlinks are still verified to remain inside the root.
 pub fn (s ScopedFs) lstat(path string) !FileStat {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		return content_uri_stat(target)
+	}
 	return platform_lstat(s.root, cleaned, path)
 }
 
@@ -289,6 +318,11 @@ pub fn (s ScopedFs) mkdir(path string) ! {
 // without following symlinks outside the root. Refuses removing root.
 pub fn (s ScopedFs) remove(path string) ! {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		content_uri_remove(target)!
+		return
+	}
 	if cleaned == '' {
 		return error('vulpi.plugins.fs: cannot remove scope root')
 	}
@@ -314,9 +348,15 @@ pub fn (s ScopedFs) has_link_below(path string) !bool {
 }
 
 // write_bytes_atomic writes `data` atomically using an exclusive temporary
-// file, `fchmod(mode)`, `fsync`, and `renameat` inside the scope root.
+// file, `fchmod(mode)`, `fsync`, and `renameat` inside the scope root, or via
+// Android `ContentResolver` for `content://` URIs.
 pub fn (s ScopedFs) write_bytes_atomic(path string, data []u8, mode u32) ! {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		target := resolve_content_uri_child(s.root, cleaned)!
+		content_uri_write_bytes(target, data)!
+		return
+	}
 	if cleaned == '' {
 		return error('vulpi.plugins.fs: cannot overwrite scope root')
 	}
@@ -338,6 +378,9 @@ pub fn (s ScopedFs) move(src string, dst string) ! {
 // absolute path verified not to escape the scope root.
 pub fn (s ScopedFs) canonical_path(path string) !string {
 	cleaned := clean_relative(path)!
+	if s.is_content_uri() {
+		return resolve_content_uri_child(s.root, cleaned)
+	}
 	return platform_canonical_path(s.root, cleaned, path)
 }
 
@@ -391,25 +434,39 @@ fn (s ScopedFs) walk_tree(dir_rel string, cur_depth int, max_depth int, max_entr
 }
 
 // export_file copies a scoped file at `src` to an external destination path
-// `dst_abs` atomically with mode `0600`, respecting `opts.overwrite`.
+// `dst_abs` (or Android `content://` URI) atomically with mode `0600`,
+// respecting `opts.overwrite`.
 pub fn (s ScopedFs) export_file(src string, dst_abs string, opts ExportOptions) !string {
 	if dst_abs.trim_space() == '' || dst_abs.contains('\0') {
 		return error('vulpi.plugins.fs: invalid export destination path')
 	}
-	if !os.is_abs_path(dst_abs) {
+	if is_content_uri(dst_abs) {
+		data := s.read_bytes(src)!
+		dst_scope := new_content_uri_fs(dst_abs)!
+		if !opts.overwrite && dst_scope.exists('') {
+			return error('vulpi.plugins.fs: export destination already exists: "${dst_abs}"')
+		}
+		dst_scope.write_bytes('', data)!
+		return dst_scope.root
+	}
+	mut effective_dst := dst_abs
+	if is_file_uri(dst_abs) {
+		effective_dst = file_uri_to_local_path(dst_abs)!
+	}
+	if !os.is_abs_path(effective_dst) {
 		return error('vulpi.plugins.fs: export destination must be an absolute path: "${dst_abs}"')
 	}
-	if !opts.overwrite && os.exists(dst_abs) {
+	if !opts.overwrite && os.exists(effective_dst) {
 		return error('vulpi.plugins.fs: export destination already exists: "${dst_abs}"')
 	}
 	data := s.read_bytes(src)!
-	parent := os.dir(dst_abs)
-	leaf := os.file_name(dst_abs)
+	parent := os.dir(effective_dst)
+	leaf := os.file_name(effective_dst)
 	if leaf == '' || leaf == '.' || leaf == '..' {
 		return error('vulpi.plugins.fs: invalid export destination filename: "${dst_abs}"')
 	}
 	os.mkdir_all(parent)!
 	dst_scope := new_scoped_fs(parent)!
 	dst_scope.write_bytes_atomic(leaf, data, 0o600)!
-	return dst_scope.canonical_path(leaf) or { dst_abs }
+	return dst_scope.canonical_path(leaf) or { effective_dst }
 }

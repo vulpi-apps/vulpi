@@ -1452,6 +1452,7 @@ jobs:
             grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeInit" "$RUNNER_TEMP/android_so_syms.txt"
             grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeOnDeepLink" "$RUNNER_TEMP/android_so_syms.txt"
             grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeOnBackPressed" "$RUNNER_TEMP/android_so_syms.txt"
+            grep -q "Java_dev_vulpi_runtime_VulpiBridge_nativeOnNotificationActivated" "$RUNNER_TEMP/android_so_syms.txt"
           fi
 
           if [ -e /dev/kvm ] && [ -x "$ANDROID_HOME/emulator/emulator" ]; then
@@ -1483,6 +1484,8 @@ jobs:
           v -no-parallel -cc gcc test \
             vulpi/cmd/vulpi/dev_mobile_test.v \
             vulpi/bundler/mobile_bundler_test.v \
+            vulpi/capabilities/grants_test.v \
+            vulpi/plugins/fs/fs_test.v \
             vulpi/plugins/osinfo \
             vulpi/plugins/power \
             vulpi/plugins/connectivity \
@@ -1610,6 +1613,8 @@ jobs:
           grep -q "WebKit.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
           grep -q "Network.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
           grep -q "LocalAuthentication.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+          grep -q "UserNotifications.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
+          grep -q "UniformTypeIdentifiers.framework" "$RUNNER_TEMP/ios_sim_otool.txt"
           plutil -p "$app_dir/Info.plist" | tee "$RUNNER_TEMP/ios_sim_plist.txt"
           grep -q "vulpiprobe" "$RUNNER_TEMP/ios_sim_plist.txt"
           grep -q "NSCameraUsageDescription" "$RUNNER_TEMP/ios_sim_plist.txt"
@@ -1740,6 +1745,9 @@ jobs:
           assert report.get("storage") == "probe_val", report
           assert report.get("perm_denied") == "denied", report
           assert report.get("status_bar") == "ok", report
+          assert report.get("clipboard") == "ok", report
+          assert report.get("notification") == "ok", report
+          assert report.get("dialog_grant_rw") == "ok", report
           assert str(report.get("denied", "")).startswith("DENIED:"), report
           print("IOS_SIM_PROBE_REPORT_OK")
           PY

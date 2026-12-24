@@ -24,6 +24,13 @@
       { "window": "main", "command": "haptics.impact", "origins": ["vulpi://app"] },
       { "window": "main", "command": "share.can_share", "origins": ["vulpi://app"] },
       { "window": "main", "command": "biometrics.is_available", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "clipboard.write_text", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "clipboard.read_text", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "notification.show", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "dialog.open", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "dialog.save", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "dialog.message", "origins": ["vulpi://app"] },
+      { "window": "main", "command": "probe.dialog_grant_rw", "origins": ["vulpi://app"] },
       { "window": "main", "command": "probe.done", "origins": ["vulpi://app"] },
       { "window": "main", "command": "probe.deeplink", "origins": ["vulpi://app"] }
     ]

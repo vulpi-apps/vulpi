@@ -9,9 +9,14 @@ $if linux {
 } $else $if windows {
 	#flag windows -lole32 -luuid -luser32 -lshell32
 	#include "@VMODROOT/dialogs_native.h"
+} $else $if android {
+	#include "@VMODROOT/dialogs_android.h"
+} $else $if ios {
+	#flag ios -framework UIKit -framework Foundation -framework UniformTypeIdentifiers
+	#include "@VMODROOT/dialogs_ios_shim.m"
 }
 
-$if linux || darwin || windows {
+$if linux || darwin || windows || android || ios {
 	fn C.vulpi_dialog_pick(kind int, title &char, status &i32) &char
 	fn C.vulpi_dialog_pick_ex(kind int, title &char, default_path &char, default_name &char, filters_spec &char, multiple int, confirm_overwrite int, status &i32) &char
 	fn C.vulpi_dialog_free(text &char)

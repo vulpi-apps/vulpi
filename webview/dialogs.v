@@ -213,9 +213,10 @@ fn effective_dialog_options(opts DialogOptions) DialogOptions {
 	if opts.kind != .save_file || opts.default_path.trim_space() != '' {
 		return opts
 	}
-	$if linux {
+	$if linux || android || ios {
 		// Linux C helper prefers g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS)
 		// with fallback to g_get_home_dir() when default_path is empty.
+		// Android SAF and iOS UIDocumentPicker select destinations interactively.
 		return opts
 	} $else {
 		return DialogOptions{
@@ -380,7 +381,7 @@ pub fn pick_path(opts DialogOptions) !DialogResult {
 			return parse_test_dialog_response(env_resp, eff)
 		}
 	}
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		return native_pick_path(eff)
 	} $else {
 		return UnsupportedError{
@@ -448,7 +449,7 @@ pub fn show_message_dialog(opts MessageDialogOptions) !MessageDialogResult {
 			return parse_test_message_dialog_response(env_resp, opts)
 		}
 	}
-	$if linux || darwin || windows {
+	$if linux || darwin || windows || android || ios {
 		return native_show_message_dialog(opts)
 	} $else {
 		return UnsupportedError{

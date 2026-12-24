@@ -10,9 +10,14 @@ $if linux {
 } $else $if windows {
 	#flag windows -lshell32 -luser32
 	#include "@VMODROOT/notifications_native.h"
+} $else $if android {
+	#include "@VMODROOT/notifications_android.h"
+} $else $if ios {
+	#flag ios -framework UIKit -framework Foundation -framework UserNotifications
+	#include "@VMODROOT/notifications_ios_shim.m"
 }
 
-$if linux || darwin || windows {
+$if linux || darwin || windows || android || ios {
 	fn C.vulpi_notification_show(title &char, body &char) voidptr
 	fn C.vulpi_notification_show_ex(id &char, title &char, body &char, action_label &char) voidptr
 	fn C.vulpi_notification_show_with_app(id &char, title &char, body &char, action_label &char, app_name &char) voidptr

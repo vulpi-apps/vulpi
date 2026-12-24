@@ -697,7 +697,7 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 	link_cmd << ['-framework', 'UIKit', '-framework', 'WebKit', '-framework', 'Foundation', '-framework',
 		'CoreGraphics', '-framework', 'Network', '-framework', 'LocalAuthentication', '-framework',
 		'AVFoundation', '-framework', 'CoreLocation', '-framework', 'UserNotifications', '-framework',
-		'Photos', '-ldl', '-lm', '-pthread']
+		'Photos', '-framework', 'UniformTypeIdentifiers', '-ldl', '-lm', '-pthread']
 	link_res := os.exec(link_cmd)
 	if link_res.exit_code != 0 {
 		return IosBuildError{

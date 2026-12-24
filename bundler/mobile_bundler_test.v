@@ -173,6 +173,86 @@ fn test_android_bridge_exposes_keystore_credentials() {
 	assert header.contains('"credentialDelete", "(Ljava/lang/String;Ljava/lang/String;)Z"')
 }
 
+// test_android_and_ios_mobile_dialogs_clipboard_notifications_parity verifies
+// that Android JNI signatures match VulpiBridge.java and that Android/iOS
+// shims wire SAF, AlertDialog, ClipboardManager, NotificationChannel,
+// UIDocumentPickerViewController, UIAlertController, UIPasteboard, and
+// UNUserNotificationCenter.
+fn test_android_and_ios_mobile_dialogs_clipboard_notifications_parity() {
+	bridge := vulpi_bridge_java()
+	activity := vulpi_activity_java()
+
+	// Android Java bridge methods and framework APIs.
+	assert bridge.contains('public static String[] dialogPick(final int kind, final String title, final String defaultPath,')
+	assert bridge.contains('Intent.ACTION_OPEN_DOCUMENT')
+	assert bridge.contains('Intent.ACTION_CREATE_DOCUMENT')
+	assert bridge.contains('Intent.ACTION_OPEN_DOCUMENT_TREE')
+	assert bridge.contains('takePersistableUriPermission(')
+	assert bridge.contains('public static int showMessageDialog(final int kind, final int buttons, final String title,')
+	assert bridge.contains('new AlertDialog.Builder(')
+	assert bridge.contains('public static String clipboardReadText()')
+	assert bridge.contains('public static boolean clipboardWriteText(final String text)')
+	assert bridge.contains('Context.CLIPBOARD_SERVICE')
+	assert bridge.contains('public static String showLocalNotification(final String id, final String title, final String body,')
+	assert bridge.contains('new NotificationChannel(')
+	assert bridge.contains('android.permission.POST_NOTIFICATIONS')
+	assert bridge.contains('public static native void nativeOnNotificationActivated(String id, String action);')
+	assert activity.contains('VulpiBridge.nativeOnNotificationActivated(')
+	assert bridge.contains('public static byte[] contentReadBytes(final String uriStr)')
+	assert bridge.contains('public static boolean contentWriteBytes(final String uriStr, final byte[] data)')
+	assert bridge.contains('public static long[] contentStat(final String uriStr)')
+	assert bridge.contains('public static String contentList(final String uriStr)')
+	assert bridge.contains('public static boolean contentExists(final String uriStr)')
+	assert bridge.contains('public static boolean contentDelete(final String uriStr)')
+
+	// Android C header JNI signature parity.
+	dlg_h := os.read_file(os.join_path(@VMODROOT, 'webview', 'dialogs_android.h')) or { panic(err) }
+	assert dlg_h.contains('"dialogPick"')
+	assert dlg_h.contains('"(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)[Ljava/lang/String;"')
+	assert dlg_h.contains('"showMessageDialog"')
+	assert dlg_h.contains('"(IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I"')
+
+	clip_h := os.read_file(os.join_path(@VMODROOT, 'webview', 'clipboard_android.h')) or {
+		panic(err)
+	}
+	assert clip_h.contains('"clipboardReadText", "()Ljava/lang/String;"')
+	assert clip_h.contains('"clipboardWriteText", "(Ljava/lang/String;)Z"')
+
+	notif_h := os.read_file(os.join_path(@VMODROOT, 'webview', 'notifications_android.h')) or {
+		panic(err)
+	}
+	assert notif_h.contains('"showLocalNotification"')
+	assert notif_h.contains('"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"')
+
+	fs_h := os.read_file(os.join_path(@VMODROOT, 'plugins', 'fs', 'content_uri_android.h')) or {
+		panic(err)
+	}
+	assert fs_h.contains('"contentReadBytes", "(Ljava/lang/String;)[B"')
+	assert fs_h.contains('"contentWriteBytes", "(Ljava/lang/String;[B)Z"')
+	assert fs_h.contains('"contentStat", "(Ljava/lang/String;)[J"')
+	assert fs_h.contains('"contentList", "(Ljava/lang/String;)Ljava/lang/String;"')
+	assert fs_h.contains('"contentExists", "(Ljava/lang/String;)Z"')
+	assert fs_h.contains('"contentDelete", "(Ljava/lang/String;)Z"')
+
+	// iOS Objective-C shims.
+	ios_dlg := os.read_file(os.join_path(@VMODROOT, 'webview', 'dialogs_ios_shim.m')) or {
+		panic(err)
+	}
+	assert ios_dlg.contains('UIDocumentPickerViewController')
+	assert ios_dlg.contains('startAccessingSecurityScopedResource')
+	assert ios_dlg.contains('UIAlertController')
+
+	ios_clip := os.read_file(os.join_path(@VMODROOT, 'webview', 'clipboard_ios.h')) or {
+		panic(err)
+	}
+	assert ios_clip.contains('UIPasteboard')
+
+	ios_notif := os.read_file(os.join_path(@VMODROOT, 'webview', 'notifications_ios_shim.m')) or {
+		panic(err)
+	}
+	assert ios_notif.contains('UNUserNotificationCenter')
+}
+
 // test_android_activity_never_restarts_v_main_in_process verifies that the
 // activity is not recreated on common configuration changes and that
 // onDestroy ends the process after the native teardown, since the V runtime
