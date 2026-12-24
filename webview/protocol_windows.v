@@ -31,6 +31,13 @@ fn stat_protocol_fd(fd int) !ProtocolFdStat {
 	return error('webview.protocol: descriptor streaming is unsupported on Windows')
 }
 
+fn open_protocol_fd_nofollow(path string) !int {
+	if os.is_link(path) {
+		return error('webview.asset: target is a link')
+	}
+	return error('webview.protocol: descriptor streaming is unsupported on Windows')
+}
+
 fn open_verified_protocol_fd(path string, dev u64, inode u64) !int {
 	verify_file_identity(path, dev, inode)!
 	return error('webview.protocol: descriptor streaming is unsupported on Windows')

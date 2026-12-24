@@ -70,95 +70,94 @@ fn test_sniff_mime_type_heic_heif_avif_mp4_m4a_quicktime() {
 // test_protocol_fd_streaming_with_range_and_single_close verifies descriptor-based
 // file serving, range slicing, symlink immunity, and exact single-close ownership.
 fn test_protocol_fd_streaming_with_range_and_single_close() ! {
-	$if windows {
-		return
-	}
-	tmp := os.join_path(os.temp_dir(), 'vulpi_fd_stream_${os.getpid()}')
-	os.rmdir_all(tmp) or {}
-	os.mkdir_all(tmp)!
-	defer { os.rmdir_all(tmp) or {} }
+	$if !windows {
+		tmp := os.join_path(os.temp_dir(), 'vulpi_fd_stream_${os.getpid()}')
+		os.rmdir_all(tmp) or {}
+		os.mkdir_all(tmp)!
+		defer { os.rmdir_all(tmp) or {} }
 
-	orig := os.join_path(tmp, 'orig.txt')
-	secret := os.join_path(tmp, 'secret.txt')
-	os.write_file(orig, '0123456789ABCDEF')!
-	os.write_file(secret, 'TOP_SECRET_DATA!')!
+		orig := os.join_path(tmp, 'orig.txt')
+		secret := os.join_path(tmp, 'secret.txt')
+		os.write_file(orig, '0123456789ABCDEF')!
+		os.write_file(secret, 'TOP_SECRET_DATA!')!
 
-	// Open and validate descriptor first, then swap path to a symlink pointing at secret.
-	fd := open_protocol_fd_nofollow(orig)!
-	os.rm(orig)!
-	os.symlink(secret, orig)!
+		// Open and validate descriptor first, then swap path to a symlink pointing at secret.
+		fd := open_protocol_fd_nofollow(orig)!
+		os.rm(orig)!
+		os.symlink(secret, orig)!
 
-	mut reg := new_protocol_registry()
-	reg.register_scheme_handler('fdtest', fn [fd] (req ProtocolRequest) !ProtocolResponse {
-		return ProtocolResponse{
-			status:    200
-			reason:    'OK'
-			mime_type: 'text/plain; charset=utf-8'
-			file_fd:   fd
+		mut reg := new_protocol_registry()
+		reg.register_scheme_handler('fdtest', fn [fd] (req ProtocolRequest) !ProtocolResponse {
+			return ProtocolResponse{
+				status:    200
+				reason:    'OK'
+				mime_type: 'text/plain; charset=utf-8'
+				file_fd:   fd
+			}
+		})!
+		mut r206 := reg.resolve_request(ProtocolRequest{
+			uri:    'fdtest://localhost/file'
+			method: 'GET'
+			range:  'bytes=4-9'
+		})!
+		assert r206.status == 206
+		assert r206.file_fd == fd
+		assert is_fd_open(fd)
+		slice := read_protocol_response_slice(r206)!
+		assert slice.bytestr() == '456789'
+		r206.close_file_fd()
+		assert r206.file_fd == -1
+		assert !is_fd_open(fd)
+
+		// HEAD closes the descriptor immediately during finalization.
+		os.rm(orig)!
+		os.write_file(orig, '0123456789ABCDEF')!
+		fd_head := open_protocol_fd_nofollow(orig)!
+		r_head := stream_protocol_fd(fd_head, 'text/plain', 'HEAD', '', {})!
+		assert r_head.status == 200
+		assert r_head.file_fd == -1
+		assert !is_fd_open(fd_head)
+
+		// 416 unsatisfiable range closes the descriptor immediately.
+		fd_416 := open_protocol_fd_nofollow(orig)!
+		r_416 := stream_protocol_fd(fd_416, 'text/plain', 'GET', 'bytes=999-1000', {})!
+		assert r_416.status == 416
+		assert r_416.file_fd == -1
+		assert !is_fd_open(fd_416)
+
+		// Duplicate SchemeResponder.reply closes any extra descriptor immediately.
+		mut responder := new_scheme_responder(fn (_r ProtocolResponse) {}, fn (_e string) {})
+		responder.reply(ProtocolResponse{
+			status: 200
+			body:   'ok'.bytes()
+		})
+		fd_dup := open_protocol_fd_nofollow(orig)!
+		responder.reply(ProtocolResponse{
+			status:  200
+			file_fd: fd_dup
+		})
+		assert !is_fd_open(fd_dup)
+
+		$if linux {
+			// Linux VulpiBoundedStream closes fd on normal read + unref AND on early cancel.
+			fd_ok := open_protocol_fd_nofollow(orig)!
+			stream_ok := C.vulpi_gtk_open_bounded_fd_stream(i32(fd_ok), 2, 4)
+			assert stream_ok != unsafe { nil }
+			mut buf := [4]u8{}
+			mut gerr := unsafe { nil }
+			n := unsafe { C.g_input_stream_read(stream_ok, &buf[0], 4, nil, &gerr) }
+			assert n == 4
+			assert buf[..4].bytestr() == '2345'
+			unsafe { C.g_object_unref(stream_ok) }
+			assert !is_fd_open(fd_ok)
+
+			// Cancel before reading anything: unref must still close fd exactly once.
+			fd_cancel := open_protocol_fd_nofollow(orig)!
+			stream_cancel := C.vulpi_gtk_open_bounded_fd_stream(i32(fd_cancel), 0, 16)
+			assert stream_cancel != unsafe { nil }
+			unsafe { C.g_object_unref(stream_cancel) }
+			assert !is_fd_open(fd_cancel)
 		}
-	})!
-	mut r206 := reg.resolve_request(ProtocolRequest{
-		uri:    'fdtest://localhost/file'
-		method: 'GET'
-		range:  'bytes=4-9'
-	})!
-	assert r206.status == 206
-	assert r206.file_fd == fd
-	assert is_fd_open(fd)
-	slice := read_protocol_response_slice(r206)!
-	assert slice.bytestr() == '456789'
-	r206.close_file_fd()
-	assert r206.file_fd == -1
-	assert !is_fd_open(fd)
-
-	// HEAD closes the descriptor immediately during finalization.
-	os.rm(orig)!
-	os.write_file(orig, '0123456789ABCDEF')!
-	fd_head := open_protocol_fd_nofollow(orig)!
-	r_head := stream_protocol_fd(fd_head, 'text/plain', 'HEAD', '', {})!
-	assert r_head.status == 200
-	assert r_head.file_fd == -1
-	assert !is_fd_open(fd_head)
-
-	// 416 unsatisfiable range closes the descriptor immediately.
-	fd_416 := open_protocol_fd_nofollow(orig)!
-	r_416 := stream_protocol_fd(fd_416, 'text/plain', 'GET', 'bytes=999-1000', {})!
-	assert r_416.status == 416
-	assert r_416.file_fd == -1
-	assert !is_fd_open(fd_416)
-
-	// Duplicate SchemeResponder.reply closes any extra descriptor immediately.
-	mut responder := new_scheme_responder(fn (_r ProtocolResponse) {}, fn (_e string) {})
-	responder.reply(ProtocolResponse{
-		status: 200
-		body:   'ok'.bytes()
-	})
-	fd_dup := open_protocol_fd_nofollow(orig)!
-	responder.reply(ProtocolResponse{
-		status:  200
-		file_fd: fd_dup
-	})
-	assert !is_fd_open(fd_dup)
-
-	$if linux {
-		// Linux VulpiBoundedStream closes fd on normal read + unref AND on early cancel.
-		fd_ok := open_protocol_fd_nofollow(orig)!
-		stream_ok := C.vulpi_gtk_open_bounded_fd_stream(i32(fd_ok), 2, 4)
-		assert stream_ok != unsafe { nil }
-		mut buf := [4]u8{}
-		mut gerr := unsafe { nil }
-		n := unsafe { C.g_input_stream_read(stream_ok, &buf[0], 4, nil, &gerr) }
-		assert n == 4
-		assert buf[..4].bytestr() == '2345'
-		unsafe { C.g_object_unref(stream_ok) }
-		assert !is_fd_open(fd_ok)
-
-		// Cancel before reading anything: unref must still close fd exactly once.
-		fd_cancel := open_protocol_fd_nofollow(orig)!
-		stream_cancel := C.vulpi_gtk_open_bounded_fd_stream(i32(fd_cancel), 0, 16)
-		assert stream_cancel != unsafe { nil }
-		unsafe { C.g_object_unref(stream_cancel) }
-		assert !is_fd_open(fd_cancel)
 	}
 }
 
