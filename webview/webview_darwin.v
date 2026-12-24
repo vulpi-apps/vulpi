@@ -24,6 +24,8 @@ $if darwin {
 		page_generation      u64 = 1
 		has_committed        bool
 		content_rules_active bool
+		win_size             WindowSize
+		children             map[string]&DarwinChildWebView
 	}
 
 	@[heap]
@@ -191,6 +193,7 @@ $if darwin {
 		ctx := &BridgeContext(user_data)
 		if is_resize != 0 {
 			emit_window_resized_event(ctx, int(a), int(b))
+			darwin_resize_children_for_window(ctx.view_id, int(a), int(b))
 		} else {
 			emit_window_moved_event(ctx, int(a), int(b))
 		}
@@ -679,6 +682,14 @@ $if darwin {
 				NavFrameKind.sub_frame
 			}
 			if phase == .new_window {
+				if guard.cfg.on_new_window != none {
+					dec := evaluate_new_window_request(NewWindowRequest{
+						url:              target
+						source_window_id: int(ctx.view_id)
+						source_origin:    ctx.origin
+					}, guard.cfg)
+					return if dec.action == .allow_in_current { i32(1) } else { i32(0) }
+				}
 				ctx_ok := if guard.cfg.navigation_context_filter != unsafe { nil } {
 					guard.cfg.navigation_context_filter(NavigationDecisionContext{
 						target_url: target
@@ -775,16 +786,16 @@ $if darwin {
 			mut reg := g_darwin_registry
 			reg.mu.lock()
 			reg.guards[view_id] = &DarwinNavGuard{
-				cfg: cfg
+				cfg:      cfg
+				win_size: WindowSize{
+					width:  cfg.width
+					height: cfg.height
+				}
 			}
 			reg.mu.unlock()
 			schemes := merge_custom_schemes(cfg)
 			schemes_csv := schemes.join(',')
-			eff_data_dir := if cfg.data_dir.trim_space() != '' {
-				cfg.data_dir.trim_space()
-			} else {
-				cfg.user_data_folder.trim_space()
-			}
+			eff_data_dir := effective_data_directory(cfg)
 			debug_flag := if effective_debug_for_config(cfg) { i32(1) } else { i32(0) }
 			allow_dev_rel := i32(0)
 			visible_flag := if cfg.visible { i32(1) } else { i32(0) }
@@ -856,6 +867,12 @@ $if darwin {
 				effect:                     i32(int(cfg.effects.effect))
 				effect_radius:              cfg.effects.radius
 				theme:                      i32(int(cfg.theme))
+				zoom:                       cfg.zoom
+				zoom_hotkeys_enabled:       if cfg.zoom_hotkeys_enabled { i32(1) } else { i32(0) }
+				incognito:                  if cfg.incognito { i32(1) } else { i32(0) }
+				user_agent:                 cfg.user_agent.trim_space().str
+				proxy_url:                  cfg.proxy_url.trim_space().str
+				data_store_identifier:      cfg.data_store_identifier.trim_space().str
 			}
 			handle := C.vulpi_darwin_create_with_options(cfg.title.str, i32(cfg.width),
 				i32(cfg.height), source.str, bridge_handler_name.str, schemes_csv.str,
@@ -886,6 +903,16 @@ $if darwin {
 			C.vulpi_darwin_set_polish_callbacks(handle, voidptr(on_darwin_focus_changed),
 				voidptr(on_darwin_scale_changed), voidptr(on_darwin_theme_changed),
 				voidptr(on_darwin_destroyed))
+			C.vulpi_darwin_set_download_callbacks(handle, voidptr(on_darwin_download_decide),
+				voidptr(on_darwin_download_progress), voidptr(on_darwin_download_finished))
+			for s in cfg.initialization_scripts {
+				wrapped := wrap_init_script_for_frame(s, true)
+				C.vulpi_darwin_add_init_script(handle, wrapped.str, if s.for_all_frames {
+					i32(1)
+				} else {
+					i32(0)
+				})
+			}
 			if cfg.effects.effect != .none {
 				st_code := match cfg.effects.state.trim_space().to_lower() {
 					'active' { i32(1) }
@@ -2173,5 +2200,760 @@ $if darwin {
 		unsafe {
 			C.vulpi_darwin_set_simple_fullscreen(wv.handle, if enabled { i32(1) } else { i32(0) })
 		}
+	}
+
+	// --- Wave 5 Track 1 (#266-#269): macOS WKWebView Implementations ---
+
+	fn on_darwin_cookies_cb(op_id u64, json_c &char, err_c &char) {
+		cb := take_cookies_cb(op_id) or { return }
+		err_msg := if err_c != unsafe { nil } { unsafe { err_c.vstring().clone() } } else { '' }
+		raw_json := if json_c != unsafe { nil } {
+			unsafe { json_c.vstring().clone() }
+		} else {
+			'[]'
+		}
+		if err_msg != '' {
+			cb([]WebviewCookie{}, err_msg)
+			return
+		}
+		cb(decode_cookies_json(raw_json), '')
+	}
+
+	fn on_darwin_void_cb(op_id u64, err_c &char) {
+		cb := take_void_cb(op_id) or { return }
+		err_msg := if err_c != unsafe { nil } { unsafe { err_c.vstring().clone() } } else { '' }
+		cb(err_msg)
+	}
+
+	fn on_darwin_download_decide(user_data voidptr, dl_id_c &char, url_c &char,
+		suggested_c &char, source_uri_c &char, dest_buf &char, dest_cap i32) i32 {
+		if user_data == unsafe { nil } {
+			return 0
+		}
+		ctx := &BridgeContext(user_data)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return 0
+		}
+		cfg := g.cfg
+		reg.mu.unlock()
+		dl_id := if dl_id_c != unsafe { nil } {
+			unsafe { dl_id_c.vstring().clone() }
+		} else {
+			next_download_id()
+		}
+		url := if url_c != unsafe { nil } { unsafe { url_c.vstring().clone() } } else { '' }
+		raw_sugg := if suggested_c != unsafe { nil } {
+			unsafe { suggested_c.vstring().clone() }
+		} else {
+			''
+		}
+		src_uri := if source_uri_c != unsafe { nil } {
+			unsafe { source_uri_c.vstring().clone() }
+		} else {
+			''
+		}
+		src_origin := extract_origin(src_uri)
+		sugg := sanitize_download_filename(raw_sugg)
+		dec := evaluate_download_request(DownloadRequest{
+			id:                 dl_id
+			url:                url
+			suggested_filename: sugg
+			source_origin:      src_origin
+			is_trusted_origin:  is_trusted_download_origin(src_origin, cfg)
+		}, cfg)
+		if ev_cb := cfg.on_download_event {
+			ev_cb(DownloadEvent{
+				id:                 dl_id
+				kind:               .requested
+				url:                url
+				suggested_filename: sugg
+				destination:        dec.destination
+			})
+		}
+		if !dec.allow || dec.destination == '' || dest_buf == unsafe { nil } || dest_cap <= 1 {
+			return 0
+		}
+		max_copy := int(dest_cap) - 1
+		copy_len := if dec.destination.len < max_copy { dec.destination.len } else { max_copy }
+		unsafe {
+			vmemcpy(dest_buf, dec.destination.str, copy_len)
+			dest_buf[copy_len] = 0
+		}
+		return 1
+	}
+
+	fn on_darwin_download_progress(user_data voidptr, dl_id_c &char, url_c &char,
+		dest_c &char, received u64, total u64) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		ev_cb_opt := g.cfg.on_download_event
+		reg.mu.unlock()
+		if ev_cb := ev_cb_opt {
+			ev_cb(DownloadEvent{
+				id:             if dl_id_c != unsafe { nil } {
+					unsafe { dl_id_c.vstring().clone() }
+				} else {
+					''
+				}
+				kind:           .progress
+				url:            if url_c != unsafe { nil } {
+					unsafe { url_c.vstring().clone() }
+				} else {
+					''
+				}
+				destination:    if dest_c != unsafe { nil } {
+					unsafe { dest_c.vstring().clone() }
+				} else {
+					''
+				}
+				received_bytes: received
+				total_bytes:    total
+			})
+		}
+	}
+
+	fn on_darwin_download_finished(user_data voidptr, dl_id_c &char, url_c &char,
+		dest_c &char, success i32, err_c &char) {
+		if user_data == unsafe { nil } {
+			return
+		}
+		ctx := &BridgeContext(user_data)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[ctx.view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		ev_cb_opt := g.cfg.on_download_event
+		reg.mu.unlock()
+		if ev_cb := ev_cb_opt {
+			ev_cb(DownloadEvent{
+				id:            if dl_id_c != unsafe { nil } {
+					unsafe { dl_id_c.vstring().clone() }
+				} else {
+					''
+				}
+				kind:          .finished
+				url:           if url_c != unsafe { nil } {
+					unsafe { url_c.vstring().clone() }
+				} else {
+					''
+				}
+				destination:   if dest_c != unsafe { nil } {
+					unsafe { dest_c.vstring().clone() }
+				} else {
+					''
+				}
+				success:       success != 0
+				error_message: if err_c != unsafe { nil } {
+					unsafe { err_c.vstring().clone() }
+				} else {
+					''
+				}
+			})
+		}
+	}
+
+	// set_zoom sets the WKWebView page zoom scale factor.
+	pub fn (wv DarwinWebView) set_zoom(factor f64) ! {
+		validated := validate_zoom_factor(factor)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_zoom called on a closed webview'
+			}
+		}
+		unsafe { C.vulpi_darwin_set_zoom(wv.handle, validated) }
+	}
+
+	// zoom returns the current WKWebView page zoom scale factor.
+	pub fn (wv DarwinWebView) zoom() !f64 {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: zoom called on a closed webview'
+			}
+		}
+		return unsafe { C.vulpi_darwin_get_zoom(wv.handle) }
+	}
+
+	// set_zoom_hotkeys_enabled toggles Cmd +/-/0 zoom shortcuts on macOS.
+	pub fn (wv DarwinWebView) set_zoom_hotkeys_enabled(enabled bool) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_zoom_hotkeys_enabled called on a closed webview'
+			}
+		}
+		unsafe { C.vulpi_darwin_set_zoom_hotkeys(wv.handle, if enabled { i32(1) } else { i32(0) }) }
+	}
+
+	// set_user_agent updates `WKWebView.customUserAgent`.
+	pub fn (wv DarwinWebView) set_user_agent(user_agent string) ! {
+		validated := validate_user_agent(user_agent)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_user_agent called on a closed webview'
+			}
+		}
+		unsafe { C.vulpi_darwin_set_user_agent(wv.handle, validated.str) }
+	}
+
+	// add_initialization_script registers a WKUserScript strictly after the bridge.
+	pub fn (wv DarwinWebView) add_initialization_script(script InitScript) ! {
+		validate_init_script(script)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: add_initialization_script called on a closed webview'
+			}
+		}
+		wrapped := wrap_init_script_for_frame(script, true)
+		unsafe {
+			C.vulpi_darwin_add_init_script(wv.handle, wrapped.str, if script.for_all_frames {
+				i32(1)
+			} else {
+				i32(0)
+			})
+		}
+	}
+
+	// cookies_async retrieves all cookies in `WKHTTPCookieStore`.
+	pub fn (wv DarwinWebView) cookies_async(cb CookiesCallback) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: cookies_async called on a closed webview'
+			}
+		}
+		op_id := register_cookies_cb(cb)
+		if unsafe { C.vulpi_darwin_cookies_get_all(wv.handle, op_id, voidptr(on_darwin_cookies_cb)) } == 0 {
+			_ = take_cookies_cb(op_id)
+			return BackendError{
+				message: 'webview: WKHTTPCookieStore unavailable'
+			}
+		}
+	}
+
+	// cookies_for_url_async retrieves cookies matching `url` from `WKHTTPCookieStore`.
+	pub fn (wv DarwinWebView) cookies_for_url_async(url string, cb CookiesCallback) ! {
+		target := url
+		wv.cookies_async(fn [target, cb] (all []WebviewCookie, err_msg string) {
+			if err_msg != '' {
+				cb([]WebviewCookie{}, err_msg)
+				return
+			}
+			mut matched := []WebviewCookie{}
+			for c in all {
+				if cookie_matches_url(c, target) {
+					matched << c
+				}
+			}
+			cb(matched, '')
+		})!
+	}
+
+	// set_cookie_async adds or updates `cookie` in `WKHTTPCookieStore`.
+	pub fn (wv DarwinWebView) set_cookie_async(cookie WebviewCookie, cb VoidAsyncCallback) ! {
+		validate_webview_cookie(cookie)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: set_cookie_async called on a closed webview'
+			}
+		}
+		op_id := register_void_cb(cb)
+		ss := normalize_cookie_same_site(cookie.same_site)
+		c_path := if cookie.path.trim_space() != '' { cookie.path.trim_space() } else { '/' }
+		if unsafe {
+			C.vulpi_darwin_cookie_set(wv.handle, cookie.name.str, cookie.value.str,
+				cookie.domain.str, c_path.str, if cookie.http_only { i32(1) } else { i32(0) },
+				if cookie.secure { i32(1) } else { i32(0) }, ss.str, cookie.expires, op_id,
+				voidptr(on_darwin_void_cb))
+		} == 0 {
+			_ = take_void_cb(op_id)
+			return BackendError{
+				message: 'webview: failed to set cookie on WKHTTPCookieStore'
+			}
+		}
+	}
+
+	// delete_cookie_async deletes `cookie` from `WKHTTPCookieStore`.
+	pub fn (wv DarwinWebView) delete_cookie_async(cookie WebviewCookie, cb VoidAsyncCallback) ! {
+		validate_webview_cookie(cookie)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: delete_cookie_async called on a closed webview'
+			}
+		}
+		op_id := register_void_cb(cb)
+		ss := normalize_cookie_same_site(cookie.same_site)
+		c_path := if cookie.path.trim_space() != '' { cookie.path.trim_space() } else { '/' }
+		if unsafe {
+			C.vulpi_darwin_cookie_delete(wv.handle, cookie.name.str, cookie.value.str,
+				cookie.domain.str, c_path.str, if cookie.http_only { i32(1) } else { i32(0) },
+				if cookie.secure { i32(1) } else { i32(0) }, ss.str, cookie.expires, op_id,
+				voidptr(on_darwin_void_cb))
+		} == 0 {
+			_ = take_void_cb(op_id)
+			return BackendError{
+				message: 'webview: failed to delete cookie on WKHTTPCookieStore'
+			}
+		}
+	}
+
+	// clear_all_browsing_data_async removes cookies, cache, localStorage, and IndexedDB.
+	pub fn (wv DarwinWebView) clear_all_browsing_data_async(cb VoidAsyncCallback) ! {
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: clear_all_browsing_data_async called on a closed webview'
+			}
+		}
+		op_id := register_void_cb(cb)
+		if unsafe {
+			C.vulpi_darwin_clear_browsing_data(wv.handle, op_id, voidptr(on_darwin_void_cb))
+		} == 0 {
+			_ = take_void_cb(op_id)
+			return BackendError{
+				message: 'webview: WKWebsiteDataStore unavailable'
+			}
+		}
+	}
+
+	fn darwin_child_eval_raw(child_ptr voidptr, script string) {
+		if child_ptr == unsafe { nil } || script == '' {
+			return
+		}
+		unsafe { C.vulpi_darwin_child_eval(child_ptr, script.str) }
+	}
+
+	// DarwinChildWebView is a positioned WKWebView subview embedded inside a
+	// host `NSWindow` with its own bridge and capability set (#269).
+	@[heap]
+	pub struct DarwinChildWebView {
+	mut:
+		parent_view_id  u64
+		child_handle    voidptr
+		bridge_ctx      &BridgeContext = unsafe { nil }
+		child_id        u64
+		lbl             string
+		cfg             ChildWebviewConfig
+		cur_bounds      WebviewBounds
+		initial_bounds  WebviewBounds
+		initial_win     WindowSize
+		auto_resize_cfg AutoResizeConfig
+		vis             bool = true
+		closed          bool
+	}
+
+	// id returns the unique child view identifier.
+	pub fn (c DarwinChildWebView) id() u64 {
+		return c.child_id
+	}
+
+	// label returns the child webview label.
+	pub fn (c DarwinChildWebView) label() string {
+		return c.lbl
+	}
+
+	// navigate loads `url` in this child webview.
+	pub fn (c DarwinChildWebView) navigate(url string) ! {
+		validate_url_with_schemes(url, c.cfg.custom_schemes)!
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		unsafe { C.vulpi_darwin_child_navigate(c.child_handle, url.str) }
+	}
+
+	// eval evaluates `js` in this child webview.
+	pub fn (c DarwinChildWebView) eval(js string) ! {
+		if js.trim_space() == '' {
+			return InvalidConfigError{
+				message: 'webview: eval script must not be empty'
+			}
+		}
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		unsafe { C.vulpi_darwin_child_eval(c.child_handle, js.str) }
+	}
+
+	// set_bounds updates this child webview's logical bounds inside the host window.
+	pub fn (mut c DarwinChildWebView) set_bounds(bounds WebviewBounds) ! {
+		validate_webview_bounds(bounds)!
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		c.cur_bounds = bounds
+		c.initial_bounds = bounds
+		unsafe {
+			C.vulpi_darwin_child_set_bounds(c.child_handle, bounds.x, bounds.y, bounds.width,
+				bounds.height)
+		}
+	}
+
+	// bounds returns this child webview's current bounds.
+	pub fn (c DarwinChildWebView) bounds() WebviewBounds {
+		return c.cur_bounds
+	}
+
+	// set_auto_resize updates how this child webview adapts on host window resize.
+	pub fn (mut c DarwinChildWebView) set_auto_resize(auto_resize AutoResizeConfig) ! {
+		c.auto_resize_cfg = auto_resize
+	}
+
+	// focus moves keyboard focus to this child webview.
+	pub fn (c DarwinChildWebView) focus() ! {
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		unsafe { C.vulpi_darwin_child_focus(c.child_handle) }
+	}
+
+	// is_focused reports whether this child webview currently holds focus.
+	pub fn (c DarwinChildWebView) is_focused() bool {
+		if c.closed || c.child_handle == unsafe { nil } {
+			return false
+		}
+		return unsafe { C.vulpi_darwin_child_is_focused(c.child_handle) != 0 }
+	}
+
+	// set_visible shows or hides this child webview.
+	pub fn (mut c DarwinChildWebView) set_visible(visible bool) ! {
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		c.vis = visible
+		unsafe {
+			C.vulpi_darwin_child_set_visible(c.child_handle, if visible { i32(1) } else { i32(0) })
+		}
+	}
+
+	// is_visible reports whether this child webview is visible.
+	pub fn (c DarwinChildWebView) is_visible() bool {
+		return !c.closed && c.vis
+	}
+
+	// set_zoom updates this child webview's zoom scale factor.
+	pub fn (c DarwinChildWebView) set_zoom(factor f64) ! {
+		validated := validate_zoom_factor(factor)!
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		unsafe { C.vulpi_darwin_child_set_zoom(c.child_handle, validated) }
+	}
+
+	// zoom returns this child webview's zoom scale factor.
+	pub fn (c DarwinChildWebView) zoom() !f64 {
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		return unsafe { C.vulpi_darwin_child_get_zoom(c.child_handle) }
+	}
+
+	// set_background_color updates this child webview's background color.
+	pub fn (c DarwinChildWebView) set_background_color(color RgbaColor) ! {
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		unsafe {
+			C.vulpi_darwin_child_set_background_color(c.child_handle, i32(color.r), i32(color.g),
+				i32(color.b), i32(color.a))
+		}
+	}
+
+	// emit dispatches an event to JS listeners inside this child webview.
+	pub fn (c DarwinChildWebView) emit(event string, payload_json string) ! {
+		assert_main_thread()!
+		if c.closed || c.child_handle == unsafe { nil } {
+			return BackendError{
+				message: 'webview: child webview "${c.lbl}" is closed'
+			}
+		}
+		darwin_child_eval_raw(c.child_handle, bridge_emit_script(event, payload_json))
+	}
+
+	// close destroys only this child webview, leaving the host window and siblings running.
+	pub fn (mut c DarwinChildWebView) close() ! {
+		if c.closed {
+			return
+		}
+		assert_main_thread()!
+		c.closed = true
+		if c.bridge_ctx != unsafe { nil } {
+			c.bridge_ctx.native_closed = true
+			c.bridge_ctx.enabled = false
+		}
+		release_bridge_context(c.child_id)
+		_ = mark_window_closed(c.child_id)
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		if mut g := reg.guards[c.parent_view_id] {
+			g.children.delete(c.lbl)
+		}
+		reg.mu.unlock()
+		if c.child_handle != unsafe { nil } {
+			unsafe { C.vulpi_darwin_child_destroy(c.child_handle) }
+			c.child_handle = unsafe { nil }
+		}
+	}
+
+	fn darwin_resize_children_for_window(parent_view_id u64, width int, height int) {
+		if width <= 0 || height <= 0 {
+			return
+		}
+		new_win := WindowSize{
+			width:  width
+			height: height
+		}
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		mut g := reg.guards[parent_view_id] or {
+			reg.mu.unlock()
+			return
+		}
+		g.win_size = new_win
+		mut kids := []&DarwinChildWebView{cap: g.children.len}
+		for _, k in g.children {
+			kids << k
+		}
+		reg.mu.unlock()
+		for mut k in kids {
+			if k.closed || k.child_handle == unsafe { nil } {
+				continue
+			}
+			nb := compute_resized_bounds(k.initial_bounds, k.initial_win, new_win, k.auto_resize_cfg)
+			k.cur_bounds = nb
+			unsafe {
+				C.vulpi_darwin_child_set_bounds(k.child_handle, nb.x, nb.y, nb.width, nb.height)
+			}
+		}
+	}
+
+	// add_child_webview embeds a positioned child WKWebView inside this host window (#269).
+	pub fn (mut wv DarwinWebView) add_child_webview(cfg ChildWebviewConfig, mut router ipc.Router, origin string) !ChildWebview {
+		validate_child_webview_config(cfg)!
+		assert_main_thread()!
+		if wv.closed || wv.handle == nil {
+			return BackendError{
+				message: 'webview: add_child_webview called on a closed host window'
+			}
+		}
+		lbl := cfg.label.trim_space()
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[wv.view_id] or {
+			reg.mu.unlock()
+			return BackendError{
+				message: 'webview: host window state not found'
+			}
+		}
+		if lbl in g.children {
+			reg.mu.unlock()
+			return InvalidConfigError{
+				message: 'webview: duplicate child webview label "${lbl}"'
+			}
+		}
+		win_sz := if g.win_size.width > 0 && g.win_size.height > 0 {
+			g.win_size
+		} else {
+			WindowSize{
+				width:  wv.cfg.width
+				height: wv.cfg.height
+			}
+		}
+		reg.mu.unlock()
+
+		child_wv_cfg := Config{
+			title:             lbl
+			url:               cfg.url
+			debug:             cfg.debug
+			max_payload_bytes: cfg.max_payload_bytes
+			custom_schemes:    cfg.custom_schemes
+			incognito:         cfg.incognito
+			data_directory:    cfg.data_directory
+		}
+		token := generate_bridge_frame_token() or {
+			return BackendError{
+				message: err.msg()
+			}
+		}
+		child_id := register_window(false)
+		limit := if cfg.max_payload_bytes > 0 {
+			cfg.max_payload_bytes
+		} else {
+			ipc.default_max_message_bytes
+		}
+		mut bctx := &BridgeContext{
+			router:              &router
+			perms:               cfg.permissions
+			window:              lbl
+			origin:              origin
+			enabled:             true
+			view_id:             child_id
+			max_payload_bytes:   limit
+			eval_script_fn:      darwin_child_eval_raw
+			frame_token:         token
+			require_frame_token: true
+		}
+		retain_bridge_context(child_id, bctx)
+		src := 'window.__vulpi_frame_token__=' + js_string_literal(token) + ';\n' +
+			bridge_script_for_config(child_wv_cfg)
+		schemes_csv := merge_custom_schemes(child_wv_cfg).join(',')
+		eff_dir := effective_data_directory(child_wv_cfg)
+		ch := unsafe {
+			C.vulpi_darwin_child_create(wv.handle, cfg.bounds.x, cfg.bounds.y, cfg.bounds.width,
+				cfg.bounds.height, if cfg.visible { i32(1) } else { i32(0) }, if cfg.focused {
+					i32(1)
+				} else {
+					i32(0)
+				}, if cfg.transparent { i32(1) } else { i32(0) }, if cfg.background_color.set {
+					i32(1)
+				} else {
+					i32(0)
+				}, i32(cfg.background_color.r), i32(cfg.background_color.g),
+				i32(cfg.background_color.b), i32(cfg.background_color.a), if cfg.incognito {
+					i32(1)
+				} else {
+					i32(0)
+				}, eff_dir.str, cfg.data_store_identifier.trim_space().str,
+				cfg.proxy_url.trim_space().str, cfg.user_agent.trim_space().str, cfg.zoom,
+				if cfg.zoom_hotkeys_enabled { i32(1) } else { i32(0) }, src.str,
+				bridge_handler_name.str, schemes_csv.str, if cfg.debug { i32(1) } else { i32(0) },
+				i32(limit), voidptr(on_darwin_script_message), voidptr(on_darwin_scheme_request),
+				voidptr(bctx))
+		}
+		if ch == unsafe { nil } {
+			release_bridge_context(child_id)
+			_ = mark_window_closed(child_id)
+			return BackendError{
+				message: 'webview: failed to create child WKWebView'
+			}
+		}
+		bctx.view = ch
+		for s in cfg.initialization_scripts {
+			wrapped := wrap_init_script_for_frame(s, true)
+			unsafe {
+				C.vulpi_darwin_child_add_init_script(ch, wrapped.str, if s.for_all_frames {
+					i32(1)
+				} else {
+					i32(0)
+				})
+			}
+		}
+		child := &DarwinChildWebView{
+			parent_view_id:  wv.view_id
+			child_handle:    ch
+			bridge_ctx:      bctx
+			child_id:        child_id
+			lbl:             lbl
+			cfg:             cfg
+			cur_bounds:      cfg.bounds
+			initial_bounds:  cfg.bounds
+			initial_win:     win_sz
+			auto_resize_cfg: cfg.auto_resize
+			vis:             cfg.visible
+		}
+		reg.mu.lock()
+		if mut host_g := reg.guards[wv.view_id] {
+			host_g.children[lbl] = child
+		}
+		reg.mu.unlock()
+		if cfg.url != '' {
+			unsafe { C.vulpi_darwin_child_navigate(ch, cfg.url.str) }
+		}
+		return ChildWebview(child)
+	}
+
+	// child_webviews returns all open child webviews attached to this host window.
+	pub fn (mut wv DarwinWebView) child_webviews() []ChildWebview {
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		defer { reg.mu.unlock() }
+		g := reg.guards[wv.view_id] or { return []ChildWebview{} }
+		mut out := []ChildWebview{cap: g.children.len}
+		for _, k in g.children {
+			if !k.closed {
+				out << ChildWebview(k)
+			}
+		}
+		return out
+	}
+
+	// remove_child_webview closes and detaches the named child webview.
+	pub fn (mut wv DarwinWebView) remove_child_webview(label string) ! {
+		lbl := label.trim_space()
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[wv.view_id] or {
+			reg.mu.unlock()
+			return error('webview: unknown child webview "${lbl}"')
+		}
+		mut child := g.children[lbl] or {
+			reg.mu.unlock()
+			return error('webview: unknown child webview "${lbl}"')
+		}
+		reg.mu.unlock()
+		child.close()!
+	}
+
+	// focus_child_webview moves focus to `label` (or back to primary view when empty).
+	pub fn (mut wv DarwinWebView) focus_child_webview(label string) ! {
+		assert_main_thread()!
+		lbl := label.trim_space()
+		if lbl == '' {
+			unsafe { C.vulpi_darwin_focus_primary_webview(wv.handle) }
+			return
+		}
+		mut reg := unsafe { g_darwin_registry }
+		reg.mu.lock()
+		g := reg.guards[wv.view_id] or {
+			reg.mu.unlock()
+			return error('webview: unknown child webview "${lbl}"')
+		}
+		child := g.children[lbl] or {
+			reg.mu.unlock()
+			return error('webview: unknown child webview "${lbl}"')
+		}
+		reg.mu.unlock()
+		child.focus()!
 	}
 }

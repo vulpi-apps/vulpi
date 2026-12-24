@@ -91,6 +91,13 @@ pub:
 	csp_nonces                    bool
 	response_headers              map[string]string
 	webview2_fixed_runtime_dir    string
+	user_agent                    string
+	zoom_hotkeys_enabled          bool = true
+	has_zoom_hotkeys_enabled      bool
+	background_color              string
+	incognito                     bool
+	data_store_identifier         string
+	proxy_url                     string
 }
 
 // EmbeddedUpdaterConfig holds updater settings parsed from `vulpi.config.json`.
@@ -366,6 +373,13 @@ pub fn parse_embedded_config_json(raw_json string) !EmbeddedAppConfig {
 		csp_nonces:                    csp_nonces
 		response_headers:              sec_headers
 		webview2_fixed_runtime_dir:    wv2_fixed_dir
+		user_agent:                    emb_str(wv_map, 'user_agent')
+		zoom_hotkeys_enabled:          emb_bool_default(wv_map, 'zoom_hotkeys', true)
+		has_zoom_hotkeys_enabled:      'zoom_hotkeys' in wv_map
+		background_color:              emb_str(wv_map, 'background_color')
+		incognito:                     emb_bool(wv_map, 'incognito')
+		data_store_identifier:         emb_str(wv_map, 'data_store_identifier')
+		proxy_url:                     emb_str(wv_map, 'proxy_url')
 	}
 
 	mut upd_map := map[string]json2.Any{}
@@ -577,6 +591,35 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 	for hk, hv in cfg.response_headers {
 		merged_headers[hk] = hv
 	}
+	eff_bg := if cfg.background_color.set {
+		cfg.background_color
+	} else if emb.webview.background_color.trim_space() != '' {
+		webview.parse_rgba_color(emb.webview.background_color) or { cfg.background_color }
+	} else {
+		cfg.background_color
+	}
+	eff_ua := if cfg.user_agent.trim_space() != '' {
+		cfg.user_agent
+	} else {
+		emb.webview.user_agent
+	}
+	eff_zoom_hotkeys := if !cfg.zoom_hotkeys_enabled {
+		false
+	} else if emb.webview.has_zoom_hotkeys_enabled {
+		emb.webview.zoom_hotkeys_enabled
+	} else {
+		cfg.zoom_hotkeys_enabled
+	}
+	eff_ds_id := if cfg.data_store_identifier.trim_space() != '' {
+		cfg.data_store_identifier
+	} else {
+		emb.webview.data_store_identifier
+	}
+	eff_proxy := if cfg.proxy_url.trim_space() != '' {
+		cfg.proxy_url
+	} else {
+		emb.webview.proxy_url
+	}
 
 	return WebviewBackendConfig{
 		...cfg
@@ -632,6 +675,12 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		allowed_schemes:           allowed_schemes
 		trusted_origins:           trusted_origins
 		window_state:              cfg.window_state || emb.window_state
+		background_color:          eff_bg
+		user_agent:                eff_ua
+		zoom_hotkeys_enabled:      eff_zoom_hotkeys
+		incognito:                 cfg.incognito || emb.webview.incognito
+		data_store_identifier:     eff_ds_id
+		proxy_url:                 eff_proxy
 	}
 }
 

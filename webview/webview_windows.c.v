@@ -78,6 +78,12 @@ $if windows {
 		effect                     i32
 		effect_radius              f64
 		theme                      i32
+		zoom                       f64
+		zoom_hotkeys_enabled       i32
+		incognito                  i32
+		user_agent                 &char = unsafe { nil }
+		proxy_url                  &char = unsafe { nil }
+		data_store_identifier      &char = unsafe { nil }
 	}
 
 	// vulpi_wv2_create_with_options builds the Win32 window and WebView2 controller with full options.
@@ -298,4 +304,29 @@ $if windows {
 	fn C.vulpi_wv2_set_cursor_grab(handle voidptr, grab i32) i32
 	fn C.vulpi_wv2_set_ignore_cursor_events(handle voidptr, ignore i32)
 	fn C.vulpi_wv2_set_shadow(handle voidptr, enabled i32)
+
+	// Wave 5 Track 1 Windows native bindings (#266-#269).
+	fn C.vulpi_wv2_set_zoom(handle voidptr, factor f64)
+	fn C.vulpi_wv2_get_zoom(handle voidptr) f64
+	fn C.vulpi_wv2_set_zoom_hotkeys(handle voidptr, enabled i32)
+	fn C.vulpi_wv2_set_user_agent(handle voidptr, ua &char)
+	fn C.vulpi_wv2_add_init_script(handle voidptr, source &char)
+	fn C.vulpi_wv2_set_download_callbacks(handle voidptr, decide_cb voidptr, progress_cb voidptr, finished_cb voidptr)
+	fn C.vulpi_wv2_cookies_get_for_url(handle voidptr, url &char, op_id u64, cb voidptr) i32
+	fn C.vulpi_wv2_cookie_set(handle voidptr, name &char, value &char, domain &char, path &char, http_only i32, secure i32, same_site &char, expires i64, op_id u64, cb voidptr) i32
+	fn C.vulpi_wv2_cookie_delete(handle voidptr, name &char, domain &char, path &char, op_id u64, cb voidptr) i32
+	fn C.vulpi_wv2_clear_browsing_data(handle voidptr, op_id u64, cb voidptr) i32
+	fn C.vulpi_wv2_child_create(parent_handle voidptr, x f64, y f64, w f64, h f64, visible i32, focused i32, transparent i32, has_bg i32, bg_r i32, bg_g i32, bg_b i32, bg_a i32, incognito i32, data_store_id &char, user_agent &char, zoom f64, zoom_hotkeys i32, bridge_script &char, custom_schemes_csv &char, debug i32, max_payload_bytes i32, callback voidptr, scheme_cb voidptr, ctx voidptr, timeout_ms i32) voidptr
+	fn C.vulpi_wv2_child_add_init_script(child voidptr, source &char)
+	fn C.vulpi_wv2_child_navigate(child voidptr, url &char)
+	fn C.vulpi_wv2_child_eval(child voidptr, script &char)
+	fn C.vulpi_wv2_child_set_bounds(child voidptr, x f64, y f64, w f64, h f64)
+	fn C.vulpi_wv2_child_focus(child voidptr)
+	fn C.vulpi_wv2_child_is_focused(child voidptr) i32
+	fn C.vulpi_wv2_child_set_visible(child voidptr, visible i32)
+	fn C.vulpi_wv2_child_set_zoom(child voidptr, factor f64)
+	fn C.vulpi_wv2_child_get_zoom(child voidptr) f64
+	fn C.vulpi_wv2_child_set_background_color(child voidptr, r i32, g i32, b i32, a i32)
+	fn C.vulpi_wv2_child_destroy(child voidptr)
+	fn C.vulpi_wv2_focus_primary_webview(handle voidptr)
 }

@@ -67,6 +67,16 @@ typedef void (*VulpiWv2ScaleCallback)(void *ctx, double scale, int width, int he
 typedef void (*VulpiWv2ThemeCallback)(void *ctx, int is_dark);
 typedef void (*VulpiWv2DestroyedCallback)(void *ctx);
 
+// Wave 5 Track 1 callbacks (#267, #268).
+typedef void (*VulpiWv2CookiesCallback)(unsigned long long op_id, const char *json, const char *err_msg);
+typedef void (*VulpiWv2VoidCallback)(unsigned long long op_id, const char *err_msg);
+typedef int (*VulpiWv2DownloadDecideCallback)(void *ctx, const char *dl_id, const char *url,
+    const char *suggested_filename, const char *source_uri, char *dest_buf, int dest_cap);
+typedef void (*VulpiWv2DownloadProgressCallback)(void *ctx, const char *dl_id, const char *url,
+    const char *dest, unsigned long long received, unsigned long long total);
+typedef void (*VulpiWv2DownloadFinishedCallback)(void *ctx, const char *dl_id, const char *url,
+    const char *dest, int success, const char *err_msg);
+
 // vulpi_wv2_runtime_version writes the installed WebView2 runtime version as
 // UTF-8 into `buf`; returns 0 on success.
 int vulpi_wv2_runtime_version(char *buf, int buf_len);
@@ -336,6 +346,42 @@ int vulpi_wv2_set_cursor_position(void *handle, double x, double y, int logical)
 int vulpi_wv2_set_cursor_grab(void *handle, int grab);
 void vulpi_wv2_set_ignore_cursor_events(void *handle, int ignore);
 void vulpi_wv2_set_shadow(void *handle, int enabled);
+
+// Wave 5 Track 1 Windows native bindings (#266-#269).
+void vulpi_wv2_set_zoom(void *handle, double factor);
+double vulpi_wv2_get_zoom(void *handle);
+void vulpi_wv2_set_zoom_hotkeys(void *handle, int enabled);
+void vulpi_wv2_set_user_agent(void *handle, const char *ua);
+void vulpi_wv2_add_init_script(void *handle, const char *source);
+void vulpi_wv2_set_download_callbacks(void *handle,
+    VulpiWv2DownloadDecideCallback decide_cb,
+    VulpiWv2DownloadProgressCallback progress_cb,
+    VulpiWv2DownloadFinishedCallback finished_cb);
+int vulpi_wv2_cookies_get_for_url(void *handle, const char *url,
+    unsigned long long op_id, VulpiWv2CookiesCallback cb);
+int vulpi_wv2_cookie_set(void *handle, const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires, unsigned long long op_id, VulpiWv2VoidCallback cb);
+int vulpi_wv2_cookie_delete(void *handle, const char *name, const char *domain,
+    const char *path, unsigned long long op_id, VulpiWv2VoidCallback cb);
+int vulpi_wv2_clear_browsing_data(void *handle, unsigned long long op_id, VulpiWv2VoidCallback cb);
+void *vulpi_wv2_child_create(void *parent_handle, double x, double y, double w, double h,
+    int visible, int focused, int transparent, int has_bg, int bg_r, int bg_g, int bg_b, int bg_a,
+    int incognito, const char *data_store_id, const char *user_agent, double zoom, int zoom_hotkeys,
+    const char *bridge_script, const char *custom_schemes_csv, int debug, int max_payload_bytes,
+    VulpiWv2MessageCallback callback, VulpiWv2SchemeCallback scheme_cb, void *ctx, int timeout_ms);
+void vulpi_wv2_child_add_init_script(void *child, const char *source);
+void vulpi_wv2_child_navigate(void *child, const char *url);
+void vulpi_wv2_child_eval(void *child, const char *script);
+void vulpi_wv2_child_set_bounds(void *child, double x, double y, double w, double h);
+void vulpi_wv2_child_focus(void *child);
+int vulpi_wv2_child_is_focused(void *child);
+void vulpi_wv2_child_set_visible(void *child, int visible);
+void vulpi_wv2_child_set_zoom(void *child, double factor);
+double vulpi_wv2_child_get_zoom(void *child);
+void vulpi_wv2_child_set_background_color(void *child, int r, int g, int b, int a);
+void vulpi_wv2_child_destroy(void *child);
+void vulpi_wv2_focus_primary_webview(void *handle);
 
 #ifdef __cplusplus
 }

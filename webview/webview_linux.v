@@ -37,6 +37,8 @@ mut:
 	closable             bool = true
 	minimizable          bool = true
 	maximizable          bool = true
+	win_size             WindowSize
+	children             map[string]&LinuxChildWebView
 }
 
 // LinuxGuardRegistry pins per-view navigation guards, scheme registrations, and states.
@@ -700,6 +702,25 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type i32
 					}
 				}
 			}
+			if guard.cfg.on_new_window != none {
+				mut src_origin := ''
+				if _web_view != nil {
+					c_src := C.webkit_web_view_get_uri(_web_view)
+					if c_src != nil {
+						src_origin = extract_origin(c_src.vstring().clone())
+					}
+				}
+				dec := evaluate_new_window_request(NewWindowRequest{
+					url:              target
+					source_window_id: int(view_id)
+					source_origin:    src_origin
+				}, guard.cfg)
+				C.webkit_policy_decision_ignore(decision)
+				if dec.action == .allow_in_current && _web_view != nil && target != '' {
+					C.webkit_web_view_load_uri(_web_view, target.str)
+				}
+				return true
+			}
 			ctx_ok := if guard.cfg.navigation_context_filter != unsafe { nil } {
 				guard.cfg.navigation_context_filter(NavigationDecisionContext{
 					target_url: target
@@ -768,6 +789,10 @@ fn on_linux_decide_policy(_web_view voidptr, decision voidptr, decision_type i32
 				C.webkit_policy_decision_ignore(decision)
 				return true
 			}
+			if C.vulpi_gtk_response_should_download(decision) != 0 {
+				C.vulpi_gtk_policy_download(decision)
+				return true
+			}
 		}
 		return false
 	}
@@ -814,6 +839,7 @@ fn on_linux_geometry_event(user_data voidptr, is_resize int, a int, b int) {
 	ctx := &BridgeContext(user_data)
 	if is_resize != 0 {
 		emit_window_resized_event(ctx, a, b)
+		linux_resize_children_for_window(ctx.view_id, a, b)
 	} else {
 		emit_window_moved_event(ctx, a, b)
 	}
@@ -1345,16 +1371,13 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		}
 		schemes := merge_custom_schemes(cfg)
 		auto_on := automation_enabled(cfg)
-		eff_data_dir := if cfg.data_dir.trim_space() != '' {
-			cfg.data_dir.trim_space()
-		} else {
-			cfg.user_data_folder.trim_space()
-		}
-		eff_cache_dir := cfg.cache_dir.trim_space()
+		eff_data_dir := effective_data_directory(cfg)
+		eff_cache_dir := if cfg.incognito { '' } else { cfg.cache_dir.trim_space() }
 		if cfg.app_id.trim_space() != '' {
 			C.vulpi_gtk_set_prgname(cfg.app_id.trim_space().str)
 		}
-		custom_ctx := C.vulpi_gtk_create_web_context(eff_data_dir.str, eff_cache_dir.str)
+		custom_ctx := C.vulpi_gtk_create_web_context_ex(eff_data_dir.str, eff_cache_dir.str,
+			if cfg.incognito { i32(1) } else { i32(0) }, cfg.proxy_url.trim_space().str)
 		ctx := if custom_ctx != nil { custom_ctx } else { C.webkit_web_context_get_default() }
 		if ctx != nil && auto_on {
 			C.vulpi_gtk_set_automation_allowed(ctx, 1)
@@ -1407,6 +1430,9 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			} else {
 				i32(0)
 			})
+			if cfg.user_agent.trim_space() != '' {
+				C.vulpi_gtk_set_user_agent(view, cfg.user_agent.trim_space().str)
+			}
 			harden_mask := C.vulpi_gtk_settings_harden(settings, if cfg.disable_link_preconnect {
 				1
 			} else {
@@ -1480,6 +1506,19 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			C.gtk_widget_destroy(window)
 			return err
 		}
+		// Register initialization scripts strictly AFTER the frozen bridge script (#266).
+		for s in cfg.initialization_scripts {
+			wrapped := wrap_init_script_for_frame(s, true)
+			C.vulpi_gtk_add_init_script(view, wrapped.str, if s.for_all_frames {
+				i32(1)
+			} else {
+				i32(0)
+			})
+		}
+		if cfg.zoom > 0 {
+			C.vulpi_gtk_set_zoom(view, cfg.zoom)
+		}
+		C.vulpi_gtk_set_zoom_hotkeys(view, if cfg.zoom_hotkeys_enabled { i32(1) } else { i32(0) })
 		mut reg := g_linux_registry
 		reg.mu.lock()
 		reg.guards[view_id] = &LinuxViewState{
@@ -1494,6 +1533,10 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 			closable:    cfg.closable
 			minimizable: cfg.minimizable
 			maximizable: cfg.maximizable
+			win_size:    WindowSize{
+				width:  cfg.width
+				height: cfg.height
+			}
 		}
 		reg.view_ptr_to_id[u64(view)] = view_id
 		reg.mu.unlock()
@@ -1558,6 +1601,8 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		}
 		policy_id := C.g_signal_connect_data(view, c'decide-policy',
 			voidptr(on_linux_decide_policy), voidptr(view_id), nil, 0)
+		C.vulpi_gtk_connect_downloads(view, voidptr(view_id), voidptr(on_linux_download_decide),
+			voidptr(on_linux_download_progress), voidptr(on_linux_download_finished))
 		permission_id := C.g_signal_connect_data(view, c'permission-request',
 			voidptr(on_linux_permission_request), voidptr(view_id), nil, 0)
 		load_id := C.vulpi_gtk_connect_load_changed(view, voidptr(on_linux_load_changed),
@@ -1633,7 +1678,8 @@ fn new_linux_webview(cfg Config) !LinuxWebView {
 		} else if cfg.icon_path.trim_space() != '' {
 			C.vulpi_gtk_set_window_icon_file(window, cfg.icon_path.trim_space().str)
 		}
-		C.vulpi_gtk_menu_layout(window, view)
+		overlay := C.vulpi_gtk_overlay_wrap(window, view)
+		C.vulpi_gtk_menu_layout(window, if overlay != nil { overlay } else { view })
 		configure_id := C.vulpi_gtk_connect_configure(window,
 			voidptr(on_linux_geometry_event), voidptr(bridge_ctx))
 		C.vulpi_gtk_connect_focus(window, voidptr(on_linux_focus_event), voidptr(bridge_ctx))
@@ -3373,4 +3419,792 @@ pub fn (wv LinuxWebView) set_simple_fullscreen(enabled bool) ! {
 	return UnsupportedError{
 		message: 'webview: set_simple_fullscreen is macOS-only'
 	}
+}
+
+// --- Wave 5 Track 1 (#266-#269): Linux WebKitGTK Implementations ---
+
+fn on_linux_cookies_cb(op_id u64, json_c &char, err_c &char) {
+	cb := take_cookies_cb(op_id) or { return }
+	err_msg := if err_c != unsafe { nil } { unsafe { err_c.vstring().clone() } } else { '' }
+	raw_json := if json_c != unsafe { nil } { unsafe { json_c.vstring().clone() } } else { '[]' }
+	if err_msg != '' {
+		cb([]WebviewCookie{}, err_msg)
+		return
+	}
+	cb(decode_cookies_json(raw_json), '')
+}
+
+fn on_linux_void_cb(op_id u64, err_c &char) {
+	cb := take_void_cb(op_id) or { return }
+	err_msg := if err_c != unsafe { nil } { unsafe { err_c.vstring().clone() } } else { '' }
+	cb(err_msg)
+}
+
+fn on_linux_download_decide(user_data voidptr, dl_id_c &char, url_c &char,
+	suggested_c &char, source_uri_c &char, dest_buf &char, dest_cap i32) i32 {
+	view_id := u64(user_data)
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[view_id] or {
+		reg.mu.unlock()
+		return 0
+	}
+	cfg := st.cfg
+	reg.mu.unlock()
+	dl_id := if dl_id_c != unsafe { nil } {
+		unsafe { dl_id_c.vstring().clone() }
+	} else {
+		next_download_id()
+	}
+	url := if url_c != unsafe { nil } { unsafe { url_c.vstring().clone() } } else { '' }
+	raw_suggested := if suggested_c != unsafe { nil } {
+		unsafe { suggested_c.vstring().clone() }
+	} else {
+		''
+	}
+	src_uri := if source_uri_c != unsafe { nil } {
+		unsafe { source_uri_c.vstring().clone() }
+	} else {
+		''
+	}
+	src_origin := extract_origin(src_uri)
+	sanitized_name := sanitize_download_filename(raw_suggested)
+	req := DownloadRequest{
+		id:                 dl_id
+		url:                url
+		suggested_filename: sanitized_name
+		source_origin:      src_origin
+		is_trusted_origin:  is_trusted_download_origin(src_origin, cfg)
+	}
+	dec := evaluate_download_request(req, cfg)
+	if ev_cb := cfg.on_download_event {
+		ev_cb(DownloadEvent{
+			id:                 dl_id
+			kind:               .requested
+			url:                url
+			suggested_filename: sanitized_name
+			destination:        dec.destination
+		})
+	}
+	if !dec.allow || dec.destination == '' || dest_buf == unsafe { nil } || dest_cap <= 1 {
+		return 0
+	}
+	max_copy := int(dest_cap) - 1
+	copy_len := if dec.destination.len < max_copy { dec.destination.len } else { max_copy }
+	unsafe {
+		C.memcpy(dest_buf, dec.destination.str, u64(copy_len))
+		dest_buf[copy_len] = 0
+	}
+	return 1
+}
+
+fn on_linux_download_progress(user_data voidptr, dl_id_c &char, url_c &char,
+	dest_c &char, received u64, total u64) {
+	view_id := u64(user_data)
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[view_id] or {
+		reg.mu.unlock()
+		return
+	}
+	ev_cb_opt := st.cfg.on_download_event
+	reg.mu.unlock()
+	if ev_cb := ev_cb_opt {
+		ev_cb(DownloadEvent{
+			id:             if dl_id_c != unsafe { nil } {
+				unsafe { dl_id_c.vstring().clone() }
+			} else {
+				''
+			}
+			kind:           .progress
+			url:            if url_c != unsafe { nil } {
+				unsafe { url_c.vstring().clone() }
+			} else {
+				''
+			}
+			destination:    if dest_c != unsafe { nil } {
+				unsafe { dest_c.vstring().clone() }
+			} else {
+				''
+			}
+			received_bytes: received
+			total_bytes:    total
+		})
+	}
+}
+
+fn on_linux_download_finished(user_data voidptr, dl_id_c &char, url_c &char,
+	dest_c &char, success i32, err_c &char) {
+	view_id := u64(user_data)
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[view_id] or {
+		reg.mu.unlock()
+		return
+	}
+	ev_cb_opt := st.cfg.on_download_event
+	reg.mu.unlock()
+	if ev_cb := ev_cb_opt {
+		ev_cb(DownloadEvent{
+			id:            if dl_id_c != unsafe { nil } {
+				unsafe { dl_id_c.vstring().clone() }
+			} else {
+				''
+			}
+			kind:          .finished
+			url:           if url_c != unsafe { nil } {
+				unsafe { url_c.vstring().clone() }
+			} else {
+				''
+			}
+			destination:   if dest_c != unsafe { nil } {
+				unsafe { dest_c.vstring().clone() }
+			} else {
+				''
+			}
+			success:       success != 0
+			error_message: if err_c != unsafe { nil } {
+				unsafe { err_c.vstring().clone() }
+			} else {
+				''
+			}
+		})
+	}
+}
+
+// set_zoom sets the WebKitGTK zoom level.
+pub fn (wv LinuxWebView) set_zoom(factor f64) ! {
+	validated := validate_zoom_factor(factor)!
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: set_zoom called on a closed webview'
+		}
+	}
+	unsafe { C.vulpi_gtk_set_zoom(wv.view, validated) }
+}
+
+// zoom returns the current WebKitGTK zoom level.
+pub fn (wv LinuxWebView) zoom() !f64 {
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: zoom called on a closed webview'
+		}
+	}
+	return unsafe { C.vulpi_gtk_get_zoom(wv.view) }
+}
+
+// set_zoom_hotkeys_enabled toggles Ctrl +/-/0 zoom shortcuts on GTK.
+pub fn (wv LinuxWebView) set_zoom_hotkeys_enabled(enabled bool) ! {
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: set_zoom_hotkeys_enabled called on a closed webview'
+		}
+	}
+	unsafe { C.vulpi_gtk_set_zoom_hotkeys(wv.view, if enabled { i32(1) } else { i32(0) }) }
+}
+
+// set_user_agent updates the WebKitGTK User-Agent setting.
+pub fn (wv LinuxWebView) set_user_agent(user_agent string) ! {
+	validated := validate_user_agent(user_agent)!
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: set_user_agent called on a closed webview'
+		}
+	}
+	unsafe { C.vulpi_gtk_set_user_agent(wv.view, validated.str) }
+}
+
+// add_initialization_script registers a user script on WebKitGTK strictly after the bridge.
+pub fn (wv LinuxWebView) add_initialization_script(script InitScript) ! {
+	validate_init_script(script)!
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: add_initialization_script called on a closed webview'
+		}
+	}
+	wrapped := wrap_init_script_for_frame(script, true)
+	unsafe {
+		C.vulpi_gtk_add_init_script(wv.view, wrapped.str, if script.for_all_frames {
+			i32(1)
+		} else {
+			i32(0)
+		})
+	}
+}
+
+// cookies_async retrieves all cookies in this WebKitGTK view's cookie manager.
+pub fn (wv LinuxWebView) cookies_async(cb CookiesCallback) ! {
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: cookies_async called on a closed webview'
+		}
+	}
+	op_id := register_cookies_cb(cb)
+	if unsafe { C.vulpi_gtk_cookies_get_all(wv.view, op_id, voidptr(on_linux_cookies_cb)) } == 0 {
+		_ = take_cookies_cb(op_id)
+		return BackendError{
+			message: 'webview: WebKitCookieManager unavailable'
+		}
+	}
+}
+
+// cookies_for_url_async retrieves cookies matching `url` in this WebKitGTK view.
+pub fn (wv LinuxWebView) cookies_for_url_async(url string, cb CookiesCallback) ! {
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: cookies_for_url_async called on a closed webview'
+		}
+	}
+	op_id := register_cookies_cb(cb)
+	if unsafe {
+		C.vulpi_gtk_cookies_get_for_url(wv.view, url.str, op_id, voidptr(on_linux_cookies_cb))
+	} == 0 {
+		_ = take_cookies_cb(op_id)
+		return BackendError{
+			message: 'webview: WebKitCookieManager unavailable'
+		}
+	}
+}
+
+// set_cookie_async adds or updates `cookie` in this WebKitGTK view's cookie manager.
+pub fn (wv LinuxWebView) set_cookie_async(cookie WebviewCookie, cb VoidAsyncCallback) ! {
+	validate_webview_cookie(cookie)!
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: set_cookie_async called on a closed webview'
+		}
+	}
+	op_id := register_void_cb(cb)
+	ss := normalize_cookie_same_site(cookie.same_site)
+	c_path := if cookie.path.trim_space() != '' { cookie.path.trim_space() } else { '/' }
+	if unsafe {
+		C.vulpi_gtk_cookie_set(wv.view, cookie.name.str, cookie.value.str, cookie.domain.str,
+			c_path.str, if cookie.http_only { i32(1) } else { i32(0) }, if cookie.secure {
+				i32(1)
+			} else {
+				i32(0)
+			}, ss.str, cookie.expires, op_id, voidptr(on_linux_void_cb))
+	} == 0 {
+		_ = take_void_cb(op_id)
+		return BackendError{
+			message: 'webview: failed to set cookie on WebKitCookieManager'
+		}
+	}
+}
+
+// delete_cookie_async removes `cookie` from this WebKitGTK view's cookie manager.
+pub fn (wv LinuxWebView) delete_cookie_async(cookie WebviewCookie, cb VoidAsyncCallback) ! {
+	validate_webview_cookie(cookie)!
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: delete_cookie_async called on a closed webview'
+		}
+	}
+	op_id := register_void_cb(cb)
+	ss := normalize_cookie_same_site(cookie.same_site)
+	c_path := if cookie.path.trim_space() != '' { cookie.path.trim_space() } else { '/' }
+	if unsafe {
+		C.vulpi_gtk_cookie_delete(wv.view, cookie.name.str, cookie.value.str, cookie.domain.str,
+			c_path.str, if cookie.http_only { i32(1) } else { i32(0) }, if cookie.secure {
+				i32(1)
+			} else {
+				i32(0)
+			}, ss.str, cookie.expires, op_id, voidptr(on_linux_void_cb))
+	} == 0 {
+		_ = take_void_cb(op_id)
+		return BackendError{
+			message: 'webview: failed to delete cookie on WebKitCookieManager'
+		}
+	}
+}
+
+// clear_all_browsing_data_async clears cookies, cache, localStorage, and IndexedDB.
+pub fn (wv LinuxWebView) clear_all_browsing_data_async(cb VoidAsyncCallback) ! {
+	assert_main_thread()!
+	if wv.closed || wv.view == nil {
+		return BackendError{
+			message: 'webview: clear_all_browsing_data_async called on a closed webview'
+		}
+	}
+	op_id := register_void_cb(cb)
+	if unsafe { C.vulpi_gtk_clear_browsing_data(wv.view, op_id, voidptr(on_linux_void_cb)) } == 0 {
+		_ = take_void_cb(op_id)
+		return BackendError{
+			message: 'webview: WebKitWebsiteDataManager unavailable'
+		}
+	}
+}
+
+// LinuxChildWebView is a positioned WebKitGTK child webview embedded inside a
+// host `GtkWindow` overlay with its own bridge and capability set (#269).
+@[heap]
+pub struct LinuxChildWebView {
+mut:
+	parent_window   voidptr
+	parent_view_id  u64
+	view            voidptr
+	manager         voidptr
+	web_context     voidptr
+	bridge_ctx      &BridgeContext = unsafe { nil }
+	signal_id       u64
+	child_id        u64
+	lbl             string
+	cfg             ChildWebviewConfig
+	cur_bounds      WebviewBounds
+	initial_bounds  WebviewBounds
+	initial_win     WindowSize
+	auto_resize_cfg AutoResizeConfig
+	vis             bool = true
+	closed          bool
+}
+
+// id returns the unique child view identifier.
+pub fn (c LinuxChildWebView) id() u64 {
+	return c.child_id
+}
+
+// label returns the child webview label.
+pub fn (c LinuxChildWebView) label() string {
+	return c.lbl
+}
+
+// navigate loads `url` in this child webview.
+pub fn (c LinuxChildWebView) navigate(url string) ! {
+	validate_url_with_schemes(url, c.cfg.custom_schemes)!
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	unsafe { C.webkit_web_view_load_uri(c.view, url.str) }
+}
+
+// eval evaluates `js` in this child webview.
+pub fn (c LinuxChildWebView) eval(js string) ! {
+	if js.trim_space() == '' {
+		return InvalidConfigError{
+			message: 'webview: eval script must not be empty'
+		}
+	}
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	linux_eval_script_raw(c.view, js)
+}
+
+// set_bounds updates this child webview's position and size inside the host window.
+pub fn (mut c LinuxChildWebView) set_bounds(bounds WebviewBounds) ! {
+	validate_webview_bounds(bounds)!
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	c.cur_bounds = bounds
+	c.initial_bounds = bounds
+	unsafe {
+		C.vulpi_gtk_overlay_set_child_bounds(c.parent_window, c.view, i32(bounds.x),
+			i32(bounds.y), i32(bounds.width), i32(bounds.height))
+	}
+}
+
+// bounds returns this child webview's current bounds.
+pub fn (c LinuxChildWebView) bounds() WebviewBounds {
+	return c.cur_bounds
+}
+
+// set_auto_resize updates how this child webview adapts on host window resize.
+pub fn (mut c LinuxChildWebView) set_auto_resize(auto_resize AutoResizeConfig) ! {
+	c.auto_resize_cfg = auto_resize
+}
+
+// focus moves keyboard focus to this child webview.
+pub fn (c LinuxChildWebView) focus() ! {
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	unsafe { C.vulpi_gtk_widget_focus(c.view) }
+}
+
+// is_focused reports whether this child webview currently holds focus.
+pub fn (c LinuxChildWebView) is_focused() bool {
+	if c.closed || c.view == unsafe { nil } {
+		return false
+	}
+	return unsafe { C.vulpi_gtk_widget_is_focused(c.view) != 0 }
+}
+
+// set_visible shows or hides this child webview.
+pub fn (mut c LinuxChildWebView) set_visible(visible bool) ! {
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	c.vis = visible
+	unsafe { C.vulpi_gtk_widget_set_visible(c.view, if visible { i32(1) } else { i32(0) }) }
+}
+
+// is_visible reports whether this child webview is visible.
+pub fn (c LinuxChildWebView) is_visible() bool {
+	if c.closed || c.view == unsafe { nil } {
+		return false
+	}
+	return c.vis
+}
+
+// set_zoom updates this child webview's zoom level.
+pub fn (c LinuxChildWebView) set_zoom(factor f64) ! {
+	validated := validate_zoom_factor(factor)!
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	unsafe { C.vulpi_gtk_set_zoom(c.view, validated) }
+}
+
+// zoom returns this child webview's zoom level.
+pub fn (c LinuxChildWebView) zoom() !f64 {
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	return unsafe { C.vulpi_gtk_get_zoom(c.view) }
+}
+
+// set_background_color updates this child webview's background color.
+pub fn (c LinuxChildWebView) set_background_color(color RgbaColor) ! {
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	unsafe {
+		C.vulpi_gtk_set_view_background_color(c.view, i32(color.r), i32(color.g), i32(color.b),
+			i32(color.a))
+	}
+}
+
+// emit dispatches an event to JS listeners in this child webview.
+pub fn (c LinuxChildWebView) emit(event string, payload_json string) ! {
+	assert_main_thread()!
+	if c.closed || c.view == unsafe { nil } {
+		return BackendError{
+			message: 'webview: child webview "${c.lbl}" is closed'
+		}
+	}
+	linux_eval_script_raw(c.view, bridge_emit_script(event, payload_json))
+}
+
+// close destroys only this child webview, leaving the host window and siblings running.
+pub fn (mut c LinuxChildWebView) close() ! {
+	if c.closed {
+		return
+	}
+	assert_main_thread()!
+	c.closed = true
+	if c.bridge_ctx != unsafe { nil } {
+		c.bridge_ctx.native_closed = true
+		c.bridge_ctx.enabled = false
+	}
+	release_bridge_context(c.child_id)
+	_ = mark_window_closed(c.child_id)
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	if mut st := reg.guards[c.parent_view_id] {
+		st.children.delete(c.lbl)
+	}
+	reg.mu.unlock()
+	unsafe {
+		if c.manager != nil && c.signal_id != 0 {
+			C.g_signal_handler_disconnect(c.manager, c.signal_id)
+			C.webkit_user_content_manager_unregister_script_message_handler(c.manager,
+				bridge_handler_name.str)
+		}
+		if c.view != nil {
+			C.vulpi_gtk_overlay_remove_child(c.parent_window, c.view)
+			c.view = nil
+		}
+		if c.web_context != nil {
+			C.g_object_unref(c.web_context)
+			c.web_context = nil
+		}
+	}
+}
+
+fn linux_resize_children_for_window(parent_view_id u64, width int, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	new_win := WindowSize{
+		width:  width
+		height: height
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	mut st := reg.guards[parent_view_id] or {
+		reg.mu.unlock()
+		return
+	}
+	st.win_size = new_win
+	mut kids := []&LinuxChildWebView{cap: st.children.len}
+	for _, k in st.children {
+		kids << k
+	}
+	reg.mu.unlock()
+	for mut k in kids {
+		if k.closed || k.view == unsafe { nil } {
+			continue
+		}
+		nb := compute_resized_bounds(k.initial_bounds, k.initial_win, new_win, k.auto_resize_cfg)
+		k.cur_bounds = nb
+		unsafe {
+			C.vulpi_gtk_overlay_set_child_bounds(k.parent_window, k.view, i32(nb.x), i32(nb.y),
+				i32(nb.width), i32(nb.height))
+		}
+	}
+}
+
+// add_child_webview embeds a positioned child webview inside this host window (#269).
+pub fn (mut wv LinuxWebView) add_child_webview(cfg ChildWebviewConfig, mut router ipc.Router, origin string) !ChildWebview {
+	validate_child_webview_config(cfg)!
+	assert_main_thread()!
+	if wv.closed || wv.window == nil {
+		return BackendError{
+			message: 'webview: add_child_webview called on a closed host window'
+		}
+	}
+	lbl := cfg.label.trim_space()
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[wv.view_id] or {
+		reg.mu.unlock()
+		return BackendError{
+			message: 'webview: host window state not found'
+		}
+	}
+	if lbl in st.children {
+		reg.mu.unlock()
+		return InvalidConfigError{
+			message: 'webview: duplicate child webview label "${lbl}"'
+		}
+	}
+	win_sz := if st.win_size.width > 0 && st.win_size.height > 0 {
+		st.win_size
+	} else {
+		WindowSize{
+			width:  wv.cfg.width
+			height: wv.cfg.height
+		}
+	}
+	reg.mu.unlock()
+
+	child_wv_cfg := Config{
+		title:                   lbl
+		url:                     cfg.url
+		debug:                   cfg.debug
+		max_payload_bytes:       cfg.max_payload_bytes
+		allow_remote_navigation: cfg.allow_remote_navigation
+		navigation_allowlist:    cfg.navigation_allowlist
+		custom_schemes:          cfg.custom_schemes
+		incognito:               cfg.incognito
+		data_directory:          cfg.data_directory
+		data_store_identifier:   cfg.data_store_identifier
+		proxy_url:               cfg.proxy_url
+		user_agent:              cfg.user_agent
+		zoom:                    cfg.zoom
+		zoom_hotkeys_enabled:    cfg.zoom_hotkeys_enabled
+		background_color:        cfg.background_color
+		transparent:             cfg.transparent
+		initialization_scripts:  cfg.initialization_scripts
+		permissions:             cfg.permissions
+		permission_window:       lbl
+	}
+	eff_dir := effective_data_directory(child_wv_cfg)
+	unsafe {
+		custom_ctx := C.vulpi_gtk_create_web_context_ex(eff_dir.str, c'', if cfg.incognito {
+			i32(1)
+		} else {
+			i32(0)
+		}, cfg.proxy_url.trim_space().str)
+		ctx := if custom_ctx != nil { custom_ctx } else { C.webkit_web_context_get_default() }
+		ensure_linux_protocol_registered(ctx, merge_custom_schemes(child_wv_cfg))
+		cview := C.vulpi_gtk_new_view_with_options(custom_ctx, 0, 0)
+		if cview == nil {
+			if custom_ctx != nil {
+				C.g_object_unref(custom_ctx)
+			}
+			return BackendError{
+				message: 'webview: failed to create child WebKitWebView'
+			}
+		}
+		if cfg.user_agent.trim_space() != '' {
+			C.vulpi_gtk_set_user_agent(cview, cfg.user_agent.trim_space().str)
+		}
+		if cfg.zoom > 0 {
+			C.vulpi_gtk_set_zoom(cview, cfg.zoom)
+		}
+		C.vulpi_gtk_set_zoom_hotkeys(cview, if cfg.zoom_hotkeys_enabled { i32(1) } else { i32(0) })
+		if cfg.background_color.set {
+			C.vulpi_gtk_set_view_background_color(cview, i32(cfg.background_color.r),
+				i32(cfg.background_color.g), i32(cfg.background_color.b), i32(cfg.background_color.a))
+		} else if cfg.transparent {
+			C.vulpi_gtk_set_view_background_color(cview, 0, 0, 0, 0)
+		}
+		token := generate_bridge_frame_token() or {
+			if custom_ctx != nil {
+				C.g_object_unref(custom_ctx)
+			}
+			C.gtk_widget_destroy(cview)
+			return BackendError{
+				message: err.msg()
+			}
+		}
+		child_id := register_window(false)
+		bctx := &BridgeContext{
+			view:                cview
+			router:              &router
+			perms:               cfg.permissions
+			window:              lbl
+			origin:              origin
+			enabled:             true
+			view_id:             child_id
+			max_payload_bytes:   if cfg.max_payload_bytes > 0 {
+				cfg.max_payload_bytes
+			} else {
+				ipc.default_max_message_bytes
+			}
+			eval_script_fn:      linux_eval_script_raw
+			frame_token:         token
+			require_frame_token: true
+		}
+		retain_bridge_context(child_id, bctx)
+		mgr, sig_id := install_bridge(cview, bctx, child_wv_cfg) or {
+			release_bridge_context(child_id)
+			_ = mark_window_closed(child_id)
+			if custom_ctx != nil {
+				C.g_object_unref(custom_ctx)
+			}
+			C.gtk_widget_destroy(cview)
+			return err
+		}
+		for s in cfg.initialization_scripts {
+			wrapped := wrap_init_script_for_frame(s, true)
+			C.vulpi_gtk_add_init_script(cview, wrapped.str, if s.for_all_frames {
+				i32(1)
+			} else {
+				i32(0)
+			})
+		}
+		C.vulpi_gtk_overlay_add_child(wv.window, cview, i32(cfg.bounds.x), i32(cfg.bounds.y),
+			i32(cfg.bounds.width), i32(cfg.bounds.height), if cfg.visible { i32(1) } else { i32(0) })
+		if cfg.focused {
+			C.vulpi_gtk_widget_focus(cview)
+		}
+		child := &LinuxChildWebView{
+			parent_window:   wv.window
+			parent_view_id:  wv.view_id
+			view:            cview
+			manager:         mgr
+			web_context:     custom_ctx
+			bridge_ctx:      bctx
+			signal_id:       sig_id
+			child_id:        child_id
+			lbl:             lbl
+			cfg:             cfg
+			cur_bounds:      cfg.bounds
+			initial_bounds:  cfg.bounds
+			initial_win:     win_sz
+			auto_resize_cfg: cfg.auto_resize
+			vis:             cfg.visible
+		}
+		reg.mu.lock()
+		if mut host_st := reg.guards[wv.view_id] {
+			host_st.children[lbl] = child
+		}
+		reg.mu.unlock()
+		if cfg.url != '' {
+			C.webkit_web_view_load_uri(cview, cfg.url.str)
+		}
+		return ChildWebview(child)
+	}
+}
+
+// child_webviews returns all open child webviews attached to this host window.
+pub fn (mut wv LinuxWebView) child_webviews() []ChildWebview {
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	defer { reg.mu.unlock() }
+	st := reg.guards[wv.view_id] or { return []ChildWebview{} }
+	mut out := []ChildWebview{cap: st.children.len}
+	for _, k in st.children {
+		if !k.closed {
+			out << ChildWebview(k)
+		}
+	}
+	return out
+}
+
+// remove_child_webview closes and detaches the named child webview.
+pub fn (mut wv LinuxWebView) remove_child_webview(label string) ! {
+	lbl := label.trim_space()
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[wv.view_id] or {
+		reg.mu.unlock()
+		return error('webview: unknown child webview "${lbl}"')
+	}
+	mut child := st.children[lbl] or {
+		reg.mu.unlock()
+		return error('webview: unknown child webview "${lbl}"')
+	}
+	reg.mu.unlock()
+	child.close()!
+}
+
+// focus_child_webview moves focus to `label` (or back to the primary view when empty).
+pub fn (mut wv LinuxWebView) focus_child_webview(label string) ! {
+	assert_main_thread()!
+	lbl := label.trim_space()
+	if lbl == '' {
+		if wv.view != unsafe { nil } {
+			unsafe { C.vulpi_gtk_widget_focus(wv.view) }
+		}
+		return
+	}
+	mut reg := unsafe { g_linux_registry }
+	reg.mu.lock()
+	st := reg.guards[wv.view_id] or {
+		reg.mu.unlock()
+		return error('webview: unknown child webview "${lbl}"')
+	}
+	child := st.children[lbl] or {
+		reg.mu.unlock()
+		return error('webview: unknown child webview "${lbl}"')
+	}
+	reg.mu.unlock()
+	child.focus()!
 }

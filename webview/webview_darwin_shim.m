@@ -9,6 +9,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <Network/Network.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 #include <errno.h>
@@ -68,6 +69,16 @@ typedef void (*VulpiDarwinFilterReadyCallback)(void *user_data, int ok, const ch
 
 // VulpiDarwinDndCallback notifies V of main-webview OS file drag-and-drop events.
 typedef void (*VulpiDarwinDndCallback)(void *ctx, int kind, const char * const *paths, int count, double x, double y);
+
+// Wave 5 Track 1 callbacks for cookies, browsing data, and downloads (#267, #268).
+typedef void (*VulpiDarwinCookiesCallback)(unsigned long long op_id, const char *json, const char *err_msg);
+typedef void (*VulpiDarwinVoidCallback)(unsigned long long op_id, const char *err_msg);
+typedef int (*VulpiDarwinDownloadDecideCallback)(void *ctx, const char *dl_id, const char *url,
+    const char *suggested_filename, const char *source_uri, char *dest_buf, int dest_cap);
+typedef void (*VulpiDarwinDownloadProgressCallback)(void *ctx, const char *dl_id, const char *url,
+    const char *dest, unsigned long long received, unsigned long long total);
+typedef void (*VulpiDarwinDownloadFinishedCallback)(void *ctx, const char *dl_id, const char *url,
+    const char *dest, int success, const char *err_msg);
 
 static int g_darwin_open_windows = 0;
 static NSLock *g_darwin_scheme_lock = nil;
@@ -134,27 +145,56 @@ void vulpi_darwin_open_devtools_ex(void *handle_ptr, int allow_in_release);
 @property(nonatomic, assign) void *dndCtx;
 @property(nonatomic, assign) int vulpiDragDropEnabled;
 @property(nonatomic, assign) int vulpiDevtoolsShortcutEnabled;
+@property(nonatomic, assign) int vulpiZoomHotkeysEnabled;
 @property(nonatomic, assign) void *vulpiHandlePtr;
 @property(nonatomic, assign) BOOL activeFileDrag;
 @end
 
 @implementation VulpiWKWebView
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-#ifndef VULPI_RELEASE
-	if (self.vulpiDevtoolsShortcutEnabled && event != nil && event.type == NSEventTypeKeyDown) {
+	if (event != nil && event.type == NSEventTypeKeyDown) {
 		NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-		BOOL hasCmdOpt = ((mods & (NSEventModifierFlagCommand | NSEventModifierFlagOption))
-		    == (NSEventModifierFlagCommand | NSEventModifierFlagOption));
-		BOOL noShiftCtrl = ((mods & (NSEventModifierFlagShift | NSEventModifierFlagControl)) == 0);
-		if (hasCmdOpt && noShiftCtrl) {
-			NSString *chars = [event.charactersIgnoringModifiers lowercaseString];
-			if ([chars isEqualToString:@"i"]) {
-				vulpi_darwin_open_devtools_ex(self.vulpiHandlePtr, 0);
+#ifndef VULPI_RELEASE
+		if (self.vulpiDevtoolsShortcutEnabled) {
+			BOOL hasCmdOpt = ((mods & (NSEventModifierFlagCommand | NSEventModifierFlagOption))
+			    == (NSEventModifierFlagCommand | NSEventModifierFlagOption));
+			BOOL noShiftCtrl = ((mods & (NSEventModifierFlagShift | NSEventModifierFlagControl)) == 0);
+			if (hasCmdOpt && noShiftCtrl) {
+				NSString *chars = [event.charactersIgnoringModifiers lowercaseString];
+				if ([chars isEqualToString:@"i"]) {
+					vulpi_darwin_open_devtools_ex(self.vulpiHandlePtr, 0);
+					return YES;
+				}
+			}
+		}
+#endif
+		BOOL cmdOnly = ((mods & NSEventModifierFlagCommand) != 0) &&
+		    ((mods & (NSEventModifierFlagOption | NSEventModifierFlagControl)) == 0);
+		if (cmdOnly) {
+			NSString *chars = event.charactersIgnoringModifiers;
+			BOOL isZoomIn = [chars isEqualToString:@"+"] || [chars isEqualToString:@"="];
+			BOOL isZoomOut = [chars isEqualToString:@"-"] || [chars isEqualToString:@"_"];
+			BOOL isZoomReset = [chars isEqualToString:@"0"];
+			if (isZoomIn || isZoomOut || isZoomReset) {
+				if (!self.vulpiZoomHotkeysEnabled) {
+					return YES;
+				}
+				if (@available(macOS 11.0, *)) {
+					CGFloat cur = self.pageZoom;
+					if (isZoomReset) {
+						self.pageZoom = 1.0;
+					} else if (isZoomIn) {
+						CGFloat next = cur + 0.1;
+						self.pageZoom = next > 10.0 ? 10.0 : next;
+					} else if (isZoomOut) {
+						CGFloat next = cur - 0.1;
+						self.pageZoom = next < 0.1 ? 0.1 : next;
+					}
+				}
 				return YES;
 			}
 		}
 	}
-#endif
 	return [super performKeyEquivalent:event];
 }
 - (NSPoint)vulpiPointFromSender:(id<NSDraggingInfo>)sender {
@@ -734,12 +774,21 @@ typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 - (void)trayQuit:(id)sender;
 @end
 
+#if defined(__MAC_11_3) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_11_3
+@interface VulpiDarwinNavDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate>
+#else
 @interface VulpiDarwinNavDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+#endif
 @property(nonatomic, assign) VulpiDarwinNavCallback navCallback;
 @property(nonatomic, assign) VulpiDarwinOpenPanelCallback openPanelCallback;
 @property(nonatomic, assign) VulpiDarwinPageLoadCallback pageLoadCallback;
 @property(nonatomic, assign) VulpiDarwinLoadFailedCallback loadFailedCallback;
 @property(nonatomic, assign) VulpiDarwinProcessTermCallback processTermCallback;
+@property(nonatomic, assign) VulpiDarwinDownloadDecideCallback downloadDecideCallback;
+@property(nonatomic, assign) VulpiDarwinDownloadProgressCallback downloadProgressCallback;
+@property(nonatomic, assign) VulpiDarwinDownloadFinishedCallback downloadFinishedCallback;
+@property(nonatomic, assign) WKWebView *ownerWebView;
+@property(nonatomic, retain) NSMutableDictionary<NSValue *, NSMutableDictionary *> *activeDownloads;
 @property(nonatomic, assign) void *ctx;
 @end
 
@@ -1044,11 +1093,34 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 }
 @end
 
+static unsigned long long g_darwin_dl_seq = 1;
+
 @implementation VulpiDarwinNavDelegate
+- (instancetype)init {
+	self = [super init];
+	if (self) {
+		_activeDownloads = [[NSMutableDictionary alloc] init];
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[_activeDownloads release];
+	[super dealloc];
+}
+
 - (void)webView:(WKWebView *)webView
     decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 	(void)webView;
+#if defined(__MAC_11_3) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_11_3
+	if (@available(macOS 11.3, *)) {
+		if (navigationAction.shouldPerformDownload) {
+			decisionHandler(WKNavigationActionPolicyDownload);
+			return;
+		}
+	}
+#endif
 	if (self.navCallback == NULL) {
 		decisionHandler(WKNavigationActionPolicyAllow);
 		return;
@@ -1064,16 +1136,142 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
     decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
                       decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
 	(void)webView;
-	if (self.navCallback == NULL) {
-		decisionHandler(WKNavigationResponsePolicyAllow);
+	if (self.navCallback != NULL) {
+		NSString *url = navigationResponse.response.URL.absoluteString;
+		const char *utf8 = url != nil ? [url UTF8String] : "";
+		BOOL isMain = navigationResponse.isForMainFrame;
+		int allowed = self.navCallback(self.ctx, 2, utf8 != NULL ? utf8 : "", isMain ? 0 : 1);
+		if (!allowed) {
+			decisionHandler(WKNavigationResponsePolicyCancel);
+			return;
+		}
+	}
+#if defined(__MAC_11_3) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_11_3
+	if (@available(macOS 11.3, *)) {
+		BOOL isAttachment = !navigationResponse.canShowMIMEType;
+		if (!isAttachment && [navigationResponse.response isKindOfClass:[NSHTTPURLResponse class]]) {
+			NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)navigationResponse.response;
+			NSString *cd = httpResp.allHeaderFields[@"Content-Disposition"];
+			if (cd == nil) cd = httpResp.allHeaderFields[@"content-disposition"];
+			if (cd != nil && [[cd lowercaseString] hasPrefix:@"attachment"]) {
+				isAttachment = YES;
+			}
+		}
+		if (isAttachment) {
+			decisionHandler(WKNavigationResponsePolicyDownload);
+			return;
+		}
+	}
+#endif
+	decisionHandler(WKNavigationResponsePolicyAllow);
+}
+
+#if defined(__MAC_11_3) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_11_3
+- (void)webView:(WKWebView *)webView
+    navigationAction:(WKNavigationAction *)navigationAction
+    didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+	(void)webView;
+	(void)navigationAction;
+	if (download != nil) {
+		download.delegate = self;
+	}
+}
+
+- (void)webView:(WKWebView *)webView
+    navigationResponse:(WKNavigationResponse *)navigationResponse
+     didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+	(void)webView;
+	(void)navigationResponse;
+	if (download != nil) {
+		download.delegate = self;
+	}
+}
+
+- (void)download:(WKDownload *)download
+    decideDestinationUsingResponse:(NSURLResponse *)response
+                 suggestedFilename:(NSString *)suggestedFilename
+                 completionHandler:(void (^)(NSURL * _Nullable destination))completionHandler API_AVAILABLE(macos(11.3)) {
+	if (completionHandler == nil) return;
+	if (self.downloadDecideCallback == NULL) {
+		completionHandler(nil);
 		return;
 	}
-	NSString *url = navigationResponse.response.URL.absoluteString;
-	const char *utf8 = url != nil ? [url UTF8String] : "";
-	BOOL isMain = navigationResponse.isForMainFrame;
-	int allowed = self.navCallback(self.ctx, 2, utf8 != NULL ? utf8 : "", isMain ? 0 : 1);
-	decisionHandler(allowed ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+	NSString *dlId = [NSString stringWithFormat:@"dl-mac-%llu", (unsigned long long)(g_darwin_dl_seq++)];
+	NSString *urlStr = response.URL.absoluteString;
+	if (urlStr == nil) urlStr = download.originalRequest.URL.absoluteString;
+	NSString *srcUri = self.ownerWebView != nil ? self.ownerWebView.URL.absoluteString : @"";
+	char destBuf[4096];
+	destBuf[0] = '\0';
+	int allow = self.downloadDecideCallback(self.ctx,
+	    [dlId UTF8String],
+	    urlStr != nil ? [urlStr UTF8String] : "",
+	    suggestedFilename != nil ? [suggestedFilename UTF8String] : "",
+	    srcUri != nil ? [srcUri UTF8String] : "",
+	    destBuf, (int)sizeof(destBuf));
+	if (!allow || destBuf[0] == '\0') {
+		completionHandler(nil);
+		return;
+	}
+	NSString *destStr = [NSString stringWithUTF8String:destBuf];
+	if (destStr == nil) {
+		completionHandler(nil);
+		return;
+	}
+	NSValue *key = [NSValue valueWithPointer:(const void *)download];
+	NSMutableDictionary *meta = [NSMutableDictionary dictionaryWithObjectsAndKeys:
+	    dlId, @"id",
+	    urlStr != nil ? urlStr : @"", @"url",
+	    destStr, @"dest",
+	    nil];
+	self.activeDownloads[key] = meta;
+	completionHandler([NSURL fileURLWithPath:destStr]);
 }
+
+- (void)downloadDidFinish:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+	NSValue *key = [NSValue valueWithPointer:(const void *)download];
+	NSDictionary *meta = self.activeDownloads[key];
+	if (self.downloadFinishedCallback != NULL) {
+		NSString *dlId = meta[@"id"];
+		NSString *urlStr = meta[@"url"];
+		NSString *destStr = meta[@"dest"];
+		if (self.downloadProgressCallback != NULL && download.progress != nil) {
+			unsigned long long done = (unsigned long long)download.progress.completedUnitCount;
+			unsigned long long total = (unsigned long long)download.progress.totalUnitCount;
+			self.downloadProgressCallback(self.ctx,
+			    dlId != nil ? [dlId UTF8String] : "",
+			    urlStr != nil ? [urlStr UTF8String] : "",
+			    destStr != nil ? [destStr UTF8String] : "",
+			    done, total);
+		}
+		self.downloadFinishedCallback(self.ctx,
+		    dlId != nil ? [dlId UTF8String] : "",
+		    urlStr != nil ? [urlStr UTF8String] : "",
+		    destStr != nil ? [destStr UTF8String] : "",
+		    1, "");
+	}
+	[self.activeDownloads removeObjectForKey:key];
+}
+
+- (void)download:(WKDownload *)download
+    didFailWithError:(NSError *)error
+          resumeData:(NSData *)resumeData API_AVAILABLE(macos(11.3)) {
+	(void)resumeData;
+	NSValue *key = [NSValue valueWithPointer:(const void *)download];
+	NSDictionary *meta = self.activeDownloads[key];
+	if (self.downloadFinishedCallback != NULL) {
+		NSString *dlId = meta[@"id"];
+		NSString *urlStr = meta[@"url"];
+		NSString *destStr = meta[@"dest"];
+		const char *errUtf8 = error != nil ? [error.localizedDescription UTF8String] : "download failed";
+		self.downloadFinishedCallback(self.ctx,
+		    dlId != nil ? [dlId UTF8String] : "",
+		    urlStr != nil ? [urlStr UTF8String] : "",
+		    destStr != nil ? [destStr UTF8String] : "",
+		    0, errUtf8 != NULL ? errUtf8 : "download failed");
+	}
+	[self.activeDownloads removeObjectForKey:key];
+}
+#endif
 
 - (WKWebView *)webView:(WKWebView *)webView
     createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
@@ -1751,21 +1949,59 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 	handle->resizable = opts.resizable ? 1 : 0;
 
 	WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
-	if (data_dir != NULL && data_dir[0] != '\0') {
-		SEL storeSel = NSSelectorFromString(@"dataStoreForIdentifier:");
-		Class storeCls = [WKWebsiteDataStore class];
-		if ([storeCls respondsToSelector:storeSel]) {
-			@try {
-				NSUUID *uuid = vulpi_darwin_uuid_for_string(data_dir);
-				WKWebsiteDataStore *store = [storeCls performSelector:storeSel withObject:uuid];
-				if (store != nil) {
-					config.websiteDataStore = store;
+	if (opts.incognito) {
+		config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+	} else {
+		const char *store_key = (opts.data_store_identifier != NULL && opts.data_store_identifier[0] != '\0')
+		    ? opts.data_store_identifier
+		    : data_dir;
+		if (store_key != NULL && store_key[0] != '\0') {
+			SEL storeSel = NSSelectorFromString(@"dataStoreForIdentifier:");
+			Class storeCls = [WKWebsiteDataStore class];
+			if ([storeCls respondsToSelector:storeSel]) {
+				@try {
+					NSUUID *uuid = vulpi_darwin_uuid_for_string(store_key);
+					WKWebsiteDataStore *store = [storeCls performSelector:storeSel withObject:uuid];
+					if (store != nil) {
+						config.websiteDataStore = store;
+					}
+				} @catch (NSException *ex) {
+					(void)ex;
 				}
-			} @catch (NSException *ex) {
-				(void)ex;
 			}
 		}
 	}
+#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
+	if (opts.proxy_url != NULL && opts.proxy_url[0] != '\0') {
+		if (@available(macOS 14.0, *)) {
+			NSString *pstr = [NSString stringWithUTF8String:opts.proxy_url];
+			NSURL *purl = pstr != nil ? [NSURL URLWithString:pstr] : nil;
+			if (purl != nil && purl.host != nil && [purl.host length] > 0) {
+				NSString *scheme = purl.scheme != nil ? [purl.scheme lowercaseString] : @"http";
+				int portNum = purl.port != nil ? [purl.port intValue]
+				    : ([scheme isEqualToString:@"https"] ? 443
+				        : ([scheme hasPrefix:@"socks"] ? 1080 : 8080));
+				char portBuf[16];
+				snprintf(portBuf, sizeof portBuf, "%d", portNum);
+				nw_endpoint_t ep = nw_endpoint_create_host([purl.host UTF8String], portBuf);
+				if (ep != nil) {
+					nw_proxy_config_t pcfg = nil;
+					if ([scheme hasPrefix:@"socks"]) {
+						pcfg = nw_proxy_config_create_socksv5(ep);
+					} else {
+						pcfg = nw_proxy_config_create_http_connect(ep, nil);
+					}
+					if (pcfg != nil && config.websiteDataStore != nil &&
+					    [config.websiteDataStore respondsToSelector:@selector(setProxyConfigurations:)]) {
+						config.websiteDataStore.proxyConfigurations = @[(id)pcfg];
+					}
+					if (pcfg != nil) [pcfg release];
+					[ep release];
+				}
+			}
+		}
+	}
+#endif
 	WKUserContentController *controller = [[WKUserContentController alloc] init];
 	config.userContentController = controller;
 
@@ -1864,7 +2100,19 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 	webView.dndCallback = dnd_cb;
 	webView.dndCtx = ctx;
 	webView.vulpiDragDropEnabled = drag_drop_enabled;
+	webView.vulpiZoomHotkeysEnabled = opts.zoom_hotkeys_enabled ? 1 : 0;
 	webView.vulpiHandlePtr = (void *)handle;
+	if (opts.user_agent != NULL && opts.user_agent[0] != '\0') {
+		NSString *uaStr = [NSString stringWithUTF8String:opts.user_agent];
+		if (uaStr != nil) {
+			webView.customUserAgent = uaStr;
+		}
+	}
+	if (opts.zoom > 0.0) {
+		if (@available(macOS 11.0, *)) {
+			webView.pageZoom = (CGFloat)opts.zoom;
+		}
+	}
 	// Only append NSPasteboardTypeFileURL when native OS file-drop interception
 	// is enabled. When disabled, leave WKWebView's own dragged types intact so
 	// standard HTML5 dragover/drop events with files still reach the page (#228).
@@ -1889,6 +2137,7 @@ void *vulpi_darwin_create_with_options(const char *title, int width, int height,
 	VulpiDarwinNavDelegate *navDelegate = [[VulpiDarwinNavDelegate alloc] init];
 	navDelegate.navCallback = nav_cb;
 	navDelegate.pageLoadCallback = page_load_cb;
+	navDelegate.ownerWebView = webView;
 	navDelegate.ctx = ctx;
 	handle->navDelegate = navDelegate;
 	webView.navigationDelegate = navDelegate;
@@ -3881,4 +4130,479 @@ void vulpi_darwin_set_simple_fullscreen(void *handle_ptr, int enabled) {
 		[NSApp setPresentationOptions:handle->savedPresentationOptions];
 		handle->simpleFullscreen = 0;
 	}
+}
+
+// --- Wave 5 Track 1 (#266-#269): macOS WKWebView Advanced Features ---
+
+void vulpi_darwin_set_zoom(void *handle_ptr, double factor) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil) return;
+	if (factor < 0.1) factor = 0.1;
+	if (factor > 10.0) factor = 10.0;
+	if (@available(macOS 11.0, *)) {
+		handle->webView.pageZoom = (CGFloat)factor;
+	}
+}
+
+double vulpi_darwin_get_zoom(void *handle_ptr) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil) return 1.0;
+	if (@available(macOS 11.0, *)) {
+		return (double)handle->webView.pageZoom;
+	}
+	return 1.0;
+}
+
+void vulpi_darwin_set_zoom_hotkeys(void *handle_ptr, int enabled) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil) return;
+	if ([handle->webView isKindOfClass:[VulpiWKWebView class]]) {
+		((VulpiWKWebView *)handle->webView).vulpiZoomHotkeysEnabled = enabled ? 1 : 0;
+	}
+}
+
+void vulpi_darwin_set_user_agent(void *handle_ptr, const char *ua) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil) return;
+	if (ua == NULL || ua[0] == '\0') {
+		handle->webView.customUserAgent = nil;
+		return;
+	}
+	NSString *uaStr = [NSString stringWithUTF8String:ua];
+	if (uaStr != nil) {
+		handle->webView.customUserAgent = uaStr;
+	}
+}
+
+void vulpi_darwin_add_init_script(void *handle_ptr, const char *source, int for_all_frames) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil || source == NULL || source[0] == '\0') return;
+	WKUserContentController *ucc = handle->webView.configuration.userContentController;
+	if (ucc == nil) return;
+	NSString *src = [NSString stringWithUTF8String:source];
+	if (src == nil) return;
+	WKUserScript *script = [[WKUserScript alloc]
+	    initWithSource:src
+	     injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+	  forMainFrameOnly:(for_all_frames ? NO : YES)];
+	if (script != nil) {
+		[ucc addUserScript:script];
+		[script release];
+	}
+}
+
+void vulpi_darwin_set_download_callbacks(void *handle_ptr,
+    VulpiDarwinDownloadDecideCallback decide_cb,
+    VulpiDarwinDownloadProgressCallback progress_cb,
+    VulpiDarwinDownloadFinishedCallback finished_cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->navDelegate == nil) return;
+	handle->navDelegate.downloadDecideCallback = decide_cb;
+	handle->navDelegate.downloadProgressCallback = progress_cb;
+	handle->navDelegate.downloadFinishedCallback = finished_cb;
+}
+
+static NSString *vulpi_darwin_cookies_to_json(NSArray<NSHTTPCookie *> *cookies) {
+	NSMutableArray *items = [NSMutableArray arrayWithCapacity:[cookies count]];
+	for (NSHTTPCookie *c in cookies) {
+		NSString *ss = @"lax";
+		if (@available(macOS 10.15, *)) {
+			if (c.sameSitePolicy != nil) {
+				if ([c.sameSitePolicy isEqualToString:NSHTTPCookieSameSiteStrict]) {
+					ss = @"strict";
+				} else if ([c.sameSitePolicy isEqualToString:NSHTTPCookieSameSiteLax]) {
+					ss = @"lax";
+				} else {
+					ss = @"none";
+				}
+			}
+		}
+		long long expUnix = 0;
+		if (c.expiresDate != nil) {
+			expUnix = (long long)[c.expiresDate timeIntervalSince1970];
+		}
+		NSDictionary *entry = @{
+			@"name": c.name != nil ? c.name : @"",
+			@"value": c.value != nil ? c.value : @"",
+			@"domain": c.domain != nil ? c.domain : @"",
+			@"path": c.path != nil ? c.path : @"/",
+			@"http_only": @(c.isHTTPOnly ? YES : NO),
+			@"secure": @(c.isSecure ? YES : NO),
+			@"same_site": ss,
+			@"expires": @(expUnix)
+		};
+		[items addObject:entry];
+	}
+	NSData *data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+	if (data == nil) return @"[]";
+	NSString *str = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+	return str != nil ? str : @"[]";
+}
+
+int vulpi_darwin_cookies_get_all(void *handle_ptr, unsigned long long op_id, VulpiDarwinCookiesCallback cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil || cb == NULL) return 0;
+	WKHTTPCookieStore *store = handle->webView.configuration.websiteDataStore.httpCookieStore;
+	if (store == nil) return 0;
+	[store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+		@autoreleasepool {
+			NSString *json = vulpi_darwin_cookies_to_json(cookies != nil ? cookies : @[]);
+			const char *utf8 = [json UTF8String];
+			cb(op_id, utf8 != NULL ? utf8 : "[]", "");
+		}
+	}];
+	return 1;
+}
+
+static NSHTTPCookie *vulpi_darwin_build_cookie(const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires) {
+	if (name == NULL || domain == NULL) return nil;
+	NSMutableDictionary *props = [NSMutableDictionary dictionary];
+	props[NSHTTPCookieName] = [NSString stringWithUTF8String:name];
+	props[NSHTTPCookieValue] = value != nil ? [NSString stringWithUTF8String:value] : @"";
+	props[NSHTTPCookieDomain] = [NSString stringWithUTF8String:domain];
+	props[NSHTTPCookiePath] = (path != NULL && path[0] != '\0')
+	    ? [NSString stringWithUTF8String:path] : @"/";
+	if (secure) props[NSHTTPCookieSecure] = @"TRUE";
+	if (http_only) props[@"HttpOnly"] = @"TRUE";
+	if (expires > 0) {
+		props[NSHTTPCookieExpires] = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)expires];
+	}
+	if (@available(macOS 10.15, *)) {
+		if (same_site != NULL) {
+			if (strcasecmp(same_site, "strict") == 0) {
+				props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteStrict;
+			} else if (strcasecmp(same_site, "lax") == 0) {
+				props[NSHTTPCookieSameSitePolicy] = NSHTTPCookieSameSiteLax;
+			}
+		}
+	}
+	return [NSHTTPCookie cookieWithProperties:props];
+}
+
+int vulpi_darwin_cookie_set(void *handle_ptr, const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires, unsigned long long op_id, VulpiDarwinVoidCallback cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil || cb == NULL) return 0;
+	WKHTTPCookieStore *store = handle->webView.configuration.websiteDataStore.httpCookieStore;
+	if (store == nil) return 0;
+	NSHTTPCookie *cookie = vulpi_darwin_build_cookie(name, value, domain, path, http_only, secure, same_site, expires);
+	if (cookie == nil) return 0;
+	[store setCookie:cookie completionHandler:^{
+		cb(op_id, "");
+	}];
+	return 1;
+}
+
+int vulpi_darwin_cookie_delete(void *handle_ptr, const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires, unsigned long long op_id, VulpiDarwinVoidCallback cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil || cb == NULL) return 0;
+	WKHTTPCookieStore *store = handle->webView.configuration.websiteDataStore.httpCookieStore;
+	if (store == nil) return 0;
+	NSHTTPCookie *cookie = vulpi_darwin_build_cookie(name, value, domain, path, http_only, secure, same_site, expires);
+	if (cookie == nil) return 0;
+	[store deleteCookie:cookie completionHandler:^{
+		cb(op_id, "");
+	}];
+	return 1;
+}
+
+int vulpi_darwin_clear_browsing_data(void *handle_ptr, unsigned long long op_id, VulpiDarwinVoidCallback cb) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->webView == nil || cb == NULL) return 0;
+	WKWebsiteDataStore *ds = handle->webView.configuration.websiteDataStore;
+	if (ds == nil) return 0;
+	[ds removeDataOfTypes:[WKWebsiteDataStore allWebsiteDataTypes]
+	        modifiedSince:[NSDate distantPast]
+	    completionHandler:^{
+		cb(op_id, "");
+	}];
+	return 1;
+}
+
+// --- #269: Child WebView Embedded Inside Host NSWindow ---
+
+typedef struct VulpiDarwinChildHandle {
+	NSWindow *hostWindow;
+	VulpiWKWebView *webView;
+	VulpiDarwinBridgeHandler *handler;
+	VulpiDarwinSchemeHandler *schemeHandler;
+	NSString *handlerName;
+	int closed;
+} VulpiDarwinChildHandle;
+
+static NSRect vulpi_darwin_child_frame(NSWindow *win, double x, double y, double w, double h) {
+	CGFloat ch = (win != nil && win.contentView != nil) ? win.contentView.bounds.size.height : (CGFloat)(y + h);
+	CGFloat flippedY = ch - (CGFloat)y - (CGFloat)h;
+	return NSMakeRect((CGFloat)x, flippedY, w > 1.0 ? (CGFloat)w : 1.0, h > 1.0 ? (CGFloat)h : 1.0);
+}
+
+void *vulpi_darwin_child_create(void *parent_handle_ptr, double x, double y, double w, double h,
+    int visible, int focused, int transparent, int has_bg, int bg_r, int bg_g, int bg_b, int bg_a,
+    int incognito, const char *data_dir, const char *data_store_id, const char *proxy_url,
+    const char *user_agent, double zoom, int zoom_hotkeys,
+    const char *bridge_script, const char *handler_name, const char *custom_schemes_csv,
+    int debug, int max_payload_bytes,
+    VulpiDarwinMessageCallback callback, VulpiDarwinSchemeCallback scheme_cb, void *ctx) {
+	VulpiDarwinHandle *parent = (VulpiDarwinHandle *)parent_handle_ptr;
+	if (parent == NULL || parent->closed || parent->window == nil || parent->window.contentView == nil) {
+		return NULL;
+	}
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)calloc(1, sizeof(VulpiDarwinChildHandle));
+	if (ch == NULL) return NULL;
+	ch->hostWindow = parent->window;
+
+	WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+	if (incognito) {
+		config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+	} else {
+		const char *sk = (data_store_id != NULL && data_store_id[0] != '\0') ? data_store_id : data_dir;
+		if (sk != NULL && sk[0] != '\0') {
+			SEL storeSel = NSSelectorFromString(@"dataStoreForIdentifier:");
+			Class storeCls = [WKWebsiteDataStore class];
+			if ([storeCls respondsToSelector:storeSel]) {
+				@try {
+					NSUUID *uuid = vulpi_darwin_uuid_for_string(sk);
+					WKWebsiteDataStore *store = [storeCls performSelector:storeSel withObject:uuid];
+					if (store != nil) config.websiteDataStore = store;
+				} @catch (NSException *ex) { (void)ex; }
+			}
+		}
+	}
+#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
+	if (proxy_url != NULL && proxy_url[0] != '\0') {
+		if (@available(macOS 14.0, *)) {
+			NSString *pstr = [NSString stringWithUTF8String:proxy_url];
+			NSURL *purl = pstr != nil ? [NSURL URLWithString:pstr] : nil;
+			if (purl != nil && purl.host != nil && [purl.host length] > 0) {
+				NSString *scheme = purl.scheme != nil ? [purl.scheme lowercaseString] : @"http";
+				int portNum = purl.port != nil ? [purl.port intValue]
+				    : ([scheme isEqualToString:@"https"] ? 443 : ([scheme hasPrefix:@"socks"] ? 1080 : 8080));
+				char portBuf[16];
+				snprintf(portBuf, sizeof portBuf, "%d", portNum);
+				nw_endpoint_t ep = nw_endpoint_create_host([purl.host UTF8String], portBuf);
+				if (ep != nil) {
+					nw_proxy_config_t pcfg = [scheme hasPrefix:@"socks"]
+					    ? nw_proxy_config_create_socksv5(ep)
+					    : nw_proxy_config_create_http_connect(ep, nil);
+					if (pcfg != nil && config.websiteDataStore != nil &&
+					    [config.websiteDataStore respondsToSelector:@selector(setProxyConfigurations:)]) {
+						config.websiteDataStore.proxyConfigurations = @[(id)pcfg];
+					}
+					if (pcfg != nil) [pcfg release];
+					[ep release];
+				}
+			}
+		}
+	}
+#else
+	(void)proxy_url;
+#endif
+	WKUserContentController *ucc = [[WKUserContentController alloc] init];
+	config.userContentController = ucc;
+
+	VulpiDarwinBridgeHandler *handler = [[VulpiDarwinBridgeHandler alloc] init];
+	handler.callback = callback;
+	handler.ctx = ctx;
+	handler.maxPayloadBytes = max_payload_bytes;
+	ch->handler = handler;
+	NSString *hname = (handler_name != NULL && handler_name[0] != '\0')
+	    ? [NSString stringWithUTF8String:handler_name] : @"vulpi";
+	ch->handlerName = [hname retain];
+	[ucc addScriptMessageHandlerWithReply:handler contentWorld:[WKContentWorld pageWorld] name:hname];
+
+	if (scheme_cb != NULL) {
+		VulpiDarwinSchemeHandler *sh = [[VulpiDarwinSchemeHandler alloc] init];
+		sh.schemeCallback = scheme_cb;
+		sh.ctx = ctx;
+		ch->schemeHandler = sh;
+		NSString *csv = (custom_schemes_csv != NULL && custom_schemes_csv[0] != '\0')
+		    ? [NSString stringWithUTF8String:custom_schemes_csv] : @"vulpi";
+		NSArray<NSString *> *parts = [csv componentsSeparatedByString:@","];
+		NSMutableSet<NSString *> *seen = [NSMutableSet set];
+		for (NSString *rawScheme in parts) {
+			NSString *s = [[rawScheme stringByTrimmingCharactersInSet:
+			    [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+			if ([s length] == 0 || [seen containsObject:s]) continue;
+			[seen addObject:s];
+			[config setURLSchemeHandler:sh forURLScheme:s];
+		}
+		if (![seen containsObject:@"vulpi"]) {
+			[config setURLSchemeHandler:sh forURLScheme:@"vulpi"];
+		}
+	}
+	if (bridge_script != NULL && bridge_script[0] != '\0') {
+		NSString *src = [NSString stringWithUTF8String:bridge_script];
+		if (src != nil) {
+			WKUserScript *us = [[WKUserScript alloc]
+			    initWithSource:src
+			     injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+			  forMainFrameOnly:YES];
+			[ucc addUserScript:us];
+			[us release];
+		}
+	}
+	[ucc release];
+
+#ifndef VULPI_RELEASE
+	if (debug) {
+		@try { [config.preferences setValue:@YES forKey:@"developerExtrasEnabled"]; }
+		@catch (NSException *ex) { (void)ex; }
+	}
+#else
+	(void)debug;
+#endif
+	NSRect frame = vulpi_darwin_child_frame(parent->window, x, y, w, h);
+	VulpiWKWebView *wv = [[VulpiWKWebView alloc] initWithFrame:frame configuration:config];
+	[config release];
+	if (wv == nil) {
+		if (ch->schemeHandler != nil) [ch->schemeHandler release];
+		if (ch->handlerName != nil) [ch->handlerName release];
+		[handler release];
+		free(ch);
+		return NULL;
+	}
+	ch->webView = wv;
+	wv.vulpiZoomHotkeysEnabled = zoom_hotkeys ? 1 : 0;
+	if (user_agent != NULL && user_agent[0] != '\0') {
+		NSString *ua = [NSString stringWithUTF8String:user_agent];
+		if (ua != nil) wv.customUserAgent = ua;
+	}
+	if (zoom > 0.0) {
+		if (@available(macOS 11.0, *)) wv.pageZoom = (CGFloat)zoom;
+	}
+	if (transparent) {
+		@try { [wv setValue:@NO forKey:@"drawsBackground"]; }
+		@catch (NSException *ex) { (void)ex; }
+	} else if (has_bg) {
+		@try {
+			if (@available(macOS 12.0, *)) {
+				wv.underPageBackgroundColor = [NSColor colorWithSRGBRed:bg_r / 255.0
+				    green:bg_g / 255.0 blue:bg_b / 255.0 alpha:bg_a / 255.0];
+			}
+		} @catch (NSException *ex) { (void)ex; }
+	}
+	wv.hidden = visible ? NO : YES;
+	[parent->window.contentView addSubview:wv];
+	if (focused) {
+		[parent->window makeFirstResponder:wv];
+	}
+	return (void *)ch;
+}
+
+void vulpi_darwin_child_add_init_script(void *child_ptr, const char *source, int for_all_frames) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil || source == NULL || source[0] == '\0') return;
+	WKUserContentController *ucc = ch->webView.configuration.userContentController;
+	if (ucc == nil) return;
+	NSString *src = [NSString stringWithUTF8String:source];
+	if (src == nil) return;
+	WKUserScript *us = [[WKUserScript alloc]
+	    initWithSource:src
+	     injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+	  forMainFrameOnly:(for_all_frames ? NO : YES)];
+	if (us != nil) {
+		[ucc addUserScript:us];
+		[us release];
+	}
+}
+
+void vulpi_darwin_child_navigate(void *child_ptr, const char *url) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil || url == NULL) return;
+	NSString *u = [NSString stringWithUTF8String:url];
+	NSURL *nsu = u != nil ? [NSURL URLWithString:u] : nil;
+	if (nsu != nil) {
+		[ch->webView loadRequest:[NSURLRequest requestWithURL:nsu]];
+	}
+}
+
+void vulpi_darwin_child_eval(void *child_ptr, const char *script) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil || script == NULL) return;
+	NSString *s = [NSString stringWithUTF8String:script];
+	if (s != nil) {
+		[ch->webView evaluateJavaScript:s completionHandler:nil];
+	}
+}
+
+void vulpi_darwin_child_set_bounds(void *child_ptr, double x, double y, double w, double h) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil) return;
+	ch->webView.frame = vulpi_darwin_child_frame(ch->hostWindow, x, y, w, h);
+}
+
+void vulpi_darwin_child_focus(void *child_ptr) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil || ch->hostWindow == nil) return;
+	[ch->hostWindow makeFirstResponder:ch->webView];
+}
+
+int vulpi_darwin_child_is_focused(void *child_ptr) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil || ch->hostWindow == nil) return 0;
+	NSResponder *fr = ch->hostWindow.firstResponder;
+	if (fr == ch->webView) return 1;
+	if ([fr isKindOfClass:[NSView class]] && [(NSView *)fr isDescendantOf:ch->webView]) return 1;
+	return 0;
+}
+
+void vulpi_darwin_child_set_visible(void *child_ptr, int visible) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil) return;
+	ch->webView.hidden = visible ? NO : YES;
+}
+
+void vulpi_darwin_child_set_zoom(void *child_ptr, double factor) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil) return;
+	if (@available(macOS 11.0, *)) ch->webView.pageZoom = (CGFloat)factor;
+}
+
+double vulpi_darwin_child_get_zoom(void *child_ptr) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil) return 1.0;
+	if (@available(macOS 11.0, *)) return (double)ch->webView.pageZoom;
+	return 1.0;
+}
+
+void vulpi_darwin_child_set_background_color(void *child_ptr, int r, int g, int b, int a) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed || ch->webView == nil) return;
+	@try {
+		if (@available(macOS 12.0, *)) {
+			ch->webView.underPageBackgroundColor = [NSColor colorWithSRGBRed:r / 255.0
+			    green:g / 255.0 blue:b / 255.0 alpha:a / 255.0];
+		}
+	} @catch (NSException *ex) { (void)ex; }
+}
+
+void vulpi_darwin_child_destroy(void *child_ptr) {
+	VulpiDarwinChildHandle *ch = (VulpiDarwinChildHandle *)child_ptr;
+	if (ch == NULL || ch->closed) return;
+	ch->closed = 1;
+	if (ch->webView != nil) {
+		if (ch->handlerName != nil && ch->webView.configuration.userContentController != nil) {
+			[ch->webView.configuration.userContentController
+			    removeScriptMessageHandlerForName:ch->handlerName
+			                         contentWorld:[WKContentWorld pageWorld]];
+		}
+		[ch->webView removeFromSuperview];
+		[ch->webView release];
+		ch->webView = nil;
+	}
+	if (ch->schemeHandler != nil) { [ch->schemeHandler release]; ch->schemeHandler = nil; }
+	if (ch->handlerName != nil) { [ch->handlerName release]; ch->handlerName = nil; }
+	if (ch->handler != nil) { [ch->handler release]; ch->handler = nil; }
+	free(ch);
+}
+
+void vulpi_darwin_focus_primary_webview(void *handle_ptr) {
+	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
+	if (handle == NULL || handle->closed || handle->window == nil || handle->webView == nil) return;
+	[handle->window makeFirstResponder:handle->webView];
 }

@@ -439,6 +439,30 @@ pub:
 	on_theme_changed ?fn (window_id int, theme WindowTheme)
 	// on_window_destroyed is invoked when the native window is destroyed.
 	on_window_destroyed ?fn (window_id int)
+	// zoom sets the initial webview page zoom scale factor (`0` = default 1.0, valid range 0.1..10.0).
+	zoom f64
+	// zoom_hotkeys_enabled enables Ctrl/Cmd +/-/0 zoom keyboard shortcuts (default true).
+	zoom_hotkeys_enabled bool = true
+	// user_agent optionally overrides the webview User-Agent header string.
+	user_agent string
+	// initialization_scripts lists JavaScript snippets executed at document start on
+	// every navigation, strictly after `window.__vulpi__` is installed and frozen.
+	initialization_scripts []InitScript
+	// incognito creates an ephemeral non-persistent browser session that leaves no
+	// cookies or site storage on disk after exit.
+	incognito bool
+	// data_directory overrides the persistent profile data directory (alias for `data_dir`).
+	data_directory string
+	// data_store_identifier selects an isolated persistent profile/data store identifier.
+	data_store_identifier string
+	// proxy_url routes webview page traffic through an HTTP/HTTPS/SOCKS proxy URL.
+	proxy_url string
+	// on_download intercepts `<a download>`, blob URL, and attachment downloads (#268).
+	on_download ?DownloadHandlerFn
+	// on_download_event observes download requested, progress, and finished events (#268).
+	on_download_event ?DownloadEventFn
+	// on_new_window answers `window.open` / `target=_blank` popup requests (#268).
+	on_new_window ?NewWindowHandlerFn
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
@@ -484,6 +508,7 @@ pub const bridge_script_source = '(function () {
   var listeners = Object.create(null);
   var pending = new Map();
   var maxPayloadBytes = (typeof window.__vulpi_max_payload_bytes__ === "number" && window.__vulpi_max_payload_bytes__ > 0) ? window.__vulpi_max_payload_bytes__ : 1048576;
+  var capturedFrameToken = typeof window.__vulpi_frame_token__ === "string" ? window.__vulpi_frame_token__ : "";
   var commandLimits = Object.create(null);
   function applyCommandLimits(raw) {
     var next = Object.create(null);
@@ -500,6 +525,8 @@ pub const bridge_script_source = '(function () {
     commandLimits = next;
   }
   applyCommandLimits(window.__vulpi_command_limits__);
+  try { delete window.__vulpi_max_payload_bytes__; } catch (_e) {}
+  try { delete window.__vulpi_command_limits__; } catch (_e) {}
   function limitForCommand(cmd) {
     if (typeof cmd === "string" && typeof commandLimits[cmd] === "number" && commandLimits[cmd] > 0) {
       return commandLimits[cmd];
@@ -1158,7 +1185,7 @@ pub const bridge_script_source = '(function () {
       }
     });
   }
-  window.__vulpi__ = Object.freeze({
+  var __bridgeObj = Object.freeze({
     invoke: invoke,
     invokeBinary: invokeBinary,
     readResponseBytes: readResponseBytes,
@@ -1167,11 +1194,21 @@ pub const bridge_script_source = '(function () {
     listenChannel: listenChannel,
     emit: emit,
     limits: limits,
-    frameToken: typeof window.__vulpi_frame_token__ === "string" ? window.__vulpi_frame_token__ : "",
+    frameToken: capturedFrameToken || (typeof window.__vulpi_frame_token__ === "string" ? window.__vulpi_frame_token__ : ""),
     _setCommandLimits: applyCommandLimits,
     _resolve: _resolve,
     _reject: _reject
   });
+  try {
+    Object.defineProperty(window, "__vulpi__", {
+      value: __bridgeObj,
+      writable: false,
+      configurable: false,
+      enumerable: true
+    });
+  } catch (_defErr) {
+    window.__vulpi__ = __bridgeObj;
+  }
   installDragRegions();
   startEventStream();
 })();
@@ -1765,10 +1802,20 @@ pub fn (cfg Config) validate() ! {
 			}
 		}
 	}
-	if cfg.data_dir.contains('\0') || cfg.cache_dir.contains('\0') || cfg.icon_path.contains('\0') {
+	if cfg.data_dir.contains('\0') || cfg.cache_dir.contains('\0') || cfg.icon_path.contains('\0')
+		|| cfg.data_directory.contains('\0') {
 		return InvalidConfigError{
 			message: 'webview: paths must not contain null bytes'
 		}
+	}
+	if cfg.zoom != 0 {
+		validate_zoom_factor(cfg.zoom)!
+	}
+	validate_user_agent(cfg.user_agent)!
+	validate_proxy_url(cfg.proxy_url)!
+	validate_data_store_identifier(cfg.data_store_identifier)!
+	for s in cfg.initialization_scripts {
+		validate_init_script(s)!
 	}
 	if cfg.icon_rgba.len > 0 {
 		if cfg.icon_width <= 0 || cfg.icon_height <= 0 || cfg.icon_width > 4096

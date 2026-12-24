@@ -2711,4 +2711,710 @@ static void vulpi_gtk_set_visible_on_all_workspaces(void *win_ptr, int visible) 
     else gtk_window_unstick(GTK_WINDOW(win_ptr));
 }
 
+// --- Wave 5 Track 1 (#266-#269): Zoom, UA, Init Scripts, Incognito, Proxy, Cookies, Downloads, Multi-WebView ---
+
+static void vulpi_gtk_apply_proxy_settings(WebKitWebsiteDataManager *mgr, const char *proxy_url) {
+    if (mgr == NULL || proxy_url == NULL || proxy_url[0] == '\0') return;
+#if WEBKIT_CHECK_VERSION(2, 32, 0)
+    WebKitNetworkProxySettings *ps = webkit_network_proxy_settings_new(proxy_url, NULL);
+    if (ps != NULL) {
+        webkit_website_data_manager_set_network_proxy_settings(mgr,
+            WEBKIT_NETWORK_PROXY_MODE_CUSTOM, ps);
+        webkit_network_proxy_settings_free(ps);
+    }
+#else
+    (void)mgr;
+    (void)proxy_url;
+#endif
+}
+
+static void *vulpi_gtk_create_web_context_ex(const char *data_dir, const char *cache_dir,
+    int incognito, const char *proxy_url) {
+    gboolean has_data = (!incognito && data_dir != NULL && data_dir[0] != '\0');
+    gboolean has_cache = (!incognito && cache_dir != NULL && cache_dir[0] != '\0');
+    gboolean has_proxy = (proxy_url != NULL && proxy_url[0] != '\0');
+    if (incognito) {
+        WebKitWebContext *ctx = webkit_web_context_new_ephemeral();
+        if (ctx != NULL && has_proxy) {
+            WebKitWebsiteDataManager *dm = webkit_web_context_get_website_data_manager(ctx);
+            vulpi_gtk_apply_proxy_settings(dm, proxy_url);
+        }
+        return (void *)ctx;
+    }
+    if (!has_data && !has_cache && !has_proxy) {
+        return NULL;
+    }
+    WebKitWebsiteDataManager *mgr = NULL;
+    if (has_data && has_cache) {
+        mgr = webkit_website_data_manager_new(
+            "base-data-directory", data_dir,
+            "base-cache-directory", cache_dir,
+            NULL);
+    } else if (has_data) {
+        mgr = webkit_website_data_manager_new(
+            "base-data-directory", data_dir,
+            NULL);
+    } else if (has_cache) {
+        mgr = webkit_website_data_manager_new(
+            "base-cache-directory", cache_dir,
+            NULL);
+    } else {
+        mgr = webkit_website_data_manager_new(NULL);
+    }
+    if (mgr == NULL) {
+        return NULL;
+    }
+    if (has_proxy) {
+        vulpi_gtk_apply_proxy_settings(mgr, proxy_url);
+    }
+    WebKitWebContext *ctx = webkit_web_context_new_with_website_data_manager(mgr);
+    g_object_unref(mgr);
+    return (void *)ctx;
+}
+
+static void vulpi_gtk_set_zoom(void *view_ptr, double factor) {
+    if (view_ptr == NULL) return;
+    if (factor < 0.1) factor = 0.1;
+    if (factor > 10.0) factor = 10.0;
+    webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(view_ptr), (gdouble)factor);
+}
+
+static double vulpi_gtk_get_zoom(void *view_ptr) {
+    if (view_ptr == NULL) return 1.0;
+    return (double)webkit_web_view_get_zoom_level(WEBKIT_WEB_VIEW(view_ptr));
+}
+
+static gboolean vulpi_gtk_zoom_key_cb(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
+    (void)user_data;
+    if (widget == NULL || ev == NULL) return FALSE;
+    int enabled = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "vulpi-zoom-hotkeys"));
+    guint mods = ev->state & gtk_accelerator_get_default_mod_mask();
+    if ((mods & GDK_CONTROL_MASK) == 0 || (mods & GDK_MOD1_MASK) != 0) {
+        return FALSE;
+    }
+    guint k = ev->keyval;
+    gboolean is_in = (k == GDK_KEY_plus || k == GDK_KEY_equal || k == GDK_KEY_KP_Add);
+    gboolean is_out = (k == GDK_KEY_minus || k == GDK_KEY_underscore || k == GDK_KEY_KP_Subtract);
+    gboolean is_reset = (k == GDK_KEY_0 || k == GDK_KEY_KP_0);
+    if (!is_in && !is_out && !is_reset) {
+        return FALSE;
+    }
+    if (!enabled) {
+        return TRUE;
+    }
+    gdouble cur = webkit_web_view_get_zoom_level(WEBKIT_WEB_VIEW(widget));
+    if (is_reset) {
+        webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(widget), 1.0);
+    } else if (is_in) {
+        gdouble next = cur + 0.1;
+        if (next > 10.0) next = 10.0;
+        webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(widget), next);
+    } else if (is_out) {
+        gdouble next = cur - 0.1;
+        if (next < 0.1) next = 0.1;
+        webkit_web_view_set_zoom_level(WEBKIT_WEB_VIEW(widget), next);
+    }
+    return TRUE;
+}
+
+static void vulpi_gtk_set_zoom_hotkeys(void *view_ptr, int enabled) {
+    if (view_ptr == NULL) return;
+    g_object_set_data(G_OBJECT(view_ptr), "vulpi-zoom-hotkeys", GINT_TO_POINTER(enabled ? 1 : 0));
+    if (g_object_get_data(G_OBJECT(view_ptr), "vulpi-zoom-hotkeys-wired") == NULL) {
+        g_object_set_data(G_OBJECT(view_ptr), "vulpi-zoom-hotkeys-wired", GINT_TO_POINTER(1));
+        g_signal_connect(G_OBJECT(view_ptr), "key-press-event",
+            G_CALLBACK(vulpi_gtk_zoom_key_cb), NULL);
+    }
+}
+
+static void vulpi_gtk_set_user_agent(void *view_ptr, const char *ua) {
+    if (view_ptr == NULL) return;
+    WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(view_ptr));
+    if (settings == NULL) return;
+    webkit_settings_set_user_agent(settings, (ua != NULL && ua[0] != '\0') ? ua : NULL);
+}
+
+static void vulpi_gtk_add_init_script(void *view_ptr, const char *source, int for_all_frames) {
+    if (view_ptr == NULL || source == NULL || source[0] == '\0') return;
+    WebKitUserContentManager *mgr = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(view_ptr));
+    if (mgr == NULL) return;
+    WebKitUserContentInjectedFrames frames = for_all_frames
+        ? WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES
+        : WEBKIT_USER_CONTENT_INJECT_TOP_FRAME;
+    WebKitUserScript *script = webkit_user_script_new(source, frames,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    if (script != NULL) {
+        webkit_user_content_manager_add_script(mgr, script);
+        webkit_user_script_unref(script);
+    }
+}
+
+static void vulpi_gtk_set_view_background_color(void *view_ptr, int r, int g, int b, int a) {
+    if (view_ptr == NULL) return;
+    GdkRGBA bg = { (double)r / 255.0, (double)g / 255.0, (double)b / 255.0, (double)a / 255.0 };
+    webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(view_ptr), &bg);
+}
+
+// --- #267: Asynchronous Cookies & Browsing Data (WebKitGTK 4.1 / libsoup-3.0) ---
+
+typedef void (*VulpiLinuxCookiesCb)(unsigned long long op_id, const char *json, const char *err_msg);
+typedef void (*VulpiLinuxVoidCb)(unsigned long long op_id, const char *err_msg);
+
+static void vulpi_gtk_append_json_escaped(GString *out, const char *s) {
+    g_string_append_c(out, '"');
+    if (s != NULL) {
+        for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; ++p) {
+            unsigned char ch = *p;
+            if (ch == '"') g_string_append(out, "\\\"");
+            else if (ch == '\\') g_string_append(out, "\\\\");
+            else if (ch == '\b') g_string_append(out, "\\b");
+            else if (ch == '\f') g_string_append(out, "\\f");
+            else if (ch == '\n') g_string_append(out, "\\n");
+            else if (ch == '\r') g_string_append(out, "\\r");
+            else if (ch == '\t') g_string_append(out, "\\t");
+            else if (ch < 0x20) g_string_append_printf(out, "\\u%04x", (unsigned int)ch);
+            else g_string_append_c(out, (char)ch);
+        }
+    }
+    g_string_append_c(out, '"');
+}
+
+static char *vulpi_gtk_soup_cookies_to_json(GList *cookies) {
+    GString *out = g_string_new("[");
+    gboolean first = TRUE;
+    for (GList *l = cookies; l != NULL; l = l->next) {
+        SoupCookie *c = (SoupCookie *)l->data;
+        if (c == NULL) continue;
+        if (!first) g_string_append_c(out, ',');
+        first = FALSE;
+        const char *name = soup_cookie_get_name(c);
+        const char *val = soup_cookie_get_value(c);
+        const char *dom = soup_cookie_get_domain(c);
+        const char *path = soup_cookie_get_path(c);
+        gboolean http_only = soup_cookie_get_http_only(c);
+        gboolean secure = soup_cookie_get_secure(c);
+        SoupSameSitePolicy ss = soup_cookie_get_same_site_policy(c);
+        const char *ss_str = "lax";
+        if (ss == SOUP_SAME_SITE_POLICY_STRICT) ss_str = "strict";
+        else if (ss == SOUP_SAME_SITE_POLICY_NONE) ss_str = "none";
+        gint64 exp_unix = 0;
+        GDateTime *dt = soup_cookie_get_expires(c);
+        if (dt != NULL) {
+            exp_unix = g_date_time_to_unix(dt);
+        }
+        g_string_append(out, "{\"name\":");
+        vulpi_gtk_append_json_escaped(out, name ? name : "");
+        g_string_append(out, ",\"value\":");
+        vulpi_gtk_append_json_escaped(out, val ? val : "");
+        g_string_append(out, ",\"domain\":");
+        vulpi_gtk_append_json_escaped(out, dom ? dom : "");
+        g_string_append(out, ",\"path\":");
+        vulpi_gtk_append_json_escaped(out, path ? path : "/");
+        g_string_append_printf(out, ",\"http_only\":%s,\"secure\":%s,\"same_site\":\"%s\",\"expires\":%lld}",
+            http_only ? "true" : "false",
+            secure ? "true" : "false",
+            ss_str,
+            (long long)exp_unix);
+    }
+    g_string_append_c(out, ']');
+    return g_string_free(out, FALSE);
+}
+
+typedef struct {
+    unsigned long long op_id;
+    VulpiLinuxCookiesCb cb;
+    gboolean all_cookies;
+} VulpiGtkCookiesOp;
+
+typedef struct {
+    unsigned long long op_id;
+    VulpiLinuxVoidCb cb;
+    int kind; // 0=add, 1=delete, 2=clear
+} VulpiGtkVoidOp;
+
+static void vulpi_gtk_cookies_done_cb(GObject *src, GAsyncResult *res, gpointer user_data) {
+    VulpiGtkCookiesOp *op = (VulpiGtkCookiesOp *)user_data;
+    if (op == NULL) return;
+    GError *gerr = NULL;
+    GList *list = NULL;
+    if (op->all_cookies) {
+        typedef GList *(*GetAllFinishFn)(WebKitCookieManager *, GAsyncResult *, GError **);
+        GetAllFinishFn fin_fn = NULL;
+        void *self = dlopen(NULL, RTLD_LAZY);
+        if (self != NULL) {
+            *(void **)(&fin_fn) = dlsym(self, "webkit_cookie_manager_get_all_cookies_finish");
+        }
+        if (fin_fn != NULL) {
+            list = fin_fn(WEBKIT_COOKIE_MANAGER(src), res, &gerr);
+        }
+    } else {
+        list = webkit_cookie_manager_get_cookies_finish(WEBKIT_COOKIE_MANAGER(src), res, &gerr);
+    }
+    if (gerr != NULL) {
+        if (op->cb != NULL) {
+            op->cb(op->op_id, "[]", gerr->message ? gerr->message : "cookie query failed");
+        }
+        g_error_free(gerr);
+        g_free(op);
+        return;
+    }
+    char *json = vulpi_gtk_soup_cookies_to_json(list);
+    if (list != NULL) {
+        g_list_free_full(list, (GDestroyNotify)soup_cookie_free);
+    }
+    if (op->cb != NULL) {
+        op->cb(op->op_id, json ? json : "[]", "");
+    }
+    g_free(json);
+    g_free(op);
+}
+
+static void vulpi_gtk_void_done_cb(GObject *src, GAsyncResult *res, gpointer user_data) {
+    VulpiGtkVoidOp *op = (VulpiGtkVoidOp *)user_data;
+    if (op == NULL) return;
+    GError *gerr = NULL;
+    if (op->kind == 0) {
+        webkit_cookie_manager_add_cookie_finish(WEBKIT_COOKIE_MANAGER(src), res, &gerr);
+    } else if (op->kind == 1) {
+        webkit_cookie_manager_delete_cookie_finish(WEBKIT_COOKIE_MANAGER(src), res, &gerr);
+    } else {
+        webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(src), res, &gerr);
+    }
+    if (gerr != NULL) {
+        if (op->cb != NULL) {
+            op->cb(op->op_id, gerr->message ? gerr->message : "storage operation failed");
+        }
+        g_error_free(gerr);
+    } else if (op->cb != NULL) {
+        op->cb(op->op_id, "");
+    }
+    g_free(op);
+}
+
+static WebKitWebsiteDataManager *vulpi_gtk_data_manager_for_view(void *view_ptr) {
+    if (view_ptr == NULL) return NULL;
+    WebKitWebsiteDataManager *dm = webkit_web_view_get_website_data_manager(WEBKIT_WEB_VIEW(view_ptr));
+    if (dm != NULL) return dm;
+    WebKitWebContext *ctx = webkit_web_view_get_context(WEBKIT_WEB_VIEW(view_ptr));
+    return ctx != NULL ? webkit_web_context_get_website_data_manager(ctx) : NULL;
+}
+
+static int vulpi_gtk_cookies_get_all(void *view_ptr, unsigned long long op_id, VulpiLinuxCookiesCb cb) {
+    WebKitWebsiteDataManager *dm = vulpi_gtk_data_manager_for_view(view_ptr);
+    if (dm == NULL || cb == NULL) return 0;
+    WebKitCookieManager *cm = webkit_website_data_manager_get_cookie_manager(dm);
+    if (cm == NULL) return 0;
+    typedef void (*GetAllFn)(WebKitCookieManager *, GCancellable *, GAsyncReadyCallback, gpointer);
+    GetAllFn get_all = NULL;
+    void *self = dlopen(NULL, RTLD_LAZY);
+    if (self != NULL) {
+        *(void **)(&get_all) = dlsym(self, "webkit_cookie_manager_get_all_cookies");
+    }
+    VulpiGtkCookiesOp *op = g_new0(VulpiGtkCookiesOp, 1);
+    op->op_id = op_id;
+    op->cb = cb;
+    if (get_all != NULL) {
+        op->all_cookies = TRUE;
+        get_all(cm, NULL, vulpi_gtk_cookies_done_cb, op);
+    } else {
+        op->all_cookies = FALSE;
+        const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(view_ptr));
+        webkit_cookie_manager_get_cookies(cm, (uri && uri[0]) ? uri : "https://localhost/",
+            NULL, vulpi_gtk_cookies_done_cb, op);
+    }
+    return 1;
+}
+
+static int vulpi_gtk_cookies_get_for_url(void *view_ptr, const char *url,
+    unsigned long long op_id, VulpiLinuxCookiesCb cb) {
+    WebKitWebsiteDataManager *dm = vulpi_gtk_data_manager_for_view(view_ptr);
+    if (dm == NULL || url == NULL || url[0] == '\0' || cb == NULL) return 0;
+    WebKitCookieManager *cm = webkit_website_data_manager_get_cookie_manager(dm);
+    if (cm == NULL) return 0;
+    VulpiGtkCookiesOp *op = g_new0(VulpiGtkCookiesOp, 1);
+    op->op_id = op_id;
+    op->cb = cb;
+    op->all_cookies = FALSE;
+    webkit_cookie_manager_get_cookies(cm, url, NULL, vulpi_gtk_cookies_done_cb, op);
+    return 1;
+}
+
+static SoupCookie *vulpi_gtk_build_soup_cookie(const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires) {
+    const char *p = (path != NULL && path[0] != '\0') ? path : "/";
+    int max_age = -1;
+    SoupCookie *c = soup_cookie_new(name, value ? value : "", domain, p, max_age);
+    if (c == NULL) return NULL;
+    soup_cookie_set_http_only(c, http_only != 0 ? TRUE : FALSE);
+    soup_cookie_set_secure(c, secure != 0 ? TRUE : FALSE);
+    if (same_site != NULL) {
+        if (g_ascii_strcasecmp(same_site, "strict") == 0) {
+            soup_cookie_set_same_site_policy(c, SOUP_SAME_SITE_POLICY_STRICT);
+        } else if (g_ascii_strcasecmp(same_site, "none") == 0) {
+            soup_cookie_set_same_site_policy(c, SOUP_SAME_SITE_POLICY_NONE);
+        } else {
+            soup_cookie_set_same_site_policy(c, SOUP_SAME_SITE_POLICY_LAX);
+        }
+    }
+    if (expires > 0) {
+        GDateTime *dt = g_date_time_new_from_unix_utc((gint64)expires);
+        if (dt != NULL) {
+            soup_cookie_set_expires(c, dt);
+            g_date_time_unref(dt);
+        }
+    }
+    return c;
+}
+
+static int vulpi_gtk_cookie_set(void *view_ptr, const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires, unsigned long long op_id, VulpiLinuxVoidCb cb) {
+    WebKitWebsiteDataManager *dm = vulpi_gtk_data_manager_for_view(view_ptr);
+    if (dm == NULL || cb == NULL) return 0;
+    WebKitCookieManager *cm = webkit_website_data_manager_get_cookie_manager(dm);
+    if (cm == NULL) return 0;
+    SoupCookie *c = vulpi_gtk_build_soup_cookie(name, value, domain, path, http_only, secure, same_site, expires);
+    if (c == NULL) return 0;
+    VulpiGtkVoidOp *op = g_new0(VulpiGtkVoidOp, 1);
+    op->op_id = op_id;
+    op->cb = cb;
+    op->kind = 0;
+    webkit_cookie_manager_add_cookie(cm, c, NULL, vulpi_gtk_void_done_cb, op);
+    soup_cookie_free(c);
+    return 1;
+}
+
+static int vulpi_gtk_cookie_delete(void *view_ptr, const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires, unsigned long long op_id, VulpiLinuxVoidCb cb) {
+    WebKitWebsiteDataManager *dm = vulpi_gtk_data_manager_for_view(view_ptr);
+    if (dm == NULL || cb == NULL) return 0;
+    WebKitCookieManager *cm = webkit_website_data_manager_get_cookie_manager(dm);
+    if (cm == NULL) return 0;
+    SoupCookie *c = vulpi_gtk_build_soup_cookie(name, value, domain, path, http_only, secure, same_site, expires);
+    if (c == NULL) return 0;
+    VulpiGtkVoidOp *op = g_new0(VulpiGtkVoidOp, 1);
+    op->op_id = op_id;
+    op->cb = cb;
+    op->kind = 1;
+    webkit_cookie_manager_delete_cookie(cm, c, NULL, vulpi_gtk_void_done_cb, op);
+    soup_cookie_free(c);
+    return 1;
+}
+
+static int vulpi_gtk_clear_browsing_data(void *view_ptr, unsigned long long op_id, VulpiLinuxVoidCb cb) {
+    WebKitWebsiteDataManager *dm = vulpi_gtk_data_manager_for_view(view_ptr);
+    if (dm == NULL || cb == NULL) return 0;
+    VulpiGtkVoidOp *op = g_new0(VulpiGtkVoidOp, 1);
+    op->op_id = op_id;
+    op->cb = cb;
+    op->kind = 2;
+    webkit_website_data_manager_clear(dm, WEBKIT_WEBSITE_DATA_ALL, 0, NULL,
+        vulpi_gtk_void_done_cb, op);
+    return 1;
+}
+
+// --- #268: WebKitGTK Download Interception ---
+
+typedef int (*VulpiLinuxDownloadDecideFn)(void *user_data, const char *dl_id,
+    const char *url, const char *suggested_filename, const char *source_uri,
+    char *dest_buf, int dest_cap);
+typedef void (*VulpiLinuxDownloadProgressFn)(void *user_data, const char *dl_id,
+    const char *url, const char *dest, unsigned long long received, unsigned long long total);
+typedef void (*VulpiLinuxDownloadFinishedFn)(void *user_data, const char *dl_id,
+    const char *url, const char *dest, int success, const char *err_msg);
+
+typedef struct {
+    void *view_ptr;
+    void *user_data;
+    VulpiLinuxDownloadDecideFn decide_fn;
+    VulpiLinuxDownloadProgressFn progress_fn;
+    VulpiLinuxDownloadFinishedFn finished_fn;
+    gulong sig_id;
+} VulpiGtkDownloadHook;
+
+typedef struct {
+    VulpiGtkDownloadHook *hook;
+    char *dl_id;
+    char *url;
+    char *dest;
+    gboolean failed;
+} VulpiGtkDownloadItem;
+
+static unsigned long long g_vulpi_gtk_dl_seq = 1;
+
+static void vulpi_gtk_dl_item_free(gpointer data) {
+    VulpiGtkDownloadItem *it = (VulpiGtkDownloadItem *)data;
+    if (it == NULL) return;
+    g_free(it->dl_id);
+    g_free(it->url);
+    g_free(it->dest);
+    g_free(it);
+}
+
+static gboolean vulpi_gtk_dl_decide_dest_cb(WebKitDownload *download,
+    const gchar *suggested_filename, gpointer user_data) {
+    VulpiGtkDownloadItem *it = (VulpiGtkDownloadItem *)user_data;
+    if (it == NULL || it->hook == NULL || it->hook->decide_fn == NULL) {
+        webkit_download_cancel(download);
+        return TRUE;
+    }
+    const char *src_uri = it->hook->view_ptr != NULL
+        ? webkit_web_view_get_uri(WEBKIT_WEB_VIEW(it->hook->view_ptr))
+        : "";
+    char dest_buf[4096];
+    dest_buf[0] = '\0';
+    int allow = it->hook->decide_fn(it->hook->user_data,
+        it->dl_id ? it->dl_id : "",
+        it->url ? it->url : "",
+        suggested_filename ? suggested_filename : "",
+        src_uri ? src_uri : "",
+        dest_buf, (int)sizeof(dest_buf));
+    if (!allow || dest_buf[0] == '\0') {
+        webkit_download_cancel(download);
+        return TRUE;
+    }
+    g_free(it->dest);
+    it->dest = g_strdup(dest_buf);
+    gchar *uri = g_filename_to_uri(dest_buf, NULL, NULL);
+    if (uri != NULL) {
+        webkit_download_set_destination(download, uri);
+        g_free(uri);
+    } else {
+        webkit_download_set_destination(download, dest_buf);
+    }
+    return TRUE;
+}
+
+static void vulpi_gtk_dl_received_cb(WebKitDownload *download, guint64 data_length,
+    gpointer user_data) {
+    (void)data_length;
+    VulpiGtkDownloadItem *it = (VulpiGtkDownloadItem *)user_data;
+    if (it == NULL || it->hook == NULL || it->hook->progress_fn == NULL) return;
+    guint64 rec = webkit_download_get_received_data_length(download);
+    guint64 total = 0;
+    WebKitURIResponse *resp = webkit_download_get_response(download);
+    if (resp != NULL) {
+        total = webkit_uri_response_get_content_length(resp);
+    }
+    it->hook->progress_fn(it->hook->user_data,
+        it->dl_id ? it->dl_id : "",
+        it->url ? it->url : "",
+        it->dest ? it->dest : "",
+        (unsigned long long)rec,
+        (unsigned long long)total);
+}
+
+static void vulpi_gtk_dl_failed_cb(WebKitDownload *download, GError *error, gpointer user_data) {
+    (void)download;
+    VulpiGtkDownloadItem *it = (VulpiGtkDownloadItem *)user_data;
+    if (it == NULL) return;
+    it->failed = TRUE;
+    if (it->hook != NULL && it->hook->finished_fn != NULL) {
+        it->hook->finished_fn(it->hook->user_data,
+            it->dl_id ? it->dl_id : "",
+            it->url ? it->url : "",
+            it->dest ? it->dest : "",
+            0,
+            (error != NULL && error->message != NULL) ? error->message : "download failed");
+    }
+}
+
+static void vulpi_gtk_dl_finished_cb(WebKitDownload *download, gpointer user_data) {
+    (void)download;
+    VulpiGtkDownloadItem *it = (VulpiGtkDownloadItem *)user_data;
+    if (it == NULL || it->failed) return;
+    if (it->hook != NULL && it->hook->finished_fn != NULL) {
+        it->hook->finished_fn(it->hook->user_data,
+            it->dl_id ? it->dl_id : "",
+            it->url ? it->url : "",
+            it->dest ? it->dest : "",
+            1, "");
+    }
+}
+
+static void vulpi_gtk_download_started_cb(WebKitWebContext *ctx, WebKitDownload *download,
+    gpointer user_data) {
+    (void)ctx;
+    VulpiGtkDownloadHook *hook = (VulpiGtkDownloadHook *)user_data;
+    if (hook == NULL || download == NULL) return;
+    WebKitWebView *origin_view = webkit_download_get_web_view(download);
+    if (origin_view != NULL && (void *)origin_view != hook->view_ptr) {
+        return;
+    }
+    VulpiGtkDownloadItem *it = g_new0(VulpiGtkDownloadItem, 1);
+    it->hook = hook;
+    it->dl_id = g_strdup_printf("dl-gtk-%llu", (unsigned long long)(g_vulpi_gtk_dl_seq++));
+    WebKitURIRequest *req = webkit_download_get_request(download);
+    const char *uri = req != NULL ? webkit_uri_request_get_uri(req) : "";
+    it->url = g_strdup(uri ? uri : "");
+    g_object_set_data_full(G_OBJECT(download), "vulpi-dl-item", it, vulpi_gtk_dl_item_free);
+    g_signal_connect(download, "decide-destination", G_CALLBACK(vulpi_gtk_dl_decide_dest_cb), it);
+    g_signal_connect(download, "received-data", G_CALLBACK(vulpi_gtk_dl_received_cb), it);
+    g_signal_connect(download, "failed", G_CALLBACK(vulpi_gtk_dl_failed_cb), it);
+    g_signal_connect(download, "finished", G_CALLBACK(vulpi_gtk_dl_finished_cb), it);
+}
+
+static void vulpi_gtk_download_hook_free(gpointer data) {
+    VulpiGtkDownloadHook *hook = (VulpiGtkDownloadHook *)data;
+    if (hook == NULL) return;
+    if (hook->view_ptr != NULL && hook->sig_id != 0) {
+        WebKitWebContext *ctx = webkit_web_view_get_context(WEBKIT_WEB_VIEW(hook->view_ptr));
+        if (ctx != NULL) {
+            g_signal_handler_disconnect(ctx, hook->sig_id);
+        }
+    }
+    g_free(hook);
+}
+
+static void vulpi_gtk_connect_downloads(void *view_ptr, void *user_data,
+    VulpiLinuxDownloadDecideFn decide_fn,
+    VulpiLinuxDownloadProgressFn progress_fn,
+    VulpiLinuxDownloadFinishedFn finished_fn) {
+    if (view_ptr == NULL) return;
+    WebKitWebContext *ctx = webkit_web_view_get_context(WEBKIT_WEB_VIEW(view_ptr));
+    if (ctx == NULL) return;
+    VulpiGtkDownloadHook *hook = g_new0(VulpiGtkDownloadHook, 1);
+    hook->view_ptr = view_ptr;
+    hook->user_data = user_data;
+    hook->decide_fn = decide_fn;
+    hook->progress_fn = progress_fn;
+    hook->finished_fn = finished_fn;
+    hook->sig_id = g_signal_connect(ctx, "download-started",
+        G_CALLBACK(vulpi_gtk_download_started_cb), hook);
+    g_object_set_data_full(G_OBJECT(view_ptr), "vulpi-dl-hook", hook, vulpi_gtk_download_hook_free);
+}
+
+static int vulpi_gtk_response_should_download(void *decision_ptr) {
+    if (decision_ptr == NULL) return 0;
+    WebKitResponsePolicyDecision *resp_dec = WEBKIT_RESPONSE_POLICY_DECISION(decision_ptr);
+    if (!webkit_response_policy_decision_is_mime_type_supported(resp_dec)) {
+        return 1;
+    }
+    WebKitURIResponse *resp = webkit_response_policy_decision_get_response(resp_dec);
+    if (resp != NULL) {
+        SoupMessageHeaders *hdrs = webkit_uri_response_get_http_headers(resp);
+        if (hdrs != NULL) {
+            const char *cd = soup_message_headers_get_one(hdrs, "Content-Disposition");
+            if (cd != NULL && g_ascii_strncasecmp(cd, "attachment", 10) == 0) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void vulpi_gtk_policy_download(void *decision_ptr) {
+    if (decision_ptr != NULL) {
+        webkit_policy_decision_download(WEBKIT_POLICY_DECISION(decision_ptr));
+    }
+}
+
+// --- #269: Multiple Positioned WebViews in One GtkWindow via GtkOverlay ---
+
+typedef struct {
+    int x;
+    int y;
+    int width;
+    int height;
+} VulpiGtkChildBounds;
+
+static gboolean vulpi_gtk_overlay_child_pos_cb(GtkOverlay *overlay, GtkWidget *widget,
+    GdkRectangle *allocation, gpointer user_data) {
+    (void)overlay;
+    (void)user_data;
+    VulpiGtkChildBounds *b = (VulpiGtkChildBounds *)g_object_get_data(G_OBJECT(widget), "vulpi-child-bounds");
+    if (b == NULL || allocation == NULL) {
+        return FALSE;
+    }
+    allocation->x = b->x;
+    allocation->y = b->y;
+    allocation->width = b->width > 0 ? b->width : 1;
+    allocation->height = b->height > 0 ? b->height : 1;
+    return TRUE;
+}
+
+static void *vulpi_gtk_overlay_wrap(void *window_ptr, void *primary_view) {
+    if (window_ptr == NULL || primary_view == NULL) return NULL;
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_container_add(GTK_CONTAINER(overlay), GTK_WIDGET(primary_view));
+    g_signal_connect(overlay, "get-child-position",
+        G_CALLBACK(vulpi_gtk_overlay_child_pos_cb), NULL);
+    g_object_set_data(G_OBJECT(window_ptr), "vulpi-overlay", overlay);
+    return (void *)overlay;
+}
+
+static void vulpi_gtk_overlay_add_child(void *window_ptr, void *child_view,
+    int x, int y, int width, int height, int visible) {
+    if (window_ptr == NULL || child_view == NULL) return;
+    GtkWidget *overlay = (GtkWidget *)g_object_get_data(G_OBJECT(window_ptr), "vulpi-overlay");
+    if (overlay == NULL) return;
+    VulpiGtkChildBounds *b = g_new0(VulpiGtkChildBounds, 1);
+    b->x = x;
+    b->y = y;
+    b->width = width > 0 ? width : 1;
+    b->height = height > 0 ? height : 1;
+    g_object_set_data_full(G_OBJECT(child_view), "vulpi-child-bounds", b, g_free);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), GTK_WIDGET(child_view));
+    if (visible) {
+        gtk_widget_show(GTK_WIDGET(child_view));
+    } else {
+        gtk_widget_hide(GTK_WIDGET(child_view));
+    }
+    gtk_widget_queue_resize(overlay);
+}
+
+static void vulpi_gtk_overlay_set_child_bounds(void *window_ptr, void *child_view,
+    int x, int y, int width, int height) {
+    if (window_ptr == NULL || child_view == NULL) return;
+    VulpiGtkChildBounds *b = (VulpiGtkChildBounds *)g_object_get_data(G_OBJECT(child_view), "vulpi-child-bounds");
+    if (b == NULL) {
+        b = g_new0(VulpiGtkChildBounds, 1);
+        g_object_set_data_full(G_OBJECT(child_view), "vulpi-child-bounds", b, g_free);
+    }
+    b->x = x;
+    b->y = y;
+    b->width = width > 0 ? width : 1;
+    b->height = height > 0 ? height : 1;
+    GtkWidget *overlay = (GtkWidget *)g_object_get_data(G_OBJECT(window_ptr), "vulpi-overlay");
+    if (overlay != NULL) {
+        gtk_widget_queue_resize(overlay);
+    }
+}
+
+static void vulpi_gtk_overlay_remove_child(void *window_ptr, void *child_view) {
+    if (child_view == NULL) return;
+    GtkWidget *overlay = window_ptr != NULL
+        ? (GtkWidget *)g_object_get_data(G_OBJECT(window_ptr), "vulpi-overlay")
+        : NULL;
+    if (overlay != NULL && gtk_widget_get_parent(GTK_WIDGET(child_view)) == overlay) {
+        gtk_container_remove(GTK_CONTAINER(overlay), GTK_WIDGET(child_view));
+    } else {
+        gtk_widget_destroy(GTK_WIDGET(child_view));
+    }
+}
+
+static void vulpi_gtk_widget_focus(void *widget_ptr) {
+    if (widget_ptr != NULL) {
+        gtk_widget_grab_focus(GTK_WIDGET(widget_ptr));
+    }
+}
+
+static int vulpi_gtk_widget_is_focused(void *widget_ptr) {
+    if (widget_ptr == NULL) return 0;
+    return gtk_widget_has_focus(GTK_WIDGET(widget_ptr)) ? 1 : 0;
+}
+
+static void vulpi_gtk_widget_set_visible(void *widget_ptr, int visible) {
+    if (widget_ptr == NULL) return;
+    if (visible) gtk_widget_show(GTK_WIDGET(widget_ptr));
+    else gtk_widget_hide(GTK_WIDGET(widget_ptr));
+}
+
+static int vulpi_gtk_widget_is_visible(void *widget_ptr) {
+    if (widget_ptr == NULL) return 0;
+    return gtk_widget_get_visible(GTK_WIDGET(widget_ptr)) ? 1 : 0;
+}
+
 #endif

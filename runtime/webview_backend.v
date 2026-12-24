@@ -330,6 +330,28 @@ pub:
 	on_theme_changed ?fn (window_id int, theme webview.WindowTheme)
 	// on_window_destroyed is invoked when a native window is destroyed.
 	on_window_destroyed ?fn (window_id int)
+	// zoom sets the initial webview page zoom factor (`0` = default 1.0).
+	zoom f64
+	// zoom_hotkeys_enabled enables Ctrl/Cmd +/-/0 zoom shortcuts (default true).
+	zoom_hotkeys_enabled bool = true
+	// user_agent optionally overrides the webview User-Agent header string.
+	user_agent string
+	// initialization_scripts lists scripts executed strictly after the bridge on every navigation.
+	initialization_scripts []webview.InitScript
+	// incognito isolates webview cookies and storage in an ephemeral non-persistent session.
+	incognito bool
+	// data_directory overrides the persistent profile data directory.
+	data_directory string
+	// data_store_identifier selects an isolated persistent profile/data store identifier.
+	data_store_identifier string
+	// proxy_url configures an HTTP/HTTPS/SOCKS proxy for webview page traffic.
+	proxy_url string
+	// on_download intercepts page-initiated downloads with filename sanitization and destination veto.
+	on_download ?webview.DownloadHandlerFn
+	// on_download_event observes download requested, progress, and finished events.
+	on_download_event ?webview.DownloadEventFn
+	// on_new_window answers `window.open` / `target=_blank` requests (including opening a managed window).
+	on_new_window ?webview.NewWindowHandlerFn
 }
 
 // WindowCreateOptions configures a single window created via `create_window_with`.
@@ -489,6 +511,7 @@ mut:
 	ipc_bin_frame_token              string
 	darwin_terminate_hook_registered bool
 	w4                               &Wave4RuntimeState = unsafe { nil }
+	w5                               &Wave5RuntimeState = unsafe { nil }
 }
 
 // new_webview_backend creates a configured `WebviewBackend`, loading any
@@ -1393,6 +1416,17 @@ pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !w
 		on_scale_changed:           b.cfg.on_scale_changed
 		on_theme_changed:           b.cfg.on_theme_changed
 		on_window_destroyed:        b.cfg.on_window_destroyed
+		zoom:                       b.cfg.zoom
+		zoom_hotkeys_enabled:       b.cfg.zoom_hotkeys_enabled
+		user_agent:                 b.cfg.user_agent
+		initialization_scripts:     b.cfg.initialization_scripts.clone()
+		incognito:                  b.cfg.incognito
+		data_directory:             b.cfg.data_directory
+		data_store_identifier:      b.cfg.data_store_identifier
+		proxy_url:                  b.cfg.proxy_url
+		on_download:                b.cfg.on_download
+		on_download_event:          b.cfg.on_download_event
+		on_new_window:              b.cfg.on_new_window
 	}
 	return wv_cfg
 }
@@ -1540,10 +1574,20 @@ pub fn (mut b WebviewBackend) create_window_with(opts WindowCreateOptions) !int 
 			return b_ref.handle_window_close_requested(id, label)
 		}
 		on_window_destroyed: fn [mut b_ref, id, label, user_destroyed] (_win_id int) {
+			b_ref.cleanup_wave5_window_state(id)
 			b_ref.broadcast_window_destroyed(id, label)
 			if cb := user_destroyed {
 				cb(id)
 			}
+		}
+		on_download:         fn [mut b_ref, id] (req webview.DownloadRequest) webview.DownloadDecision {
+			return b_ref.handle_download_request(id, req)
+		}
+		on_download_event:   fn [mut b_ref, id] (ev webview.DownloadEvent) {
+			b_ref.handle_download_event(id, ev)
+		}
+		on_new_window:       fn [mut b_ref, id, label] (req webview.NewWindowRequest) webview.NewWindowDecision {
+			return b_ref.handle_new_window_request(id, label, req)
 		}
 	}
 	mut view := webview.create(wv_cfg)!
@@ -4079,6 +4123,11 @@ pub fn (mut b WebviewBackend) bind_window_adapters(ads hosts.Bindings) {
 		ads.set_window_state_host(w4_host)
 		ads.set_global_shortcut_host(w4_host)
 		ads.set_autostart_host(w4_host)
+	}
+	if ads is hosts.Wave5Track1Binder {
+		ads.set_wave5_webview_host(WebviewWave5Host{
+			backend: b
+		})
 	}
 	ads.set_binary_store(mut b.binary_store)
 	if !isnil(b.grants) {

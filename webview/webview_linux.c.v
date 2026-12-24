@@ -526,6 +526,12 @@ pub mut:
 	effect                     i32
 	effect_radius              f64
 	theme                      i32
+	zoom                       f64
+	zoom_hotkeys_enabled       i32
+	incognito                  i32
+	user_agent                 &char = unsafe { nil }
+	proxy_url                  &char = unsafe { nil }
+	data_store_identifier      &char = unsafe { nil }
 }
 
 // vulpi_gtk_set_window_constraints configures min width/height and resizability.
@@ -652,3 +658,28 @@ fn C.vulpi_gtk_set_cursor_position(window voidptr, x f64, y f64, logical i32) i3
 fn C.vulpi_gtk_set_cursor_grab(window voidptr, grab i32) i32
 fn C.vulpi_gtk_set_ignore_cursor_events(window voidptr, ignore i32)
 fn C.vulpi_gtk_set_visible_on_all_workspaces(window voidptr, visible i32)
+
+// Wave 5 Track 1 Linux native bindings (#266-#269).
+fn C.vulpi_gtk_create_web_context_ex(data_dir &char, cache_dir &char, incognito i32, proxy_url &char) voidptr
+fn C.vulpi_gtk_set_zoom(view voidptr, factor f64)
+fn C.vulpi_gtk_get_zoom(view voidptr) f64
+fn C.vulpi_gtk_set_zoom_hotkeys(view voidptr, enabled i32)
+fn C.vulpi_gtk_set_user_agent(view voidptr, ua &char)
+fn C.vulpi_gtk_add_init_script(view voidptr, source &char, for_all_frames i32)
+fn C.vulpi_gtk_set_view_background_color(view voidptr, r i32, g i32, b i32, a i32)
+fn C.vulpi_gtk_cookies_get_all(view voidptr, op_id u64, cb voidptr) i32
+fn C.vulpi_gtk_cookies_get_for_url(view voidptr, url &char, op_id u64, cb voidptr) i32
+fn C.vulpi_gtk_cookie_set(view voidptr, name &char, value &char, domain &char, path &char, http_only i32, secure i32, same_site &char, expires i64, op_id u64, cb voidptr) i32
+fn C.vulpi_gtk_cookie_delete(view voidptr, name &char, value &char, domain &char, path &char, http_only i32, secure i32, same_site &char, expires i64, op_id u64, cb voidptr) i32
+fn C.vulpi_gtk_clear_browsing_data(view voidptr, op_id u64, cb voidptr) i32
+fn C.vulpi_gtk_connect_downloads(view voidptr, user_data voidptr, decide_fn voidptr, progress_fn voidptr, finished_fn voidptr)
+fn C.vulpi_gtk_response_should_download(decision voidptr) i32
+fn C.vulpi_gtk_policy_download(decision voidptr)
+fn C.vulpi_gtk_overlay_wrap(window voidptr, primary_view voidptr) voidptr
+fn C.vulpi_gtk_overlay_add_child(window voidptr, child_view voidptr, x i32, y i32, width i32, height i32, visible i32)
+fn C.vulpi_gtk_overlay_set_child_bounds(window voidptr, child_view voidptr, x i32, y i32, width i32, height i32)
+fn C.vulpi_gtk_overlay_remove_child(window voidptr, child_view voidptr)
+fn C.vulpi_gtk_widget_focus(widget voidptr)
+fn C.vulpi_gtk_widget_is_focused(widget voidptr) i32
+fn C.vulpi_gtk_widget_set_visible(widget voidptr, visible i32)
+fn C.vulpi_gtk_widget_is_visible(widget voidptr) i32

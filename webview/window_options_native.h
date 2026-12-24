@@ -49,6 +49,12 @@ typedef struct VulpiWindowOptions {
     int effect;
     double effect_radius;
     int theme;
+    double zoom;
+    int zoom_hotkeys_enabled;
+    int incognito;
+    const char *user_agent;
+    const char *proxy_url;
+    const char *data_store_identifier;
 } VulpiWindowOptions;
 
 #ifdef __cplusplus

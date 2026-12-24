@@ -542,6 +542,14 @@ struct VulpiWv2Handle {
     VulpiWv2ScaleCallback scale_cb = nullptr;
     VulpiWv2ThemeCallback theme_cb = nullptr;
     VulpiWv2DestroyedCallback destroyed_cb = nullptr;
+    VulpiWv2DownloadDecideCallback dl_decide_cb = nullptr;
+    VulpiWv2DownloadProgressCallback dl_progress_cb = nullptr;
+    VulpiWv2DownloadFinishedCallback dl_finished_cb = nullptr;
+    double initial_zoom = 0.0;
+    int zoom_hotkeys_enabled = 1;
+    int incognito = 0;
+    std::string user_agent;
+    std::string data_store_identifier;
     int has_bg_color = 0;
     int bg_r = 255;
     int bg_g = 255;
@@ -2162,7 +2170,19 @@ struct ControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerComple
             enable_dev = FALSE;
 #endif
             settings->put_AreDevToolsEnabled(enable_dev);
+            settings->put_IsZoomControlEnabled(h->zoom_hotkeys_enabled ? TRUE : FALSE);
+            if (!h->user_agent.empty()) {
+                ICoreWebView2Settings2 *s2 = nullptr;
+                if (SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings2,
+                    reinterpret_cast<void **>(&s2))) && s2 != nullptr) {
+                    s2->put_UserAgent(utf8_to_utf16(h->user_agent.c_str()).c_str());
+                    s2->Release();
+                }
+            }
             settings->Release();
+        }
+        if (h->initial_zoom > 0.0) {
+            controller->put_ZoomFactor(h->initial_zoom);
         }
         auto *msg_handler = new WebMessageHandler(h);
         EventRegistrationToken token{};
@@ -2304,7 +2324,28 @@ struct EnvironmentHandler final : ICoreWebView2CreateCoreWebView2EnvironmentComp
         env->AddRef();
         h->env = env;
         auto *ctrl_handler = new ControllerHandler(h);
-        hr = env->CreateCoreWebView2Controller(hwnd, ctrl_handler);
+        hr = E_NOTIMPL;
+        if (h->incognito || !h->data_store_identifier.empty()) {
+            ICoreWebView2Environment10 *env10 = nullptr;
+            if (SUCCEEDED(env->QueryInterface(IID_ICoreWebView2Environment10,
+                reinterpret_cast<void **>(&env10))) && env10 != nullptr) {
+                ICoreWebView2ControllerOptions *copts = nullptr;
+                if (SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(&copts)) && copts != nullptr) {
+                    if (h->incognito) {
+                        copts->put_IsInPrivateModeEnabled(TRUE);
+                    }
+                    if (!h->data_store_identifier.empty()) {
+                        copts->put_ProfileName(utf8_to_utf16(h->data_store_identifier.c_str()).c_str());
+                    }
+                    hr = env10->CreateCoreWebView2ControllerWithOptions(hwnd, copts, ctrl_handler);
+                    copts->Release();
+                }
+                env10->Release();
+            }
+        }
+        if (hr == E_NOTIMPL) {
+            hr = env->CreateCoreWebView2Controller(hwnd, ctrl_handler);
+        }
         ctrl_handler->Release();
         if (FAILED(hr)) {
             h->create_hr = hr;
@@ -2698,6 +2739,15 @@ extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int
     handle->drag_drop_enabled = drag_drop_enabled;
     handle->autoplay = opts.autoplay ? 1 : 0;
     handle->element_fullscreen = opts.element_fullscreen ? 1 : 0;
+    handle->initial_zoom = opts.zoom;
+    handle->zoom_hotkeys_enabled = opts.zoom_hotkeys_enabled ? 1 : 0;
+    handle->incognito = opts.incognito ? 1 : 0;
+    if (opts.user_agent != nullptr && opts.user_agent[0] != '\0') {
+        handle->user_agent = opts.user_agent;
+    }
+    if (opts.data_store_identifier != nullptr && opts.data_store_identifier[0] != '\0') {
+        handle->data_store_identifier = opts.data_store_identifier;
+    }
     handle->debug_flag = debug;
     handle->allow_devtools_release = allow_devtools_release;
     handle->visible_flag = visible;
@@ -2810,6 +2860,9 @@ extern "C" void *vulpi_wv2_create_with_options(const char *title, int width, int
     }
     if (handle->autoplay) {
         browser_args += L"--autoplay-policy=no-user-gesture-required ";
+    }
+    if (opts.proxy_url != nullptr && opts.proxy_url[0] != '\0') {
+        browser_args += L"--proxy-server=" + utf8_to_utf16(opts.proxy_url) + L" ";
     }
     HRESULT arg_hr = S_OK;
     if (!browser_args.empty()) {
@@ -4364,4 +4417,829 @@ extern "C" void vulpi_wv2_set_shadow(void *handle_ptr, int enabled) {
         VulpiDwmMargins margins{m, m, m, m};
         fn(handle->hwnd, &margins);
     }
+}
+
+// --- Wave 5 Track 1 (#266-#269): WebView2 Advanced Features ---
+
+namespace {
+
+std::atomic<unsigned long long> g_wv2_dl_seq{1};
+
+void append_json_escaped(std::string &out, const std::string &s) {
+    out.push_back('"');
+    for (unsigned char ch : s) {
+        if (ch == '"') out += "\\\"";
+        else if (ch == '\\') out += "\\\\";
+        else if (ch == '\b') out += "\\b";
+        else if (ch == '\f') out += "\\f";
+        else if (ch == '\n') out += "\\n";
+        else if (ch == '\r') out += "\\r";
+        else if (ch == '\t') out += "\\t";
+        else if (ch < 0x20) {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(ch));
+            out += buf;
+        } else {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    out.push_back('"');
+}
+
+struct GetCookiesHandler final : ICoreWebView2GetCookiesCompletedHandler {
+    std::atomic<long> ref{1};
+    unsigned long long op_id = 0;
+    VulpiWv2CookiesCallback cb = nullptr;
+    GetCookiesHandler(unsigned long long id, VulpiWv2CookiesCallback c) : op_id(id), cb(c) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2GetCookiesCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2GetCookiesCompletedHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2CookieList *list) override {
+        if (cb == nullptr) return S_OK;
+        if (FAILED(hr) || list == nullptr) {
+            cb(op_id, "[]", "WebView2 GetCookies failed");
+            return S_OK;
+        }
+        UINT count = 0;
+        list->get_Count(&count);
+        std::string json = "[";
+        for (UINT i = 0; i < count; ++i) {
+            ICoreWebView2Cookie *c = nullptr;
+            if (FAILED(list->GetValueAtIndex(i, &c)) || c == nullptr) continue;
+            if (i > 0) json.push_back(',');
+            LPWSTR wname = nullptr, wval = nullptr, wdom = nullptr, wpath = nullptr;
+            BOOL http_only = FALSE, secure = FALSE;
+            double exp = -1.0;
+            COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
+            c->get_Name(&wname);
+            c->get_Value(&wval);
+            c->get_Domain(&wdom);
+            c->get_Path(&wpath);
+            c->get_IsHttpOnly(&http_only);
+            c->get_IsSecure(&secure);
+            c->get_Expires(&exp);
+            c->get_SameSite(&ss);
+            std::string name = wname ? utf16_to_utf8(wname) : "";
+            std::string val = wval ? utf16_to_utf8(wval) : "";
+            std::string dom = wdom ? utf16_to_utf8(wdom) : "";
+            std::string path = wpath ? utf16_to_utf8(wpath) : "/";
+            if (wname) CoTaskMemFree(wname);
+            if (wval) CoTaskMemFree(wval);
+            if (wdom) CoTaskMemFree(wdom);
+            if (wpath) CoTaskMemFree(wpath);
+            const char *ss_str = "lax";
+            if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT) ss_str = "strict";
+            else if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE) ss_str = "none";
+            long long exp_sec = exp > 0.0 ? static_cast<long long>(exp) : 0LL;
+            json += "{\"name\":";
+            append_json_escaped(json, name);
+            json += ",\"value\":";
+            append_json_escaped(json, val);
+            json += ",\"domain\":";
+            append_json_escaped(json, dom);
+            json += ",\"path\":";
+            append_json_escaped(json, path);
+            char tail[128];
+            snprintf(tail, sizeof(tail),
+                ",\"http_only\":%s,\"secure\":%s,\"same_site\":\"%s\",\"expires\":%lld}",
+                http_only ? "true" : "false",
+                secure ? "true" : "false",
+                ss_str,
+                exp_sec);
+            json += tail;
+            c->Release();
+        }
+        json.push_back(']');
+        cb(op_id, json.c_str(), "");
+        return S_OK;
+    }
+};
+
+struct ClearBrowsingDataHandler final : ICoreWebView2ClearBrowsingDataCompletedHandler {
+    std::atomic<long> ref{1};
+    unsigned long long op_id = 0;
+    VulpiWv2VoidCallback cb = nullptr;
+    ClearBrowsingDataHandler(unsigned long long id, VulpiWv2VoidCallback c) : op_id(id), cb(c) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2ClearBrowsingDataCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2ClearBrowsingDataCompletedHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr) override {
+        if (cb != nullptr) {
+            cb(op_id, SUCCEEDED(hr) ? "" : "WebView2 ClearBrowsingDataAll failed");
+        }
+        return S_OK;
+    }
+};
+
+struct DownloadBytesHandler final : ICoreWebView2BytesReceivedChangedEventHandler {
+    std::atomic<long> ref{1};
+    VulpiWv2Handle *owner = nullptr;
+    std::string dl_id;
+    std::string url;
+    std::string dest;
+    DownloadBytesHandler(VulpiWv2Handle *o, std::string id, std::string u, std::string d)
+        : owner(o), dl_id(std::move(id)), url(std::move(u)), dest(std::move(d)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2BytesReceivedChangedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2BytesReceivedChangedEventHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2DownloadOperation *sender, IUnknown *args) override {
+        (void)args;
+        if (owner == nullptr || owner->closed || owner->dl_progress_cb == nullptr || sender == nullptr) {
+            return S_OK;
+        }
+        INT64 rec = 0, total = 0;
+        sender->get_BytesReceived(&rec);
+        sender->get_TotalBytesToReceive(&total);
+        owner->dl_progress_cb(owner->ctx, dl_id.c_str(), url.c_str(), dest.c_str(),
+            rec > 0 ? static_cast<unsigned long long>(rec) : 0ULL,
+            total > 0 ? static_cast<unsigned long long>(total) : 0ULL);
+        return S_OK;
+    }
+};
+
+struct DownloadStateHandler final : ICoreWebView2StateChangedEventHandler {
+    std::atomic<long> ref{1};
+    VulpiWv2Handle *owner = nullptr;
+    std::string dl_id;
+    std::string url;
+    std::string dest;
+    DownloadStateHandler(VulpiWv2Handle *o, std::string id, std::string u, std::string d)
+        : owner(o), dl_id(std::move(id)), url(std::move(u)), dest(std::move(d)) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2StateChangedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2StateChangedEventHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2DownloadOperation *sender, IUnknown *args) override {
+        (void)args;
+        if (owner == nullptr || owner->closed || owner->dl_finished_cb == nullptr || sender == nullptr) {
+            return S_OK;
+        }
+        COREWEBVIEW2_DOWNLOAD_STATE state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        sender->get_State(&state);
+        if (state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED) {
+            owner->dl_finished_cb(owner->ctx, dl_id.c_str(), url.c_str(), dest.c_str(), 1, "");
+        } else if (state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED) {
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+            sender->get_InterruptReason(&reason);
+            char err_buf[64];
+            snprintf(err_buf, sizeof(err_buf), "download interrupted (reason=%d)", static_cast<int>(reason));
+            owner->dl_finished_cb(owner->ctx, dl_id.c_str(), url.c_str(), dest.c_str(), 0, err_buf);
+        }
+        return S_OK;
+    }
+};
+
+struct DownloadStartingHandler final : ICoreWebView2DownloadStartingEventHandler {
+    std::atomic<long> ref{1};
+    VulpiWv2Handle *owner = nullptr;
+    explicit DownloadStartingHandler(VulpiWv2Handle *o) : owner(o) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2DownloadStartingEventHandler)) {
+            *ppv = static_cast<ICoreWebView2DownloadStartingEventHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *sender, ICoreWebView2DownloadStartingEventArgs *args) override {
+        if (owner == nullptr || args == nullptr) return S_OK;
+        args->put_Handled(TRUE);
+        if (owner->dl_decide_cb == nullptr) {
+            args->put_Cancel(TRUE);
+            return S_OK;
+        }
+        ICoreWebView2DownloadOperation *op = nullptr;
+        std::string url_utf8;
+        if (SUCCEEDED(args->get_DownloadOperation(&op)) && op != nullptr) {
+            LPWSTR wuri = nullptr;
+            if (SUCCEEDED(op->get_Uri(&wuri)) && wuri != nullptr) {
+                url_utf8 = utf16_to_utf8(wuri);
+                CoTaskMemFree(wuri);
+            }
+        }
+        std::string sugg_utf8;
+        LPWSTR wres = nullptr;
+        if (SUCCEEDED(args->get_ResultFilePath(&wres)) && wres != nullptr) {
+            sugg_utf8 = utf16_to_utf8(wres);
+            CoTaskMemFree(wres);
+        }
+        std::string src_utf8;
+        if (sender != nullptr) {
+            LPWSTR wsrc = nullptr;
+            if (SUCCEEDED(sender->get_Source(&wsrc)) && wsrc != nullptr) {
+                src_utf8 = utf16_to_utf8(wsrc);
+                CoTaskMemFree(wsrc);
+            }
+        }
+        char id_buf[48];
+        snprintf(id_buf, sizeof(id_buf), "dl-wv2-%llu", g_wv2_dl_seq.fetch_add(1));
+        char dest_buf[4096];
+        dest_buf[0] = '\0';
+        int allow = owner->dl_decide_cb(owner->ctx, id_buf, url_utf8.c_str(),
+            sugg_utf8.c_str(), src_utf8.c_str(), dest_buf, static_cast<int>(sizeof(dest_buf)));
+        if (!allow || dest_buf[0] == '\0') {
+            args->put_Cancel(TRUE);
+            if (op != nullptr) op->Release();
+            return S_OK;
+        }
+        std::string dest_str(dest_buf);
+        args->put_ResultFilePath(utf8_to_utf16(dest_buf).c_str());
+        if (op != nullptr) {
+            auto *bh = new DownloadBytesHandler(owner, id_buf, url_utf8, dest_str);
+            EventRegistrationToken bt{};
+            op->add_BytesReceivedChanged(bh, &bt);
+            bh->Release();
+            auto *sh = new DownloadStateHandler(owner, id_buf, url_utf8, dest_str);
+            EventRegistrationToken st{};
+            op->add_StateChanged(sh, &st);
+            sh->Release();
+            op->Release();
+        }
+        return S_OK;
+    }
+};
+
+struct VulpiWv2ChildHandle {
+    HWND host_hwnd = nullptr;
+    ICoreWebView2Environment *env = nullptr;
+    ICoreWebView2Controller *controller = nullptr;
+    ICoreWebView2 *webview = nullptr;
+    VulpiWv2MessageCallback callback = nullptr;
+    VulpiWv2SchemeCallback scheme_cb = nullptr;
+    void *ctx = nullptr;
+    DWORD ui_tid = 0;
+    std::wstring bridge_script;
+    std::vector<std::string> custom_schemes;
+    std::string user_agent;
+    double x = 0, y = 0, w = 400, h = 300;
+    double initial_zoom = 0.0;
+    int zoom_hotkeys = 1;
+    int visible = 1;
+    int focused = 0;
+    int transparent = 0;
+    int has_bg = 0;
+    int bg_r = 255, bg_g = 255, bg_b = 255, bg_a = 255;
+    int debug_flag = 0;
+    int max_payload_bytes = 1024 * 1024;
+    bool create_done = false;
+    HRESULT create_hr = S_OK;
+    bool closed = false;
+    bool has_focus = false;
+};
+
+struct ChildMessageHandler final : ICoreWebView2WebMessageReceivedEventHandler {
+    std::atomic<long> ref{1};
+    VulpiWv2ChildHandle *owner = nullptr;
+    explicit ChildMessageHandler(VulpiWv2ChildHandle *o) : owner(o) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2WebMessageReceivedEventHandler)) {
+            *ppv = static_cast<ICoreWebView2WebMessageReceivedEventHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *sender, ICoreWebView2WebMessageReceivedEventArgs *args) override {
+        if (owner == nullptr || owner->closed || owner->callback == nullptr || args == nullptr) return S_OK;
+        LPWSTR msg = nullptr;
+        if (FAILED(args->TryGetWebMessageAsString(&msg)) || msg == nullptr) return S_OK;
+        std::string msg8 = utf16_to_utf8(msg);
+        CoTaskMemFree(msg);
+        LPWSTR src = nullptr;
+        std::string src8;
+        if (SUCCEEDED(args->get_Source(&src)) && src != nullptr) {
+            src8 = utf16_to_utf8(src);
+            CoTaskMemFree(src);
+        }
+        std::string top8 = src8;
+        if (sender != nullptr) {
+            LPWSTR t = nullptr;
+            if (SUCCEEDED(sender->get_Source(&t)) && t != nullptr) {
+                top8 = utf16_to_utf8(t);
+                CoTaskMemFree(t);
+            }
+        }
+        owner->callback(owner->ctx, msg8.c_str(), src8.c_str(), top8.c_str());
+        return S_OK;
+    }
+};
+
+struct ChildControllerHandler final : ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
+    std::atomic<long> ref{1};
+    VulpiWv2ChildHandle *owner = nullptr;
+    explicit ChildControllerHandler(VulpiWv2ChildHandle *o) : owner(o) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+        if (ppv == nullptr) return E_POINTER;
+        if (IsEqualGUID(riid, IID_IUnknown) || IsEqualGUID(riid, IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(++ref); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        long n = --ref;
+        if (n == 0) delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller *controller) override {
+        VulpiWv2ChildHandle *c = owner;
+        if (c == nullptr) return S_OK;
+        if (FAILED(hr) || controller == nullptr) {
+            c->create_hr = FAILED(hr) ? hr : E_FAIL;
+            c->create_done = true;
+            return S_OK;
+        }
+        controller->AddRef();
+        c->controller = controller;
+        ICoreWebView2 *wv = nullptr;
+        hr = controller->get_CoreWebView2(&wv);
+        if (FAILED(hr) || wv == nullptr) {
+            c->create_hr = FAILED(hr) ? hr : E_FAIL;
+            c->create_done = true;
+            return S_OK;
+        }
+        c->webview = wv;
+        ICoreWebView2Settings *settings = nullptr;
+        if (SUCCEEDED(wv->get_Settings(&settings)) && settings != nullptr) {
+            BOOL enable_dev = c->debug_flag ? TRUE : FALSE;
+#ifdef VULPI_RELEASE
+            enable_dev = FALSE;
+#endif
+            settings->put_AreDevToolsEnabled(enable_dev);
+            settings->put_IsZoomControlEnabled(c->zoom_hotkeys ? TRUE : FALSE);
+            if (!c->user_agent.empty()) {
+                ICoreWebView2Settings2 *s2 = nullptr;
+                if (SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings2,
+                    reinterpret_cast<void **>(&s2))) && s2 != nullptr) {
+                    s2->put_UserAgent(utf8_to_utf16(c->user_agent.c_str()).c_str());
+                    s2->Release();
+                }
+            }
+            settings->Release();
+        }
+        auto *mh = new ChildMessageHandler(c);
+        EventRegistrationToken mt{};
+        wv->add_WebMessageReceived(mh, &mt);
+        mh->Release();
+        if (!c->bridge_script.empty()) {
+            wv->AddScriptToExecuteOnDocumentCreated(c->bridge_script.c_str(), nullptr);
+        }
+        if (c->initial_zoom > 0.0) {
+            controller->put_ZoomFactor(c->initial_zoom);
+        }
+        if (c->transparent || c->has_bg) {
+            ICoreWebView2Controller2 *ctrl2 = nullptr;
+            if (SUCCEEDED(controller->QueryInterface(IID_ICoreWebView2Controller2,
+                reinterpret_cast<void **>(&ctrl2))) && ctrl2 != nullptr) {
+                COREWEBVIEW2_COLOR bg = c->transparent
+                    ? COREWEBVIEW2_COLOR{0, 0, 0, 0}
+                    : COREWEBVIEW2_COLOR{
+                        static_cast<BYTE>(c->bg_a), static_cast<BYTE>(c->bg_r),
+                        static_cast<BYTE>(c->bg_g), static_cast<BYTE>(c->bg_b)};
+                ctrl2->put_DefaultBackgroundColor(bg);
+                ctrl2->Release();
+            }
+        }
+        double scale = static_cast<double>(get_hwnd_dpi(c->host_hwnd)) / 96.0;
+        RECT r{};
+        r.left = static_cast<LONG>(c->x * scale);
+        r.top = static_cast<LONG>(c->y * scale);
+        r.right = static_cast<LONG>((c->x + c->w) * scale);
+        r.bottom = static_cast<LONG>((c->y + c->h) * scale);
+        controller->put_Bounds(r);
+        controller->put_IsVisible(c->visible ? TRUE : FALSE);
+        if (c->focused) {
+            controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            c->has_focus = true;
+        }
+        c->create_hr = S_OK;
+        c->create_done = true;
+        return S_OK;
+    }
+};
+
+} // namespace
+
+extern "C" void vulpi_wv2_set_zoom(void *handle_ptr, double factor) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->controller == nullptr) return;
+    if (factor < 0.1) factor = 0.1;
+    if (factor > 10.0) factor = 10.0;
+    h->controller->put_ZoomFactor(factor);
+}
+
+extern "C" double vulpi_wv2_get_zoom(void *handle_ptr) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->controller == nullptr) return 1.0;
+    double z = 1.0;
+    if (SUCCEEDED(h->controller->get_ZoomFactor(&z)) && z > 0.0) return z;
+    return 1.0;
+}
+
+extern "C" void vulpi_wv2_set_zoom_hotkeys(void *handle_ptr, int enabled) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr) return;
+    h->zoom_hotkeys_enabled = enabled ? 1 : 0;
+    ICoreWebView2Settings *settings = nullptr;
+    if (SUCCEEDED(h->webview->get_Settings(&settings)) && settings != nullptr) {
+        settings->put_IsZoomControlEnabled(enabled ? TRUE : FALSE);
+        settings->Release();
+    }
+}
+
+extern "C" void vulpi_wv2_set_user_agent(void *handle_ptr, const char *ua) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr) return;
+    ICoreWebView2Settings *settings = nullptr;
+    if (SUCCEEDED(h->webview->get_Settings(&settings)) && settings != nullptr) {
+        ICoreWebView2Settings2 *s2 = nullptr;
+        if (SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings2,
+            reinterpret_cast<void **>(&s2))) && s2 != nullptr) {
+            s2->put_UserAgent(utf8_to_utf16(ua != nullptr ? ua : "").c_str());
+            s2->Release();
+        }
+        settings->Release();
+    }
+}
+
+extern "C" void vulpi_wv2_add_init_script(void *handle_ptr, const char *source) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr || source == nullptr || source[0] == '\0') return;
+    h->webview->AddScriptToExecuteOnDocumentCreated(utf8_to_utf16(source).c_str(), nullptr);
+}
+
+extern "C" void vulpi_wv2_set_download_callbacks(void *handle_ptr,
+    VulpiWv2DownloadDecideCallback decide_cb,
+    VulpiWv2DownloadProgressCallback progress_cb,
+    VulpiWv2DownloadFinishedCallback finished_cb) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr) return;
+    bool first_wire = (h->dl_decide_cb == nullptr && h->dl_progress_cb == nullptr && h->dl_finished_cb == nullptr);
+    h->dl_decide_cb = decide_cb;
+    h->dl_progress_cb = progress_cb;
+    h->dl_finished_cb = finished_cb;
+    if (first_wire) {
+        ICoreWebView2_4 *wv4 = nullptr;
+        if (SUCCEEDED(h->webview->QueryInterface(IID_ICoreWebView2_4,
+            reinterpret_cast<void **>(&wv4))) && wv4 != nullptr) {
+            auto *dh = new DownloadStartingHandler(h);
+            EventRegistrationToken tok{};
+            wv4->add_DownloadStarting(dh, &tok);
+            dh->Release();
+            wv4->Release();
+        }
+    }
+}
+
+extern "C" int vulpi_wv2_cookies_get_for_url(void *handle_ptr, const char *url,
+    unsigned long long op_id, VulpiWv2CookiesCallback cb) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr || cb == nullptr) return 0;
+    ICoreWebView2_2 *wv2 = nullptr;
+    if (FAILED(h->webview->QueryInterface(IID_ICoreWebView2_2,
+        reinterpret_cast<void **>(&wv2))) || wv2 == nullptr) return 0;
+    ICoreWebView2CookieManager *cm = nullptr;
+    HRESULT hr = wv2->get_CookieManager(&cm);
+    wv2->Release();
+    if (FAILED(hr) || cm == nullptr) return 0;
+    std::wstring wurl = (url != nullptr && url[0] != '\0') ? utf8_to_utf16(url) : L"";
+    auto *gh = new GetCookiesHandler(op_id, cb);
+    hr = cm->GetCookies(wurl.empty() ? nullptr : wurl.c_str(), gh);
+    gh->Release();
+    cm->Release();
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" int vulpi_wv2_cookie_set(void *handle_ptr, const char *name, const char *value,
+    const char *domain, const char *path, int http_only, int secure,
+    const char *same_site, long long expires, unsigned long long op_id, VulpiWv2VoidCallback cb) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr || cb == nullptr) return 0;
+    ICoreWebView2_2 *wv2 = nullptr;
+    if (FAILED(h->webview->QueryInterface(IID_ICoreWebView2_2,
+        reinterpret_cast<void **>(&wv2))) || wv2 == nullptr) return 0;
+    ICoreWebView2CookieManager *cm = nullptr;
+    HRESULT hr = wv2->get_CookieManager(&cm);
+    wv2->Release();
+    if (FAILED(hr) || cm == nullptr) return 0;
+    ICoreWebView2Cookie *cookie = nullptr;
+    hr = cm->CreateCookie(utf8_to_utf16(name).c_str(), utf8_to_utf16(value ? value : "").c_str(),
+        utf8_to_utf16(domain).c_str(), utf8_to_utf16((path && path[0]) ? path : "/").c_str(), &cookie);
+    if (FAILED(hr) || cookie == nullptr) {
+        cm->Release();
+        return 0;
+    }
+    cookie->put_IsHttpOnly(http_only ? TRUE : FALSE);
+    cookie->put_IsSecure(secure ? TRUE : FALSE);
+    if (expires > 0) cookie->put_Expires(static_cast<double>(expires));
+    if (same_site != nullptr) {
+        if (_stricmp(same_site, "strict") == 0) {
+            cookie->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT);
+        } else if (_stricmp(same_site, "none") == 0) {
+            cookie->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE);
+        } else {
+            cookie->put_SameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX);
+        }
+    }
+    hr = cm->AddOrUpdateCookie(cookie);
+    cookie->Release();
+    cm->Release();
+    cb(op_id, SUCCEEDED(hr) ? "" : "WebView2 AddOrUpdateCookie failed");
+    return 1;
+}
+
+extern "C" int vulpi_wv2_cookie_delete(void *handle_ptr, const char *name, const char *domain,
+    const char *path, unsigned long long op_id, VulpiWv2VoidCallback cb) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr || cb == nullptr) return 0;
+    ICoreWebView2_2 *wv2 = nullptr;
+    if (FAILED(h->webview->QueryInterface(IID_ICoreWebView2_2,
+        reinterpret_cast<void **>(&wv2))) || wv2 == nullptr) return 0;
+    ICoreWebView2CookieManager *cm = nullptr;
+    HRESULT hr = wv2->get_CookieManager(&cm);
+    wv2->Release();
+    if (FAILED(hr) || cm == nullptr) return 0;
+    hr = cm->DeleteCookiesWithDomainAndPath(utf8_to_utf16(name).c_str(),
+        utf8_to_utf16(domain).c_str(),
+        utf8_to_utf16((path && path[0]) ? path : "/").c_str());
+    cm->Release();
+    cb(op_id, SUCCEEDED(hr) ? "" : "WebView2 DeleteCookiesWithDomainAndPath failed");
+    return 1;
+}
+
+extern "C" int vulpi_wv2_clear_browsing_data(void *handle_ptr, unsigned long long op_id,
+    VulpiWv2VoidCallback cb) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->webview == nullptr || cb == nullptr) return 0;
+    ICoreWebView2_13 *wv13 = nullptr;
+    if (FAILED(h->webview->QueryInterface(IID_ICoreWebView2_13,
+        reinterpret_cast<void **>(&wv13))) || wv13 == nullptr) return 0;
+    ICoreWebView2Profile *prof = nullptr;
+    HRESULT hr = wv13->get_Profile(&prof);
+    wv13->Release();
+    if (FAILED(hr) || prof == nullptr) return 0;
+    ICoreWebView2Profile2 *prof2 = nullptr;
+    hr = prof->QueryInterface(IID_ICoreWebView2Profile2, reinterpret_cast<void **>(&prof2));
+    prof->Release();
+    if (FAILED(hr) || prof2 == nullptr) return 0;
+    auto *ch = new ClearBrowsingDataHandler(op_id, cb);
+    hr = prof2->ClearBrowsingDataAll(ch);
+    ch->Release();
+    prof2->Release();
+    return SUCCEEDED(hr) ? 1 : 0;
+}
+
+extern "C" void *vulpi_wv2_child_create(void *parent_handle_ptr, double x, double y, double w, double h,
+    int visible, int focused, int transparent, int has_bg, int bg_r, int bg_g, int bg_b, int bg_a,
+    int incognito, const char *data_store_id, const char *user_agent, double zoom, int zoom_hotkeys,
+    const char *bridge_script, const char *custom_schemes_csv, int debug, int max_payload_bytes,
+    VulpiWv2MessageCallback callback, VulpiWv2SchemeCallback scheme_cb, void *ctx, int timeout_ms) {
+    auto *parent = static_cast<VulpiWv2Handle *>(parent_handle_ptr);
+    if (parent == nullptr || parent->closed || parent->hwnd == nullptr || parent->env == nullptr) {
+        return nullptr;
+    }
+    auto *ch = new VulpiWv2ChildHandle();
+    ch->host_hwnd = parent->hwnd;
+    parent->env->AddRef();
+    ch->env = parent->env;
+    ch->callback = callback;
+    ch->scheme_cb = scheme_cb;
+    ch->ctx = ctx;
+    ch->ui_tid = GetCurrentThreadId();
+    ch->x = x;
+    ch->y = y;
+    ch->w = w;
+    ch->h = h;
+    ch->visible = visible ? 1 : 0;
+    ch->focused = focused ? 1 : 0;
+    ch->transparent = transparent ? 1 : 0;
+    ch->has_bg = has_bg ? 1 : 0;
+    ch->bg_r = bg_r;
+    ch->bg_g = bg_g;
+    ch->bg_b = bg_b;
+    ch->bg_a = bg_a;
+    ch->initial_zoom = zoom;
+    ch->zoom_hotkeys = zoom_hotkeys ? 1 : 0;
+    ch->debug_flag = debug ? 1 : 0;
+    ch->max_payload_bytes = max_payload_bytes > 0 ? max_payload_bytes : (1024 * 1024);
+    if (user_agent != nullptr && user_agent[0] != '\0') ch->user_agent = user_agent;
+    if (bridge_script != nullptr && bridge_script[0] != '\0') ch->bridge_script = utf8_to_utf16(bridge_script);
+    ch->custom_schemes = split_csv_lower(custom_schemes_csv);
+
+    auto *ctrl_handler = new ChildControllerHandler(ch);
+    HRESULT hr = E_NOTIMPL;
+    if (incognito || (data_store_id != nullptr && data_store_id[0] != '\0')) {
+        ICoreWebView2Environment10 *env10 = nullptr;
+        if (SUCCEEDED(parent->env->QueryInterface(IID_ICoreWebView2Environment10,
+            reinterpret_cast<void **>(&env10))) && env10 != nullptr) {
+            ICoreWebView2ControllerOptions *copts = nullptr;
+            if (SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(&copts)) && copts != nullptr) {
+                if (incognito) copts->put_IsInPrivateModeEnabled(TRUE);
+                if (data_store_id != nullptr && data_store_id[0] != '\0') {
+                    copts->put_ProfileName(utf8_to_utf16(data_store_id).c_str());
+                }
+                hr = env10->CreateCoreWebView2ControllerWithOptions(parent->hwnd, copts, ctrl_handler);
+                copts->Release();
+            }
+            env10->Release();
+        }
+    }
+    if (hr == E_NOTIMPL) {
+        hr = parent->env->CreateCoreWebView2Controller(parent->hwnd, ctrl_handler);
+    }
+    ctrl_handler->Release();
+    if (FAILED(hr)) {
+        ch->env->Release();
+        delete ch;
+        return nullptr;
+    }
+    DWORD start = GetTickCount();
+    DWORD max_wait = timeout_ms > 0 ? static_cast<DWORD>(timeout_ms) : 10000U;
+    MSG msg{};
+    while (!ch->create_done && (GetTickCount() - start) < max_wait) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!ch->create_done) Sleep(5);
+    }
+    if (!ch->create_done || FAILED(ch->create_hr) || ch->controller == nullptr || ch->webview == nullptr) {
+        vulpi_wv2_child_destroy(ch);
+        return nullptr;
+    }
+    return ch;
+}
+
+extern "C" void vulpi_wv2_child_add_init_script(void *child_ptr, const char *source) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->webview == nullptr || source == nullptr || source[0] == '\0') return;
+    c->webview->AddScriptToExecuteOnDocumentCreated(utf8_to_utf16(source).c_str(), nullptr);
+}
+
+extern "C" void vulpi_wv2_child_navigate(void *child_ptr, const char *url) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->webview == nullptr || url == nullptr) return;
+    c->webview->Navigate(utf8_to_utf16(url).c_str());
+}
+
+extern "C" void vulpi_wv2_child_eval(void *child_ptr, const char *script) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->webview == nullptr || script == nullptr) return;
+    c->webview->ExecuteScript(utf8_to_utf16(script).c_str(), nullptr);
+}
+
+extern "C" void vulpi_wv2_child_set_bounds(void *child_ptr, double x, double y, double w, double h) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->controller == nullptr) return;
+    c->x = x; c->y = y; c->w = w; c->h = h;
+    double scale = static_cast<double>(get_hwnd_dpi(c->host_hwnd)) / 96.0;
+    RECT r{};
+    r.left = static_cast<LONG>(x * scale);
+    r.top = static_cast<LONG>(y * scale);
+    r.right = static_cast<LONG>((x + w) * scale);
+    r.bottom = static_cast<LONG>((y + h) * scale);
+    c->controller->put_Bounds(r);
+}
+
+extern "C" void vulpi_wv2_child_focus(void *child_ptr) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->controller == nullptr) return;
+    c->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    c->has_focus = true;
+}
+
+extern "C" int vulpi_wv2_child_is_focused(void *child_ptr) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed) return 0;
+    return c->has_focus ? 1 : 0;
+}
+
+extern "C" void vulpi_wv2_child_set_visible(void *child_ptr, int visible) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->controller == nullptr) return;
+    c->visible = visible ? 1 : 0;
+    c->controller->put_IsVisible(visible ? TRUE : FALSE);
+}
+
+extern "C" void vulpi_wv2_child_set_zoom(void *child_ptr, double factor) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->controller == nullptr) return;
+    c->controller->put_ZoomFactor(factor);
+}
+
+extern "C" double vulpi_wv2_child_get_zoom(void *child_ptr) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->controller == nullptr) return 1.0;
+    double z = 1.0;
+    if (SUCCEEDED(c->controller->get_ZoomFactor(&z)) && z > 0.0) return z;
+    return 1.0;
+}
+
+extern "C" void vulpi_wv2_child_set_background_color(void *child_ptr, int r, int g, int b, int a) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed || c->controller == nullptr) return;
+    ICoreWebView2Controller2 *ctrl2 = nullptr;
+    if (SUCCEEDED(c->controller->QueryInterface(IID_ICoreWebView2Controller2,
+        reinterpret_cast<void **>(&ctrl2))) && ctrl2 != nullptr) {
+        COREWEBVIEW2_COLOR bg{static_cast<BYTE>(a), static_cast<BYTE>(r),
+            static_cast<BYTE>(g), static_cast<BYTE>(b)};
+        ctrl2->put_DefaultBackgroundColor(bg);
+        ctrl2->Release();
+    }
+}
+
+extern "C" void vulpi_wv2_child_destroy(void *child_ptr) {
+    auto *c = static_cast<VulpiWv2ChildHandle *>(child_ptr);
+    if (c == nullptr || c->closed) return;
+    c->closed = true;
+    if (c->controller != nullptr) {
+        c->controller->Close();
+        c->controller->Release();
+        c->controller = nullptr;
+    }
+    if (c->webview != nullptr) {
+        c->webview->Release();
+        c->webview = nullptr;
+    }
+    if (c->env != nullptr) {
+        c->env->Release();
+        c->env = nullptr;
+    }
+    delete c;
+}
+
+extern "C" void vulpi_wv2_focus_primary_webview(void *handle_ptr) {
+    auto *h = static_cast<VulpiWv2Handle *>(handle_ptr);
+    if (h == nullptr || h->closed || h->controller == nullptr) return;
+    h->controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
 }
