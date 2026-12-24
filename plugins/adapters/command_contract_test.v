@@ -14,9 +14,30 @@ import vulpi.plugins.log
 import vulpi.plugins.oauth
 
 struct CommandManifest {
-	schema_version   int
 	builtin_commands []string
 	adapter_commands []string
+}
+
+fn parse_command_manifest(raw string) !CommandManifest {
+	mut builtin_cmds := []string{}
+	mut adapter_cmds := []string{}
+	for line in raw.split_into_lines() {
+		trimmed := line.trim_space()
+		if trimmed == '' || trimmed.starts_with('#') {
+			continue
+		}
+		if trimmed.starts_with('builtin:') {
+			builtin_cmds << trimmed.all_after('builtin:').trim_space()
+		} else if trimmed.starts_with('adapter:') {
+			adapter_cmds << trimmed.all_after('adapter:').trim_space()
+		} else {
+			return error('unexpected manifest line: "${trimmed}"')
+		}
+	}
+	return CommandManifest{
+		builtin_commands: builtin_cmds
+		adapter_commands: adapter_cmds
+	}
 }
 
 fn make_contract_test_root(name string) string {
@@ -38,12 +59,11 @@ fn grant_all_parity(window string) capabilities.PermissionSet {
 }
 
 // test_command_manifest_matches_registered_handlers_and_specs fails CI whenever
-// a V command is renamed, added, or removed without updating `commands.json`.
+// a V command is renamed, added, or removed without updating `commands.manifest`.
 fn test_command_manifest_matches_registered_handlers_and_specs() {
-	manifest_path := os.join_path(@DIR, 'commands.json')
+	manifest_path := os.join_path(@DIR, 'commands.manifest')
 	raw := os.read_file(manifest_path)!
-	manifest := json2.decode[CommandManifest](raw)!
-	assert manifest.schema_version == 1
+	manifest := parse_command_manifest(raw)!
 	assert ipc.command_ipc_cancel in manifest.builtin_commands
 
 	root := make_contract_test_root('contract_manifest')
@@ -61,9 +81,9 @@ fn test_command_manifest_matches_registered_handlers_and_specs() {
 
 	mut seen := map[string]bool{}
 	for cmd in manifest.adapter_commands {
-		assert !seen[cmd], 'duplicate command "${cmd}" in commands.json'
+		assert !seen[cmd], 'duplicate command "${cmd}" in commands.manifest'
 		seen[cmd] = true
-		assert router.has_handler(cmd), 'command "${cmd}" in commands.json is not registered on router'
+		assert router.has_handler(cmd), 'command "${cmd}" in commands.manifest is not registered on router'
 		_ = router.get_spec(cmd)!
 	}
 
