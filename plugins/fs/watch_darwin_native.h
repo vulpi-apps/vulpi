@@ -24,16 +24,15 @@ typedef struct {
 	int stopped;
 } VulpiDarwinWatch;
 
-static int vulpi_darwin_classify_flags(FSEventStreamEventFlags flags) {
-	if (flags & kFSEventStreamEventFlagItemRenamed) return 2;
-	if (flags & kFSEventStreamEventFlagItemRemoved) return 3;
-	if (flags & kFSEventStreamEventFlagItemCreated) return 0;
-	if (flags & (kFSEventStreamEventFlagItemModified |
-	             kFSEventStreamEventFlagItemInodeMetaMod |
-	             kFSEventStreamEventFlagItemXattrMod)) {
-		return 1;
+static void vulpi_darwin_push_event_locked(VulpiDarwinWatch *ctx, int kind, const char *path) {
+	int idx = (ctx->head + ctx->count) % 256;
+	if (ctx->count == 256) {
+		ctx->head = (ctx->head + 1) % 256;
+	} else {
+		ctx->count++;
 	}
-	return -1;
+	ctx->events[idx].kind = kind;
+	strlcpy(ctx->events[idx].path, path, sizeof(ctx->events[idx].path));
 }
 
 static void vulpi_darwin_fsevents_cb(ConstFSEventStreamRef stream_ref,
@@ -50,16 +49,23 @@ static void vulpi_darwin_fsevents_cb(ConstFSEventStreamRef stream_ref,
 	pthread_mutex_lock(&ctx->mu);
 	if (!ctx->stopped) {
 		for (size_t i = 0; i < num_events; i++) {
-			int kind = vulpi_darwin_classify_flags(event_flags[i]);
-			if (kind < 0 || !paths[i]) continue;
-			int idx = (ctx->head + ctx->count) % 256;
-			if (ctx->count == 256) {
-				ctx->head = (ctx->head + 1) % 256;
-			} else {
-				ctx->count++;
+			if (!paths[i]) continue;
+			FSEventStreamEventFlags f = event_flags[i];
+			// FSEvents coalesces cumulative flags per path, so emit each present kind.
+			if (f & kFSEventStreamEventFlagItemCreated) {
+				vulpi_darwin_push_event_locked(ctx, 0, paths[i]);
 			}
-			ctx->events[idx].kind = kind;
-			strlcpy(ctx->events[idx].path, paths[i], sizeof(ctx->events[idx].path));
+			if (f & (kFSEventStreamEventFlagItemModified |
+			         kFSEventStreamEventFlagItemInodeMetaMod |
+			         kFSEventStreamEventFlagItemXattrMod)) {
+				vulpi_darwin_push_event_locked(ctx, 1, paths[i]);
+			}
+			if (f & kFSEventStreamEventFlagItemRenamed) {
+				vulpi_darwin_push_event_locked(ctx, 2, paths[i]);
+			}
+			if (f & kFSEventStreamEventFlagItemRemoved) {
+				vulpi_darwin_push_event_locked(ctx, 3, paths[i]);
+			}
 		}
 	}
 	pthread_mutex_unlock(&ctx->mu);
