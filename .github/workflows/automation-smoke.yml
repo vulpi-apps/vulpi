@@ -1,0 +1,78 @@
+name: Cross-platform automation smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "automation/**"
+      - ".github/workflows/automation-smoke.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "automation/**"
+      - ".github/workflows/automation-smoke.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  automation-matrix:
+    name: automation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      VJOBS: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-2022
+          - macos-15
+    steps:
+      - name: Checkout Vulpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup V
+        uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+        with:
+          version: 4446856e74ef128041009d756a0edbf8967a7130
+
+      - name: Run automation tests (debug build, Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc_flag="gcc"
+          if [[ "$(uname -s)" == "Darwin" ]]; then cc_flag="clang"; fi
+          v -no-parallel -cc "$cc_flag" test automation/
+
+      - name: Verify release build strips automation entry point (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -s)" == "Darwin" ]]; then
+            v -no-parallel -cc clang -prod test automation/
+          else
+            v -no-parallel -cc gcc -prod -cflags -fno-lto test automation/
+          fi
+
+      - name: Run automation tests (debug and release builds, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & v -no-parallel -cc gcc test automation/
+          if ($LASTEXITCODE -ne 0) { throw 'Windows debug automation test failed' }
+          & v -no-parallel -cc gcc -prod test automation/
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release-strip automation test failed' }

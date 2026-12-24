@@ -74,6 +74,7 @@ mut:
 	outer_ssl        &ssl.SSLConn = unsafe { nil }
 	is_tls           bool
 	is_nested_tls    bool
+	negotiated_alpn  string
 	tls_unclean_eof  bool
 	total_write_sent int
 	fd               int          = -1
@@ -1193,6 +1194,11 @@ fn dial_tcp_with_deadline_policy(dial_addr string, connect_deadline time.Time, h
 }
 
 fn upgrade_tls_with_deadline(mut tcp net.TcpConn, sni_host string, connect_deadline time.Time, has_connect_deadline bool, validate bool) !&ssl.SSLConn {
+	return upgrade_tls_with_deadline_alpn(mut tcp, sni_host, connect_deadline, has_connect_deadline,
+		validate, ['http/1.1'])
+}
+
+fn upgrade_tls_with_deadline_alpn(mut tcp net.TcpConn, sni_host string, connect_deadline time.Time, has_connect_deadline bool, validate bool, alpn_protocols []string) !&ssl.SSLConn {
 	rem := if has_connect_deadline {
 		d := connect_deadline - time.now()
 		if d <= 0 {
@@ -1210,13 +1216,14 @@ fn upgrade_tls_with_deadline(mut tcp net.TcpConn, sni_host string, connect_deadl
 	if validate {
 		verify_val, in_mem = resolve_system_ca_bundle()!
 	}
+	protos := if alpn_protocols.len > 0 { alpn_protocols } else { ['http/1.1'] }
 	mut ssl_conn := ssl.new_ssl_conn(
 		validate:               validate
 		verify:                 verify_val
 		in_memory_verification: in_mem
 		read_timeout:           rem
 		write_timeout:          rem
-		alpn_protocols:         ['http/1.1']
+		alpn_protocols:         protos
 	) or { return error(format_tls_error(err)) }
 
 	ssl_conn.connect(mut tcp, sni_host) or {
@@ -1264,6 +1271,11 @@ fn nested_tls_recv_timeout_cb(ctx voidptr, buf &u8, len uint, timeout u32) i32 {
 }
 
 fn upgrade_nested_tls_with_deadline(mut outer_ssl ssl.SSLConn, sni_host string, connect_deadline time.Time, has_connect_deadline bool, validate bool) !&ssl.SSLConn {
+	return upgrade_nested_tls_with_deadline_alpn(mut outer_ssl, sni_host, connect_deadline,
+		has_connect_deadline, validate, ['http/1.1'])
+}
+
+fn upgrade_nested_tls_with_deadline_alpn(mut outer_ssl ssl.SSLConn, sni_host string, connect_deadline time.Time, has_connect_deadline bool, validate bool, alpn_protocols []string) !&ssl.SSLConn {
 	$if use_openssl ? {
 		return error('vulpi.plugins.http: nested TLS over HTTPS proxy requires mbedtls backend')
 	} $else {
@@ -1284,13 +1296,14 @@ fn upgrade_nested_tls_with_deadline(mut outer_ssl ssl.SSLConn, sni_host string, 
 		if validate {
 			verify_val, in_mem = resolve_system_ca_bundle()!
 		}
+		protos := if alpn_protocols.len > 0 { alpn_protocols } else { ['http/1.1'] }
 		mut inner := ssl.new_ssl_conn(
 			validate:               validate
 			verify:                 verify_val
 			in_memory_verification: in_mem
 			read_timeout:           rem
 			write_timeout:          rem
-			alpn_protocols:         ['http/1.1']
+			alpn_protocols:         protos
 		) or { return error(format_tls_error(err)) }
 
 		inner.handle = outer_ssl.handle
@@ -1828,6 +1841,13 @@ struct HopResponse {
 }
 
 fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, custom_method string, headers map[string]string, raw_headers [][2]string, body string, limit u64, deadline time.Time, has_deadline bool, connect_timeout_ms int, idle_timeout_ms int, max_hdrs int, max_hdr_bytes int, raw_compressed bool, proxy_override string, eff_redir RedirectPolicy, allow_unclean_tls_eof bool, mut tok StreamToken, on_head ?fn (int, string, map[string]string, [][2]string) !, on_chunk ?fn ([]u8) !) !HopResponse {
+	return c.execute_single_hop_with_h2(target, method, custom_method, headers, raw_headers,
+		body, limit, deadline, has_deadline, connect_timeout_ms, idle_timeout_ms, max_hdrs,
+		max_hdr_bytes, raw_compressed, proxy_override, eff_redir, allow_unclean_tls_eof,
+		c.http2, mut tok, on_head, on_chunk)
+}
+
+fn (c HttpClient) execute_single_hop_with_h2(target ParsedHttpUrl, method HttpMethod, custom_method string, headers map[string]string, raw_headers [][2]string, body string, limit u64, deadline time.Time, has_deadline bool, connect_timeout_ms int, idle_timeout_ms int, max_hdrs int, max_hdr_bytes int, raw_compressed bool, proxy_override string, eff_redir RedirectPolicy, allow_unclean_tls_eof bool, use_h2 bool, mut tok StreamToken, on_head ?fn (int, string, map[string]string, [][2]string) !, on_chunk ?fn ([]u8) !) !HopResponse {
 	proxy := resolve_proxy_for_url(c, target, proxy_override) or {
 		return make_http_error('proxy', target.raw_url, err.msg(), 0, err.code())
 	}
@@ -1853,6 +1873,18 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 	}
 
 	advertise_enc := c.auto_decompress && !raw_compressed
+	want_h2 := use_h2 && target.scheme == 'https'
+	target_alpn := if want_h2 { ['h2', 'http/1.1'] } else { ['http/1.1'] }
+
+	if want_h2 && can_pool {
+		if mut h2_existing := h2_pool_get(pkey) {
+			return h2_existing.execute_request(target, method, custom_method, headers,
+				raw_headers, body, limit, deadline, has_deadline, idle_timeout_ms,
+				advertise_enc, c.auto_decompress, raw_compressed, eff_redir, mut tok,
+				on_head, on_chunk)
+		}
+	}
+
 	wire_req := build_http1_request_bytes(method, custom_method, target, proxy, headers,
 		raw_headers, body, c.disable_keep_alive, advertise_enc)
 
@@ -1863,7 +1895,22 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 		}
 		mut reused := false
 		mut conn := TransportConn{}
-		if attempt == 0 && can_pool {
+		mut h2_dial_locked := false
+		mut h2_dial_mu := &sync.Mutex(unsafe { nil })
+		if attempt == 0 && want_h2 && can_pool {
+			h2_dial_mu = h2_pool_dial_mutex(pkey)
+			h2_dial_mu.lock()
+			h2_dial_locked = true
+			if mut h2_existing := h2_pool_get(pkey) {
+				h2_dial_mu.unlock()
+				h2_dial_locked = false
+				return h2_existing.execute_request(target, method, custom_method, headers,
+					raw_headers, body, limit, deadline, has_deadline, idle_timeout_ms,
+					advertise_enc, c.auto_decompress, raw_compressed, eff_redir, mut tok,
+					on_head, on_chunk)
+			}
+		}
+		if attempt == 0 && can_pool && !want_h2 {
 			if pooled := pool_take(pkey, pool_ttl_ms) {
 				conn = pooled
 				reused = true
@@ -1878,6 +1925,9 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 			}
 			if has_deadline {
 				if time.now() >= deadline {
+					if h2_dial_locked {
+						h2_dial_mu.unlock()
+					}
 					return make_http_error('connect', target.raw_url, 'vulpi.plugins.http: request timed out',
 						0, -26624)
 				}
@@ -1895,6 +1945,9 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 				}
 				mut tcp := dial_tcp_with_deadline_policy(proxy_addr, conn_deadline,
 					has_conn_deadline, tok, ka, proxy_dial_pol) or {
+					if h2_dial_locked {
+						h2_dial_mu.unlock()
+					}
 					return make_http_error('proxy', target.raw_url, err.msg(), 0, err.code())
 				}
 				if !isnil(tok) {
@@ -1913,20 +1966,27 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 							tok.clear_active_fd()
 						}
 						conn.close_all()
+						if h2_dial_locked {
+							h2_dial_mu.unlock()
+						}
 						return make_http_error('proxy', target.raw_url, err.msg(), 0, err.code())
 					}
 					if target.scheme == 'https' {
-						ssl_t := upgrade_tls_with_deadline(mut conn.tcp, target.host,
-							conn_deadline, has_conn_deadline, validate_tls) or {
+						ssl_t := upgrade_tls_with_deadline_alpn(mut conn.tcp, target.host,
+							conn_deadline, has_conn_deadline, validate_tls, target_alpn) or {
 							if !isnil(tok) {
 								tok.clear_active_fd()
 							}
 							conn.close_all()
+							if h2_dial_locked {
+								h2_dial_mu.unlock()
+							}
 							return make_http_error('tls', target.raw_url, err.msg(), 0,
 								err.code())
 						}
 						conn.ssl = ssl_t
 						conn.is_tls = true
+						conn.negotiated_alpn = ssl_t.negotiated_alpn()
 					}
 				} else if proxy.scheme == 'https' {
 					ssl_p := upgrade_tls_with_deadline(mut tcp, proxy.host, conn_deadline,
@@ -1935,6 +1995,9 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 							tok.clear_active_fd()
 						}
 						tcp.close() or {}
+						if h2_dial_locked {
+							h2_dial_mu.unlock()
+						}
 						return make_http_error('tls', target.raw_url, err.msg(), 0, err.code())
 					}
 					conn = TransportConn{
@@ -1951,16 +2014,23 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 								tok.clear_active_fd()
 							}
 							conn.close_all()
+							if h2_dial_locked {
+								h2_dial_mu.unlock()
+							}
 							return make_http_error('proxy', target.raw_url, err.msg(), 0,
 								err.code())
 						}
 						mut outer_ssl := conn.ssl
-						inner_ssl := upgrade_nested_tls_with_deadline(mut outer_ssl,
-							target.host, conn_deadline, has_conn_deadline, validate_tls) or {
+						inner_ssl := upgrade_nested_tls_with_deadline_alpn(mut outer_ssl,
+							target.host, conn_deadline, has_conn_deadline, validate_tls,
+							target_alpn) or {
 							if !isnil(tok) {
 								tok.clear_active_fd()
 							}
 							conn.close_all()
+							if h2_dial_locked {
+								h2_dial_mu.unlock()
+							}
 							return make_http_error('tls', target.raw_url, err.msg(), 0,
 								err.code())
 						}
@@ -1968,6 +2038,7 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 						conn.ssl = inner_ssl
 						conn.is_tls = true
 						conn.is_nested_tls = true
+						conn.negotiated_alpn = inner_ssl.negotiated_alpn()
 					}
 				} else {
 					conn = TransportConn{
@@ -1983,44 +2054,58 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 								tok.clear_active_fd()
 							}
 							conn.close_all()
+							if h2_dial_locked {
+								h2_dial_mu.unlock()
+							}
 							return make_http_error('proxy', target.raw_url, err.msg(), 0,
 								err.code())
 						}
-						ssl_t := upgrade_tls_with_deadline(mut conn.tcp, target.host,
-							conn_deadline, has_conn_deadline, validate_tls) or {
+						ssl_t := upgrade_tls_with_deadline_alpn(mut conn.tcp, target.host,
+							conn_deadline, has_conn_deadline, validate_tls, target_alpn) or {
 							if !isnil(tok) {
 								tok.clear_active_fd()
 							}
 							conn.close_all()
+							if h2_dial_locked {
+								h2_dial_mu.unlock()
+							}
 							return make_http_error('tls', target.raw_url, err.msg(), 0,
 								err.code())
 						}
 						conn.ssl = ssl_t
 						conn.is_tls = true
+						conn.negotiated_alpn = ssl_t.negotiated_alpn()
 					}
 				}
 			} else {
 				mut tcp := dial_tcp_with_deadline_policy(target.dial_address(), conn_deadline,
 					has_conn_deadline, tok, ka, target_dial_pol) or {
+					if h2_dial_locked {
+						h2_dial_mu.unlock()
+					}
 					return make_http_error('connect', target.raw_url, err.msg(), 0, err.code())
 				}
 				if !isnil(tok) {
 					tok.set_active_fd(tcp.sock.handle)
 				}
 				if target.scheme == 'https' {
-					ssl_c := upgrade_tls_with_deadline(mut tcp, target.host, conn_deadline,
-						has_conn_deadline, validate_tls) or {
+					ssl_c := upgrade_tls_with_deadline_alpn(mut tcp, target.host, conn_deadline,
+						has_conn_deadline, validate_tls, target_alpn) or {
 						if !isnil(tok) {
 							tok.clear_active_fd()
 						}
 						tcp.close() or {}
+						if h2_dial_locked {
+							h2_dial_mu.unlock()
+						}
 						return make_http_error('tls', target.raw_url, err.msg(), 0, err.code())
 					}
 					conn = TransportConn{
-						tcp:    tcp
-						ssl:    ssl_c
-						is_tls: true
-						fd:     tcp.sock.handle
+						tcp:             tcp
+						ssl:             ssl_c
+						is_tls:          true
+						negotiated_alpn: ssl_c.negotiated_alpn()
+						fd:              tcp.sock.handle
 					}
 				} else {
 					conn = TransportConn{
@@ -2032,6 +2117,44 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 			}
 		} else if !isnil(tok) {
 			tok.set_active_fd(conn.fd)
+		}
+
+		if want_h2 && conn.negotiated_alpn == 'h2' {
+			// Detach single-request socket fd before handing connection to multiplexed H2 loop.
+			if !isnil(tok) {
+				tok.clear_active_fd()
+			}
+			conn.tok = unsafe { nil }
+			mut h2_conn := new_h2_client_conn(pkey, conn, max_hdrs, max_hdr_bytes) or {
+				conn.close_all()
+				if h2_dial_locked {
+					h2_dial_mu.unlock()
+				}
+				return make_http_error('connect', target.raw_url, err.msg(), 0, err.code())
+			}
+			if can_pool {
+				h2_pool_put(pkey, h2_conn)
+			}
+			if h2_dial_locked {
+				h2_dial_mu.unlock()
+				h2_dial_locked = false
+			}
+			res := h2_conn.execute_request(target, method, custom_method, headers, raw_headers,
+				body, limit, deadline, has_deadline, idle_timeout_ms, advertise_enc,
+				c.auto_decompress, raw_compressed, eff_redir, mut tok, on_head, on_chunk) or {
+				if !can_pool {
+					h2_conn.fail_all('vulpi.plugins.http: unpooled HTTP/2 request finished')
+				}
+				return err
+			}
+			if !can_pool {
+				h2_conn.fail_all('vulpi.plugins.http: unpooled HTTP/2 request finished')
+			}
+			return res
+		}
+		if h2_dial_locked {
+			h2_dial_mu.unlock()
+			h2_dial_locked = false
 		}
 		if !isnil(tok) {
 			conn.tok = unsafe { tok }
@@ -2323,10 +2446,10 @@ fn (c HttpClient) transport_request(opts RequestOptions, limit int) !HttpRespons
 		parsed := parse_http_url_with_options(current_url, c.strip_url_fragment, c.allow_url_userinfo) or {
 			return make_http_error('validate', current_url, err.msg(), 0, err.code())
 		}
-		hop_resp := c.execute_single_hop(parsed, cur_method, cur_custom_method, cur_headers,
-			cur_raw_headers, cur_body, u64(limit), deadline, has_deadline, connect_ms,
-			idle_ms, max_hdrs, max_hdr_bytes, opts.raw_compressed, opts.proxy_url,
-			eff_redir, allow_unclean_eof, mut tok, none, none)!
+		hop_resp := c.execute_single_hop_with_h2(parsed, cur_method, cur_custom_method,
+			cur_headers, cur_raw_headers, cur_body, u64(limit), deadline, has_deadline,
+			connect_ms, idle_ms, max_hdrs, max_hdr_bytes, opts.raw_compressed, opts.proxy_url,
+			eff_redir, allow_unclean_eof, c.http2 || opts.http2, mut tok, none, none)!
 
 		if is_redirect_status(hop_resp.status_code) {
 			match eff_redir {

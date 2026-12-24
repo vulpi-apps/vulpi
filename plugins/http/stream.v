@@ -75,7 +75,8 @@ pub:
 // StreamEmitFn receives streaming HTTP events from `HttpClient.stream`.
 pub type StreamEmitFn = fn (ev HttpStreamEvent)
 
-// StreamToken tracks cancellation state and active socket fd for one HTTP stream.
+// StreamToken tracks cancellation state and active socket fd or HTTP/2
+// stream cancel callback for one HTTP stream.
 @[heap]
 pub struct StreamToken {
 	// stream_id uniquely identifies the stream.
@@ -84,6 +85,7 @@ mut:
 	mu        &sync.Mutex = sync.new_mutex()
 	cancelled bool
 	active_fd int = -1
+	cancel_fn ?fn ()
 }
 
 // new_stream_token constructs a caller-owned `StreamToken` that can be passed
@@ -120,16 +122,40 @@ fn (mut t StreamToken) clear_active_fd() {
 	t.active_fd = -1
 }
 
-// cancel marks the stream token as cancelled and shuts down any active
-// socket descriptor while holding `t.mu` so stalled reads wake without risking
-// shutdown on a closed or reused descriptor.
-pub fn (mut t StreamToken) cancel() {
+// set_cancel_fn binds a per-stream cancel callback (used by HTTP/2 streams so
+// cancelling one stream sends RST_STREAM without closing the shared socket).
+fn (mut t StreamToken) set_cancel_fn(cb fn ()) {
+	t.mu.lock()
+	if t.cancelled {
+		t.mu.unlock()
+		cb()
+		return
+	}
+	t.cancel_fn = cb
+	t.mu.unlock()
+}
+
+// clear_cancel_fn unbinds the per-stream cancel callback once the stream ends.
+fn (mut t StreamToken) clear_cancel_fn() {
 	t.mu.lock()
 	defer { t.mu.unlock() }
+	t.cancel_fn = none
+}
+
+// cancel marks the stream token as cancelled and shuts down any active
+// socket descriptor or invokes the bound per-stream cancel callback.
+pub fn (mut t StreamToken) cancel() {
+	t.mu.lock()
 	t.cancelled = true
 	if t.active_fd >= 0 {
 		net.shutdown(t.active_fd)
 		t.active_fd = -1
+	}
+	cb := t.cancel_fn
+	t.cancel_fn = none
+	t.mu.unlock()
+	if f := cb {
+		f()
 	}
 }
 
@@ -318,6 +344,8 @@ pub:
 	// allow_unclean_tls_eof opts out of failing closed on close-delimited TLS
 	// downloads that end without a peer `close_notify` alert.
 	allow_unclean_tls_eof bool
+	// http2 enables HTTP/2 (`h2`) ALPN negotiation with HTTP/1.1 fallback.
+	http2 bool
 }
 
 // DownloadResult describes the completed outcome of `HttpClient.download`.
@@ -493,10 +521,10 @@ pub fn (c HttpClient) stream(mut mgr StreamManager, stream_id string, opts Reque
 		}
 		mut st := &StreamRunState{}
 
-		hop_resp := c.execute_single_hop(parsed, cur_method, cur_custom_method, cur_headers,
-			cur_raw_headers, cur_body, limit, deadline, has_deadline, connect_ms,
+		hop_resp := c.execute_single_hop_with_h2(parsed, cur_method, cur_custom_method,
+			cur_headers, cur_raw_headers, cur_body, limit, deadline, has_deadline, connect_ms,
 			idle_ms, max_hdrs, max_hdr_bytes, opts.raw_compressed, opts.proxy_url,
-			eff_redir, allow_unclean_eof, mut tok, fn [stream_id, current_url, emit, mut st] (sc int, stxt string, hdrs map[string]string, rhdrs [][2]string) ! {
+			eff_redir, allow_unclean_eof, c.http2 || opts.http2, mut tok, fn [stream_id, current_url, emit, mut st] (sc int, stxt string, hdrs map[string]string, rhdrs [][2]string) ! {
 				st.first_status = sc
 				if !st.headers_emitted {
 					st.headers_emitted = true
@@ -876,9 +904,10 @@ pub fn (c HttpClient) download(opts DownloadOptions, target_fs ?fs.ScopedFs, rel
 
 		mut expected_total := u64(0)
 		expected_ptr := &expected_total
-		hop_resp := c.execute_single_hop(parsed, cur_method, '', cur_headers, cur_raw_headers,
-			'', limit, deadline, has_deadline, connect_ms, idle_ms, max_hdrs, max_hdr_bytes,
-			dl_raw_compressed, opts.proxy_url, eff_redir, allow_unclean_eof, mut tok,
+		hop_resp := c.execute_single_hop_with_h2(parsed, cur_method, '', cur_headers,
+			cur_raw_headers, '', limit, deadline, has_deadline, connect_ms, idle_ms, max_hdrs,
+			max_hdr_bytes, dl_raw_compressed, opts.proxy_url, eff_redir, allow_unclean_eof,
+			c.http2 || opts.http2, mut tok,
 			fn [limit, opts, expected_ptr, is_disk, tmp_path, mut st] (sc int, _stxt string, hdrs map[string]string, _rhdrs [][2]string) ! {
 				if sc < 200 || sc >= 300 {
 					st.is_error_status = true

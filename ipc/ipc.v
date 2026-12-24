@@ -158,6 +158,9 @@ mut:
 	bin_cb        RawBinaryCallback     = unsafe { nil }
 	bin_user_data voidptr               = unsafe { nil }
 	bin_user_cb   RawBinaryUserCallback = unsafe { nil }
+	is_stream_bin bool
+	stream_req    &BinaryStreamRequest    = unsafe { nil }
+	stream_cb     StreamingBinaryCallback = unsafe { nil }
 	stop          bool
 }
 
@@ -170,6 +173,9 @@ fn (mut j DispatchJob) clear() {
 	j.bin_cb = unsafe { nil }
 	j.bin_user_data = unsafe { nil }
 	j.bin_user_cb = unsafe { nil }
+	j.is_stream_bin = false
+	j.stream_req = unsafe { nil }
+	j.stream_cb = unsafe { nil }
 }
 
 // RouterState holds the heap-allocated, mutex-protected state shared
@@ -182,6 +188,7 @@ mut:
 	async_handlers            map[string]AsyncHandler
 	binary_handlers           map[string]BinaryHandler
 	raw_binary_handlers       map[string]RawBinaryHandler
+	stream_binary_handlers    map[string]StreamingBinaryHandler
 	binary_store              &BinaryStore = unsafe { nil }
 	binary_seq                u64
 	max_payload_bytes         int
@@ -293,6 +300,7 @@ pub fn (mut r Router) register(command string, handler Handler) {
 	st.async_handlers.delete(command)
 	st.binary_handlers.delete(command)
 	st.raw_binary_handlers.delete(command)
+	st.stream_binary_handlers.delete(command)
 }
 
 // register_async registers an asynchronous `AsyncHandler` for `command`,
@@ -305,6 +313,7 @@ pub fn (mut r Router) register_async(command string, handler AsyncHandler) {
 	st.handlers.delete(command)
 	st.binary_handlers.delete(command)
 	st.raw_binary_handlers.delete(command)
+	st.stream_binary_handlers.delete(command)
 }
 
 // register_binary registers a `BinaryHandler` returning raw `[]u8` for `command`,
@@ -317,6 +326,7 @@ pub fn (mut r Router) register_binary(command string, handler BinaryHandler) {
 	st.handlers.delete(command)
 	st.async_handlers.delete(command)
 	st.raw_binary_handlers.delete(command)
+	st.stream_binary_handlers.delete(command)
 }
 
 // register_binary_raw registers a `RawBinaryHandler` receiving `BinaryRequest`
@@ -329,6 +339,7 @@ pub fn (mut r Router) register_binary_raw(command string, handler RawBinaryHandl
 	st.handlers.delete(command)
 	st.async_handlers.delete(command)
 	st.binary_handlers.delete(command)
+	st.stream_binary_handlers.delete(command)
 }
 
 // register_with_limit registers `handler` for `command` with a per-command
@@ -378,6 +389,7 @@ pub fn (mut r Router) unregister(command string) {
 	st.async_handlers.delete(command)
 	st.binary_handlers.delete(command)
 	st.raw_binary_handlers.delete(command)
+	st.stream_binary_handlers.delete(command)
 	st.command_max_payload_bytes.delete(command)
 }
 
@@ -387,7 +399,7 @@ pub fn (r Router) has_handler(command string) bool {
 	st.mu.rlock()
 	defer { st.mu.runlock() }
 	return command in st.handlers || command in st.async_handlers || command in st.binary_handlers
-		|| command in st.raw_binary_handlers
+		|| command in st.raw_binary_handlers || command in st.stream_binary_handlers
 }
 
 // has_async_handler reports whether an `AsyncHandler` is registered for `command`.
@@ -398,12 +410,14 @@ pub fn (r Router) has_async_handler(command string) bool {
 	return command in st.async_handlers
 }
 
-// has_binary_handler reports whether a `BinaryHandler` or `RawBinaryHandler` is registered for `command`.
+// has_binary_handler reports whether a `BinaryHandler`, `RawBinaryHandler`, or
+// `StreamingBinaryHandler` is registered for `command`.
 pub fn (r Router) has_binary_handler(command string) bool {
 	mut st := r.ensure_state()
 	st.mu.rlock()
 	defer { st.mu.runlock() }
 	return command in st.binary_handlers || command in st.raw_binary_handlers
+		|| command in st.stream_binary_handlers
 }
 
 // copy_handlers copies registered handlers for `commands` into `dst`, returning
@@ -978,6 +992,29 @@ fn run_dispatch_job(mut q DispatchQueue, router Router, mut job DispatchJob) {
 			bin_user_cb(bin_user_data, bytes, '')
 		} else if bin_cb != unsafe { nil } {
 			bin_cb(bytes, '')
+		}
+		return
+	}
+	if job.is_stream_bin {
+		stream_cb := job.stream_cb
+		mut stream_req := job.stream_req
+		if isnil(stream_req) {
+			if stream_cb != unsafe { nil } {
+				stream_cb(false, BinaryStreamResponse{}, 'ipc: nil binary stream request')
+			}
+			return
+		}
+		resp := router.dispatch_binary_stream(job.msg.command, mut stream_req) or {
+			if stream_cb != unsafe { nil } {
+				stream_cb(false, BinaryStreamResponse{}, err.msg())
+			}
+			return
+		}
+		if stream_cb != unsafe { nil } {
+			stream_cb(true, resp, '')
+		} else {
+			mut r_close := resp
+			r_close.close()
 		}
 		return
 	}

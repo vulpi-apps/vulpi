@@ -4,11 +4,11 @@
 // name and import path are `vulpi.plugins.http`; the V module
 // declaration is the last segment, `http`.
 //
-// Protocol support: `vulpi.plugins.http` currently speaks HTTP/1.1 over
-// TCP/TLS (ALPN `http/1.1`) with HTTP/1.1 connection pooling, `http://`,
-// `https://`, and `socks5://` / `socks5h://` proxy tunnels. The `http2`
-// option on `HttpClient` / `RequestOptions` is forward-compatible and
-// reserved for future ALPN + HTTP/2 framing (`h2`) support.
+// Protocol support: `vulpi.plugins.http` speaks HTTP/1.1 and HTTP/2 (`h2`
+// via TLS ALPN with automatic fallback to HTTP/1.1), connection pooling and
+// stream multiplexing, `http://`, `https://`, and `socks5://` / `socks5h://`
+// proxy tunnels. Set `http2: true` on `HttpClient` or `RequestOptions` to
+// negotiate `h2` over TLS ALPN.
 //
 // A URL is fetched only when its scheme is `https` (plain `http` is
 // allowed only for `localhost` and `127.0.0.1` unless `allow_plain_http`
@@ -281,8 +281,8 @@ pub:
 	max_header_bytes int
 	// proxy_url optionally overrides `HttpClient.proxy_url` for this request.
 	proxy_url string
-	// http2 is a forward-compatible flag reserved for future HTTP/2 (`h2`)
-	// ALPN multiplexing support. Current transport uses HTTP/1.1.
+	// http2 enables HTTP/2 (`h2`) ALPN negotiation and stream multiplexing
+	// over TLS with automatic fallback to HTTP/1.1 when unsupported.
 	http2 bool
 	// cancel_token optionally binds a caller-owned `StreamToken` so in-flight
 	// `request` or `stream` operations can be cancelled before or during I/O.
@@ -495,8 +495,8 @@ pub:
 	// allow_unclean_tls_eof opts out of failing closed on close-delimited TLS
 	// responses terminated without `close_notify` (marks response unverified).
 	allow_unclean_tls_eof bool
-	// http2 is a forward-compatible option reserved for future HTTP/2 (`h2`)
-	// support; current transport speaks HTTP/1.1.
+	// http2 enables HTTP/2 (`h2`) ALPN negotiation and stream multiplexing
+	// over TLS with automatic fallback to HTTP/1.1 when unsupported.
 	http2 bool
 	// max_bytes caps the response body size in bytes. A value at or
 	// below zero uses `default_max_bytes`.
