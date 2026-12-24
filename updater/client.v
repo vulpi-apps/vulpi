@@ -7,6 +7,8 @@ module updater
 
 import json2
 import net.http as nethttp
+import net.mbedtls
+import net.urllib
 import os
 import sync
 import time
@@ -93,6 +95,26 @@ pub fn (t NetUpdaterTransport) fetch_manifest(req ManifestFetchRequest) !string 
 	if !req.url.starts_with('https://') || req.url.len == 'https://'.len {
 		return error('updater: manifest url "${req.url}" must use https')
 	}
+	if t.verify_ca_pem.trim_space() != '' {
+		mut merged := t.headers.clone()
+		for k, v in req.headers {
+			merged[k] = v
+		}
+		if 'Accept' !in merged && 'accept' !in merged {
+			merged['Accept'] = 'application/json'
+		}
+		mut body_chunks := []u8{}
+		body_ptr := &body_chunks
+		status := mbedtls_https_get(req.url, t.verify_ca_pem, merged, fn [body_ptr] (chunk []u8, _total i64, _status int) ! {
+			unsafe {
+				(*body_ptr) << chunk
+			}
+		})!
+		if status < 200 || status >= 300 {
+			return error('updater: manifest endpoint returned HTTP ${status}')
+		}
+		return body_chunks.bytestr()
+	}
 	timeout := if req.timeout_ms > 0 {
 		i64(req.timeout_ms) * time.millisecond
 	} else {
@@ -148,6 +170,13 @@ pub fn (t NetUpdaterTransport) fetch_manifest(req ManifestFetchRequest) !string 
 pub fn (t NetUpdaterTransport) stream_get(url string, timeout_ms int, on_chunk ChunkReceiver) !int {
 	if !url.starts_with('https://') || url.len == 'https://'.len {
 		return error('updater.download: url "${url}" must use https')
+	}
+	if t.verify_ca_pem.trim_space() != '' {
+		status := mbedtls_https_get(url, t.verify_ca_pem, t.headers, on_chunk)!
+		if status >= 400 {
+			return error('updater.download: server returned HTTP ${status}')
+		}
+		return status
 	}
 	timeout := if timeout_ms > 0 {
 		i64(timeout_ms) * time.millisecond
@@ -949,4 +978,84 @@ fn sanitize_artifact_filename(url string, version string) string {
 		return 'update-${version}.bin'
 	}
 	return name
+}
+
+// mbedtls_https_get performs a TLS-verified HTTPS/1.1 GET against a pinned PEM
+// CA certificate using mbedTLS directly so custom CAs work uniformly across
+// Linux, macOS, and Windows (where SChannel ignores in-memory PEM roots).
+fn mbedtls_https_get(raw_url string, ca_pem string, headers map[string]string, on_chunk ChunkReceiver) !int {
+	parsed := urllib.parse(raw_url)!
+	if parsed.scheme != 'https' {
+		return error('updater: url "${raw_url}" must use https')
+	}
+	host := parsed.hostname()
+	if host == '' {
+		return error('updater: url "${raw_url}" has empty host')
+	}
+	port_str := parsed.port()
+	port := if port_str != '' { port_str.int() } else { 443 }
+	mut target := parsed.path
+	if target == '' {
+		target = '/'
+	}
+	if parsed.raw_query != '' {
+		target = '${target}?${parsed.raw_query}'
+	}
+	host_hdr := if port_str != '' { '${host}:${port}' } else { host }
+
+	mut conn := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{
+		verify:                 ca_pem
+		validate:               true
+		in_memory_verification: true
+	})!
+	conn.dial(host, port)!
+	defer { conn.shutdown() or {} }
+
+	mut req_buf := 'GET ${target} HTTP/1.1\r\nHost: ${host_hdr}\r\nUser-Agent: vulpi-updater/1.0\r\nConnection: close\r\n'
+	for k, v in headers {
+		req_buf += '${k}: ${v}\r\n'
+	}
+	req_buf += '\r\n'
+	conn.write_string(req_buf)!
+
+	mut raw_hdr := []u8{}
+	mut initial_body := []u8{}
+	mut hdr_done := false
+	mut buf := []u8{len: 16384}
+	for !hdr_done {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		raw_hdr << buf[..n]
+		hdr_text := raw_hdr.bytestr()
+		if sep := hdr_text.index('\r\n\r\n') {
+			initial_body = raw_hdr[sep + 4..].clone()
+			raw_hdr = raw_hdr[..sep].clone()
+			hdr_done = true
+			break
+		}
+		if raw_hdr.len > 65536 {
+			return error('updater: HTTP response header exceeds 64 KiB')
+		}
+	}
+	if !hdr_done {
+		return error('updater: incomplete HTTP response header')
+	}
+	status_code, resp_headers := parse_http_response_headers(raw_hdr.bytestr())!
+	if status_code >= 400 {
+		return error('updater: server returned HTTP ${status_code}')
+	}
+	total := if cl := resp_headers['content-length'] { cl.i64() } else { i64(0) }
+	if initial_body.len > 0 {
+		on_chunk(initial_body, total, status_code)!
+	}
+	for {
+		n := conn.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		on_chunk(buf[..n], total, status_code)!
+	}
+	return status_code
 }
