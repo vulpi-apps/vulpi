@@ -97,7 +97,8 @@ pub fn (e HttpError) code() int {
 }
 
 fn infer_http_error_kind(stage string, os_err string, code_num int) HttpErrorKind {
-	if code_num == err_code_tls_truncated || os_err.contains('without close_notify') {
+	if stage == 'read'
+		&& (code_num == err_code_tls_truncated || os_err.contains('without close_notify')) {
 		return .tls_truncated
 	}
 	if os_err.contains('cancelled') {

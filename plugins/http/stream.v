@@ -218,9 +218,9 @@ fn (mut m StreamManager) register_token(stream_id string, external &StreamToken)
 	return tok
 }
 
-// cancel marks `stream_id` cancelled if active, or records a bounded tombstone
-// so a subsequent `register(stream_id)` sees cancellation immediately before
-// opening any connection or sending bytes.
+// cancel marks `stream_id` cancelled if active and returns true. When `stream_id`
+// is not yet active, it records a bounded tombstone so a subsequent `register`
+// cancels immediately before sending any bytes, and returns false.
 pub fn (mut m StreamManager) cancel(stream_id string) bool {
 	id := stream_id.trim_space()
 	if id == '' {
@@ -234,7 +234,7 @@ pub fn (mut m StreamManager) cancel(stream_id string) bool {
 	}
 	m.push_tombstone_locked(id)
 	m.mu.unlock()
-	return true
+	return false
 }
 
 // cancel_all cancels every currently active HTTP stream.

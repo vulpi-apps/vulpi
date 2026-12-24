@@ -1417,7 +1417,9 @@ fn test_http4_5_6_7_8_and_sec12() ! {
 			} else if first.contains('/idle-stall') {
 				c.write_string('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n') or {}
 				c.write_string('2\r\nhi\r\n') or {}
-				time.sleep(400 * time.millisecond)
+				time.sleep(150 * time.millisecond)
+				c.close() or {}
+				return
 			} else {
 				c.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') or {}
 			}
@@ -1669,8 +1671,15 @@ fn test_tls_close_delimited_truncation_detection_and_close_notify() ! {
 	//   /truncated -> close-delimited body WITHOUT close_notify (bare TCP close)
 	//   /clean     -> close-delimited body WITH genuine mbedtls_ssl_close_notify
 	spawn fn (mut l ssl.SSLListener) {
-		for _ in 0 .. 7 {
-			mut c := l.accept() or { return }
+		mut served := 0
+		for served < 7 {
+			mut c := l.accept_with_timeouts(5 * time.second, 5 * time.second) or {
+				if err.code() == -74 {
+					continue
+				}
+				return
+			}
+			served++
 			mut buf := []u8{len: 2048}
 			n := c.read(mut buf) or {
 				c.shutdown() or {}
@@ -1965,8 +1974,15 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 			defer { tls_ln.shutdown() or {} }
 
 			spawn fn (mut l ssl.SSLListener) {
-				for _ in 0 .. 3 {
-					mut c := l.accept() or { return }
+				mut served := 0
+				for served < 3 {
+					mut c := l.accept_with_timeouts(5 * time.second, 5 * time.second) or {
+						if err.code() == -74 {
+							continue
+						}
+						return
+					}
+					served++
 					c.set_read_timeout(5 * time.second)
 					mut req_buf := []u8{len: 16384}
 					n := c.read(mut req_buf) or {
@@ -1994,8 +2010,8 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 								break
 							}
 							total_got += rn
-							if total_got < 4 * 1024 * 1024 {
-								time.sleep(2 * time.millisecond)
+							if total_got < 3 * 1024 * 1024 {
+								time.sleep(3 * time.millisecond)
 							}
 						}
 						resp_body := 'got=${total_got}'
@@ -2025,8 +2041,8 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 			assert tls_413.headers['x-reason'] == 'quota'
 			assert tls_413.body == 'too-large'
 
-			// 2b) Slow steady TLS upload with total_timeout_ms = no_timeout_ms and idle_timeout_ms = 500ms.
-			//     Total upload duration exceeds 500ms, yet succeeds because each 64 KiB chunk renews inactivity timeout.
+			// 2b) Slow steady TLS upload with total_timeout_ms = no_timeout_ms and idle_timeout_ms = 600ms.
+			//     Total upload duration exceeds 600ms, yet succeeds because each 64 KiB chunk renews inactivity timeout.
 			slow_payload := 'S'.repeat(6 * 1024 * 1024)
 			t_slow0 := time.now()
 			slow_resp := tls_client.request(RequestOptions{
@@ -2034,11 +2050,11 @@ fn test_issue_250_chunked_tls_upload_early_413_and_non_idempotent() ! {
 				url:              'https://127.0.0.1:${tls_port}/tls-slow-upload'
 				body:             slow_payload
 				total_timeout_ms: no_timeout_ms
-				idle_timeout_ms:  500
+				idle_timeout_ms:  600
 			})!
 			assert slow_resp.status_code == 200
 			assert slow_resp.body == 'got=6291456'
-			assert (time.now() - t_slow0).milliseconds() >= 500
+			assert (time.now() - t_slow0).milliseconds() >= 600
 
 			// 2c) Stalled TLS upload (server stops reading) times out cleanly.
 			mut stalled_err := false
@@ -2099,7 +2115,7 @@ fn test_issue_251_cancellation_tombstones_fd_safety_and_download() ! {
 
 	// 1. Cancel BEFORE registration prevents ANY bytes from being sent to server.
 	mut mgr := new_stream_manager()
-	assert mgr.cancel('pre-cancel-stream')
+	assert !mgr.cancel('pre-cancel-stream')
 	assert mgr.cancel_tombstone_count() == 1
 	mut rec := &StreamEventRecorder{}
 	mut pre_err := false
@@ -2404,8 +2420,15 @@ fn test_issue_253_redirect_order_percent_encoding_stream_events_and_tls_msg() ! 
 			})!
 			defer { self_ln.shutdown() or {} }
 			spawn fn (mut l ssl.SSLListener) {
-				if mut c := l.accept() {
+				for _ in 0 .. 4 {
+					mut c := l.accept_with_timeouts(5 * time.second, 5 * time.second) or {
+						if err.code() == -74 {
+							continue
+						}
+						return
+					}
 					c.shutdown() or {}
+					return
 				}
 			}(mut self_ln)
 
