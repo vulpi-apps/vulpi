@@ -5,10 +5,6 @@ import os
 import time
 import vulpi.capabilities
 
-$if !windows {
-	fn C.mkfifo(path &char, mode u32) i32
-}
-
 // make_test_root returns a unique temporary root and ensures it is empty.
 fn make_test_root(name string) string {
 	root := os.join_path(os.temp_dir(), 'vulpi_plugins_fs_${name}_${os.getpid()}')
