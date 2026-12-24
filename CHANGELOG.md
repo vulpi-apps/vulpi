@@ -4,6 +4,85 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-24
+
+### Added
+
+- **CLI toolchain verification, icon generator, process lifecycle, and declarative CLI args
+  (`#297`, `#222`, `#242`, `#258`, `#286`, `#277`):**
+  - Embedded tested V version/commit (`0.5.3` / `4446856`) and canonical Vulpi module content
+    fingerprint in `cmd/vulpi/version.v` and `cmd/vulpi/toolchain.v`, warning on V compiler or
+    same-version content-hash drift, failing clearly when Vulpi is missing or under `--locked`,
+    providing `--allow-version-mismatch` / `--allow-toolchain-mismatch` /
+    `VULPI_ALLOW_TOOLCHAIN_MISMATCH=1` overrides, enforcing checks in `vulpi run`, and reporting
+    toolchain/module hash status in `vulpi doctor` (`#222`).
+  - Added pure-V `vulpi icon <source> [--output dir] [--update-config] [--json]` (`cmd/vulpi/icon.v`)
+    generating desktop PNGs, Windows Store logos, multi-resolution `.ico`, Apple `.icns`, Android
+    mipmaps + adaptive icon layers, and iOS `AppIcon.appiconset` + `Contents.json` with zero
+    platform-only external tools (`#242`).
+  - Added `vulpi.plugins.process` (`plugins/process/`) with once-only cleanup hooks, sidecar
+    shutdown, single-instance lock release before relaunch, and cross-platform target resolution
+    (plain binaries, Linux AppImages via `$APPIMAGE`, macOS `.app` bundles, installed Windows
+    apps), exposed via separate deny-by-default `process.exit` and `process.relaunch` IPC adapters
+    (`#286`).
+  - Added `vulpi.plugins.cli` (`plugins/cli/`) for declarative flags, values, multi-values,
+    positionals, subcommands, `--help` / `--version` (with Windows `AttachConsole`), second-launch
+    parsing, `vulpi.config.json` `cli` schema validation, and the deny-by-default `cli.matches`
+    IPC adapter (`182` total commands: `181` adapter + `1` builtin, `#277`).
+  - Audited and aligned `docs/KNOWN_LIMITS.md` (`max_payload_bytes` default, Linux `<video>`
+    custom scheme guidance, `V-9` and `V-10`), `docs/native_sidecars.md`, `SECURITY.md`,
+    `docs/SECURITY_POSTURE.md`, and `docs/COMPETITOR_MATRIX.csv` (`#258`).
+
+### Fixed
+
+- **WebView, IPC backpressure, per-command limits, and JSON fast paths (`#298`, `#226`, `#227`,
+  `#228`, `#225`, `#214`, `#216`, `#215`, `#218`):**
+  - Implemented macOS `<input type="file">` via `NSOpenPanel` in `VulpiDarwinNavDelegate` with
+    single completion-handler guarantees and untrusted/opaque child-frame denial (`#226`).
+  - Offloaded macOS file-backed custom-scheme streaming onto a background GCD queue in 256 KiB
+    chunks with main-queue callback marshaling and cancellation checks (`#227`).
+  - Preserved standard HTML5 file drag-and-drop across Linux, macOS, and Windows when
+    `drag_drop_enabled: false` without stripping engine drag registrations (`#228`).
+  - Added `autoplay` (default `false`) and `element_fullscreen` (default `true`) across WebView,
+    runtime, embedded `vulpi.config.json`, and `VulpiWindowOptions` on WebKitGTK, WKWebView, and
+    WebView2 (`#225`).
+  - Mirrored streaming binary `readResponseBytes` in the inline `webview/webview.v` JS bridge for
+    `invokeBinary` (`#214`).
+  - Wired `ipc.BackpressurePolicy` (`.wait`, `.fail`, `.drop`), window-scoped channel ownership,
+    and window-enforced `ipc.channel_ack` into `WebviewBackend.emit_channel*` (`#216`).
+  - Added per-command `max_payload_bytes` on `ipc.Router` and `ipc.CommandSpec` (with JSON Schema
+    and TypeScript `VULPI_COMMAND_LIMITS` codegen), enforced before body buffering across JSON and
+    binary transports (`#215`).
+  - Eliminated redundant JSON decode/re-encode and double-stringification on event and invoke
+    paths via `webview.is_valid_json_syntax` and single-pass `webview.json_string_literal` (`#218`).
+- **Desktop menus, save dialogs, grants, notifications, scoped fs, idle, and sidecar stdin
+  (`#299`, `#229`, `#230`, `#232`, `#233`, `#234`, `#245`, `#248`, `#257`):**
+  - Added `AcceleratorMode` (`default`, `none`, `display_only`) across Linux, macOS, and Windows
+    menus and fixed Linux About dialog icon aspect-ratio scaling (`#229`).
+  - Removed the macOS `isVisible` gate on custom menu actions and wired cross-platform V-side
+    `on_menu_action` dispatch across Linux, macOS, and Windows (`#230`).
+  - Split `default_path` into directory + suggested filename for save dialogs and added
+    `clean_native_grant_path` so native picker and drop paths preserve trailing spaces and literal
+    `%2e` sequences (`#232`).
+  - Made Linux `GetCapabilities` asynchronous and avoided duplicate Wayland `focus_window(0)`
+    activation on notification click (`#233`).
+  - Added `NotificationStateEvent` (`notification:state`) across all five platforms, macOS
+    notification dismiss dispatch, and explicit unbundled `.app` failure status (`#234`).
+  - Opened POSIX files with `O_NONBLOCK` + `S_ISREG` (and Win32 `FILE_TYPE_DISK`) rejecting
+    non-regular files with `NonRegularFileError`, and wired millisecond `modified_ms` precision on
+    `FileStat` and `FileTreeNode` (`#245`).
+  - Prioritized X11 SYNC `IDLETIME` ahead of `libXss`/D-Bus, made `ScreenSaver` D-Bus unit-aware,
+    connected Wayland idle monitoring via `wl_display_connect_to_fd`, and added `probe_user_idle`
+    diagnostics (`#248`).
+  - Replaced blocking sidecar `write_stdin` with a bounded per-run FIFO queue
+    (`max_stdin_queue_bytes`, `StdinQueueFullError`, `write_stdin_with_timeout`,
+    `close_stdin_immediate`) backed by non-blocking POSIX and overlapped Windows writers (`#257`).
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.23.0`
+  to `0.23.1`.
+
 ## [0.23.0] - 2026-12-24
 
 ### Added
