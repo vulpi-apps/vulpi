@@ -32,52 +32,87 @@ import vulpi.plugins.window_state
 
 // #262: custom title bars & dragging commands.
 pub const command_window_start_dragging = 'window.start_dragging'
+// command_window_start_resize_dragging is the capability and IPC command name for `window.start_resize_dragging`.
 pub const command_window_start_resize_dragging = 'window.start_resize_dragging'
+// command_window_set_title_bar_style is the capability and IPC command name for `window.set_title_bar_style`.
 pub const command_window_set_title_bar_style = 'window.set_title_bar_style'
+// command_window_set_hidden_title is the capability and IPC command name for `window.set_hidden_title`.
 pub const command_window_set_hidden_title = 'window.set_hidden_title'
+// command_window_set_traffic_light_position is the capability and IPC command name for `window.set_traffic_light_position`.
 pub const command_window_set_traffic_light_position = 'window.set_traffic_light_position'
 
 // #263: theme API & close-requested veto handshake commands.
 pub const command_window_theme = 'window.theme'
+// command_window_set_theme is the capability and IPC command name for `window.set_theme`.
 pub const command_window_set_theme = 'window.set_theme'
+// command_window_set_close_handler is the capability and IPC command name for `window.set_close_handler`.
 pub const command_window_set_close_handler = 'window.set_close_handler'
+// command_window_respond_close_request is the capability and IPC command name for `window.respond_close_request`.
 pub const command_window_respond_close_request = 'window.respond_close_request'
 
 // #264: taskbar and dock integration commands.
 pub const command_window_set_progress_bar = 'window.set_progress_bar'
+// command_window_set_badge_count is the capability and IPC command name for `window.set_badge_count`.
 pub const command_window_set_badge_count = 'window.set_badge_count'
+// command_window_set_badge_label is the capability and IPC command name for `window.set_badge_label`.
 pub const command_window_set_badge_label = 'window.set_badge_label'
+// command_window_set_overlay_icon is the capability and IPC command name for `window.set_overlay_icon`.
 pub const command_window_set_overlay_icon = 'window.set_overlay_icon'
+// command_window_request_user_attention is the capability and IPC command name for `window.request_user_attention`.
 pub const command_window_request_user_attention = 'window.request_user_attention'
+// command_window_set_skip_taskbar is the capability and IPC command name for `window.set_skip_taskbar`.
 pub const command_window_set_skip_taskbar = 'window.set_skip_taskbar'
 
 // #265: advanced window attributes commands.
 pub const command_window_set_effects = 'window.set_effects'
+// command_window_set_content_protected is the capability and IPC command name for `window.set_content_protected`.
 pub const command_window_set_content_protected = 'window.set_content_protected'
+// command_window_set_background_color is the capability and IPC command name for `window.set_background_color`.
 pub const command_window_set_background_color = 'window.set_background_color'
+// command_window_set_cursor_icon is the capability and IPC command name for `window.set_cursor_icon`.
 pub const command_window_set_cursor_icon = 'window.set_cursor_icon'
+// command_window_set_cursor_visible is the capability and IPC command name for `window.set_cursor_visible`.
 pub const command_window_set_cursor_visible = 'window.set_cursor_visible'
+// command_window_set_cursor_position is the capability and IPC command name for `window.set_cursor_position`.
 pub const command_window_set_cursor_position = 'window.set_cursor_position'
+// command_window_set_cursor_grab is the capability and IPC command name for `window.set_cursor_grab`.
 pub const command_window_set_cursor_grab = 'window.set_cursor_grab'
+// command_window_set_ignore_cursor_events is the capability and IPC command name for `window.set_ignore_cursor_events`.
 pub const command_window_set_ignore_cursor_events = 'window.set_ignore_cursor_events'
+// command_window_set_visible_on_all_workspaces is the capability and IPC command name for `window.set_visible_on_all_workspaces`.
 pub const command_window_set_visible_on_all_workspaces = 'window.set_visible_on_all_workspaces'
+// command_window_set_shadow is the capability and IPC command name for `window.set_shadow`.
 pub const command_window_set_shadow = 'window.set_shadow'
+// command_window_set_simple_fullscreen is the capability and IPC command name for `window.set_simple_fullscreen`.
 pub const command_window_set_simple_fullscreen = 'window.set_simple_fullscreen'
 
 // #271: global shortcuts, autostart, window state, and positioner commands.
 pub const command_global_shortcut_register = 'global_shortcut.register'
+// command_global_shortcut_unregister is the capability and IPC command name for `global_shortcut.unregister`.
 pub const command_global_shortcut_unregister = 'global_shortcut.unregister'
+// command_global_shortcut_unregister_all is the capability and IPC command name for `global_shortcut.unregister_all`.
 pub const command_global_shortcut_unregister_all = 'global_shortcut.unregister_all'
+// command_global_shortcut_is_registered is the capability and IPC command name for `global_shortcut.is_registered`.
 pub const command_global_shortcut_is_registered = 'global_shortcut.is_registered'
+// command_global_shortcut_list is the capability and IPC command name for `global_shortcut.list`.
 pub const command_global_shortcut_list = 'global_shortcut.list'
+// command_autostart_is_enabled is the capability and IPC command name for `autostart.is_enabled`.
 pub const command_autostart_is_enabled = 'autostart.is_enabled'
+// command_autostart_state is the capability and IPC command name for `autostart.state`.
 pub const command_autostart_state = 'autostart.state'
+// command_autostart_enable is the capability and IPC command name for `autostart.enable`.
 pub const command_autostart_enable = 'autostart.enable'
+// command_autostart_disable is the capability and IPC command name for `autostart.disable`.
 pub const command_autostart_disable = 'autostart.disable'
+// command_window_state_save is the capability and IPC command name for `window_state.save`.
 pub const command_window_state_save = 'window_state.save'
+// command_window_state_restore is the capability and IPC command name for `window_state.restore`.
 pub const command_window_state_restore = 'window_state.restore'
+// command_window_state_get is the capability and IPC command name for `window_state.get`.
 pub const command_window_state_get = 'window_state.get'
+// command_window_state_clear is the capability and IPC command name for `window_state.clear`.
 pub const command_window_state_clear = 'window_state.clear'
+// command_positioner_move_window is the capability and IPC command name for `positioner.move_window`.
 pub const command_positioner_move_window = 'positioner.move_window'
 
 // Wave4Track1State holds optional runtime hosts and plugin managers for Wave 4 Track 1.

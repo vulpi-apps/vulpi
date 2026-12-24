@@ -329,45 +329,53 @@ fn (mut b WebviewBackend) get_polish_view(window_id int) !webview.WindowPolishHo
 	return error('vulpi.runtime: active webview backend does not implement WindowPolishHost')
 }
 
+// start_window_dragging forwards `start_window_dragging` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) start_window_dragging(window_id int) ! {
 	view := b.get_polish_view(window_id)!
 	view.start_dragging()!
 }
 
+// start_window_resize_dragging forwards `start_window_resize_dragging` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) start_window_resize_dragging(window_id int, direction string) ! {
 	dir := webview.parse_resize_direction(direction)!
 	view := b.get_polish_view(window_id)!
 	view.start_resize_dragging(dir)!
 }
 
+// set_window_title_bar_style forwards `set_window_title_bar_style` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_title_bar_style(window_id int, style string) ! {
 	parsed := webview.parse_title_bar_style(style)!
 	view := b.get_polish_view(window_id)!
 	view.set_title_bar_style(parsed)!
 }
 
+// set_window_hidden_title forwards `set_window_hidden_title` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_hidden_title(window_id int, hidden bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_hidden_title(hidden)!
 }
 
+// set_window_traffic_light_position forwards `set_window_traffic_light_position` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_traffic_light_position(window_id int, x f64, y f64) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_traffic_light_position(x, y)!
 }
 
+// window_theme forwards `window_theme` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) window_theme(window_id int) !string {
 	view := b.get_polish_view(window_id)!
 	t := view.theme()!
 	return t.theme_name()
 }
 
+// set_window_theme forwards `set_window_theme` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_theme(window_id int, theme string) ! {
 	parsed := webview.parse_window_theme(theme)!
 	view := b.get_polish_view(window_id)!
 	view.set_theme(parsed)!
 }
 
+// set_window_progress_bar forwards `set_window_progress_bar` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_progress_bar(window_id int, status string, progress int, has_progress bool) ! {
 	st := webview.parse_progress_bar_status(status)!
 	view := b.get_polish_view(window_id)!
@@ -378,16 +386,19 @@ pub fn (mut b WebviewBackend) set_window_progress_bar(window_id int, status stri
 	})!
 }
 
+// set_window_badge_count forwards `set_window_badge_count` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_badge_count(window_id int, count ?int) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_badge_count(count)!
 }
 
+// set_window_badge_label forwards `set_window_badge_label` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_badge_label(window_id int, label ?string) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_badge_label(label)!
 }
 
+// set_window_overlay_icon forwards `set_window_overlay_icon` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_overlay_icon(window_id int, icon ?hosts.WindowIconInput) ! {
 	view := b.get_polish_view(window_id)!
 	mut wv_icon := ?webview.WindowIcon(none)
@@ -402,17 +413,20 @@ pub fn (mut b WebviewBackend) set_window_overlay_icon(window_id int, icon ?hosts
 	view.set_overlay_icon(wv_icon)!
 }
 
+// request_window_user_attention forwards `request_window_user_attention` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) request_window_user_attention(window_id int, kind string) ! {
 	parsed := webview.parse_attention_type(kind)!
 	view := b.get_polish_view(window_id)!
 	view.request_user_attention(parsed)!
 }
 
+// set_window_skip_taskbar forwards `set_window_skip_taskbar` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_skip_taskbar(window_id int, skip bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_skip_taskbar(skip)!
 }
 
+// set_window_effects forwards `set_window_effects` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_effects(window_id int, effect string, radius f64, state string) ! {
 	eff := webview.parse_window_effect(effect)!
 	view := b.get_polish_view(window_id)!
@@ -423,11 +437,13 @@ pub fn (mut b WebviewBackend) set_window_effects(window_id int, effect string, r
 	})!
 }
 
+// set_window_content_protected forwards `set_window_content_protected` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_content_protected(window_id int, enabled bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_content_protected(enabled)!
 }
 
+// set_window_background_color forwards `set_window_background_color` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_background_color(window_id int, r u8, g u8, b_ch u8, a u8) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_background_color(webview.RgbaColor{
@@ -439,41 +455,49 @@ pub fn (mut b WebviewBackend) set_window_background_color(window_id int, r u8, g
 	})!
 }
 
+// set_window_cursor_icon forwards `set_window_cursor_icon` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_cursor_icon(window_id int, icon string) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_cursor_icon(icon)!
 }
 
+// set_window_cursor_visible forwards `set_window_cursor_visible` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_cursor_visible(window_id int, visible bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_cursor_visible(visible)!
 }
 
+// set_window_cursor_position forwards `set_window_cursor_position` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_cursor_position(window_id int, x f64, y f64, logical bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_cursor_position(x, y, logical)!
 }
 
+// set_window_cursor_grab forwards `set_window_cursor_grab` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_cursor_grab(window_id int, grab bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_cursor_grab(grab)!
 }
 
+// set_window_ignore_cursor_events forwards `set_window_ignore_cursor_events` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_ignore_cursor_events(window_id int, ignore bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_ignore_cursor_events(ignore)!
 }
 
+// set_window_visible_on_all_workspaces forwards `set_window_visible_on_all_workspaces` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_visible_on_all_workspaces(window_id int, visible bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_visible_on_all_workspaces(visible)!
 }
 
+// set_window_shadow forwards `set_window_shadow` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_shadow(window_id int, enabled bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_shadow(enabled)!
 }
 
+// set_window_simple_fullscreen forwards `set_window_simple_fullscreen` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) set_window_simple_fullscreen(window_id int, enabled bool) ! {
 	view := b.get_polish_view(window_id)!
 	view.set_simple_fullscreen(enabled)!
@@ -481,6 +505,7 @@ pub fn (mut b WebviewBackend) set_window_simple_fullscreen(window_id int, enable
 
 // --- PositionerHost on WebviewBackend ---
 
+// move_window_to_position forwards `move_window_to_position` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) move_window_to_position(window_id int, preset_str string, tray_rect ?hosts.TrayAnchorRect) !hosts.WindowPositionPayload {
 	preset := window_state.parse_position_preset(preset_str)!
 	sz := b.window_outer_size(window_id)!
@@ -508,6 +533,7 @@ pub fn (mut b WebviewBackend) move_window_to_position(window_id int, preset_str 
 
 // --- WindowStateHost on WebviewBackend ---
 
+// save_window_state forwards `save_window_state` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) save_window_state(window_id int, label string) !hosts.SavedWindowStatePayload {
 	resolved := b.resolve_window_id(window_id) or { 0 }
 	eff_label := if label.trim_space() != '' {
@@ -578,6 +604,7 @@ pub fn (mut b WebviewBackend) save_window_state(window_id int, label string) !ho
 	return st.to_host_payload()
 }
 
+// restore_window_state forwards `restore_window_state` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) restore_window_state(window_id int, label string) !hosts.SavedWindowStatePayload {
 	resolved := b.resolve_window_id(window_id) or { 0 }
 	eff_label := if label.trim_space() != '' {
@@ -616,6 +643,7 @@ pub fn (mut b WebviewBackend) restore_window_state(window_id int, label string) 
 	return clamped.to_host_payload()
 }
 
+// get_window_state forwards `get_window_state` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) get_window_state(label string) ?hosts.SavedWindowStatePayload {
 	mut store := b.ensure_window_state_store()
 	if st := store.get(label) {
@@ -624,6 +652,7 @@ pub fn (mut b WebviewBackend) get_window_state(label string) ?hosts.SavedWindowS
 	return none
 }
 
+// clear_window_state forwards `clear_window_state` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) clear_window_state(label string) ! {
 	mut store := b.ensure_window_state_store()
 	store.clear(label)!
@@ -631,6 +660,7 @@ pub fn (mut b WebviewBackend) clear_window_state(label string) ! {
 
 // --- GlobalShortcutHost on WebviewBackend ---
 
+// register_global_shortcut forwards `register_global_shortcut` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) register_global_shortcut(spec hosts.GlobalShortcutSpec, cb hosts.ShortcutTriggerFn) !string {
 	mut w4 := b.wave4_state()
 	shortcut_str := spec.shortcut
@@ -657,6 +687,7 @@ pub fn (mut b WebviewBackend) register_global_shortcut(spec hosts.GlobalShortcut
 	}
 }
 
+// unregister_global_shortcut forwards `unregister_global_shortcut` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) unregister_global_shortcut(id string) ! {
 	mut w4 := b.wave4_state()
 	w4.mu.lock()
@@ -669,6 +700,7 @@ pub fn (mut b WebviewBackend) unregister_global_shortcut(id string) ! {
 	sc.close()
 }
 
+// unregister_all_global_shortcuts forwards `unregister_all_global_shortcuts` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) unregister_all_global_shortcuts() ! {
 	mut w4 := b.wave4_state()
 	w4.mu.lock()
@@ -685,6 +717,7 @@ pub fn (mut b WebviewBackend) unregister_all_global_shortcuts() ! {
 
 // --- AutostartHost on WebviewBackend ---
 
+// autostart_state forwards `autostart_state` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) autostart_state(app_id string) !string {
 	a := webview.Autostart{
 		app_id: app_id
@@ -697,6 +730,7 @@ pub fn (mut b WebviewBackend) autostart_state(app_id string) !string {
 	}
 }
 
+// autostart_set_enabled forwards `autostart_set_enabled` through `WebviewBackend`.
 pub fn (mut b WebviewBackend) autostart_set_enabled(app_id string, enabled bool) !string {
 	a := webview.Autostart{
 		app_id: app_id
@@ -715,146 +749,182 @@ mut:
 	backend &WebviewBackend
 }
 
+// start_window_dragging forwards `start_window_dragging` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) start_window_dragging(window_id int) ! {
 	h.backend.start_window_dragging(window_id)!
 }
 
+// start_window_resize_dragging forwards `start_window_resize_dragging` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) start_window_resize_dragging(window_id int, direction string) ! {
 	h.backend.start_window_resize_dragging(window_id, direction)!
 }
 
+// set_window_title_bar_style forwards `set_window_title_bar_style` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_title_bar_style(window_id int, style string) ! {
 	h.backend.set_window_title_bar_style(window_id, style)!
 }
 
+// set_window_hidden_title forwards `set_window_hidden_title` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_hidden_title(window_id int, hidden bool) ! {
 	h.backend.set_window_hidden_title(window_id, hidden)!
 }
 
+// set_window_traffic_light_position forwards `set_window_traffic_light_position` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_traffic_light_position(window_id int, x f64, y f64) ! {
 	h.backend.set_window_traffic_light_position(window_id, x, y)!
 }
 
+// window_theme forwards `window_theme` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) window_theme(window_id int) !string {
 	return h.backend.window_theme(window_id)!
 }
 
+// set_window_theme forwards `set_window_theme` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_theme(window_id int, theme string) ! {
 	h.backend.set_window_theme(window_id, theme)!
 }
 
+// set_window_close_handler forwards `set_window_close_handler` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_close_handler(window_id int, enabled bool, timeout_ms int) ! {
 	h.backend.set_window_close_handler(window_id, enabled, timeout_ms)!
 }
 
+// respond_window_close_request forwards `respond_window_close_request` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) respond_window_close_request(window_id int, request_id string, prevent_default bool) ! {
 	h.backend.respond_window_close_request(window_id, request_id, prevent_default)!
 }
 
+// set_window_progress_bar forwards `set_window_progress_bar` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_progress_bar(window_id int, status string, progress int, has_progress bool) ! {
 	h.backend.set_window_progress_bar(window_id, status, progress, has_progress)!
 }
 
+// set_window_badge_count forwards `set_window_badge_count` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_badge_count(window_id int, count ?int) ! {
 	h.backend.set_window_badge_count(window_id, count)!
 }
 
+// set_window_badge_label forwards `set_window_badge_label` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_badge_label(window_id int, label ?string) ! {
 	h.backend.set_window_badge_label(window_id, label)!
 }
 
+// set_window_overlay_icon forwards `set_window_overlay_icon` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_overlay_icon(window_id int, icon ?hosts.WindowIconInput) ! {
 	h.backend.set_window_overlay_icon(window_id, icon)!
 }
 
+// request_window_user_attention forwards `request_window_user_attention` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) request_window_user_attention(window_id int, kind string) ! {
 	h.backend.request_window_user_attention(window_id, kind)!
 }
 
+// set_window_skip_taskbar forwards `set_window_skip_taskbar` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_skip_taskbar(window_id int, skip bool) ! {
 	h.backend.set_window_skip_taskbar(window_id, skip)!
 }
 
+// set_window_effects forwards `set_window_effects` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_effects(window_id int, effect string, radius f64, state string) ! {
 	h.backend.set_window_effects(window_id, effect, radius, state)!
 }
 
+// set_window_content_protected forwards `set_window_content_protected` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_content_protected(window_id int, enabled bool) ! {
 	h.backend.set_window_content_protected(window_id, enabled)!
 }
 
+// set_window_background_color forwards `set_window_background_color` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_background_color(window_id int, r u8, g u8, b_ch u8, a u8) ! {
 	h.backend.set_window_background_color(window_id, r, g, b_ch, a)!
 }
 
+// set_window_cursor_icon forwards `set_window_cursor_icon` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_cursor_icon(window_id int, icon string) ! {
 	h.backend.set_window_cursor_icon(window_id, icon)!
 }
 
+// set_window_cursor_visible forwards `set_window_cursor_visible` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_cursor_visible(window_id int, visible bool) ! {
 	h.backend.set_window_cursor_visible(window_id, visible)!
 }
 
+// set_window_cursor_position forwards `set_window_cursor_position` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_cursor_position(window_id int, x f64, y f64, logical bool) ! {
 	h.backend.set_window_cursor_position(window_id, x, y, logical)!
 }
 
+// set_window_cursor_grab forwards `set_window_cursor_grab` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_cursor_grab(window_id int, grab bool) ! {
 	h.backend.set_window_cursor_grab(window_id, grab)!
 }
 
+// set_window_ignore_cursor_events forwards `set_window_ignore_cursor_events` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_ignore_cursor_events(window_id int, ignore bool) ! {
 	h.backend.set_window_ignore_cursor_events(window_id, ignore)!
 }
 
+// set_window_visible_on_all_workspaces forwards `set_window_visible_on_all_workspaces` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_visible_on_all_workspaces(window_id int, visible bool) ! {
 	h.backend.set_window_visible_on_all_workspaces(window_id, visible)!
 }
 
+// set_window_shadow forwards `set_window_shadow` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_shadow(window_id int, enabled bool) ! {
 	h.backend.set_window_shadow(window_id, enabled)!
 }
 
+// set_window_simple_fullscreen forwards `set_window_simple_fullscreen` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) set_window_simple_fullscreen(window_id int, enabled bool) ! {
 	h.backend.set_window_simple_fullscreen(window_id, enabled)!
 }
 
+// move_window_to_position forwards `move_window_to_position` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) move_window_to_position(window_id int, preset string, tray_rect ?hosts.TrayAnchorRect) !hosts.WindowPositionPayload {
 	return h.backend.move_window_to_position(window_id, preset, tray_rect)!
 }
 
+// save_window_state forwards `save_window_state` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) save_window_state(window_id int, label string) !hosts.SavedWindowStatePayload {
 	return h.backend.save_window_state(window_id, label)!
 }
 
+// restore_window_state forwards `restore_window_state` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) restore_window_state(window_id int, label string) !hosts.SavedWindowStatePayload {
 	return h.backend.restore_window_state(window_id, label)!
 }
 
+// get_window_state forwards `get_window_state` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) get_window_state(label string) ?hosts.SavedWindowStatePayload {
 	return h.backend.get_window_state(label)
 }
 
+// clear_window_state forwards `clear_window_state` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) clear_window_state(label string) ! {
 	h.backend.clear_window_state(label)!
 }
 
+// register_global_shortcut forwards `register_global_shortcut` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) register_global_shortcut(spec hosts.GlobalShortcutSpec, cb hosts.ShortcutTriggerFn) !string {
 	return h.backend.register_global_shortcut(spec, cb)!
 }
 
+// unregister_global_shortcut forwards `unregister_global_shortcut` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) unregister_global_shortcut(id string) ! {
 	h.backend.unregister_global_shortcut(id)!
 }
 
+// unregister_all_global_shortcuts forwards `unregister_all_global_shortcuts` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) unregister_all_global_shortcuts() ! {
 	h.backend.unregister_all_global_shortcuts()!
 }
 
+// autostart_state forwards `autostart_state` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) autostart_state(app_id string) !string {
 	return h.backend.autostart_state(app_id)!
 }
 
+// autostart_set_enabled forwards `autostart_set_enabled` through `WebviewWave4Host`.
 pub fn (mut h WebviewWave4Host) autostart_set_enabled(app_id string, enabled bool) !string {
 	return h.backend.autostart_set_enabled(app_id, enabled)!
 }
