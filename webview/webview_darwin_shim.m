@@ -4526,7 +4526,7 @@ void vulpi_darwin_child_eval(void *child_ptr, const char *script) {
 	if (ch == NULL || ch->closed || ch->webView == nil || script == NULL) return;
 	NSString *s = [NSString stringWithUTF8String:script];
 	if (s != nil) {
-		[ch->webView evaluateJavaScript:s completionHandler:nil];
+		[ch->webView evaluateJavaScript:s completionHandler:nil]; // DevSkim: ignore DS165746 (host-initiated eval API)
 	}
 }
 
