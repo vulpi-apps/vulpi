@@ -169,6 +169,21 @@ static int32_t vulpi_http_wait_readable(int32_t fd, int32_t timeout_ms) {
 	return -1;
 }
 
+static int32_t vulpi_http_has_readable_bytes(int32_t fd) {
+	if (fd < 0) return 0;
+	fd_set rfds;
+	FD_ZERO(&rfds);
+	FD_SET((SOCKET)fd, &rfds);
+	struct timeval tv;
+	tv.tv_sec = 0;
+	tv.tv_usec = 0;
+	int sel = select(0, &rfds, NULL, NULL, &tv);
+	if (sel <= 0) return 0;
+	char b = 0;
+	int n = recv((SOCKET)fd, &b, 1, MSG_PEEK);
+	return n > 0 ? 1 : 0;
+}
+
 static int32_t vulpi_http_socket_is_idle_alive(int32_t fd) {
 	if (fd < 0) return 0;
 	fd_set rfds;
@@ -399,6 +414,19 @@ static int32_t vulpi_http_wait_readable(int32_t fd, int32_t timeout_ms) {
 		if (sel == 0) return 0;
 		return -1;
 	}
+}
+
+static int32_t vulpi_http_has_readable_bytes(int32_t fd) {
+	if (fd < 0) return 0;
+	struct pollfd pfd;
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	int pr = poll(&pfd, 1, 0);
+	if (pr <= 0 || !(pfd.revents & POLLIN)) return 0;
+	char b = 0;
+	ssize_t n = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+	return n > 0 ? 1 : 0;
 }
 
 static int32_t vulpi_http_socket_is_idle_alive(int32_t fd) {

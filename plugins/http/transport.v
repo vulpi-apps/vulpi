@@ -21,6 +21,7 @@ fn C.vulpi_http_connect_start(fd i32, addr voidptr, addrlen u32, out_errno &i32)
 fn C.vulpi_http_connect_poll(fd i32, timeout_ms i32, out_errno &i32) i32
 fn C.vulpi_http_connect_poll_many(fds &i32, count i32, timeout_ms i32, out_states &i32, out_errnos &i32) i32
 fn C.vulpi_http_wait_readable(fd i32, timeout_ms i32) i32
+fn C.vulpi_http_has_readable_bytes(fd i32) i32
 fn C.vulpi_http_socket_is_idle_alive(fd i32) i32
 
 $if !use_openssl ? {
@@ -317,9 +318,9 @@ fn (mut c TransportConn) write_all(data []u8, deadline time.Time, has_deadline b
 			}
 		}
 		// Watch for an early server response (such as 413 or 401) between chunks
-		// on plain HTTP/1.1 connections so we stop uploading and read the server's
-		// response before additional writes trigger TCP RST.
-		if !c.is_tls && total > 0 && c.fd >= 0 && C.vulpi_http_wait_readable(i32(c.fd), 0) > 0 {
+		// on plain HTTP/1.1 connections using MSG_PEEK so we only stop when
+		// actual response bytes are queued (ignoring bare EOF/RST).
+		if !c.is_tls && total > 0 && c.fd >= 0 && C.vulpi_http_has_readable_bytes(i32(c.fd)) == 1 {
 			return error_with_code('vulpi.plugins.http: early server response readable during write',
 				err_code_early_response)
 		}
@@ -1575,12 +1576,12 @@ fn build_http1_request_bytes(method HttpMethod, custom_method string, target Par
 		}
 	}
 	if !has_cl && !has_te {
-		if body.len > 0 || method in [.post, .put, .patch] {
+		if body != '' || method in [.post, .put, .patch] {
 			sb.write_string('Content-Length: ${body.len}\r\n')
 		}
 	}
 	sb.write_string('\r\n')
-	if body.len > 0 {
+	if body != '' {
 		sb.write_string(body)
 	}
 	return sb.str().bytes()
@@ -2067,7 +2068,7 @@ fn (c HttpClient) execute_single_hop(target ParsedHttpUrl, method HttpMethod, cu
 			// response before failing with `send`.
 			mut try_early := !cancelled && (write_err_code == err_code_early_response
 				|| !is_write_timeout
-				|| (conn.fd >= 0 && C.vulpi_http_wait_readable(i32(conn.fd), 0) > 0))
+				|| (conn.fd >= 0 && C.vulpi_http_has_readable_bytes(i32(conn.fd)) == 1))
 			if try_early {
 				mut early_dl := time.now().add(i64(early_response_read_ms) * time.millisecond)
 				if has_deadline && deadline < early_dl {
