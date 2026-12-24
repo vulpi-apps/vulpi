@@ -16,7 +16,8 @@ Accepted records, in order:
 - `0010-plugin-sdk-trust-boundary.md`
 - `0011-process-confinement.md`
 - `0012-mobile-packaging-and-qr-dev.md`
+- `0013-ipc-isolation-pattern.md`
 
-Add the next record as `0013-<slug>.md`, following the numbering and
+Add the next record as `0014-<slug>.md`, following the numbering and
 slug convention used above (identifier-safe, lowercase, hyphens only
 in the file name slug).

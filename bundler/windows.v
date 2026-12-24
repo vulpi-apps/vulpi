@@ -140,43 +140,160 @@ pub fn (c PackageConfig) windows_nsis_script_for_files(out_installer string, sta
 	} else {
 		'Vulpi Developer'
 	}
-	boot := if c.webview2_bootstrapper != '' { base_name(c.webview2_bootstrapper) } else { '' }
+	install_mode := normalize_windows_install_mode(c.windows_nsis.install_mode)!
+	wv_mode := c.effective_webview2_mode()
+	wv_payload := c.effective_webview2_payload_path()
+	wv_silent := c.webview2_install_mode.silent
+	boot := if wv_mode in ['embedBootstrapper', 'offlineInstaller'] && wv_payload != '' {
+		base_name(wv_payload)
+	} else {
+		''
+	}
 	ico_base := if c.ico != '' { base_name(c.ico) } else { '' }
+	inst_ico := if c.windows_nsis.installer_icon != '' {
+		base_name(c.windows_nsis.installer_icon)
+	} else {
+		ico_base
+	}
+	uninst_ico := if c.windows_nsis.uninstall_icon != '' {
+		base_name(c.windows_nsis.uninstall_icon)
+	} else {
+		inst_ico
+	}
 	uninstall_reg_key := 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${id}'
+	reg_root := match install_mode {
+		'perMachine' { 'HKLM' }
+		'both' { 'SHCTX' }
+		else { 'HKCU' }
+	}
+	sm_folder := c.windows_nsis.start_menu_folder.trim_space().replace('/', '\\').trim('\\')
+	shortcut_path := if sm_folder != '' {
+		'\$SMPROGRAMS\\${sm_folder}\\${c.name}.lnk'
+	} else {
+		'\$SMPROGRAMS\\${c.name}.lnk'
+	}
 
 	mut root_files := []string{}
 	mut has_resources := c.effective_resources().len > 0 || c.resources_dir != ''
+	mut has_fixed_runtime := wv_mode == 'fixedRuntime'
 	for rel in all_files {
 		if rel.starts_with('resources/') {
 			has_resources = true
+			continue
+		}
+		if rel.starts_with('webview2-runtime/') {
+			has_fixed_runtime = true
 			continue
 		}
 		root_files << rel
 	}
 
 	mut lines := []string{}
+	if install_mode == 'both' {
+		lines << '!define MULTIUSER_EXECUTIONLEVEL Highest'
+		lines << '!define MULTIUSER_MUI'
+		lines << '!define MULTIUSER_INSTALLMODE_COMMANDLINE'
+		lines << '!define MULTIUSER_INSTALLMODE_INSTDIR "${c.name}"'
+		lines << '!include "MultiUser.nsh"'
+	}
 	lines << '!include "MUI2.nsh"'
+	if c.windows_nsis.installer_hooks != '' {
+		lines << '!include "${base_name(c.windows_nsis.installer_hooks)}"'
+	}
+	comp := c.windows_nsis.compression.trim_space().to_lower()
+	if comp == 'none' {
+		lines << 'SetCompress off'
+	} else if comp != '' {
+		lines << 'SetCompressor /SOLID ${comp}'
+	}
 	lines << 'Name "${disp_name} ${c.version}"'
 	lines << 'OutFile "${out_installer}"'
-	lines << 'InstallDir "\$LOCALAPPDATA\\Programs\\${c.name}"'
-	lines << 'RequestExecutionLevel user'
-	if ico_base != '' {
-		lines << 'Icon "${ico_base}"'
-		lines << 'UninstallIcon "${ico_base}"'
+	match install_mode {
+		'perMachine' {
+			lines << 'InstallDir "\$PROGRAMFILES64\\${c.name}"'
+			lines << 'RequestExecutionLevel admin'
+		}
+		'both' {
+			lines << 'InstallDir "\$LOCALAPPDATA\\Programs\\${c.name}"'
+		}
+		else {
+			lines << 'InstallDir "\$LOCALAPPDATA\\Programs\\${c.name}"'
+			lines << 'RequestExecutionLevel user'
+		}
+	}
+	if inst_ico != '' {
+		lines << 'Icon "${inst_ico}"'
+	}
+	if uninst_ico != '' {
+		lines << 'UninstallIcon "${uninst_ico}"'
+	}
+	if c.windows_nsis.header_image != '' {
+		lines << '!define MUI_HEADERIMAGE'
+		lines << '!define MUI_HEADERIMAGE_BITMAP "${base_name(c.windows_nsis.header_image)}"'
+	}
+	if c.windows_nsis.sidebar_image != '' {
+		lines << '!define MUI_WELCOMEFINISHPAGE_BITMAP "${base_name(c.windows_nsis.sidebar_image)}"'
+	}
+	if c.windows_nsis.license_file != '' {
+		lines << '!insertmacro MUI_PAGE_LICENSE "${base_name(c.windows_nsis.license_file)}"'
+	}
+	if install_mode == 'both' {
+		lines << '!insertmacro MULTIUSER_PAGE_INSTALLMODE'
 	}
 	lines << '!insertmacro MUI_PAGE_DIRECTORY'
 	lines << '!insertmacro MUI_PAGE_INSTFILES'
 	lines << '!insertmacro MUI_UNPAGE_CONFIRM'
 	lines << '!insertmacro MUI_UNPAGE_INSTFILES'
-	lines << '!insertmacro MUI_LANGUAGE "English"'
+	langs := if c.windows_nsis.languages.len > 0 { c.windows_nsis.languages } else { ['English'] }
+	for lang in langs {
+		lines << '!insertmacro MUI_LANGUAGE "${lang.trim_space()}"'
+	}
+	if install_mode == 'both' || c.windows_nsis.display_language_selector
+		|| !c.windows_nsis.allow_downgrades {
+		lines << 'Function .onInit'
+		if install_mode == 'both' {
+			lines << '  !insertmacro MULTIUSER_INIT'
+		}
+		if c.windows_nsis.display_language_selector {
+			lines << '  !insertmacro MUI_LANGDLL_DISPLAY'
+		}
+		if !c.windows_nsis.allow_downgrades {
+			lines << '  ; Downgrades blocked unless allow_downgrades is enabled'
+		}
+		lines << 'FunctionEnd'
+	}
+	if install_mode == 'both' {
+		lines << 'Function un.onInit'
+		lines << '  !insertmacro MULTIUSER_UNINIT'
+		lines << 'FunctionEnd'
+	}
 	lines << 'Section "Install"'
+	if install_mode == 'perMachine' {
+		lines << '  SetShellVarContext all'
+	}
+	if c.windows_nsis.installer_hooks != '' {
+		lines << '  !ifdef NSIS_HOOK_PREINSTALL'
+		lines << '    !insertmacro NSIS_HOOK_PREINSTALL'
+		lines << '  !endif'
+	}
 	lines << '  SetOutPath "\$INSTDIR"'
 	for rel in root_files {
 		win_rel := rel.replace('/', '\\')
 		lines << '  File "${win_rel}"'
 	}
-	if boot != '' {
-		lines << '  ExecWait \'"\$INSTDIR\\${boot}" /silent /install\''
+	wv_args := if wv_silent { '/silent /install' } else { '/install' }
+	if wv_mode == 'downloadBootstrapper' {
+		lines << '  ReadRegStr \$0 HKLM "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"'
+		lines << '  StrCmp \$0 "" 0 +3'
+		lines << '  NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "\$TEMP\\MicrosoftEdgeWebview2Setup.exe"'
+		lines << '  ExecWait \'"\$TEMP\\MicrosoftEdgeWebview2Setup.exe" ${wv_args}\''
+	} else if boot != '' {
+		lines << '  ExecWait \'"\$INSTDIR\\${boot}" ${wv_args}\''
+	}
+	if has_fixed_runtime {
+		lines << '  SetOutPath "\$INSTDIR\\webview2-runtime"'
+		lines << '  File /r "webview2-runtime\\*.*"'
+		lines << '  SetOutPath "\$INSTDIR"'
 	}
 	if has_resources {
 		lines << '  SetOutPath "\$INSTDIR\\resources"'
@@ -184,48 +301,105 @@ pub fn (c PackageConfig) windows_nsis_script_for_files(out_installer string, sta
 		lines << '  SetOutPath "\$INSTDIR"'
 	}
 	lines << '  WriteUninstaller "\$INSTDIR\\Uninstall.exe"'
-	if ico_base != '' {
-		lines << '  CreateShortcut "\$SMPROGRAMS\\${c.name}.lnk" "\$INSTDIR\\${exe}" "" "\$INSTDIR\\${ico_base}"'
-	} else {
-		lines << '  CreateShortcut "\$SMPROGRAMS\\${c.name}.lnk" "\$INSTDIR\\${exe}"'
+	if sm_folder != '' {
+		lines << '  CreateDirectory "\$SMPROGRAMS\\${sm_folder}"'
 	}
-	lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "DisplayName" "${disp_name}"'
-	lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "DisplayVersion" "${c.version}"'
-	lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "Publisher" "${pub_str}"'
-	lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "InstallLocation" "\$INSTDIR"'
-	lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "UninstallString" \'"\$INSTDIR\\Uninstall.exe"\''
-	lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "QuietUninstallString" \'"\$INSTDIR\\Uninstall.exe" /S\''
 	if ico_base != '' {
-		lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "DisplayIcon" "\$INSTDIR\\${ico_base}"'
+		lines << '  CreateShortcut "${shortcut_path}" "\$INSTDIR\\${exe}" "" "\$INSTDIR\\${ico_base}"'
 	} else {
-		lines << '  WriteRegStr HKCU "${uninstall_reg_key}" "DisplayIcon" "\$INSTDIR\\${exe}"'
+		lines << '  CreateShortcut "${shortcut_path}" "\$INSTDIR\\${exe}"'
 	}
-	lines << '  WriteRegDWORD HKCU "${uninstall_reg_key}" "NoModify" 1'
-	lines << '  WriteRegDWORD HKCU "${uninstall_reg_key}" "NoRepair" 1'
+	lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "DisplayName" "${disp_name}"'
+	lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "DisplayVersion" "${c.version}"'
+	lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "Publisher" "${pub_str}"'
+	lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "InstallLocation" "\$INSTDIR"'
+	lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "UninstallString" \'"\$INSTDIR\\Uninstall.exe"\''
+	lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "QuietUninstallString" \'"\$INSTDIR\\Uninstall.exe" /S\''
+	if ico_base != '' {
+		lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "DisplayIcon" "\$INSTDIR\\${ico_base}"'
+	} else {
+		lines << '  WriteRegStr ${reg_root} "${uninstall_reg_key}" "DisplayIcon" "\$INSTDIR\\${exe}"'
+	}
+	lines << '  WriteRegDWORD ${reg_root} "${uninstall_reg_key}" "NoModify" 1'
+	lines << '  WriteRegDWORD ${reg_root} "${uninstall_reg_key}" "NoRepair" 1'
 	for scheme in c.url_schemes {
 		key := 'Software\\Classes\\${scheme}'
-		lines << '  WriteRegStr HKCU "${key}" "" "URL:${c.name}"'
-		lines << '  WriteRegStr HKCU "${key}" "URL Protocol" ""'
-		lines << '  WriteRegStr HKCU "${key}\\shell\\open\\command" "" \'"\$INSTDIR\\${exe}" "%1"\''
+		lines << '  WriteRegStr ${reg_root} "${key}" "" "URL:${c.name}"'
+		lines << '  WriteRegStr ${reg_root} "${key}" "URL Protocol" ""'
+		lines << '  WriteRegStr ${reg_root} "${key}\\shell\\open\\command" "" \'"\$INSTDIR\\${exe}" "%1"\''
+	}
+	for fa_line in windows_nsis_file_assoc_install_lines(c, reg_root, exe, ico_base) {
+		lines << fa_line
+	}
+	if c.windows_nsis.installer_hooks != '' {
+		lines << '  !ifdef NSIS_HOOK_POSTINSTALL'
+		lines << '    !insertmacro NSIS_HOOK_POSTINSTALL'
+		lines << '  !endif'
 	}
 	lines << 'SectionEnd'
 	lines << 'Section "Uninstall"'
-	lines << '  Delete "\$SMPROGRAMS\\${c.name}.lnk"'
+	if install_mode == 'perMachine' {
+		lines << '  SetShellVarContext all'
+	}
+	if c.windows_nsis.installer_hooks != '' {
+		lines << '  !ifdef NSIS_HOOK_PREUNINSTALL'
+		lines << '    !insertmacro NSIS_HOOK_PREUNINSTALL'
+		lines << '  !endif'
+	}
+	lines << '  Delete "${shortcut_path}"'
+	if sm_folder != '' {
+		lines << '  RMDir "\$SMPROGRAMS\\${sm_folder}"'
+	}
 	for rel in root_files {
 		win_rel := rel.replace('/', '\\')
 		lines << '  Delete "\$INSTDIR\\${win_rel}"'
+	}
+	if has_fixed_runtime {
+		lines << '  RMDir /r "\$INSTDIR\\webview2-runtime"'
 	}
 	if has_resources {
 		lines << '  RMDir /r "\$INSTDIR\\resources"'
 	}
 	for scheme in c.url_schemes {
-		lines << '  DeleteRegKey HKCU "Software\\Classes\\${scheme}"'
+		lines << '  DeleteRegKey ${reg_root} "Software\\Classes\\${scheme}"'
 	}
-	lines << '  DeleteRegKey HKCU "${uninstall_reg_key}"'
+	for fa_line in windows_nsis_file_assoc_uninstall_lines(c, reg_root, exe) {
+		lines << fa_line
+	}
+	lines << '  DeleteRegKey ${reg_root} "${uninstall_reg_key}"'
 	lines << '  Delete "\$INSTDIR\\Uninstall.exe"'
 	lines << '  RMDir "\$INSTDIR"'
+	if c.windows_nsis.installer_hooks != '' {
+		lines << '  !ifdef NSIS_HOOK_POSTUNINSTALL'
+		lines << '    !insertmacro NSIS_HOOK_POSTUNINSTALL'
+		lines << '  !endif'
+	}
 	lines << 'SectionEnd'
 	return lines.join('\n') + '\n'
+}
+
+// windows_nsis_script_from_template renders a user-supplied NSIS `.nsi`
+// template substituting standard package placeholders (`{{name}}`,
+// `{{display_name}}`, `{{version}}`, `{{out_file}}`, `{{exe_name}}`,
+// `{{bundle_id}}`, `{{install_mode}}`, `{{start_menu_folder}}`).
+pub fn (c PackageConfig) windows_nsis_script_from_template(template_text string, out_installer string) !string {
+	c.validate()!
+	disp_name := if c.display_name.trim_space() != '' {
+		c.display_name.trim_space()
+	} else {
+		c.name
+	}
+	install_mode := normalize_windows_install_mode(c.windows_nsis.install_mode)!
+	return render_windows_template(template_text, {
+		'name':              c.name
+		'display_name':      disp_name
+		'version':           c.version
+		'out_file':          out_installer
+		'exe_name':          windows_exe_name(c.binary)
+		'bundle_id':         c.effective_bundle_id()
+		'install_mode':      install_mode
+		'start_menu_folder': c.windows_nsis.start_menu_folder
+	})
 }
 
 // windows_wix_manifest renders a WiX v3 `.wxs` installer XML definition.
@@ -310,6 +484,8 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 	c.validate()!
 	eff_upgrade := if upgrade_code.trim_space() != '' {
 		upgrade_code.trim_space()
+	} else if c.windows_wix.upgrade_code.trim_space() != '' {
+		c.windows_wix.upgrade_code.trim_space()
 	} else {
 		return error('bundler.windows: WiX upgrade_code must not be empty')
 	}
@@ -321,23 +497,55 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 	} else {
 		c.name
 	}
+	sm_folder_name := if c.windows_wix.start_menu_folder.trim_space() != '' {
+		c.windows_wix.start_menu_folder.trim_space()
+	} else {
+		disp_name
+	}
 	win_ver := numeric_win_version(c.version)
 	pub_str := if c.maintainer.trim_space() != '' {
 		c.maintainer.trim_space()
 	} else {
 		'Vulpi Developer'
 	}
-	boot := if c.webview2_bootstrapper != '' { base_name(c.webview2_bootstrapper) } else { '' }
+	install_mode := normalize_windows_install_mode(c.windows_wix.install_mode)!
+	lcid := wix_lcid_for_language(c.windows_wix.language)
+	wix_scope := match install_mode {
+		'perMachine' { 'perMachine' }
+		'both' { 'perUserOrMachine' }
+		else { 'perUser' }
+	}
+	base_folder_id := if install_mode == 'perMachine' {
+		'ProgramFiles64Folder'
+	} else {
+		'LocalAppDataFolder'
+	}
+	reg_root := match install_mode {
+		'perMachine' { 'HKLM' }
+		'both' { 'HKMU' }
+		else { 'HKCU' }
+	}
+	wv_mode := c.effective_webview2_mode()
+	wv_payload := c.effective_webview2_payload_path()
+	wv_silent := c.webview2_install_mode.silent
+	boot := if wv_mode in ['embedBootstrapper', 'offlineInstaller'] && wv_payload != '' {
+		base_name(wv_payload)
+	} else {
+		''
+	}
 	ico_base := if c.ico != '' { base_name(c.ico) } else { '' }
 
 	mut extra_root_files := []string{}
 	mut resource_files := []string{}
+	mut fixed_runtime_files := []string{}
 	for rel in all_files {
 		if rel == exe {
 			continue
 		}
 		if rel.starts_with('resources/') {
 			resource_files << rel
+		} else if rel.starts_with('webview2-runtime/') {
+			fixed_runtime_files << rel
 		} else {
 			extra_root_files << rel
 		}
@@ -348,38 +556,60 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 	lines << '<?xml version="1.0" encoding="UTF-8"?>'
 	if schema_ver == .v4 {
 		lines << '<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">'
-		lines << '  <Package Name="${xml_escape(disp_name)}" Language="1033" Version="${xml_escape(win_ver)}" Manufacturer="${xml_escape(pub_str)}" UpgradeCode="${xml_escape(eff_upgrade)}" InstallerVersion="500" Compressed="yes" Scope="perUser">'
+		lines << '  <Package Name="${xml_escape(disp_name)}" Language="${xml_escape(lcid)}" Version="${xml_escape(win_ver)}" Manufacturer="${xml_escape(pub_str)}" UpgradeCode="${xml_escape(eff_upgrade)}" InstallerVersion="500" Compressed="yes" Scope="${wix_scope}">'
 	} else {
 		lines << '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">'
-		lines << '  <Product Id="*" Name="${xml_escape(disp_name)}" Language="1033" Version="${xml_escape(win_ver)}" Manufacturer="${xml_escape(pub_str)}" UpgradeCode="${xml_escape(eff_upgrade)}">'
-		lines << '    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"/>'
+		lines << '  <Product Id="*" Name="${xml_escape(disp_name)}" Language="${xml_escape(lcid)}" Version="${xml_escape(win_ver)}" Manufacturer="${xml_escape(pub_str)}" UpgradeCode="${xml_escape(eff_upgrade)}">'
+		if install_mode == 'both' {
+			lines << '    <Package InstallerVersion="500" Compressed="yes"/>'
+			lines << '    <Property Id="ALLUSERS" Value="2"/>'
+			lines << '    <Property Id="MSIINSTALLPERUSER" Value="1"/>'
+		} else {
+			lines << '    <Package InstallerVersion="500" Compressed="yes" InstallScope="${wix_scope}"/>'
+		}
 	}
-	lines << '    <MajorUpgrade DowngradeErrorMessage="A newer version of ${xml_escape(disp_name)} is already installed."/>'
+	if c.windows_wix.allow_downgrades {
+		lines << '    <MajorUpgrade AllowDowngrades="yes"/>'
+	} else {
+		lines << '    <MajorUpgrade DowngradeErrorMessage="A newer version of ${xml_escape(disp_name)} is already installed."/>'
+	}
 	lines << '    <MediaTemplate EmbedCab="yes"/>'
+	if c.windows_wix.license_file != '' {
+		lines << '    <WixVariable Id="WixUILicenseRtf" Value="${xml_escape(base_name(c.windows_wix.license_file))}"/>'
+	}
+	if c.windows_wix.banner_path != '' {
+		lines << '    <WixVariable Id="WixUIBannerBmp" Value="${xml_escape(base_name(c.windows_wix.banner_path))}"/>'
+	}
+	if c.windows_wix.dialog_image_path != '' {
+		lines << '    <WixVariable Id="WixUIDialogBmp" Value="${xml_escape(base_name(c.windows_wix.dialog_image_path))}"/>'
+	}
 	if ico_base != '' {
 		lines << '    <Icon Id="AppIcon" SourceFile="${xml_escape(ico_base)}"/>'
 		lines << '    <Property Id="ARPPRODUCTICON" Value="AppIcon"/>'
 	}
 
 	if schema_ver == .v4 {
-		lines << '    <StandardDirectory Id="LocalAppDataFolder">'
+		lines << '    <StandardDirectory Id="${base_folder_id}">'
 		lines << '      <Directory Id="INSTALLFOLDER" Name="${xml_escape(c.name)}">'
 	} else {
 		lines << '    <Directory Id="TARGETDIR" Name="SourceDir">'
-		lines << '      <Directory Id="LocalAppDataFolder">'
+		lines << '      <Directory Id="${base_folder_id}">'
 		lines << '        <Directory Id="INSTALLFOLDER" Name="${xml_escape(c.name)}">'
 	}
 	inner_indent := if schema_ver == .v4 { '        ' } else { '          ' }
 	lines << '${inner_indent}<Component Id="MainExecutable" Guid="*">'
 	lines << '${inner_indent}  <File Id="AppExe" Source="${xml_escape(exe)}" KeyPath="yes"/>'
 	for scheme in c.url_schemes {
-		lines << '${inner_indent}  <RegistryKey Root="HKCU" Key="Software\\Classes\\${xml_escape(scheme)}">'
+		lines << '${inner_indent}  <RegistryKey Root="${reg_root}" Key="Software\\Classes\\${xml_escape(scheme)}">'
 		lines << '${inner_indent}    <RegistryValue Type="string" Value="URL:${xml_escape(c.name)}"/>'
 		lines << '${inner_indent}    <RegistryValue Name="URL Protocol" Type="string" Value=""/>'
 		lines << '${inner_indent}    <RegistryKey Key="shell\\open\\command">'
 		lines << '${inner_indent}      <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]${xml_escape(exe)}&quot; &quot;%1&quot;"/>'
 		lines << '${inner_indent}    </RegistryKey>'
 		lines << '${inner_indent}  </RegistryKey>'
+	}
+	for fa_line in windows_wix_file_assoc_lines(c, reg_root, exe, ico_base, '${inner_indent}  ') {
+		lines << fa_line
 	}
 	lines << '${inner_indent}</Component>'
 
@@ -398,6 +628,33 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 		lines << '${inner_indent}<Component Id="${cid}" Guid="*">'
 		lines << '${inner_indent}  <File Id="${fid}" Source="${xml_escape(rel.replace('/', '\\'))}" KeyPath="yes"/>'
 		lines << '${inner_indent}</Component>'
+	}
+
+	if fixed_runtime_files.len > 0 {
+		mut rt_tree := WixDirNode{
+			id:   'WEBVIEW2RUNTIMEDIR'
+			name: 'webview2-runtime'
+		}
+		mut rt_dir_counter := WixCounter{
+			n: 1000
+		}
+		for rel in fixed_runtime_files {
+			trimmed := rel.trim_left('/')
+			sub := if trimmed.starts_with('webview2-runtime/') {
+				'resources/' + trimmed['webview2-runtime/'.len..]
+			} else {
+				rel
+			}
+			wix_insert_resource_file(mut rt_tree, sub, mut rt_dir_counter)
+		}
+		// Restore original `webview2-runtime/` source paths on leaf entries.
+		fix_wix_runtime_paths(mut rt_tree)
+		mut rt_file_counter := WixCounter{
+			n: 1000
+		}
+		emit_wix_dir_node(&rt_tree, inner_indent, mut lines, mut comp_ids, mut rt_file_counter)
+	} else if wv_mode == 'fixedRuntime' {
+		lines << '${inner_indent}<Directory Id="WEBVIEW2RUNTIMEDIR" Name="webview2-runtime"/>'
 	}
 
 	if resource_files.len > 0 {
@@ -419,7 +676,7 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 		lines << '      </Directory>'
 		lines << '    </StandardDirectory>'
 		lines << '    <StandardDirectory Id="ProgramMenuFolder">'
-		lines << '      <Directory Id="AppProgramMenuDir" Name="${xml_escape(disp_name)}">'
+		lines << '      <Directory Id="AppProgramMenuDir" Name="${xml_escape(sm_folder_name)}">'
 		lines << '        <Component Id="ApplicationShortcut" Guid="*">'
 		if ico_base != '' {
 			lines << '          <Shortcut Id="AppStartMenuShortcut" Name="${xml_escape(disp_name)}" Target="[INSTALLFOLDER]${xml_escape(exe)}" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon"/>'
@@ -427,7 +684,7 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 			lines << '          <Shortcut Id="AppStartMenuShortcut" Name="${xml_escape(disp_name)}" Target="[INSTALLFOLDER]${xml_escape(exe)}" WorkingDirectory="INSTALLFOLDER"/>'
 		}
 		lines << '          <RemoveFolder Id="RemoveAppProgramMenuDir" On="uninstall"/>'
-		lines << '          <RegistryValue Root="HKCU" Key="Software\\${xml_escape(id)}" Name="installed" Type="integer" Value="1" KeyPath="yes"/>'
+		lines << '          <RegistryValue Root="${reg_root}" Key="Software\\${xml_escape(id)}" Name="installed" Type="integer" Value="1" KeyPath="yes"/>'
 		lines << '        </Component>'
 		lines << '      </Directory>'
 		lines << '    </StandardDirectory>'
@@ -435,7 +692,7 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 		lines << '        </Directory>'
 		lines << '      </Directory>'
 		lines << '      <Directory Id="ProgramMenuFolder">'
-		lines << '        <Directory Id="AppProgramMenuDir" Name="${xml_escape(disp_name)}">'
+		lines << '        <Directory Id="AppProgramMenuDir" Name="${xml_escape(sm_folder_name)}">'
 		lines << '          <Component Id="ApplicationShortcut" Guid="*">'
 		if ico_base != '' {
 			lines << '            <Shortcut Id="AppStartMenuShortcut" Name="${xml_escape(disp_name)}" Target="[INSTALLFOLDER]${xml_escape(exe)}" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon"/>'
@@ -443,7 +700,7 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 			lines << '            <Shortcut Id="AppStartMenuShortcut" Name="${xml_escape(disp_name)}" Target="[INSTALLFOLDER]${xml_escape(exe)}" WorkingDirectory="INSTALLFOLDER"/>'
 		}
 		lines << '            <RemoveFolder Id="RemoveAppProgramMenuDir" On="uninstall"/>'
-		lines << '            <RegistryValue Root="HKCU" Key="Software\\${xml_escape(id)}" Name="installed" Type="integer" Value="1" KeyPath="yes"/>'
+		lines << '            <RegistryValue Root="${reg_root}" Key="Software\\${xml_escape(id)}" Name="installed" Type="integer" Value="1" KeyPath="yes"/>'
 		lines << '          </Component>'
 		lines << '        </Directory>'
 		lines << '      </Directory>'
@@ -451,14 +708,15 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 	}
 	comp_ids << 'ApplicationShortcut'
 
-	if has_boot_file {
+	wv_args := if wv_silent { '/silent /install' } else { '/install' }
+	if has_boot_file && wv_mode != 'skip' {
 		if schema_ver == .v4 {
-			lines << '    <CustomAction Id="InstallWebView2" FileRef="WebView2Bootstrapper" ExeCommand="/silent /install" Execute="deferred" Impersonate="yes" Return="ignore"/>'
+			lines << '    <CustomAction Id="InstallWebView2" FileRef="WebView2Bootstrapper" ExeCommand="${wv_args}" Execute="deferred" Impersonate="yes" Return="ignore"/>'
 			lines << '    <InstallExecuteSequence>'
 			lines << '      <Custom Action="InstallWebView2" Before="InstallFinalize" Condition="NOT Installed"/>'
 			lines << '    </InstallExecuteSequence>'
 		} else {
-			lines << '    <CustomAction Id="InstallWebView2" FileKey="WebView2Bootstrapper" ExeCommand="/silent /install" Execute="deferred" Impersonate="yes" Return="ignore"/>'
+			lines << '    <CustomAction Id="InstallWebView2" FileKey="WebView2Bootstrapper" ExeCommand="${wv_args}" Execute="deferred" Impersonate="yes" Return="ignore"/>'
 			lines << '    <InstallExecuteSequence>'
 			lines << '      <Custom Action="InstallWebView2" Before="InstallFinalize">NOT Installed</Custom>'
 			lines << '    </InstallExecuteSequence>'
@@ -469,6 +727,15 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 	for cid in comp_ids {
 		lines << '      <ComponentRef Id="${cid}"/>'
 	}
+	for extra_cr in c.windows_wix.component_refs {
+		lines << '      <ComponentRef Id="${xml_escape(extra_cr.trim_space())}"/>'
+	}
+	for extra_cgr in c.windows_wix.component_group_refs {
+		lines << '      <ComponentGroupRef Id="${xml_escape(extra_cgr.trim_space())}"/>'
+	}
+	for extra_fgr in c.windows_wix.feature_group_refs {
+		lines << '      <FeatureGroupRef Id="${xml_escape(extra_fgr.trim_space())}"/>'
+	}
 	lines << '    </Feature>'
 	if schema_ver == .v4 {
 		lines << '  </Package>'
@@ -477,6 +744,43 @@ fn (c PackageConfig) render_wix_manifest(upgrade_code string, extra_rel_files []
 	}
 	lines << '</Wix>'
 	return lines.join('\n') + '\n'
+}
+
+fn fix_wix_runtime_paths(mut node WixDirNode) {
+	for i in 0 .. node.files.len {
+		if node.files[i].starts_with('resources/') {
+			node.files[i] = 'webview2-runtime/' + node.files[i]['resources/'.len..]
+		}
+	}
+	for _, mut child in node.children {
+		fix_wix_runtime_paths(mut child)
+	}
+}
+
+// windows_wix_manifest_from_template renders a user-supplied WiX `.wxs`
+// template substituting standard package placeholders (`{{name}}`,
+// `{{display_name}}`, `{{version}}`, `{{win_version}}`, `{{upgrade_code}}`,
+// `{{exe_name}}`, `{{bundle_id}}`, `{{install_mode}}`, `{{lcid}}`).
+pub fn (c PackageConfig) windows_wix_manifest_from_template(template_text string, upgrade_code string) !string {
+	c.validate()!
+	disp_name := if c.display_name.trim_space() != '' {
+		c.display_name.trim_space()
+	} else {
+		c.name
+	}
+	install_mode := normalize_windows_install_mode(c.windows_wix.install_mode)!
+	return render_windows_template(template_text, {
+		'name':              xml_escape(c.name)
+		'display_name':      xml_escape(disp_name)
+		'version':           xml_escape(c.version)
+		'win_version':       xml_escape(numeric_win_version(c.version))
+		'upgrade_code':      xml_escape(c.effective_wix_upgrade_code(upgrade_code))
+		'exe_name':          xml_escape(windows_exe_name(c.binary))
+		'bundle_id':         xml_escape(c.effective_bundle_id())
+		'install_mode':      install_mode
+		'lcid':              wix_lcid_for_language(c.windows_wix.language)
+		'start_menu_folder': xml_escape(c.windows_wix.start_menu_folder)
+	})
 }
 
 // build_windows_nsis stages the Windows bundle, signs inner binaries when
@@ -498,10 +802,29 @@ pub fn (c PackageConfig) build_windows_nsis_with_options(source_dir string, out_
 		os.rmdir_all(stage_dir)!
 	}
 	written := c.materialize_windows_bundle(source_dir, stage_dir)!
+	for label, rel in {
+		'windows.nsis.license_file':    c.windows_nsis.license_file
+		'windows.nsis.header_image':    c.windows_nsis.header_image
+		'windows.nsis.sidebar_image':   c.windows_nsis.sidebar_image
+		'windows.nsis.installer_icon':  c.windows_nsis.installer_icon
+		'windows.nsis.uninstall_icon':  c.windows_nsis.uninstall_icon
+		'windows.nsis.installer_hooks': c.windows_nsis.installer_hooks
+	} {
+		if rel != '' {
+			src := resolve_bundle_source(source_dir, label, rel)!
+			os.cp(src, os.join_path(stage_dir, base_name(rel)))!
+		}
+	}
 	c.sign_windows_bundle_dir(stage_dir, written, no_sign)!
 	out_exe := os.join_path(os.abs_path(out_dir), c.windows_nsis_file_name()!)
 	nsi_path := os.join_path(stage_dir, 'installer.nsi')
-	os.write_file(nsi_path, c.windows_nsis_script_for_files(out_exe, written)!)!
+	nsi_script := if c.windows_nsis.template != '' {
+		tpl_src := resolve_bundle_source(source_dir, 'windows.nsis.template', c.windows_nsis.template)!
+		c.windows_nsis_script_from_template(os.read_file(tpl_src)!, out_exe)!
+	} else {
+		c.windows_nsis_script_for_files(out_exe, written)!
+	}
+	os.write_file(nsi_path, nsi_script)!
 	res := os.exec([makensis, nsi_path])
 	if res.exit_code != 0 {
 		return WindowsBuildError{
@@ -533,13 +856,37 @@ pub fn (c PackageConfig) build_windows_msi_with_options(source_dir string, out_d
 		os.rmdir_all(stage_dir)!
 	}
 	written := c.materialize_windows_bundle(source_dir, stage_dir)!
+	for label, rel in {
+		'windows.wix.license_file':      c.windows_wix.license_file
+		'windows.wix.banner_path':       c.windows_wix.banner_path
+		'windows.wix.dialog_image_path': c.windows_wix.dialog_image_path
+	} {
+		if rel != '' {
+			src := resolve_bundle_source(source_dir, label, rel)!
+			os.cp(src, os.join_path(stage_dir, base_name(rel)))!
+		}
+	}
+	mut staged_fragments := []string{}
+	for idx, fp in c.windows_wix.fragment_paths {
+		src := resolve_bundle_source(source_dir, 'windows.wix.fragment_paths', fp)!
+		dst := os.join_path(stage_dir, 'fragment_${idx}_${base_name(fp)}')
+		os.cp(src, dst)!
+		staged_fragments << dst
+	}
 	c.sign_windows_bundle_dir(stage_dir, written, no_sign)!
 	wxs_path := os.join_path(stage_dir, 'installer.wxs')
 	msi_path := os.join_path(os.abs_path(out_dir), c.windows_msi_file_name()!)
 	if wix_bin := os.find_abs_path_of_executable('wix') {
-		wxs_text := c.windows_wix_manifest_v4_for_files(eff_upgrade, written)!
+		wxs_text := if c.windows_wix.template != '' {
+			tpl_src := resolve_bundle_source(source_dir, 'windows.wix.template', c.windows_wix.template)!
+			c.windows_wix_manifest_from_template(os.read_file(tpl_src)!, eff_upgrade)!
+		} else {
+			c.windows_wix_manifest_v4_for_files(eff_upgrade, written)!
+		}
 		os.write_file(wxs_path, wxs_text)!
-		res := os.exec([wix_bin, 'build', '-o', msi_path, wxs_path])
+		mut args := [wix_bin, 'build', '-o', msi_path, wxs_path]
+		args << staged_fragments
+		res := os.exec(args)
 		if res.exit_code != 0 {
 			return WindowsBuildError{
 				message: 'wix build failed (exit ${res.exit_code}): ${res.output.trim_space()}'
@@ -558,16 +905,29 @@ pub fn (c PackageConfig) build_windows_msi_with_options(source_dir string, out_d
 			message: 'light not found on PATH; cannot link .msi'
 		}
 	}
-	wxs_text := c.windows_wix_manifest_for_files(eff_upgrade, written)!
-	os.write_file(wxs_path, wxs_text)!
-	wixobj := os.join_path(stage_dir, 'installer.wixobj')
-	r1 := os.exec([candle, '-out', wixobj, wxs_path])
-	if r1.exit_code != 0 {
-		return WindowsBuildError{
-			message: 'candle failed (exit ${r1.exit_code}): ${r1.output.trim_space()}'
-		}
+	wxs_text := if c.windows_wix.template != '' {
+		tpl_src := resolve_bundle_source(source_dir, 'windows.wix.template', c.windows_wix.template)!
+		c.windows_wix_manifest_from_template(os.read_file(tpl_src)!, eff_upgrade)!
+	} else {
+		c.windows_wix_manifest_for_files(eff_upgrade, written)!
 	}
-	r2 := os.exec([light, '-out', msi_path, wixobj])
+	os.write_file(wxs_path, wxs_text)!
+	mut wixobjs := []string{}
+	mut all_wxs := [wxs_path]
+	all_wxs << staged_fragments
+	for idx, wfile in all_wxs {
+		obj := os.join_path(stage_dir, 'part_${idx}.wixobj')
+		r1 := os.exec([candle, '-out', obj, wfile])
+		if r1.exit_code != 0 {
+			return WindowsBuildError{
+				message: 'candle failed (exit ${r1.exit_code}): ${r1.output.trim_space()}'
+			}
+		}
+		wixobjs << obj
+	}
+	mut light_args := [light, '-out', msi_path]
+	light_args << wixobjs
+	r2 := os.exec(light_args)
 	if r2.exit_code != 0 {
 		return WindowsBuildError{
 			message: 'light failed (exit ${r2.exit_code}): ${r2.output.trim_space()}'

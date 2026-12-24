@@ -402,6 +402,9 @@ pub:
 	graceful_signal_quit bool = true
 	// graceful_webdriver_quit quits the native main loop when a WebDriver `DELETE /session/:id` completes (default true).
 	graceful_webdriver_quit bool = true
+	// freeze_prototype freezes core JavaScript prototypes (`Object.prototype`,
+	// `Array.prototype`, etc.) at document start to mitigate prototype pollution.
+	freeze_prototype bool
 }
 
 // bridge_script_source is the JavaScript injected at document start by the
@@ -1133,6 +1136,9 @@ pub fn bridge_script_for_config_and_limits(cfg Config, command_limits map[string
 	if command_limits.len > 0 {
 		prefix += 'window.__vulpi_command_limits__=' + encode_command_limits_json(command_limits) +
 			';\n'
+	}
+	if cfg.freeze_prototype {
+		return prefix + bridge_script_source + '\n' + freeze_prototype_init_script
 	}
 	return prefix + bridge_script_source
 }

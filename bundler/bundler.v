@@ -227,6 +227,17 @@ pub:
 	rpm RpmConfig
 	// windows_sign holds Windows Authenticode signing options (custom sign_command, digest, timestamp).
 	windows_sign WindowsSignConfig
+	// windows_nsis customizes generated Windows NSIS (`.nsi`) installers.
+	windows_nsis WindowsNsisConfig
+	// windows_wix customizes generated Windows WiX v3/v4 (`.wxs`) MSI installers.
+	windows_wix WindowsWixConfig
+	// webview2_install_mode selects Windows WebView2 runtime delivery (`skip`,
+	// `downloadBootstrapper`, `embedBootstrapper`, `offlineInstaller`, `fixedRuntime`).
+	webview2_install_mode WebView2InstallModeConfig
+	// file_associations declares cross-platform document/file associations emitted
+	// across Linux (`.desktop` + shared-mime-info), macOS (`CFBundleDocumentTypes`),
+	// Windows (ProgID + `OpenWithProgids`), and Android (`AndroidManifest.xml`).
+	file_associations []FileAssociation
 }
 
 // validate reports whether the package configuration is well formed.
@@ -452,6 +463,8 @@ pub fn (c PackageConfig) validate() ! {
 		}
 	}
 	c.validate_linux_and_windows_pkg_configs()!
+	c.validate_windows_installer_configs()!
+	validate_file_associations(c.file_associations)!
 }
 
 // desktop_entry returns the text of a valid Linux `.desktop` file
@@ -472,7 +485,9 @@ pub fn (c PackageConfig) desktop_entry() !string {
 	if c.description.trim_space() != '' {
 		lines << 'Comment=${c.description}'
 	}
-	if c.url_schemes.len > 0 {
+	if c.file_associations.len > 0 {
+		lines << 'Exec=${base_name(c.binary)} %U'
+	} else if c.url_schemes.len > 0 {
 		lines << 'Exec=${base_name(c.binary)} %u'
 	} else {
 		lines << 'Exec=${base_name(c.binary)}'
@@ -483,6 +498,11 @@ pub fn (c PackageConfig) desktop_entry() !string {
 	lines << 'Terminal=false'
 	lines << 'Categories=${cat};'
 	mut mimes := c.mime_types.clone()
+	for mt in c.file_association_mime_types() {
+		if mt !in mimes {
+			mimes << mt
+		}
+	}
 	for scheme in c.url_schemes {
 		handler := 'x-scheme-handler/${scheme}'
 		if handler !in mimes {
@@ -599,6 +619,9 @@ pub fn (c PackageConfig) bundle_plan() ![]string {
 		plan << 'bin/${canonical_external_bin_name(eb, 'linux')}'
 	}
 	plan << 'share/applications/${c.name}.desktop'
+	if c.has_xdg_mime_package() {
+		plan << 'share/mime/packages/${c.name}.xml'
+	}
 	if c.icon != '' {
 		plan << 'share/icons/hicolor/256x256/apps/${base_name(c.icon)}'
 	}
@@ -627,6 +650,10 @@ pub fn (c PackageConfig) materialize_bundle(source_dir string, out_dir string) !
 		resolve_resources(source_dir, res_entries, 'linux', c.architecture)!
 	}
 	entry := c.desktop_entry()!
+	mut mime_xml := ''
+	if c.has_xdg_mime_package() {
+		mime_xml = c.xdg_mime_package_xml()!
+	}
 	mut written := []string{}
 	for rel in plan {
 		dest := os.join_path(out_dir, rel)
@@ -647,6 +674,8 @@ pub fn (c PackageConfig) materialize_bundle(source_dir string, out_dir string) !
 			}
 		} else if rel.ends_with('.desktop') {
 			os.write_file(dest, entry)!
+		} else if rel == 'share/mime/packages/${c.name}.xml' {
+			os.write_file(dest, mime_xml)!
 		} else {
 			os.cp(icon_src, dest)!
 		}
@@ -767,6 +796,9 @@ pub fn (c PackageConfig) deb_stage_plan() ![]string {
 		plan << 'usr/bin/${canonical_external_bin_name(eb, 'linux')}'
 	}
 	plan << 'usr/share/applications/${c.name}.desktop'
+	if c.has_xdg_mime_package() {
+		plan << 'usr/share/mime/packages/${c.name}.xml'
+	}
 	if c.icon != '' {
 		plan << 'usr/share/icons/hicolor/256x256/apps/${base_name(c.icon)}'
 	}
@@ -805,6 +837,10 @@ pub fn (c PackageConfig) materialize_deb_staging(source_dir string, out_dir stri
 	}
 	entry := c.desktop_entry()!
 	control := c.deb_control()!
+	mut mime_xml := ''
+	if c.has_xdg_mime_package() {
+		mime_xml = c.xdg_mime_package_xml()!
+	}
 	mut written := []string{}
 	for rel in plan {
 		dest := os.join_path(out_dir, rel)
@@ -813,6 +849,8 @@ pub fn (c PackageConfig) materialize_deb_staging(source_dir string, out_dir stri
 			os.write_file(dest, control)!
 		} else if rel.ends_with('.desktop') {
 			os.write_file(dest, entry)!
+		} else if rel == 'usr/share/mime/packages/${c.name}.xml' {
+			os.write_file(dest, mime_xml)!
 		} else if rel == 'usr/bin/${c.name}' {
 			os.cp(bin_src, dest)!
 			os.chmod(dest, 0o755)!
@@ -949,8 +987,10 @@ pub fn (c PackageConfig) windows_bundle_plan() ![]string {
 	if c.webview2_loader != '' {
 		plan << 'WebView2Loader.dll'
 	}
-	if c.webview2_bootstrapper != '' {
-		plan << base_name(c.webview2_bootstrapper)
+	wv_mode := c.effective_webview2_mode()
+	wv_payload := c.effective_webview2_payload_path()
+	if wv_mode in ['embedBootstrapper', 'offlineInstaller'] && wv_payload != '' {
+		plan << base_name(wv_payload)
 	}
 	if c.ico != '' {
 		plan << base_name(c.ico)
@@ -977,10 +1017,13 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 	if c.webview2_loader != '' {
 		loader_src = resolve_bundle_source(source_dir, 'webview2_loader', c.webview2_loader)!
 	}
+	wv_mode := c.effective_webview2_mode()
+	wv_payload := c.effective_webview2_payload_path()
 	mut bootstrapper_src := ''
-	if c.webview2_bootstrapper != '' {
-		bootstrapper_src = resolve_bundle_source(source_dir, 'webview2_bootstrapper',
-			c.webview2_bootstrapper)!
+	mut bootstrapper_base := ''
+	if wv_mode in ['embedBootstrapper', 'offlineInstaller'] && wv_payload != '' {
+		bootstrapper_src = resolve_bundle_source(source_dir, 'webview2_installer', wv_payload)!
+		bootstrapper_base = base_name(wv_payload)
 	}
 	mut ico_src := ''
 	if c.ico != '' {
@@ -1002,7 +1045,7 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 		os.mkdir_all(os.dir(dest))!
 		if rel == 'WebView2Loader.dll' {
 			os.cp(loader_src, dest)!
-		} else if c.webview2_bootstrapper != '' && rel == base_name(c.webview2_bootstrapper) {
+		} else if bootstrapper_base != '' && rel == bootstrapper_base {
 			os.cp(bootstrapper_src, dest)!
 		} else if rel.ends_with('.ico') {
 			os.cp(ico_src, dest)!
@@ -1025,6 +1068,9 @@ pub fn (c PackageConfig) materialize_windows_bundle(source_dir string, out_dir s
 			}
 		}
 		written << rel
+	}
+	if wv_mode == 'fixedRuntime' && wv_payload != '' {
+		written << stage_fixed_webview2_runtime(source_dir, wv_payload, out_dir)!
 	}
 	if c.resources_dir != '' {
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(out_dir,
@@ -1137,6 +1183,15 @@ pub fn (c PackageConfig) info_plist() !string {
 		lines << '\t<key>CFBundleURLTypes</key>'
 		lines << '\t${c.macos_url_types_plist()}'
 	}
+	if c.file_associations.len > 0 {
+		lines << '\t<key>CFBundleDocumentTypes</key>'
+		lines << '\t${c.macos_document_types_plist()}'
+		exported_xml := c.macos_exported_types_plist()
+		if exported_xml != '' {
+			lines << '\t<key>UTExportedTypeDeclarations</key>'
+			lines << '\t${exported_xml}'
+		}
+	}
 	lines << '</dict>'
 	lines << '</plist>'
 	base := lines.join('\n') + '\n'
@@ -1182,7 +1237,16 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 		if rel.ends_with('/Info.plist') {
 			os.write_file(dest, plist)!
 		} else if rel.contains('/Contents/MacOS/${c.name}') && rel.ends_with('/${c.name}') {
-			os.cp(bin_src, dest)!
+			if c.universal_binary != '' {
+				sec_src := resolve_bundle_source(source_dir, 'universal_binary', c.universal_binary)!
+				$if macos {
+					build_macos_universal_binary(bin_src, sec_src, dest)!
+				} $else {
+					os.cp(bin_src, dest)!
+				}
+			} else {
+				os.cp(bin_src, dest)!
+			}
 			$if !windows {
 				os.chmod(dest, 0o755)!
 			}
@@ -1190,7 +1254,20 @@ pub fn (c PackageConfig) materialize_macos_bundle(source_dir string, out_dir str
 			eb_name := base_name(rel)
 			for rb in resolved_bins {
 				if rb.canonical_name == eb_name {
-					os.cp(rb.src_abs, dest)!
+					if c.architecture == 'universal' || c.universal_binary != '' {
+						$if macos {
+							if merged := try_merge_macos_universal_sidecar(source_dir, rb.declared,
+								dest)! {
+								if !merged {
+									os.cp(rb.src_abs, dest)!
+								}
+							}
+						} $else {
+							os.cp(rb.src_abs, dest)!
+						}
+					} else {
+						os.cp(rb.src_abs, dest)!
+					}
 					$if !windows {
 						os.chmod(dest, 0o755)!
 					}

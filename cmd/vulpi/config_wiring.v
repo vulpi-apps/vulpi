@@ -4,6 +4,7 @@ module main
 
 import json2
 import os
+import vulpi.capabilities
 
 // ConfigFieldStatus classifies how a `vulpi.config.json` schema property is consumed.
 pub enum ConfigFieldStatus {
@@ -340,6 +341,48 @@ pub fn config_wiring_registry() []ConfigFieldSpec {
 			field:   'remote'
 			status:  .wired
 		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'headers'
+			status:      .wired
+			is_security: true
+		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'response_headers'
+			status:      .wired
+			is_security: true
+		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'freeze_prototype'
+			status:      .wired
+			is_security: true
+		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'freezePrototype'
+			status:      .wired
+			is_security: true
+		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'csp_nonces'
+			status:      .wired
+			is_security: true
+		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'cspNonces'
+			status:      .wired
+			is_security: true
+		},
+		ConfigFieldSpec{
+			section:     'security'
+			field:       'auto_csp_hashes'
+			status:      .wired
+			is_security: true
+		},
 		// updater
 		ConfigFieldSpec{
 			section: 'updater'
@@ -549,10 +592,49 @@ pub fn render_embedded_config_v(module_name string, raw_config_json string) stri
 	return lines.join('\n') + '\n'
 }
 
+// validate_project_capability_manifests parses and validates capability
+// manifests in `project_dir` (`vulpi.config.json`, `vulpi.capabilities.json`,
+// and `capabilities/*.json`), failing the build on unknown permission sets,
+// cycles, or invalid platform filters.
+pub fn validate_project_capability_manifests(project_dir string, target_platform string) ![]capabilities.ResolvedWindowPermissions {
+	mut resolved := []capabilities.ResolvedWindowPermissions{}
+	mut candidates := []string{}
+	for name in ['vulpi.config.json', 'vulpi.capabilities.json'] {
+		p := os.join_path(project_dir, name)
+		if os.is_file(p) {
+			candidates << p
+		}
+	}
+	caps_dir := os.join_path(project_dir, 'capabilities')
+	if os.is_dir(caps_dir) {
+		mut entries := os.ls(caps_dir) or { []string{} }
+		entries.sort()
+		for entry in entries {
+			if entry.ends_with('.json') {
+				full := os.join_path(caps_dir, entry)
+				if os.is_file(full) {
+					candidates << full
+				}
+			}
+		}
+	}
+	for path in candidates {
+		raw := os.read_file(path)!
+		manifest := capabilities.load_manifest_json(raw) or {
+			return error('${os.base(path)}: ${err.msg()}')
+		}
+		wins := manifest.resolve_window_permissions(target_platform: target_platform)!
+		resolved << wins
+	}
+	return resolved
+}
+
 // generate_embedded_config_file writes `vulpi_config_gen.v` beside `entry_file`
 // when `vulpi.config.json` exists and `vulpi.runtime` is available. Returns the
-// generated file path or `''` if skipped. Fails on unwired security settings.
+// generated file path or `''` if skipped. Fails on unwired security settings or
+// invalid capability manifests (such as unknown permission set names).
 pub fn generate_embedded_config_file(project_dir string, entry_file string) !string {
+	validate_project_capability_manifests(project_dir, '')!
 	cfg_path := os.join_path(project_dir, 'vulpi.config.json')
 	if !os.is_file(cfg_path) {
 		return ''

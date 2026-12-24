@@ -187,6 +187,18 @@ pub:
 	rpm bundler.RpmConfig
 	// windows_sign holds Windows Authenticode code-signing options.
 	windows_sign bundler.WindowsSignConfig
+	// windows_nsis holds Windows NSIS installer customization options.
+	windows_nsis bundler.WindowsNsisConfig
+	// windows_wix holds Windows WiX MSI installer customization options.
+	windows_wix bundler.WindowsWixConfig
+	// webview2_install_mode selects Windows WebView2 runtime delivery mode.
+	webview2_install_mode bundler.WebView2InstallModeConfig
+	// file_associations lists cross-platform document/file associations.
+	file_associations []bundler.FileAssociation
+	// universal_binary sets the optional secondary macOS slice binary for `lipo`.
+	universal_binary string
+	// url_schemes lists custom application URL schemes.
+	url_schemes []string
 }
 
 // parse_vmod_field extracts a quoted or bare field value from v.mod content.
@@ -351,6 +363,12 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		deb:                          proj_cfg.bundle.deb
 		rpm:                          proj_cfg.bundle.rpm
 		windows_sign:                 proj_cfg.bundle.windows_sign
+		windows_nsis:                 proj_cfg.bundle.windows_nsis
+		windows_wix:                  proj_cfg.bundle.windows_wix
+		webview2_install_mode:        proj_cfg.bundle.webview2_install_mode
+		file_associations:            proj_cfg.bundle.file_associations
+		universal_binary:             proj_cfg.bundle.universal_binary
+		url_schemes:                  proj_cfg.bundle.url_schemes
 	}
 
 	mut output := 'target/bundle'
@@ -515,6 +533,12 @@ pub fn make_bundle_plan_with_config(project_dir string, project_name string, vmo
 		deb:                          proj_cfg.bundle.deb
 		rpm:                          proj_cfg.bundle.rpm
 		windows_sign:                 proj_cfg.bundle.windows_sign
+		windows_nsis:                 proj_cfg.bundle.windows_nsis
+		windows_wix:                  proj_cfg.bundle.windows_wix
+		webview2_install_mode:        proj_cfg.bundle.webview2_install_mode
+		file_associations:            proj_cfg.bundle.file_associations
+		universal_binary:             proj_cfg.bundle.universal_binary
+		url_schemes:                  proj_cfg.bundle.url_schemes
 	}
 }
 
@@ -618,6 +642,12 @@ pub fn bundle_config(plan BundlePlan) bundler.PackageConfig {
 		deb:                          plan.deb
 		rpm:                          plan.rpm
 		windows_sign:                 plan.windows_sign
+		windows_nsis:                 plan.windows_nsis
+		windows_wix:                  plan.windows_wix
+		webview2_install_mode:        plan.webview2_install_mode
+		file_associations:            plan.file_associations
+		universal_binary:             plan.universal_binary
+		url_schemes:                  plan.url_schemes
 	}
 }
 

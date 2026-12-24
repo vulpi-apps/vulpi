@@ -210,7 +210,12 @@ pub fn (c PackageConfig) deb_postinst_script() string {
 // deb_postinst_script_with_extra returns `DEBIAN/postinst` combined with an
 // optional custom post-install shell body.
 pub fn (c PackageConfig) deb_postinst_script_with_extra(extra_body string) string {
-	mut body := '#!/bin/sh\nset -e\nif [ "\$1" = "configure" ]; then\n  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true\nfi\n'
+	mime_line := if c.has_xdg_mime_package() {
+		'  command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime >/dev/null 2>&1 || true\n'
+	} else {
+		''
+	}
+	mut body := '#!/bin/sh\nset -e\nif [ "\$1" = "configure" ]; then\n  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true\n${mime_line}fi\n'
 	trimmed := strip_shebang(extra_body)
 	if trimmed != '' {
 		body += trimmed + '\n'
@@ -227,7 +232,12 @@ pub fn (c PackageConfig) deb_prerm_script() string {
 // deb_prerm_script_with_extra returns `DEBIAN/prerm` combined with an
 // optional custom pre-remove shell body.
 pub fn (c PackageConfig) deb_prerm_script_with_extra(extra_body string) string {
-	mut body := '#!/bin/sh\nset -e\nif [ "\$1" = "remove" ] || [ "\$1" = "purge" ]; then\n  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\nfi\n'
+	mime_line := if c.has_xdg_mime_package() {
+		'  command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime >/dev/null 2>&1 || true\n'
+	} else {
+		''
+	}
+	mut body := '#!/bin/sh\nset -e\nif [ "\$1" = "remove" ] || [ "\$1" = "purge" ]; then\n  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true\n${mime_line}fi\n'
 	trimmed := strip_shebang(extra_body)
 	if trimmed != '' {
 		body += trimmed + '\n'
@@ -721,6 +731,9 @@ pub fn (c PackageConfig) appimage_plan() ![]string {
 	plan << '${c.name}.desktop'
 	plan << 'usr/bin/${c.name}'
 	plan << 'usr/share/applications/${c.name}.desktop'
+	if c.has_xdg_mime_package() {
+		plan << 'usr/share/mime/packages/${c.name}.xml'
+	}
 	for eb in c.external_bins {
 		plan << 'usr/bin/${canonical_external_bin_name(eb, 'linux')}'
 	}
@@ -1015,6 +1028,10 @@ fn (c PackageConfig) materialize_appdir_base(source_dir string, out_dir string) 
 	}
 	apprun := c.appimage_apprun()!
 	entry := c.desktop_entry()!
+	mut mime_xml := ''
+	if c.has_xdg_mime_package() {
+		mime_xml = c.xdg_mime_package_xml()!
+	}
 	mut written := []string{}
 	for rel in plan {
 		dest := os.join_path(out_dir, rel)
@@ -1026,6 +1043,11 @@ fn (c PackageConfig) materialize_appdir_base(source_dir string, out_dir string) 
 			}
 		} else if rel.ends_with('.desktop') {
 			os.write_file(dest, entry)!
+			$if !windows {
+				os.chmod(dest, 0o644) or {}
+			}
+		} else if rel == 'usr/share/mime/packages/${c.name}.xml' {
+			os.write_file(dest, mime_xml)!
 			$if !windows {
 				os.chmod(dest, 0o644) or {}
 			}
@@ -1218,6 +1240,10 @@ pub fn (c PackageConfig) rpm_spec_with_scripts(pre_body string, post_body string
 		lines << 'cp -a %{_sourcedir}/${eb_name} %{buildroot}/usr/bin/${eb_name}'
 	}
 	lines << 'cp -a %{_sourcedir}/${c.name}.desktop %{buildroot}/usr/share/applications/${c.name}.desktop'
+	if c.has_xdg_mime_package() {
+		lines << 'mkdir -p %{buildroot}/usr/share/mime/packages'
+		lines << 'cp -a %{_sourcedir}/${c.name}.xml %{buildroot}/usr/share/mime/packages/${c.name}.xml'
+	}
 	if c.icon != '' {
 		icon_base := base_name(c.icon)
 		lines << 'mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps'
@@ -1266,6 +1292,9 @@ pub fn (c PackageConfig) rpm_spec_with_scripts(pre_body string, post_body string
 		lines << '/usr/bin/${canonical_external_bin_name(eb, 'linux')}'
 	}
 	lines << '/usr/share/applications/${c.name}.desktop'
+	if c.has_xdg_mime_package() {
+		lines << '/usr/share/mime/packages/${c.name}.xml'
+	}
 	if c.icon != '' {
 		lines << '/usr/share/icons/hicolor/256x256/apps/${base_name(c.icon)}'
 	}
@@ -1285,6 +1314,9 @@ pub fn (c PackageConfig) rpm_spec_with_scripts(pre_body string, post_body string
 pub fn (c PackageConfig) rpm_stage_plan() ![]string {
 	c.validate()!
 	mut plan := ['SPECS/${c.name}.spec', 'SOURCES/${c.name}', 'SOURCES/${c.name}.desktop']
+	if c.has_xdg_mime_package() {
+		plan << 'SOURCES/${c.name}.xml'
+	}
 	for eb in c.external_bins {
 		plan << 'SOURCES/${canonical_external_bin_name(eb, 'linux')}'
 	}
@@ -1347,6 +1379,9 @@ pub fn (c PackageConfig) materialize_rpm_staging(source_dir string, out_dir stri
 		}
 	}
 	os.write_file(os.join_path(out_dir, 'SOURCES', '${c.name}.desktop'), entry)!
+	if c.has_xdg_mime_package() {
+		os.write_file(os.join_path(out_dir, 'SOURCES', '${c.name}.xml'), c.xdg_mime_package_xml()!)!
+	}
 	if c.icon != '' {
 		os.cp(icon_src, os.join_path(out_dir, 'SOURCES', base_name(c.icon)))!
 	}

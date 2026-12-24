@@ -68,10 +68,33 @@ pub fn webview2_arch_folder() string {
 	return 'x64'
 }
 
+// webview2_arch_folder_for_target returns `arm64` or `x64` for an explicit
+// target triple or arch string (falling back to the host architecture).
+pub fn webview2_arch_folder_for_target(target string) string {
+	t := target.trim_space().to_lower()
+	if t == '' || t == 'windows' {
+		return webview2_arch_folder()
+	}
+	if t in ['arm64', 'aarch64', 'windows-arm64', 'win32-arm64'] || t.ends_with('-arm64') {
+		return 'arm64'
+	}
+	if t in ['x64', 'x86_64', 'amd64', 'windows-x86_64', 'win32-x64'] || t.ends_with('-x86_64') {
+		return 'x64'
+	}
+	return webview2_arch_folder()
+}
+
 // inspect_webview2_cache checks whether `WebView2.h`, `WebView2Loader.dll`,
-// and/or `webview_windows_shim.o` exist in `cache_dir` (or repo thirdparty).
+// and/or `webview_windows_shim.o` exist in `cache_dir` (or repo thirdparty)
+// for the host architecture.
 pub fn inspect_webview2_cache(cache_dir string, vulpi_root string) WebView2CachePaths {
-	arch := webview2_arch_folder()
+	return inspect_webview2_cache_for_arch(cache_dir, vulpi_root, webview2_arch_folder())
+}
+
+// inspect_webview2_cache_for_arch resolves WebView2 SDK paths and the
+// architecture-matched `WebView2Loader.dll` (`x64` or `arm64`).
+pub fn inspect_webview2_cache_for_arch(cache_dir string, vulpi_root string, target_arch string) WebView2CachePaths {
+	arch := webview2_arch_folder_for_target(target_arch)
 	mut include_dir := os.join_path(cache_dir, 'build', 'native', 'include')
 	mut loader_dll := os.join_path(cache_dir, 'build', 'native', arch, 'WebView2Loader.dll')
 	if !os.is_file(os.join_path(include_dir, 'WebView2.h')) && vulpi_root != '' {
@@ -86,7 +109,12 @@ pub fn inspect_webview2_cache(cache_dir string, vulpi_root string) WebView2Cache
 			loader_dll = tp_dll
 		}
 	}
-	shim_object := os.join_path(cache_dir, 'webview_windows_shim.o')
+	shim_name := if arch == 'arm64' {
+		'webview_windows_shim_arm64.o'
+	} else {
+		'webview_windows_shim.o'
+	}
+	shim_object := os.join_path(cache_dir, shim_name)
 	return WebView2CachePaths{
 		cache_root:  cache_dir
 		include_dir: include_dir
@@ -139,9 +167,16 @@ mut:
 }
 
 // ensure_windows_webview2_sdk ensures the SHA-256-verified WebView2 SDK
-// headers and `WebView2Loader.dll` are cached under `cache_dir` on Windows.
+// headers and host-arch `WebView2Loader.dll` are cached under `cache_dir` on Windows.
 pub fn ensure_windows_webview2_sdk(cache_dir string, vulpi_root string) !WebView2CachePaths {
-	paths := inspect_webview2_cache(cache_dir, vulpi_root)
+	return ensure_windows_webview2_sdk_for_arch(cache_dir, vulpi_root, webview2_arch_folder())
+}
+
+// ensure_windows_webview2_sdk_for_arch ensures the SHA-256-verified WebView2
+// SDK headers and architecture-matched `WebView2Loader.dll` (`x64` or `arm64`)
+// are cached under `cache_dir` on Windows.
+pub fn ensure_windows_webview2_sdk_for_arch(cache_dir string, vulpi_root string, target_arch string) !WebView2CachePaths {
+	paths := inspect_webview2_cache_for_arch(cache_dir, vulpi_root, target_arch)
 	if os.is_file(os.join_path(paths.include_dir, 'WebView2.h')) && os.is_file(paths.loader_dll) {
 		return paths
 	}
@@ -213,7 +248,7 @@ pub fn ensure_windows_webview2_sdk(cache_dir string, vulpi_root string) !WebView
 	szip.extract_zip_to_dir(nupkg, cache_dir) or {
 		return error('failed extracting WebView2 SDK: ${err.msg()}')
 	}
-	resolved := inspect_webview2_cache(cache_dir, vulpi_root)
+	resolved := inspect_webview2_cache_for_arch(cache_dir, vulpi_root, target_arch)
 	if !os.is_file(os.join_path(resolved.include_dir, 'WebView2.h'))
 		|| !os.is_file(resolved.loader_dll) {
 		return error('WebView2 SDK extraction incomplete under ${cache_dir}')
@@ -226,6 +261,12 @@ pub fn ensure_windows_webview2_sdk(cache_dir string, vulpi_root string) !WebView
 // writable `VMODULES` mirror if `~/.vmodules/vulpi` is read-only), and copies
 // `WebView2Loader.dll` beside `output_bin`. Returns optional `VMODULES` override.
 pub fn prepare_windows_build(project_dir string, output_bin string) !string {
+	return prepare_windows_build_for_target(project_dir, output_bin, '')
+}
+
+// prepare_windows_build_for_target prepares the WebView2 SDK and selects the
+// architecture-matching `WebView2Loader.dll` (`x64` or `arm64`) for `target`.
+pub fn prepare_windows_build_for_target(project_dir string, output_bin string, target string) !string {
 	$if !windows {
 		return ''
 	}
@@ -233,14 +274,13 @@ pub fn prepare_windows_build(project_dir string, output_bin string) !string {
 	if vulpi_root == '' {
 		return ''
 	}
+	arch := webview2_arch_folder_for_target(target)
 	cache_dir := webview2_cache_dir()
-	paths := ensure_windows_webview2_sdk(cache_dir, vulpi_root)!
+	paths := ensure_windows_webview2_sdk_for_arch(cache_dir, vulpi_root, arch)!
 	out_dir := os.dir(os.join_path(project_dir, output_bin))
 	os.mkdir_all(out_dir)!
 	loader_dest := os.join_path(out_dir, 'WebView2Loader.dll')
-	if !os.is_file(loader_dest) {
-		os.cp(paths.loader_dll, loader_dest)!
-	}
+	os.cp(paths.loader_dll, loader_dest)!
 
 	wv_dir := os.join_path(vulpi_root, 'webview')
 	wv_shim_obj := os.join_path(wv_dir, 'webview_windows_shim.o')
@@ -253,9 +293,15 @@ pub fn prepare_windows_build(project_dir string, output_bin string) !string {
 	}
 	os.mkdir_all(cache_dir)!
 	if !os.is_file(paths.shim_object) {
-		res := os.exec(compile_windows_shim_command(shim_cpp, paths.include_dir, paths.shim_object))
+		mut cmd := compile_windows_shim_command(shim_cpp, paths.include_dir, paths.shim_object)
+		if os.find_abs_path_of_executable(cmd[0]) == none {
+			if clangxx := os.find_abs_path_of_executable('clang++') {
+				cmd[0] = clangxx
+			}
+		}
+		res := os.exec(cmd)
 		if res.exit_code != 0 {
-			return error('g++ WebView2 shim compile failed: ${res.output.trim_space()}')
+			return error('C++ WebView2 shim compile failed: ${res.output.trim_space()}')
 		}
 	}
 	// Try placing a copy into `wv_dir` if writable; otherwise expose via a

@@ -147,6 +147,13 @@ jobs:
             v_arch: amd64
             ext: .zip
             optional: false
+          - target: windows-arm64
+            runner: windows-11-arm
+            kind: windows
+            arch: arm64
+            v_arch: arm64
+            ext: .zip
+            optional: false
     steps:
       - name: Checkout tagged Vulpi source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -587,13 +594,14 @@ jobs:
               printf "%s\n" "$comp_out" | grep -q "_vulpi"
             '
 
-      - name: Build, verify, package, and live-smoke (Windows x86_64)
+      - name: Build, verify, package, and live-smoke (Windows)
         if: matrix.kind == 'windows'
         shell: pwsh
         env:
           TAG: ${{ needs.verify.outputs.tag }}
           VERSION: ${{ needs.verify.outputs.version }}
           TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP "stage-$($env:TARGET)"
@@ -605,27 +613,40 @@ jobs:
           $exePath = Join-Path $stage 'vulpi.exe'
           Push-Location (Join-Path $env:USERPROFILE '.vmodules')
           try {
-            & v -prod -no-parallel -cc gcc -cflags -static -o $exePath 'vulpi/cmd/vulpi/'
+            if ($env:ARCH -eq 'arm64') {
+              & v -prod -no-parallel -cc msvc -cflags /MT -o $exePath 'vulpi/cmd/vulpi/'
+            } else {
+              & v -prod -no-parallel -cc gcc -cflags -static -o $exePath 'vulpi/cmd/vulpi/'
+            }
             if ($LASTEXITCODE -ne 0) { throw "V Windows CLI build failed ($LASTEXITCODE)" }
           }
           finally {
             Pop-Location
           }
 
-          # Verify PE x64 Machine header (0x8664)
+          # Verify PE Machine header (x64 = 0x8664, arm64 = 0xAA64)
+          $expectedMachine = if ($env:ARCH -eq 'arm64') { 0xAA64 } else { 0x8664 }
           $bytes = [System.IO.File]::ReadAllBytes($exePath)
           $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
           $sig = [System.Text.Encoding]::ASCII.GetString($bytes, $peOff, 4)
           $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
-          if ($sig -ne "PE`0`0" -or $machine -ne 0x8664) {
-            throw ("Unexpected PE header: sig={0} machine=0x{1:X4}" -f $sig, $machine)
+          if ($sig -ne "PE`0`0" -or $machine -ne $expectedMachine) {
+            throw ("Unexpected PE header: sig={0} machine=0x{1:X4} (want 0x{2:X4})" -f $sig, $machine, $expectedMachine)
           }
-          Write-Host ("PE verified: x86_64 (machine=0x{0:X4}, bytes={1})" -f $machine, $bytes.Length)
+          Write-Host ("PE verified: {0} (machine=0x{1:X4}, bytes={2})" -f $env:ARCH, $machine, $bytes.Length)
 
-          $dlls = & objdump -p $exePath | Select-String 'DLL Name:'
-          $dlls | ForEach-Object { Write-Host $_.Line }
-          if ($dlls | Where-Object { $_.Line -match 'libgcc|libwinpthread|libstdc\+\+' }) {
-            throw 'Non-static MinGW runtime DLL dependency detected'
+          if ($env:ARCH -ne 'arm64') {
+            $dlls = & objdump -p $exePath | Select-String 'DLL Name:'
+            $dlls | ForEach-Object { Write-Host $_.Line }
+            if ($dlls | Where-Object { $_.Line -match 'libgcc|libwinpthread|libstdc\+\+' }) {
+              throw 'Non-static MinGW runtime DLL dependency detected'
+            }
+          } elseif (Get-Command dumpbin -ErrorAction SilentlyContinue) {
+            $dlls = & dumpbin /nologo /dependents $exePath
+            $dlls | ForEach-Object { Write-Host $_ }
+            if ($dlls | Where-Object { $_ -match 'VCRUNTIME140|MSVCP140' }) {
+              throw 'Non-static MSVC runtime DLL dependency detected'
+            }
           }
 
           $archive = "vulpi-cli-$($env:TAG)-$($env:TARGET).zip"
@@ -710,6 +731,7 @@ jobs:
             "vulpi-cli-${TAG}-darwin-arm64.tar.gz"
             "vulpi-cli-${TAG}-darwin-x86_64.tar.gz"
             "vulpi-cli-${TAG}-windows-x86_64.zip"
+            "vulpi-cli-${TAG}-windows-arm64.zip"
           )
           for asset in "${required[@]}"; do
             if [ ! -s "$asset" ]; then

@@ -1061,6 +1061,8 @@ pub fn analyze_migration(project_dir string, from_framework string) !MigrationRe
 	mut dist_dir := 'dist'
 	mut dev_url := ''
 	mut granted_caps := []string{}
+	mut migrated_bundle := map[string]json2.Any{}
+	mut migrated_security := map[string]json2.Any{}
 
 	match fw {
 		'tauri' {
@@ -1129,6 +1131,121 @@ pub fn analyze_migration(project_dir string, from_framework string) !MigrationRe
 							message:     'Tauri bundle.resources detected (${res_any.str()}): declare under vulpi.config.json "bundle.resources" and verify paths.'
 						}
 					}
+					if win_any := bdlm['windows'] {
+						wm := win_any.as_map()
+						mut migrated_win := map[string]json2.Any{}
+						if 'allowDowngrades' in wm {
+							migrated_win['allow_downgrades'] = json2.Any(cfg_bool(wm,
+								'allowDowngrades'))
+						}
+						if wv_mode_any := wm['webviewInstallMode'] {
+							migrated_win['webview_install_mode'] = wv_mode_any
+							findings << MigrationFinding{
+								severity:    'info'
+								source_file: conf_path
+								message:     'Migrated Tauri bundle.windows.webviewInstallMode to bundle.windows.webview_install_mode.'
+							}
+						}
+						if nsis_any := wm['nsis'] {
+							nm := nsis_any.as_map()
+							mut mn := map[string]json2.Any{}
+							for src_k, dst_k in {
+								'installMode':             'install_mode'
+								'license':                 'license_file'
+								'licenseFile':             'license_file'
+								'headerImage':             'header_image'
+								'sidebarImage':            'sidebar_image'
+								'installerIcon':           'installer_icon'
+								'uninstallIcon':           'uninstall_icon'
+								'installerHooks':          'installer_hooks'
+								'template':                'template'
+								'compression':             'compression'
+								'startMenuFolder':         'start_menu_folder'
+								'languages':               'languages'
+								'displayLanguageSelector': 'display_language_selector'
+							} {
+								if nv := nm[src_k] {
+									mn[dst_k] = nv
+								}
+							}
+							if mn.len > 0 {
+								migrated_win['nsis'] = json2.Any(mn)
+								findings << MigrationFinding{
+									severity:    'info'
+									source_file: conf_path
+									message:     'Migrated Tauri bundle.windows.nsis customization fields to bundle.windows.nsis.'
+								}
+							}
+						}
+						if wix_any := wm['wix'] {
+							wxm := wix_any.as_map()
+							mut mw := map[string]json2.Any{}
+							for src_k, dst_k in {
+								'installMode':        'install_mode'
+								'language':           'language'
+								'license':            'license_file'
+								'licenseFile':        'license_file'
+								'bannerPath':         'banner_path'
+								'dialogImagePath':    'dialog_image_path'
+								'template':           'template'
+								'fragmentPaths':      'fragment_paths'
+								'componentGroupRefs': 'component_group_refs'
+								'componentRefs':      'component_refs'
+								'featureGroupRefs':   'feature_group_refs'
+								'startMenuFolder':    'start_menu_folder'
+								'upgradeCode':        'upgrade_code'
+							} {
+								if wv := wxm[src_k] {
+									mw[dst_k] = wv
+								}
+							}
+							if mw.len > 0 {
+								migrated_win['wix'] = json2.Any(mw)
+								findings << MigrationFinding{
+									severity:    'info'
+									source_file: conf_path
+									message:     'Migrated Tauri bundle.windows.wix customization fields to bundle.windows.wix.'
+								}
+							}
+						}
+						if migrated_win.len > 0 {
+							migrated_bundle['windows'] = json2.Any(migrated_win)
+						}
+					}
+					if fa_any := bdlm['fileAssociations'] {
+						mut fa_out := []json2.Any{}
+						for fa_item in fa_any.as_array() {
+							fm := fa_item.as_map()
+							mut mfa := map[string]json2.Any{}
+							if ext_v := fm['ext'] {
+								mfa['ext'] = ext_v
+							}
+							for src_k, dst_k in {
+								'name':         'name'
+								'description':  'description'
+								'mimeType':     'mime_type'
+								'contentTypes': 'content_types'
+								'role':         'role'
+								'rank':         'rank'
+								'exportedType': 'exported_type'
+							} {
+								if fv := fm[src_k] {
+									mfa[dst_k] = fv
+								}
+							}
+							if mfa.len > 0 {
+								fa_out << json2.Any(mfa)
+							}
+						}
+						if fa_out.len > 0 {
+							migrated_bundle['file_associations'] = json2.Any(fa_out)
+							findings << MigrationFinding{
+								severity:    'info'
+								source_file: conf_path
+								message:     'Migrated Tauri bundle.fileAssociations (${fa_out.len} entries) to bundle.file_associations.'
+							}
+						}
+					}
 				}
 				if app_any := m['app'] {
 					am := app_any.as_map()
@@ -1172,6 +1289,22 @@ pub fn analyze_migration(project_dir string, from_framework string) !MigrationRe
 								severity:    'medium'
 								source_file: conf_path
 								message:     'Tauri assetProtocol detected: configure webview.new_asset_registry() and GrantRegistry scopes explicitly.'
+							}
+						}
+						if hdrs_any := sm['headers'] {
+							migrated_security['headers'] = hdrs_any
+							findings << MigrationFinding{
+								severity:    'info'
+								source_file: conf_path
+								message:     'Migrated Tauri app.security.headers to security.headers.'
+							}
+						}
+						if 'freezePrototype' in sm && cfg_bool(sm, 'freezePrototype') {
+							migrated_security['freeze_prototype'] = json2.Any(true)
+							findings << MigrationFinding{
+								severity:    'info'
+								source_file: conf_path
+								message:     'Migrated Tauri app.security.freezePrototype to security.freeze_prototype.'
 							}
 						}
 					}
@@ -1394,6 +1527,12 @@ pub fn analyze_migration(project_dir string, from_framework string) !MigrationRe
 		caps_arr << json2.Any(c)
 	}
 	cfg_obj['capabilities'] = json2.Any(caps_arr)
+	if migrated_bundle.len > 0 {
+		cfg_obj['bundle'] = json2.Any(migrated_bundle)
+	}
+	if migrated_security.len > 0 {
+		cfg_obj['security'] = json2.Any(migrated_security)
+	}
 	vulpi_cfg_json := json2.encode(cfg_obj, prettify: true, indent_string: '  ')
 
 	caps_json := default_capabilities_manifest_json(abs_dir)

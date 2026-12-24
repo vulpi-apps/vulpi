@@ -68,6 +68,13 @@ fn walk_dist_dir(base string, sub string, mut out []string) ! {
 // disk fallback via staged `resources/dist/` in dev builds so moving or removing
 // `dist/` never panics a dev binary.
 pub fn render_embedded_assets_v(module_name string, dist_rel_from_entry string, files []string) string {
+	return render_embedded_assets_v_with_csp(module_name, dist_rel_from_entry, files, '')
+}
+
+// render_embedded_assets_v_with_csp renders `vulpi_assets_gen.v` with an
+// optional build-time computed Content-Security-Policy (with SHA-256 hashes
+// for inline scripts and styles, without `'unsafe-inline'`).
+pub fn render_embedded_assets_v_with_csp(module_name string, dist_rel_from_entry string, files []string, build_csp string) string {
 	mut sorted := files.clone()
 	sorted.sort()
 	mut lines := []string{}
@@ -116,18 +123,31 @@ pub fn render_embedded_assets_v(module_name string, dist_rel_from_entry string, 
 	lines << '\t\tmap[string][]u8{}'
 	lines << '\t}'
 	lines << '}'
+	if build_csp.trim_space() != '' {
+		escaped_csp := escape_v_single_quoted_string(build_csp.trim_space())
+		lines << ''
+		lines << '// vulpi_build_csp returns the build-time computed Content-Security-Policy'
+		lines << '// containing SHA-256 hashes for bundled inline scripts and styles.'
+		lines << 'pub fn vulpi_build_csp() string {'
+		lines << "\treturn '${escaped_csp}'"
+		lines << '}'
+	}
 	lines << ''
 	lines << '// register_vulpi_embedded_assets registers all embedded assets into vulpi://app/.'
 	lines << 'pub fn register_vulpi_embedded_assets() ! {'
 	lines << '\tmut reg := webview.default_protocol_registry()'
 	lines << '\tassets := vulpi_load_embedded_assets()!'
 	lines << '\treg.register_assets_map(assets)!'
+	if build_csp.trim_space() != '' {
+		lines << '\treg.set_csp(vulpi_build_csp())'
+	}
 	lines << '}'
 	return lines.join('\n') + '\n'
 }
 
 // generate_embedded_assets_file writes `vulpi_assets_gen.v` beside the project's
-// entry file when `dist_rel` exists and contains files, and stages
+// entry file when `dist_rel` exists and contains files, computes build-time
+// CSP SHA-256 hashes for bundled HTML inline scripts/styles, and stages
 // `resources/dist/` beside `output_bin`. Returns the generated V file path or `''`.
 pub fn generate_embedded_assets_file(project_dir string, entry_file string, dist_rel string, output_bin string) !string {
 	if dist_rel == '' {
@@ -152,8 +172,23 @@ pub fn generate_embedded_assets_file(project_dir string, entry_file string, dist
 	} else {
 		compute_rel_prefix(entry_dir_rel) + dist_rel
 	}
+	cfg := load_project_config(project_dir) or { VulpiProjectConfig{} }
+	mut build_csp := ''
+	if !cfg.webview.csp_disabled && !cfg.security.csp_disabled && cfg.security.auto_csp_hashes {
+		base_csp := if cfg.webview.csp.trim_space() != '' {
+			cfg.webview.csp
+		} else {
+			cfg.security.csp
+		}
+		if report := compute_dist_csp_hashes(dist_abs, base_csp) {
+			if report.html_files.len > 0 {
+				build_csp = report.csp
+			}
+		}
+	}
 	gen_path := os.join_path(entry_dir_abs, 'vulpi_assets_gen.v')
-	os.write_file(gen_path, render_embedded_assets_v('main', dist_from_entry, files))!
+	os.write_file(gen_path, render_embedded_assets_v_with_csp('main', dist_from_entry,
+		files, build_csp))!
 
 	// Also stage `resources/dist/` beside the built executable for bundle/runtime fallback.
 	res_dist := os.join_path(os.dir(os.join_path(project_dir, output_bin)), 'resources',

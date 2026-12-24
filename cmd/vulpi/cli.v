@@ -1,6 +1,8 @@
 // Command vulpi is the Vulpi command entry point.
 module main
 
+import vulpi.capabilities
+
 // ParsedArgs is the parsed command-line invocation for the vulpi command.
 pub struct ParsedArgs {
 pub:
@@ -147,8 +149,10 @@ pub fn parse_args(args []string) !ParsedArgs {
 		if arg.starts_with('--target=') {
 			target_os = arg['--target='.len..]
 			if target_os !in ['desktop', 'linux', 'macos', 'windows', 'linux-x86_64', 'linux-arm64',
-				'darwin-x86_64', 'darwin-arm64', 'windows-x86_64', 'android', 'ios', 'ios-sim'] {
-				return error('unknown target: ${target_os} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
+				'darwin-x86_64', 'darwin-arm64', 'macos-universal', 'darwin-universal',
+				'universal-apple-darwin', 'windows-x86_64', 'windows-arm64', 'android', 'ios',
+				'ios-sim'] {
+				return error('unknown target: ${target_os} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, macos-universal, windows-x86_64, windows-arm64, android, ios, or ios-sim)')
 			}
 			continue
 		}
@@ -283,13 +287,15 @@ pub fn parse_args(args []string) !ParsedArgs {
 			}
 			'--target' {
 				if i >= args.len {
-					return error('--target requires a value (linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
+					return error('--target requires a value (linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, macos-universal, windows-x86_64, windows-arm64, android, ios, or ios-sim)')
 				}
 				target_os = args[i]
 				i++
 				if target_os !in ['desktop', 'linux', 'macos', 'windows', 'linux-x86_64', 'linux-arm64',
-					'darwin-x86_64', 'darwin-arm64', 'windows-x86_64', 'android', 'ios', 'ios-sim'] {
-					return error('unknown target: ${target_os} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
+					'darwin-x86_64', 'darwin-arm64', 'macos-universal', 'darwin-universal',
+					'universal-apple-darwin', 'windows-x86_64', 'windows-arm64', 'android', 'ios',
+					'ios-sim'] {
+					return error('unknown target: ${target_os} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, macos-universal, windows-x86_64, windows-arm64, android, ios, or ios-sim)')
 				}
 			}
 			'--host' {
@@ -565,7 +571,7 @@ pub fn help_text() string {
 		'  help                      Print this help text\n' +
 		'\nFlags:\n' +
 		'  --profile <dev|release>   Build profile for build/test\n' +
-		'  --target <triple>         Target OS/arch (linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, ios-sim)\n' +
+		'  --target <triple>         Target OS/arch (linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, macos-universal, windows-x86_64, windows-arm64, android, ios, ios-sim)\n' +
 		'  --format <fmt>            Format for bundle/package (${supported_bundle_formats.join('|')})\n' +
 		'  --host <ip>               Advertised LAN/loopback host for mobile dev\n' +
 		'  --port <n>                HTTP server port for mobile dev\n' +
@@ -821,6 +827,17 @@ pub fn run_cli(argv []string) int {
 					}
 				}
 				return 1
+			}
+			resolved_perms := validate_project_capability_manifests(plan.project_dir, parsed.platform) or {
+				if parsed.json {
+					println('{"command":"check","ok":false,"stage":"capabilities","exit_code":1,"project_dir":"${json_escape(plan.project_dir)}","project_name":"${json_escape(plan.project_name)}","error":"${json_escape(err.msg())}"}')
+				} else {
+					eprintln('error: ${err.msg()}')
+				}
+				return 1
+			}
+			if !parsed.json && resolved_perms.len > 0 {
+				print(capabilities.format_resolved_permissions_report(resolved_perms))
 			}
 			ensure_empty_assets_stub(plan.project_dir, entry_file, false) or {
 				eprintln('error: could not prepare vulpi_assets_gen.v stub: ${err.msg()}')

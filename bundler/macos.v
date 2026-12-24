@@ -85,6 +85,55 @@ pub fn build_macos_universal_binary(primary_bin string, secondary_bin string, ou
 	return out_bin
 }
 
+// find_macos_universal_sidecar_slices locates both `aarch64-apple-darwin` and
+// `x86_64-apple-darwin` slices for a declared `external_bins` entry inside
+// `source_dir`. Returns `(arm64_abs, x64_abs)` when both slices exist.
+pub fn find_macos_universal_sidecar_slices(source_dir string, declared string) ?(string, string) {
+	mut stem := declared
+	if stem.to_lower().ends_with('.exe') && stem.len > 4 {
+		stem = stem[..stem.len - 4]
+	}
+	for suffix in known_target_triple_suffixes {
+		if stem.ends_with(suffix) && stem.len > suffix.len {
+			stem = stem[..stem.len - suffix.len]
+			break
+		}
+	}
+	arm_rel := '${stem}-aarch64-apple-darwin'
+	x64_rel := '${stem}-x86_64-apple-darwin'
+	arm_src := resolve_bundle_source(source_dir, 'external_bin', arm_rel) or { return none }
+	x64_src := resolve_bundle_source(source_dir, 'external_bin', x64_rel) or { return none }
+	return arm_src, x64_src
+}
+
+// try_merge_macos_universal_sidecar merges `aarch64-apple-darwin` and
+// `x86_64-apple-darwin` sidecar slices into `dest_abs` via `lipo` when both
+// slices exist. Returns `true` if a merged universal binary was written.
+pub fn try_merge_macos_universal_sidecar(source_dir string, declared string, dest_abs string) !bool {
+	arm_src, x64_src := find_macos_universal_sidecar_slices(source_dir, declared) or {
+		return false
+	}
+	assert_not_lfs_pointer(arm_src, 'external_bin')!
+	assert_not_lfs_pointer(x64_src, 'external_bin')!
+	build_macos_universal_binary(arm_src, x64_src, dest_abs)!
+	return true
+}
+
+// merge_macos_universal_external_bins merges all declared `external_bins` that
+// ship dual macOS architecture slices (`-aarch64-apple-darwin` and
+// `-x86_64-apple-darwin`) into `out_dir/<canonical_name>` via `lipo`.
+pub fn merge_macos_universal_external_bins(source_dir string, out_dir string, declared_bins []string) ![]string {
+	mut merged := []string{}
+	for eb in declared_bins {
+		canon := macos_external_bin_name(eb)
+		dst := os.join_path(out_dir, canon)
+		if try_merge_macos_universal_sidecar(source_dir, eb, dst)! {
+			merged << canon
+		}
+	}
+	return merged
+}
+
 // PlistEntry represents a single top-level `<key>` + value pair inside a plist `<dict>`.
 struct PlistEntry {
 	key       string

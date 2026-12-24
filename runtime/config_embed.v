@@ -87,6 +87,10 @@ pub:
 	autoplay                      bool
 	element_fullscreen            bool = true
 	has_element_fullscreen        bool
+	freeze_prototype              bool
+	csp_nonces                    bool
+	response_headers              map[string]string
+	webview2_fixed_runtime_dir    string
 }
 
 // EmbeddedUpdaterConfig holds updater settings parsed from `vulpi.config.json`.
@@ -308,6 +312,27 @@ pub fn parse_embedded_config_json(raw_json string) !EmbeddedAppConfig {
 		emb_bool_default(wv_map, 'elementFullscreen', true)
 	}
 
+	mut sec_headers := emb_str_map(sec_map, 'headers')
+	if sec_headers.len == 0 {
+		sec_headers = emb_str_map(sec_map, 'response_headers')
+	}
+	freeze_proto := emb_bool(sec_map, 'freeze_prototype') || emb_bool(sec_map, 'freezePrototype')
+		|| emb_bool(wv_map, 'freeze_prototype')
+	csp_nonces := emb_bool(sec_map, 'csp_nonces') || emb_bool(sec_map, 'cspNonces')
+
+	mut wv2_fixed_dir := ''
+	if b_any := root['bundle'] {
+		bm := b_any.as_map()
+		if w_any := bm['windows'] {
+			wm := w_any.as_map()
+			if mode_any := wm['webview_install_mode'] {
+				wv2_fixed_dir = parse_emb_wv2_fixed_dir(mode_any)
+			} else if mode_any := wm['webviewInstallMode'] {
+				wv2_fixed_dir = parse_emb_wv2_fixed_dir(mode_any)
+			}
+		}
+	}
+
 	webview_cfg := EmbeddedWebviewConfig{
 		devtools:                      emb_bool(wv_map, 'devtools') || window_cfg.devtools
 		origins:                       emb_str_list(wv_map, 'origins')
@@ -336,6 +361,10 @@ pub fn parse_embedded_config_json(raw_json string) !EmbeddedAppConfig {
 		autoplay:                      emb_bool(wv_map, 'autoplay')
 		element_fullscreen:            elem_fs
 		has_element_fullscreen:        has_elem_fs
+		freeze_prototype:              freeze_proto
+		csp_nonces:                    csp_nonces
+		response_headers:              sec_headers
+		webview2_fixed_runtime_dir:    wv2_fixed_dir
 	}
 
 	mut upd_map := map[string]json2.Any{}
@@ -542,6 +571,11 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		cfg.element_fullscreen
 	}
 
+	mut merged_headers := emb.webview.response_headers.clone()
+	for hk, hv in cfg.response_headers {
+		merged_headers[hk] = hv
+	}
+
 	return WebviewBackendConfig{
 		...cfg
 		app_id:                    app_id
@@ -576,6 +610,9 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		custom_titlebar:           custom_titlebar
 		csp:                       csp
 		csp_disabled:              csp_disabled
+		csp_nonces:                cfg.csp_nonces || emb.webview.csp_nonces
+		freeze_prototype:          cfg.freeze_prototype || emb.webview.freeze_prototype
+		response_headers:          merged_headers
 		user_data_folder:          user_data_folder
 		data_dir:                  data_dir
 		cache_dir:                 cache_dir
@@ -593,6 +630,70 @@ pub fn apply_embedded_config(cfg WebviewBackendConfig, emb EmbeddedAppConfig) We
 		allowed_schemes:           allowed_schemes
 		trusted_origins:           trusted_origins
 	}
+}
+
+fn parse_emb_wv2_fixed_dir(mode_any json2.Any) string {
+	match mode_any {
+		map[string]json2.Any {
+			t := emb_first(emb_str(mode_any, 'type'), emb_str(mode_any, 'mode')).trim_space().to_lower()
+			if t == 'fixedruntime' || t == 'fixed_runtime' {
+				p := emb_str(mode_any, 'path').trim_space()
+				return if p != '' { p } else { 'webview2-runtime' }
+			}
+		}
+		string {
+			t := mode_any.trim_space().to_lower()
+			if t == 'fixedruntime' || t == 'fixed_runtime' {
+				return 'webview2-runtime'
+			}
+		}
+		else {}
+	}
+	return ''
+}
+
+// resolve_bundled_webview2_fixed_runtime checks for a bundled WebView2 Fixed
+// Version Runtime directory beside `exe_dir` (checking `configured_rel`,
+// `webview2-runtime.path`, and `webview2-runtime/`) and returns its path when
+// present.
+pub fn resolve_bundled_webview2_fixed_runtime(exe_dir string, configured_rel string) string {
+	if exe_dir.trim_space() == '' {
+		return ''
+	}
+	mut candidates := []string{}
+	marker := os.join_path(exe_dir, 'webview2-runtime.path')
+	if os.is_file(marker) {
+		rel := (os.read_file(marker) or { '' }).trim_space()
+		if rel != '' {
+			candidates << if os.is_abs_path(rel) { rel } else { os.join_path(exe_dir, rel) }
+		}
+	}
+	if configured_rel.trim_space() != '' {
+		rel := configured_rel.trim_space()
+		candidates << if os.is_abs_path(rel) { rel } else { os.join_path(exe_dir, rel) }
+	}
+	candidates << os.join_path(exe_dir, 'webview2-runtime')
+	for cand in candidates {
+		if os.is_dir(cand) {
+			return cand
+		}
+	}
+	return ''
+}
+
+// apply_bundled_webview2_fixed_runtime_env sets
+// `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` (without overwriting an explicit user
+// env var) when a bundled Fixed Version WebView2 runtime directory exists
+// beside the executable so WebView2Loader.dll uses it at startup.
+pub fn apply_bundled_webview2_fixed_runtime_env(exe_dir string, configured_rel string) string {
+	if os.getenv('WEBVIEW2_BROWSER_EXECUTABLE_FOLDER').trim_space() != '' {
+		return os.getenv('WEBVIEW2_BROWSER_EXECUTABLE_FOLDER').trim_space()
+	}
+	found := resolve_bundled_webview2_fixed_runtime(exe_dir, configured_rel)
+	if found != '' {
+		os.setenv('WEBVIEW2_BROWSER_EXECUTABLE_FOLDER', found, false)
+	}
+	return found
 }
 
 // resolve_backend_config_with_embedded resolves the active `EmbeddedAppConfig`

@@ -223,6 +223,13 @@ pub:
 	allow_devtools_release bool
 	// csp_disabled disables Vulpi's default Content-Security-Policy injection when true.
 	csp_disabled bool
+	// csp_nonces stamps fresh per-response cryptographic CSP nonces onto `vulpi://app/` HTML documents.
+	csp_nonces bool
+	// freeze_prototype freezes core JS built-in prototypes at document start (`security.freeze_prototype`).
+	freeze_prototype bool
+	// response_headers holds additional validated HTTP response headers for `vulpi://app/` responses
+	// (such as `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`).
+	response_headers map[string]string
 	// strict_guards fails WebView creation when requested security guards cannot be enforced.
 	strict_guards bool
 	// bridge_main_frame_only restricts native bridge registration and script injection to the main frame (default true).
@@ -538,11 +545,21 @@ pub fn new_webview_backend(raw_cfg WebviewBackendConfig) !&WebviewBackend {
 	mut reg := webview.default_protocol_registry()
 	ar.install(mut reg, webview.default_asset_scheme) or {}
 	reg.set_csp_disabled(cfg.csp_disabled)
+	reg.set_csp_nonce_enabled(cfg.csp_nonces)
 	if !cfg.csp_disabled {
 		if cfg.csp.trim_space() != '' {
 			reg.set_csp(cfg.csp)
 		} else if has_manifest && manifest.remote.csp.trim_space() != '' {
 			reg.set_csp(manifest.remote.csp)
+		}
+	}
+	if cfg.response_headers.len > 0 {
+		reg.set_response_headers(cfg.response_headers)!
+	}
+	$if windows {
+		exe := os.executable()
+		if exe != '' {
+			apply_bundled_webview2_fixed_runtime_env(os.dir(exe), embedded_cfg.webview.webview2_fixed_runtime_dir)
 		}
 	}
 	expected_origin := b.effective_origin(cfg.url)
@@ -1318,6 +1335,7 @@ pub fn (b &WebviewBackend) build_webview_config_for(opts WindowCreateOptions) !w
 		on_close_requested:         b.cfg.on_close_requested
 		graceful_signal_quit:       b.cfg.graceful_signal_quit
 		graceful_webdriver_quit:    b.cfg.graceful_webdriver_quit
+		freeze_prototype:           b.cfg.freeze_prototype
 	}
 	return wv_cfg
 }

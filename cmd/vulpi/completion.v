@@ -22,7 +22,8 @@ pub fn cli_flags() []string {
 // supported_build_targets lists every `--target` value accepted by `build` and `dev`.
 pub fn supported_build_targets() []string {
 	return ['linux', 'macos', 'windows', 'linux-x86_64', 'linux-arm64', 'darwin-x86_64', 'darwin-arm64',
-		'windows-x86_64', 'android', 'ios', 'ios-sim']
+		'macos-universal', 'darwin-universal', 'universal-apple-darwin', 'windows-x86_64',
+		'windows-arm64', 'android', 'ios', 'ios-sim']
 }
 
 // completion_shells returns every supported completion shell name.

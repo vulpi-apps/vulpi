@@ -174,6 +174,9 @@ pub fn (c PackageConfig) android_manifest_xml() !string {
 		}
 		lines << '            </intent-filter>'
 	}
+	for fa_line in android_file_assoc_intent_filters(c) {
+		lines << fa_line
+	}
 	lines << '        </activity>'
 	lines << '        <provider'
 	lines << '            android:name="dev.vulpi.runtime.VulpiFileProvider"'

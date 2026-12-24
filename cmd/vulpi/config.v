@@ -108,6 +108,18 @@ pub:
 	rpm bundler.RpmConfig
 	// windows_sign holds Windows Authenticode code-signing configuration (`bundle.windows`).
 	windows_sign bundler.WindowsSignConfig
+	// windows_nsis holds Windows NSIS installer customization (`bundle.windows.nsis`).
+	windows_nsis bundler.WindowsNsisConfig
+	// windows_wix holds Windows WiX MSI installer customization (`bundle.windows.wix`).
+	windows_wix bundler.WindowsWixConfig
+	// webview2_install_mode configures Windows WebView2 runtime delivery (`bundle.windows.webview_install_mode`).
+	webview2_install_mode bundler.WebView2InstallModeConfig
+	// file_associations lists cross-platform document/file associations (`bundle.file_associations`).
+	file_associations []bundler.FileAssociation
+	// universal_binary holds the optional secondary macOS slice binary for `lipo`.
+	universal_binary string
+	// url_schemes lists custom application URL schemes (`bundle.url_schemes`).
+	url_schemes []string
 }
 
 // VulpiUpdaterConfig holds top-level `updater` settings from `vulpi.config.json`.
@@ -305,6 +317,14 @@ pub:
 	bridge_main_frame_only bool = true
 	// allowed_schemes lists additional app-registered URI schemes allowed by navigation policy.
 	allowed_schemes []string
+	// headers lists custom HTTP response headers emitted on `vulpi://app/` responses.
+	headers map[string]string
+	// freeze_prototype freezes core JS prototypes at document start when true.
+	freeze_prototype bool
+	// csp_nonces enables per-response cryptographic CSP nonces for HTML responses.
+	csp_nonces bool
+	// auto_csp_hashes computes build-time SHA-256 CSP hashes for bundled inline scripts/styles (default true).
+	auto_csp_hashes bool = true
 }
 
 // VulpiSecurityConfig holds top-level `security` settings from `vulpi.config.json`.
@@ -328,6 +348,14 @@ pub:
 	bridge_main_frame_only bool = true
 	// allowed_schemes lists additional app-registered URI schemes allowed by navigation policy.
 	allowed_schemes []string
+	// headers lists custom HTTP response headers emitted on `vulpi://app/` responses.
+	headers map[string]string
+	// freeze_prototype freezes core JS prototypes at document start when true.
+	freeze_prototype bool
+	// csp_nonces enables per-response cryptographic CSP nonces for HTML responses.
+	csp_nonces bool
+	// auto_csp_hashes computes build-time SHA-256 CSP hashes for bundled inline scripts/styles (default true).
+	auto_csp_hashes bool = true
 }
 
 // VulpiProjectConfig holds parsed `vulpi.config.json` and `v.mod` fields.
@@ -709,6 +737,82 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		certificate_thumbprint: first_non_empty(cfg_str(win_map, 'certificate_thumbprint'),
 			cfg_str(win_map, 'certificateThumbprint'))
 	}
+	win_allow_downgrades := cfg_bool(win_map, 'allow_downgrades')
+		|| cfg_bool(win_map, 'allowDowngrades')
+	mut nsis_map := map[string]json2.Any{}
+	if nm_any := win_map['nsis'] {
+		nsis_map = nm_any.as_map()
+	}
+	win_nsis_cfg := bundler.WindowsNsisConfig{
+		install_mode:              first_non_empty(cfg_str(nsis_map, 'install_mode'),
+			cfg_str(nsis_map, 'installMode'))
+		languages:                 cfg_str_list(nsis_map, 'languages')
+		display_language_selector: cfg_bool(nsis_map, 'display_language_selector')
+			|| cfg_bool(nsis_map, 'displayLanguageSelector')
+		license_file:              first_non_empty(cfg_str(nsis_map, 'license_file'),
+			cfg_str(nsis_map, 'licenseFile'))
+		header_image:              first_non_empty(cfg_str(nsis_map, 'header_image'),
+			cfg_str(nsis_map, 'headerImage'))
+		sidebar_image:             first_non_empty(cfg_str(nsis_map, 'sidebar_image'),
+			cfg_str(nsis_map, 'sidebarImage'))
+		installer_icon:            first_non_empty(cfg_str(nsis_map, 'installer_icon'),
+			cfg_str(nsis_map, 'installerIcon'))
+		uninstall_icon:            first_non_empty(cfg_str(nsis_map, 'uninstall_icon'),
+			cfg_str(nsis_map, 'uninstallIcon'))
+		installer_hooks:           first_non_empty(cfg_str(nsis_map, 'installer_hooks'),
+			cfg_str(nsis_map, 'installerHooks'))
+		template:                  cfg_str(nsis_map, 'template')
+		compression:               cfg_str(nsis_map, 'compression')
+		start_menu_folder:         first_non_empty(cfg_str(nsis_map, 'start_menu_folder'),
+			cfg_str(nsis_map, 'startMenuFolder'))
+		allow_downgrades:          win_allow_downgrades || cfg_bool(nsis_map, 'allow_downgrades')
+			|| cfg_bool(nsis_map, 'allowDowngrades')
+	}
+	mut wix_map := map[string]json2.Any{}
+	if wm_wix := win_map['wix'] {
+		wix_map = wm_wix.as_map()
+	}
+	win_wix_cfg := bundler.WindowsWixConfig{
+		install_mode:         first_non_empty(cfg_str(wix_map, 'install_mode'), cfg_str(wix_map,
+			'installMode'))
+		language:             cfg_str(wix_map, 'language')
+		languages:            cfg_str_list(wix_map, 'languages')
+		license_file:         first_non_empty(cfg_str(wix_map, 'license_file'), cfg_str(wix_map,
+			'licenseFile'))
+		banner_path:          first_non_empty(cfg_str(wix_map, 'banner_path'), cfg_str(wix_map,
+			'bannerPath'))
+		dialog_image_path:    first_non_empty(cfg_str(wix_map, 'dialog_image_path'),
+			cfg_str(wix_map, 'dialogImagePath'))
+		template:             cfg_str(wix_map, 'template')
+		fragment_paths:       if cfg_str_list(wix_map, 'fragment_paths').len > 0 {
+			cfg_str_list(wix_map, 'fragment_paths')
+		} else {
+			cfg_str_list(wix_map, 'fragmentPaths')
+		}
+		component_group_refs: if cfg_str_list(wix_map, 'component_group_refs').len > 0 {
+			cfg_str_list(wix_map, 'component_group_refs')
+		} else {
+			cfg_str_list(wix_map, 'componentGroupRefs')
+		}
+		component_refs:       if cfg_str_list(wix_map, 'component_refs').len > 0 {
+			cfg_str_list(wix_map, 'component_refs')
+		} else {
+			cfg_str_list(wix_map, 'componentRefs')
+		}
+		feature_group_refs:   if cfg_str_list(wix_map, 'feature_group_refs').len > 0 {
+			cfg_str_list(wix_map, 'feature_group_refs')
+		} else {
+			cfg_str_list(wix_map, 'featureGroupRefs')
+		}
+		start_menu_folder:    first_non_empty(cfg_str(wix_map, 'start_menu_folder'),
+			cfg_str(wix_map, 'startMenuFolder'))
+		allow_downgrades:     win_allow_downgrades || cfg_bool(wix_map, 'allow_downgrades')
+			|| cfg_bool(wix_map, 'allowDowngrades')
+		upgrade_code:         first_non_empty(cfg_str(wix_map, 'upgrade_code'), cfg_str(wix_map,
+			'upgradeCode'))
+	}
+	wv2_mode_cfg := parse_webview2_install_mode_config(win_map)
+	file_assocs := parse_file_associations_config(b_map)
 
 	bundle_cfg := VulpiBundleConfig{
 		bundle_id:                 bundle_id
@@ -726,7 +830,8 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		entitlements:              cfg_str(b_map, 'entitlements')
 		codesign_identity:         cfg_str(b_map, 'codesign_identity')
 		notarize_profile:          cfg_str(b_map, 'notarize_profile')
-		wix_upgrade_code:          cfg_str(b_map, 'wix_upgrade_code')
+		wix_upgrade_code:          first_non_empty(cfg_str(b_map, 'wix_upgrade_code'),
+			win_wix_cfg.upgrade_code)
 		formats:                   cfg_str_list(b_map, 'formats')
 		bundle_media_framework:    cfg_bool(b_map, 'bundle_media_framework')
 		assets_car:                cfg_str(b_map, 'assets_car')
@@ -762,6 +867,12 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		deb:                       deb_cfg
 		rpm:                       rpm_cfg
 		windows_sign:              win_sign_cfg
+		windows_nsis:              win_nsis_cfg
+		windows_wix:               win_wix_cfg
+		webview2_install_mode:     wv2_mode_cfg
+		file_associations:         file_assocs
+		universal_binary:          cfg_str(b_map, 'universal_binary')
+		url_schemes:               cfg_str_list(b_map, 'url_schemes')
 	}
 
 	mut has_mobile_config := false
@@ -870,6 +981,10 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 	if sec_engine_policy == '' {
 		sec_engine_policy = 'warn'
 	}
+	mut sec_headers := cfg_str_map(sec_map, 'headers')
+	if sec_headers.len == 0 {
+		sec_headers = cfg_str_map(sec_map, 'response_headers')
+	}
 	security_cfg := VulpiSecurityConfig{
 		csp:                    sec_csp
 		csp_disabled:           sec_csp_disabled
@@ -880,6 +995,11 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		engine_policy:          sec_engine_policy
 		bridge_main_frame_only: cfg_bool_default(sec_map, 'bridge_main_frame_only', true)
 		allowed_schemes:        cfg_str_list(sec_map, 'allowed_schemes')
+		headers:                sec_headers
+		freeze_prototype:       cfg_bool(sec_map, 'freeze_prototype')
+			|| cfg_bool(sec_map, 'freezePrototype')
+		csp_nonces:             cfg_bool(sec_map, 'csp_nonces') || cfg_bool(sec_map, 'cspNonces')
+		auto_csp_hashes:        cfg_bool_default(sec_map, 'auto_csp_hashes', true)
 	}
 	mut wv_map := map[string]json2.Any{}
 	if wv_any := root['webview'] {
@@ -996,6 +1116,84 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 
 fn first_non_empty(a string, b string) string {
 	return if a != '' { a } else { b }
+}
+
+fn parse_webview2_install_mode_config(win_map map[string]json2.Any) bundler.WebView2InstallModeConfig {
+	val := win_map['webview_install_mode'] or {
+		win_map['webviewInstallMode'] or { return bundler.WebView2InstallModeConfig{} }
+	}
+	return match val {
+		string {
+			bundler.WebView2InstallModeConfig{
+				mode:   val.trim_space()
+				silent: true
+			}
+		}
+		map[string]json2.Any {
+			bundler.WebView2InstallModeConfig{
+				mode:   first_non_empty(cfg_str(val, 'type'), cfg_str(val, 'mode'))
+				path:   cfg_str(val, 'path')
+				silent: cfg_bool_default(val, 'silent', true)
+			}
+		}
+		else {
+			bundler.WebView2InstallModeConfig{}
+		}
+	}
+}
+
+fn parse_file_associations_config(b_map map[string]json2.Any) []bundler.FileAssociation {
+	val := b_map['file_associations'] or {
+		b_map['fileAssociations'] or { return []bundler.FileAssociation{} }
+	}
+	mut out := []bundler.FileAssociation{}
+	for item in val.as_array() {
+		if item !is map[string]json2.Any {
+			continue
+		}
+		fm := item.as_map()
+		mut exts := cfg_str_list(fm, 'ext')
+		if exts.len == 0 {
+			if single := fm['ext'] {
+				if single is string && single.trim_space() != '' {
+					exts << single.trim_space()
+				}
+			}
+		}
+		if exts.len == 0 {
+			exts = cfg_str_list(fm, 'extensions')
+		}
+		mut content_types := cfg_str_list(fm, 'content_types')
+		if content_types.len == 0 {
+			content_types = cfg_str_list(fm, 'contentTypes')
+		}
+		mut exp := bundler.ExportedTypeConfig{}
+		exp_any := fm['exported_type'] or { fm['exportedType'] or { json2.Any(false) } }
+		if exp_any is map[string]json2.Any {
+			em := exp_any.as_map()
+			mut conforms := cfg_str_list(em, 'conforms_to')
+			if conforms.len == 0 {
+				conforms = cfg_str_list(em, 'conformsTo')
+			}
+			exp = bundler.ExportedTypeConfig{
+				identifier:  cfg_str(em, 'identifier')
+				conforms_to: conforms
+				description: cfg_str(em, 'description')
+			}
+		}
+		out << bundler.FileAssociation{
+			ext:           exts
+			name:          cfg_str(fm, 'name')
+			description:   cfg_str(fm, 'description')
+			mime_type:     first_non_empty(cfg_str(fm, 'mime_type'), cfg_str(fm, 'mimeType'))
+			content_types: content_types
+			role:          cfg_str(fm, 'role')
+			rank:          cfg_str(fm, 'rank')
+			icon:          cfg_str(fm, 'icon')
+			exported_type: exp
+		}
+	}
+	return out
 }
 
 fn parse_csp_setting(m map[string]json2.Any) (string, bool) {

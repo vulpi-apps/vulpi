@@ -85,6 +85,41 @@
         "$ref": "#/$defs/permissionRuleOrCommand"
       }
     },
+    "platforms": {
+      "type": "array",
+      "description": "Optional OS platform filter restricting this capability manifest (`linux`, `macos`, `windows`, `android`, `ios`, `desktop`, `mobile`).",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/platformToken"
+      }
+    },
+    "permission_sets": {
+      "description": "Named reusable permission sets declared in this manifest (object map) or global set names (array).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/namedPermissionSet"
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ]
+    },
+    "sets": {
+      "type": "array",
+      "description": "Top-level named or plugin permission sets applied globally (e.g. `fs:default`, `dialog:allow-open`).",
+      "default": [],
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "windows": {
       "type": "array",
       "description": "Per-window manifest configurations and capability overrides.",
@@ -340,6 +375,24 @@
           "type": "boolean",
           "default": false,
           "description": "Require an explicit dynamic GrantRegistry grant even for named filesystem roots."
+        },
+        "platforms": {
+          "type": "array",
+          "default": [],
+          "description": "Optional OS platform filter restricting this rule (`linux`, `macos`, `windows`, `android`, `ios`, `desktop`, `mobile`).",
+          "items": {
+            "$ref": "#/$defs/platformToken"
+          }
+        },
+        "set": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reference to a named permission set or plugin default set (`fs:default`)."
+        },
+        "permission_set": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Alias for `set`."
         }
       },
       "anyOf": [
@@ -348,6 +401,87 @@
         },
         {
           "required": ["commands"]
+        },
+        {
+          "required": ["set"]
+        },
+        {
+          "required": ["permission_set"]
+        }
+      ]
+    },
+    "platformToken": {
+      "type": "string",
+      "enum": ["linux", "macos", "darwin", "windows", "win32", "android", "ios", "desktop", "mobile"]
+    },
+    "namedPermissionSet": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/permissionRuleOrCommand"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "platforms": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/platformToken"
+              }
+            },
+            "commands": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "allow": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/permissionRuleOrCommand"
+              }
+            },
+            "deny": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/permissionRuleOrCommand"
+              }
+            },
+            "permissions": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/permissionRuleOrCommand"
+              }
+            },
+            "sets": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "permission_sets": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         }
       ]
     },
@@ -421,6 +555,29 @@
           "default": [],
           "items": {
             "$ref": "#/$defs/permissionRuleOrCommand"
+          }
+        },
+        "platforms": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/platformToken"
+          }
+        },
+        "permission_sets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },
@@ -705,6 +862,46 @@
         },
         "remote_content": {
           "$ref": "#/$defs/remotePolicy"
+        },
+        "platforms": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/platformToken"
+          }
+        },
+        "permission_sets": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/namedPermissionSet"
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "sets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "use_permission_sets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },

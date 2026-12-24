@@ -117,11 +117,67 @@ pub fn parse_target_triple(target string) !(string, string) {
 		'linux-arm64' { return 'linux', 'arm64' }
 		'darwin-x86_64' { return 'macos', 'x86_64' }
 		'darwin-arm64' { return 'macos', 'arm64' }
+		'macos-universal', 'darwin-universal', 'universal-apple-darwin' {
+			return 'macos', 'universal'
+		}
 		'windows-x86_64' { return 'windows', 'x86_64' }
+		'windows-arm64' { return 'windows', 'arm64' }
 		else {
-			return error('unknown target OS: ${target} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, windows-x86_64, android, ios, or ios-sim)')
+			return error('unknown target OS: ${target} (want linux, macos, windows, linux-x86_64, linux-arm64, darwin-x86_64, darwin-arm64, macos-universal, windows-x86_64, windows-arm64, android, ios, or ios-sim)')
 		}
 	}
+}
+
+// is_macos_universal_target reports whether `target` selects a universal
+// (`arm64` + `x86_64`) macOS binary build.
+pub fn is_macos_universal_target(target string) bool {
+	tos, tarch := parse_target_triple(target) or { return false }
+	return tos == 'macos' && tarch == 'universal'
+}
+
+// make_macos_universal_slice_plans returns the `(arm64_plan, x86_64_plan)`
+// build plans required to produce a universal macOS binary merged via `lipo`.
+pub fn make_macos_universal_slice_plans(project_dir string, project_name string, entry string, profile string, cc string, cfg VulpiProjectConfig) !(BuildPlan, BuildPlan) {
+	norm_profile := if profile == '' {
+		'release'
+	} else if profile in ['dev', 'debug'] {
+		'dev'
+	} else {
+		'release'
+	}
+	slice_root := if norm_profile == 'dev' {
+		'target/debug/slices'
+	} else {
+		'target/release/slices'
+	}
+	mut arm_plan := make_build_plan_with_config(project_dir, project_name, entry, norm_profile,
+		'darwin-arm64', false, cc, cfg)!
+	mut x64_plan := make_build_plan_with_config(project_dir, project_name, entry, norm_profile,
+		'darwin-x86_64', false, cc, cfg)!
+	arm_out := '${slice_root}/arm64/${project_name}'
+	x64_out := '${slice_root}/x86_64/${project_name}'
+	arm_cmd := replace_build_output_flag(arm_plan.build_cmd, arm_out)
+	x64_cmd := replace_build_output_flag(x64_plan.build_cmd, x64_out)
+	return BuildPlan{
+		...arm_plan
+		output:    arm_out
+		build_cmd: arm_cmd
+	}, BuildPlan{
+		...x64_plan
+		output:    x64_out
+		build_cmd: x64_cmd
+	}
+}
+
+fn replace_build_output_flag(cmd []string, new_out string) []string {
+	mut out := cmd.clone()
+	for i in 0 .. out.len - 1 {
+		if out[i] == '-o' {
+			out[i + 1] = new_out
+			break
+		}
+	}
+	return out
 }
 
 // validate_target_host_compatibility checks whether desktop `target` can be
@@ -408,7 +464,7 @@ pub fn make_build_plan_with_config(project_dir string, project_name string, entr
 		cmd << norm_cc
 	}
 	if eff_target == 'macos' {
-		if target_arch != '' {
+		if target_arch != '' && target_arch != 'universal' {
 			arch_flag := '-arch ${target_arch}'
 			macos_cflags = if macos_cflags != '' {
 				'${macos_cflags} ${arch_flag}'
@@ -922,9 +978,53 @@ pub fn run_build_plan(plan BuildPlan) int {
 			return 1
 		}
 	}
+	if is_macos_universal_target(plan.target) {
+		arm_plan, x64_plan := make_macos_universal_slice_plans(plan.project_dir, plan.project_name,
+			plan.entry, plan.profile, 'clang', cfg) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+		arm_abs := os.join_path(plan.project_dir, arm_plan.output)
+		x64_abs := os.join_path(plan.project_dir, x64_plan.output)
+		os.mkdir_all(os.dir(arm_abs)) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+		os.mkdir_all(os.dir(x64_abs)) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+		mut arm_cmd := arm_plan.build_cmd.clone()
+		if host_arch_name() != 'arm64' {
+			// Cross-compiling arm64 slice on Intel macOS uses bundled libgc.
+			arm_cmd.insert(1, 'use_bundled_libgc')
+			arm_cmd.insert(1, '-d')
+		}
+		rc_arm := run_exec_in(plan.project_dir, arm_cmd)
+		if rc_arm != 0 {
+			return rc_arm
+		}
+		rc_x64 := run_exec_in(plan.project_dir, x64_plan.build_cmd)
+		if rc_x64 != 0 {
+			return rc_x64
+		}
+		bundler.build_macos_universal_binary(arm_abs, x64_abs, out_abs) or {
+			eprintln('error: ${err.msg()}')
+			return 1
+		}
+		if cfg.bundle.external_bins.len > 0 {
+			bundler.merge_macos_universal_external_bins(plan.project_dir, os.dir(out_abs),
+				cfg.bundle.external_bins) or {
+				eprintln('error: universal sidecar merge failed: ${err.msg()}')
+				return 1
+			}
+		}
+		return 0
+	}
 	mut extra_env := map[string]string{}
-	if plan.target in ['', 'windows', 'windows-x86_64'] {
-		vmodules_override := prepare_windows_build(plan.project_dir, plan.output) or {
+	if plan.target in ['', 'windows', 'windows-x86_64', 'windows-arm64'] {
+		vmodules_override := prepare_windows_build_for_target(plan.project_dir, plan.output,
+			plan.target) or {
 			eprintln('error: Windows WebView2 setup failed: ${err.msg()}')
 			return 1
 		}

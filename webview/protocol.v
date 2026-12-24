@@ -709,6 +709,8 @@ mut:
 	spa_fallback                   bool = true
 	csp                            string
 	csp_disabled                   bool
+	csp_nonce_enabled              bool
+	custom_response_headers        map[string]string
 	binary_store                   &ipc.BinaryStore = unsafe { nil }
 	schemes                        map[string]CustomProtocolHandler
 	async_schemes                  map[string]AsyncSchemeHandler
@@ -1494,6 +1496,8 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.spa_fallback = true
 	r.csp = default_csp_header
 	r.csp_disabled = false
+	r.csp_nonce_enabled = false
+	r.custom_response_headers.clear()
 	r.cors_origin = '*'
 	r.dev_origins.clear()
 	r.allow_child_frame_app = false
@@ -2617,16 +2621,45 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 			headers:   headers404
 		}
 	}
+	r.mu.rlock()
+	custom_headers := r.custom_response_headers.clone()
+	csp_nonce_enabled := r.csp_nonce_enabled
+	r.mu.runlock()
 	mut headers := response_headers_with_origin(asset_response_headers, asset_headers_without_cors, cors_origin)
+	for hk, hv in custom_headers {
+		headers[hk] = hv
+	}
 	headers['Content-Type'] = entry.mime_type
+	mut eff_csp := csp
+	mut nonce_body := []u8{}
+	mut body_from_nonce := false
+	if !csp_disabled && csp_nonce_enabled && entry.mime_type.to_lower().starts_with('text/html')
+		&& method != 'HEAD' && range_hdr == '' {
+		if nonce := generate_csp_nonce() {
+			raw_html := if entry.file_path != '' {
+				os.read_file(entry.file_path) or { '' }
+			} else {
+				entry.data.bytestr()
+			}
+			if raw_html != '' {
+				nonce_body = apply_csp_nonce_to_html(raw_html, nonce).bytes()
+				eff_csp = inject_csp_nonce_into_policy(eff_csp, nonce)
+				body_from_nonce = true
+			}
+		}
+	}
 	if csp_disabled {
 		headers.delete('Content-Security-Policy')
-	} else if csp != default_csp_header {
-		headers['Content-Security-Policy'] = csp
+	} else if eff_csp != default_csp_header {
+		headers['Content-Security-Policy'] = eff_csp
 	}
-	if entry.file_path != '' {
+	if entry.file_path != '' && !body_from_nonce {
 		return finish_file_response_with_policy(entry.file_path, entry.mime_type, method == 'HEAD',
 			range_hdr, mut headers, true)
+	}
+	if body_from_nonce {
+		return finish_bytes_response_with_policy(nonce_body, entry.mime_type, method, range_hdr, mut
+			headers, mode, true)
 	}
 	return finish_bytes_response_with_policy(entry.data, entry.mime_type, method, range_hdr, mut
 		headers, mode, true)
