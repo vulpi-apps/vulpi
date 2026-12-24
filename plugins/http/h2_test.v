@@ -7,12 +7,42 @@ import sync
 import time
 
 fn h2_test_cert_paths() !(string, string) {
-	cert_path := os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'server.crt')
-	key_path := os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'server.key')
-	if !os.is_file(cert_path) || !os.is_file(key_path) {
-		return error('missing V stdlib test TLS certs')
+	candidates := [
+		[
+			os.join_path(@VEXEROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem'),
+			os.join_path(@VEXEROOT, 'vlib', 'net', 'testdata', 'localhost_test_key.pem'),
+		]!,
+		[
+			os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'server.crt'),
+			os.join_path(@VEXEROOT, 'examples', 'ssl_server', 'cert', 'server.key'),
+		]!,
+	]
+	for pair in candidates {
+		if os.is_file(pair[0]) && os.is_file(pair[1]) {
+			return pair[0], pair[1]
+		}
 	}
-	return cert_path, key_path
+	// Fallback: generate an ephemeral localhost self-signed cert via openssl if installed.
+	dir := os.join_path(os.temp_dir(), 'vulpi_h2_cert_${os.getpid()}')
+	os.mkdir_all(dir)!
+	cert_out := os.join_path(dir, 'cert.pem')
+	key_out := os.join_path(dir, 'key.pem')
+	if os.is_file(cert_out) && os.is_file(key_out) {
+		return cert_out, key_out
+	}
+	if openssl_exe := os.find_abs_path_of_executable('openssl') {
+		mut p := os.new_process(openssl_exe)
+		p.set_args(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key_out, '-out',
+			cert_out, '-days', '1', '-subj', '/CN=127.0.0.1'])
+		p.set_redirect_stdio()
+		p.wait()
+		code := p.code
+		p.close()
+		if code == 0 && os.is_file(cert_out) && os.is_file(key_out) {
+			return cert_out, key_out
+		}
+	}
+	return error('missing V stdlib test TLS certs and openssl fallback failed')
 }
 
 fn h2_alloc_ephemeral_port() !u16 {
