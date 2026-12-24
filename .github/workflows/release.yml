@@ -614,7 +614,7 @@ jobs:
           Push-Location (Join-Path $env:USERPROFILE '.vmodules')
           try {
             if ($env:ARCH -eq 'arm64') {
-              & v -prod -no-parallel -cc msvc -cflags /MT -o $exePath 'vulpi/cmd/vulpi/'
+              & v -prod -no-parallel -arch arm64 -cc msvc -cflags /MT -o $exePath 'vulpi/cmd/vulpi/'
             } else {
               & v -prod -no-parallel -cc gcc -cflags -static -o $exePath 'vulpi/cmd/vulpi/'
             }
