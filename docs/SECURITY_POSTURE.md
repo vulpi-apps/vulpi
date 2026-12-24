@@ -136,7 +136,7 @@ is tracked in a public issue and is being addressed; entries are removed as the 
 
 ## 5. Honest Status of External Audits & Known Boundaries
 
-- **Third-party audit status (`v0.16.x`):** Vulpi has **not yet undergone a paid third-party
+- **Third-party audit status (pre-1.0):** Vulpi has **not yet undergone a paid third-party
   security firm audit**. Current security assurance rests on open-source inspection, the
   automated unit/adversarial/fuzz test suites listed above, CodeQL, OpenSSF Scorecard, Zizmor,
   and SLSA OIDC build provenance.

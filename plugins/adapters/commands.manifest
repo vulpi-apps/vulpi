@@ -11,6 +11,7 @@ adapter:biometrics.is_available
 adapter:camera.capture_photo
 adapter:camera.pick_image
 adapter:camera.scan_barcode
+adapter:cli.matches
 adapter:clipboard.read_text
 adapter:clipboard.write_text
 adapter:confinement.capabilities
@@ -99,7 +100,9 @@ adapter:power.info
 adapter:power.status
 adapter:printing.export_pdf
 adapter:printing.print
+adapter:process.exit
 adapter:process.info
+adapter:process.relaunch
 adapter:push.deliver_incoming
 adapter:push.get_endpoint
 adapter:push.get_permission_state

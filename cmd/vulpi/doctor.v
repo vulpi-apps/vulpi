@@ -158,40 +158,58 @@ pub fn run_doctor_for_project(project_dir string, target string) []Check {
 	return checks
 }
 
-// vulpi_module_version_check compares the active `vulpi` V module version
-// against `cli_version` (`CLI-3`).
+// vulpi_module_version_check verifies presence, version, and content hash/commit
+// of the active `vulpi` V module against the CLI build (`#222`, `CLI-3`).
 pub fn vulpi_module_version_check(project_dir string) Check {
-	vulpi_root := find_vulpi_module_root(project_dir)
-	if vulpi_root == '' {
-		return Check{
-			name:     'vulpi_module_version'
-			ok:       true
-			detail:   'no active vulpi module found in VMODULES or ~/.vmodules/vulpi (CLI ${cli_version})'
-			optional: true
-		}
-	}
-	vmod := os.read_file(os.join_path(vulpi_root, 'v.mod')) or { '' }
-	mod_ver := parse_vmod_field(vmod, 'version')
-	if mod_ver == '' {
-		return Check{
-			name:     'vulpi_module_version'
-			ok:       true
-			detail:   'active module at ${vulpi_root} has no version field (CLI ${cli_version})'
-			optional: true
-		}
-	}
-	if mod_ver != cli_version {
+	rep := verify_toolchain_and_module(project_dir,
+		v_version_override: 'V ${tested_v_version} ${tested_v_short_commit}'
+	)
+	if rep.module_missing {
 		return Check{
 			name:     'vulpi_module_version'
 			ok:       false
-			detail:   'mismatch: CLI is ${cli_version}, active module at ${vulpi_root} is ${mod_ver} (run `v install --git https://github.com/vulpi-apps/vulpi`)'
+			detail:   'missing: no active vulpi module found in VMODULES or ~/.vmodules/vulpi (CLI ${cli_version}; run `v install --git https://github.com/vulpi-apps/vulpi`)'
 			optional: true
 		}
+	}
+	if rep.module_version == '' {
+		return Check{
+			name:     'vulpi_module_version'
+			ok:       false
+			detail:   'active module at ${rep.module_root} has no version field (CLI ${cli_version})'
+			optional: true
+		}
+	}
+	if rep.module_version_mismatch {
+		return Check{
+			name:     'vulpi_module_version'
+			ok:       false
+			detail:   'mismatch: CLI is ${cli_version}, active module at ${rep.module_root} is ${rep.module_version} (run `v install --git https://github.com/vulpi-apps/vulpi`)'
+			optional: true
+		}
+	}
+	if rep.module_fingerprint_mismatch {
+		commit_info := if rep.module_commit != '' {
+			', commit ${short_hash(rep.module_commit)}'
+		} else {
+			''
+		}
+		return Check{
+			name:     'vulpi_module_version'
+			ok:       false
+			detail:   'content hash mismatch at ${rep.module_root} (${rep.module_version}${commit_info}, hash ${short_hash(rep.module_fingerprint)} != CLI ${short_hash(rep.expected_fingerprint)}; reinstall vulpi or pass --allow-version-mismatch)'
+			optional: true
+		}
+	}
+	fp_note := if rep.module_fingerprint != '' {
+		', hash ${short_hash(rep.module_fingerprint)}'
+	} else {
+		''
 	}
 	return Check{
 		name:     'vulpi_module_version'
 		ok:       true
-		detail:   '${mod_ver} matches CLI (${vulpi_root})'
+		detail:   '${rep.module_version} matches CLI (${rep.module_root}${fp_note})'
 		optional: true
 	}
 }
@@ -238,10 +256,30 @@ pub fn run_doctor_for_target(target string) []Check {
 	is_mobile := target in ['android', 'ios', 'ios-sim']
 	mut checks := []Check{}
 	v_ok, v_detail := run_command(['v', 'version'])
+	v_parsed := parse_v_version_output(v_detail)
+	v_matches := v_version_matches_tested(v_parsed)
 	checks << Check{
 		name:   'v_version'
 		ok:     v_ok
-		detail: v_detail
+		detail: if v_ok && v_matches {
+			'${v_detail} (matches tested V ${tested_v_version} ${tested_v_short_commit})'
+		} else if v_ok {
+			'${v_detail} (tested compiler is V ${tested_v_version} ${tested_v_short_commit})'
+		} else {
+			v_detail
+		}
+	}
+	checks << Check{
+		name:     'v_toolchain_match'
+		ok:       v_ok && v_matches
+		detail:   if v_ok && v_matches {
+			'exact match: V ${tested_v_version} ${tested_v_short_commit}'
+		} else if v_ok {
+			'mismatch: found "${v_detail}", tested is V ${tested_v_version} ${tested_v_short_commit} (use --locked in CI to enforce)'
+		} else {
+			'v compiler not available'
+		}
+		optional: true
 	}
 	v_exe := os.find_abs_path_of_executable('v') or { '' }
 	checks << check_tcc_and_libgc_from_v_exe(v_exe)

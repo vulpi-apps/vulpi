@@ -391,6 +391,8 @@ pub:
 	security VulpiSecurityConfig
 	// updater holds top-level `updater` configuration settings.
 	updater VulpiUpdaterConfig
+	// has_cli_config is true when a declarative `cli` section is declared in `vulpi.config.json`.
+	has_cli_config bool
 }
 
 // load_project_config loads optional `vulpi.config.json` and `v.mod` from
@@ -988,6 +990,7 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 		webview:                        webview_cfg
 		security:                       security_cfg
 		updater:                        updater_cfg
+		has_cli_config:                 'cli' in root
 	}
 }
 

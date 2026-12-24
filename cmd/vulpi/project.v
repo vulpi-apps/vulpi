@@ -139,22 +139,11 @@ pub fn validate_target_host_compatibility(target string, host_os string, host_ar
 	}
 }
 
-// check_vulpi_module_version compares the active `vulpi` V module `v.mod`
-// version against `cli_version` and fails on mismatch unless `allow_mismatch` is true.
+// check_vulpi_module_version verifies that an active `vulpi` V module exists
+// and matches `cli_version` (and emits content-hash drift warnings), failing
+// unless `allow_mismatch` or `VULPI_ALLOW_TOOLCHAIN_MISMATCH=1` is set.
 pub fn check_vulpi_module_version(project_dir string, allow_mismatch bool) ! {
-	vulpi_root := find_vulpi_module_root(project_dir)
-	if vulpi_root == '' {
-		return
-	}
-	vmod_path := os.join_path(vulpi_root, 'v.mod')
-	vmod := os.read_file(vmod_path) or { return }
-	mod_ver := parse_vmod_field(vmod, 'version')
-	if mod_ver == '' || cli_version == '' {
-		return
-	}
-	if mod_ver != cli_version && !allow_mismatch {
-		return error('vulpi module version mismatch: CLI is ${cli_version}, active V module at "${vulpi_root}" is ${mod_ver}. Update with `v install --git https://github.com/vulpi-apps/vulpi` or pass --allow-version-mismatch.')
-	}
+	enforce_toolchain_and_module(project_dir, false, allow_mismatch)!
 }
 
 // platform_binary_output computes the relative output binary path for

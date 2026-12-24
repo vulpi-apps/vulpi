@@ -273,8 +273,106 @@ pub fn validate_json_against_schema(raw_json string, schema_name string, file_la
 		defs = defs_any.as_map()
 	}
 	mut issues := []SchemaValidationIssue{}
+	if schema_name == 'config' && doc_any is map[string]json2.Any {
+		mut doc_map := doc_any.as_map()
+		if cli_val := doc_map['cli'] {
+			validate_cli_config_schema(cli_val, r'$.cli', label, mut issues)
+			doc_map.delete('cli')
+			validate_node(json2.Any(doc_map), root_schema, defs, r'$', label, mut issues)
+			return issues
+		}
+	}
 	validate_node(doc_any, root_schema, defs, r'$', label, mut issues)
 	return issues
+}
+
+fn validate_cli_config_schema(node json2.Any, path string, file_label string, mut issues []SchemaValidationIssue) {
+	if node !is map[string]json2.Any {
+		issues << SchemaValidationIssue{
+			file:    file_label
+			path:    path
+			message: 'expected object for declarative cli configuration'
+		}
+		return
+	}
+	m := node.as_map()
+	allowed := ['name', 'version', 'description', 'longDescription', 'long_description', 'beforeHelp',
+		'before_help', 'afterHelp', 'after_help', 'args', 'subcommands']
+	for k, v in m {
+		if k !in allowed {
+			issues << SchemaValidationIssue{
+				file:    file_label
+				path:    '${path}.${k}'
+				message: 'unknown field "${k}" in cli configuration'
+			}
+			continue
+		}
+		match k {
+			'args' {
+				if v !is []json2.Any {
+					issues << SchemaValidationIssue{
+						file:    file_label
+						path:    '${path}.args'
+						message: 'expected array for cli.args'
+					}
+					continue
+				}
+				arg_allowed := ['name', 'short', 'long', 'description', 'takesValue', 'takes_value',
+					'multiple', 'multipleOccurrences', 'multiple_occurrences', 'required', 'index',
+					'defaultValue', 'default_value', 'possibleValues', 'possible_values']
+				for i, item in v.as_array() {
+					if item !is map[string]json2.Any {
+						issues << SchemaValidationIssue{
+							file:    file_label
+							path:    '${path}.args[${i}]'
+							message: 'expected object for cli arg definition'
+						}
+						continue
+					}
+					am := item.as_map()
+					if 'name' !in am {
+						issues << SchemaValidationIssue{
+							file:    file_label
+							path:    '${path}.args[${i}].name'
+							message: 'missing required field "name"'
+						}
+					}
+					for ak, _ in am {
+						if ak !in arg_allowed {
+							issues << SchemaValidationIssue{
+								file:    file_label
+								path:    '${path}.args[${i}].${ak}'
+								message: 'unknown field "${ak}" in cli arg definition'
+							}
+						}
+					}
+				}
+			}
+			'subcommands' {
+				if v !is map[string]json2.Any {
+					issues << SchemaValidationIssue{
+						file:    file_label
+						path:    '${path}.subcommands'
+						message: 'expected object for cli.subcommands'
+					}
+					continue
+				}
+				for sub_name, sub_val in v.as_map() {
+					validate_cli_config_schema(sub_val, '${path}.subcommands.${sub_name}',
+						file_label, mut issues)
+				}
+			}
+			else {
+				if v !is string {
+					issues << SchemaValidationIssue{
+						file:    file_label
+						path:    '${path}.${k}'
+						message: 'expected string for cli.${k}'
+					}
+				}
+			}
+		}
+	}
 }
 
 // validate_project_json_files checks `vulpi.config.json`,

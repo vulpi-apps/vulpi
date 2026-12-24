@@ -13,7 +13,7 @@ line receives security fixes.
 
 | Version                       | Security fixes |
 |:------------------------------|:---------------|
-| Latest minor line (`v0.16.x`) | Yes            |
+| Latest minor line (`v0.23.x`) | Yes            |
 | Any older minor line          | No             |
 | Unreleased `main`             | Fixed first    |
 

@@ -7,15 +7,16 @@ module main
 pub fn cli_commands() []string {
 	return ['doctor', 'info', 'capabilities', 'version', 'build', 'dev', 'run', 'test', 'check',
 		'bundle', 'package', 'lint', 'inspect', 'plugin', 'permissions', 'update', 'migrate',
-		'benchmark', 'clean', 'codegen', 'init', 'schema', 'completion', 'help']
+		'benchmark', 'clean', 'codegen', 'init', 'icon', 'schema', 'completion', 'help']
 }
 
 // cli_flags returns the global flags accepted by the parser in cli.v.
 pub fn cli_flags() []string {
 	return ['--json', '--format', '--profile', '--target', '--host', '--port', '--no-qr', '--devtools',
-		'--once', '--allow-version-mismatch', '--no-sign', '--dts', '--schema', '--out', '--from',
-		'--write', '--runner', '--template', '--dry-run', '--manifest', '--key', '--pub', '--current',
-		'--channel', '--version', '-V', '--help', '-h']
+		'--once', '--allow-version-mismatch', '--allow-toolchain-mismatch', '--locked', '--no-sign',
+		'--dts', '--schema', '--out', '--output', '--update-config', '--from', '--write', '--runner',
+		'--template', '--dry-run', '--manifest', '--key', '--pub', '--current', '--channel', '--version',
+		'-V', '--help', '-h']
 }
 
 // supported_build_targets lists every `--target` value accepted by `build` and `dev`.

@@ -20,6 +20,7 @@ import sync
 import time
 import vulpi.capabilities
 import vulpi.ipc
+import vulpi.plugins.cli as cli_plugin
 import vulpi.plugins.confinement
 import vulpi.plugins.connectivity
 import vulpi.plugins.deep_link
@@ -36,6 +37,7 @@ import vulpi.plugins.osinfo
 import vulpi.plugins.paths
 import vulpi.plugins.power
 import vulpi.plugins.printing
+import vulpi.plugins.process as process_plugin
 import vulpi.plugins.process_info
 import vulpi.plugins.single_instance
 import vulpi.plugins.storage
@@ -308,7 +310,10 @@ mut:
 	deep_link_wired          bool
 	single_instance_mgr      &single_instance.Manager = unsafe { nil }
 	single_instance_wired    bool
-	updater_mgr              &updater_plugin.Manager = unsafe { nil }
+	updater_mgr              &updater_plugin.Manager        = unsafe { nil }
+	process_mgr              &process_plugin.ProcessManager = unsafe { nil }
+	process_mgr_wired        bool
+	cli_mgr                  &cli_plugin.CliManager = unsafe { nil }
 }
 
 // AdaptersOptions configures selective or partial `Adapters` construction (`IPC-12`, `IPC-11`).
@@ -655,6 +660,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 	register_mobile_plugins(mut router, a)
 	register_parity_adapters(mut router, a)
 	register_wave2_track2_adapters(mut router, a)
+	register_wave3_track3_adapters(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {

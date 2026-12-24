@@ -7,21 +7,33 @@ absolute path at registration. The host must protect the installed
 executable against replacement. Only native EXE files are accepted on
 Windows; do not register interpreters or untrusted programs.
 
-The V standard library process API starts the executable directly,
-without a shell command string. It inherits standard streams and
-returns the exit code after waiting. Run it outside the GUI thread.
-The host controls the command and all arguments, not the frontend.
-There is no default IPC adapter, shell interpreter, PATH search,
-arbitrary argument override or automatic capability grant. Register
-only explicit, user-authorized app actions through the capability
-router if exposing a sidecar to a page.
+The V standard library and OS process runners start the executable directly,
+without a shell command string. Run blocking invocations outside the GUI thread.
+The host controls the registered command profile and allowed arguments, not
+the frontend. There is no shell interpreter, PATH search, arbitrary executable
+override, or automatic capability grant.
 
-This initial implementation supports synchronous invocation, not
-stream capture, cancellation or packaging of sidecar binaries.
-The unit tests exercise registry validation and denial by default.
-To smoke-test on Linux, macOS and Windows, register a trusted local
-test executable that exits with a known code; check success, nonzero
-exit and missing-executable errors.
+`vulpi.plugins.sidecar` supports both synchronous runs (`Registry.run`) and
+managed streaming execution via `SidecarManager`:
+
+- **Streaming stdout/stderr & stdin:** `SidecarManager.spawn_streaming` captures
+  live stdout/stderr chunks and supports writing to child stdin via `write_stdin`
+  (see [`#257`](https://github.com/vulpi-apps/vulpi/issues/257) for bounded
+  non-blocking stdin writes).
+- **Cancellation & listing:** `SidecarManager.cancel_run` terminates an active
+  run by ID, `list_runs` inspects active runs, and `shutdown` stops remaining
+  children on app exit/relaunch.
+- **Capability-gated IPC adapters:** `sidecar.run`, `sidecar.write_stdin`,
+  `sidecar.cancel`, and `sidecar.list` in `vulpi.plugins.adapters` are all
+  deny-by-default and require explicit capability grants.
+- **Packaging:** Declare sidecar binaries under `bundle.external_bins` in
+  `vulpi.config.json` (and optional per-binary macOS entitlements via
+  `bundle.external_bin_entitlements`) so `vulpi bundle` / `vulpi package`
+  stages and signs them alongside the app binary.
+
+To smoke-test on Linux, macOS and Windows, register a trusted local test
+executable that exits with a known code; check success, nonzero exit,
+cancellation, and missing-executable errors.
 
 ## Whole-payload integrity
 

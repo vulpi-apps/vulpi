@@ -3,10 +3,11 @@
 This document summarizes framework limits, OS WebView caveats, and V compiler constraints
 that affect desktop Vulpi applications.
 
-## 1. Linux Scheme Request Body Size Limit (`IPC-2`)
+## 1. Scheme Request Body Size Limit (`IPC-2`)
 
-- By default, `vulpi://ipc-bin/__invoke/<cmd>` and custom scheme request bodies on Linux
-  WebKitGTK cap incoming payloads at `max_payload_bytes` (default: 16 MiB).
+- By default, `vulpi://ipc-bin/__invoke/<cmd>` (raw `invokeBinary()` bodies) and custom
+  scheme request bodies cap incoming payloads at `max_payload_bytes` (default: 1 MiB,
+  `1024 * 1024` bytes).
 - Requests exceeding the configured `max_payload_bytes` limit fail fast with HTTP
   `413 Payload Too Large` instead of truncating the payload.
 - Raise `max_payload_bytes` in `webview.Config` / `runtime.WebviewBackendConfig` if your
@@ -59,10 +60,13 @@ that affect desktop Vulpi applications.
 
 ## 7. Default 1 MiB IPC Payload Limit
 
-- JSON `invoke` payloads default to `ipc.default_max_message_bytes` (1 MiB) and capability
-  manifests default to `capabilities.max_manifest_bytes` (1 MiB).
-- Transfer large binary payloads via `invokeBinary()` (`vulpi://ipc-bin/`) or `asset://`
-  (`AssetRegistry` + `GrantRegistry`) rather than base64-encoded JSON strings.
+- JSON `invoke` payloads default to `ipc.default_max_message_bytes` (1 MiB), raw
+  `invokeBinary()` (`vulpi://ipc-bin/__invoke/<cmd>`) request bodies default to
+  `max_payload_bytes` (1 MiB), and capability manifests default to
+  `capabilities.max_manifest_bytes` (1 MiB).
+- To avoid base64 overhead on binary data, use `invokeBinary()` (`vulpi://ipc-bin/`) and
+  raise `max_payload_bytes` if single uploads exceed 1 MiB, stream large uploads in chunks,
+  or serve read-only local files via `asset://` (`AssetRegistry` + `GrantRegistry`).
 
 ## 8. Testing Packaged Release Apps with WebDriver & Automation (`SEC-2`)
 
@@ -81,8 +85,12 @@ that affect desktop Vulpi applications.
   reports the sole monitor or `'unknown'` state cleanly without failing when zero monitors
   are present.
 - `<video src="myscheme://...">` fails on Linux (`MEDIA_ERR_SRC_NOT_SUPPORTED`) due to
-  WebKitGTK/GStreamer custom URI scheme limitations. Serve local media via `asset://`
-  (or `plugins/localhost` token-gated loopback server / Blob URLs) on Linux.
+  WebKitGTK/GStreamer custom URI scheme limitations. Because `asset://` is registered through
+  the same `webkit_web_context_register_uri_scheme` mechanism (`webview/webview_linux.v`),
+  `asset://` is subject to the same Linux `<video>` limitation and should not be used as a
+  workaround for video playback on Linux. Serve local media via `plugins/localhost`
+  (token-gated loopback HTTP server with `Range` support) or `Blob` / `URL.createObjectURL`
+  URLs on Linux instead.
 - On Linux, `webview.Config.navigation_filter` is invoked twice per top-level navigation by
   WebKitGTK (first during the request phase with `.unknown` frame kind, then during the
   response phase with `.main` or `.child`); inspect `NavigationDecisionContext.phase` and
@@ -129,7 +137,7 @@ that affect desktop Vulpi applications.
 
 ---
 
-## V Compiler and Stdlib Guidance (`V-1` .. `V-8`)
+## V Compiler and Stdlib Guidance (`V-1` .. `V-10`)
 
 1. **`spawn` thread creation failure (`V-1`)**: V's `spawn` calls `abort()` if OS thread
    creation fails. Use bounded worker pools (`webview.SchemeWorkerPool`, `ipc.DispatchQueue`)
@@ -156,3 +164,18 @@ that affect desktop Vulpi applications.
 8. **Incremental compilation (`V-8`)**: V recompiles the module graph per build. Use
    `vulpi dev` with `devUrl` (`DEV-2`) to skip redundant frontend builds and keep backend
    iteration fast.
+9. **Capturing closure lifetime (`V-9`)**: V capturing closures (`fn [x] (...)`) allocate
+   their captured environment on the heap and are never freed while the process runs.
+   Creating a new capturing closure inside a per-event or per-IPC-request handler leaks
+   every captured value for the lifetime of the app. Recommended pattern: register one
+   long-lived closure once during initialization capturing a shared `@[heap]` state pointer
+   or bounded table, and pass per-event values as callback arguments instead of allocating
+   fresh capturing closures per event.
+10. **`x.json2` struct/enum name collisions (`V-10`)**: In pinned V `0.5.3`, `$if T is $struct`
+    misclassifies an enum as a struct whenever any imported module defines a struct sharing
+    the same unqualified name (tracked upstream in
+    [vlang/v#33291](https://github.com/vlang/v/issues/33291)), which causes `x.json2`
+    encoding/decoding errors or invalid generated C. For example, declaring an app
+    `struct WindowState` collides with `vulpi.window.WindowState`. Workaround: give
+    application structs distinct names (e.g. `AppWindowState`) that do not collide with
+    enums in imported Vulpi modules.

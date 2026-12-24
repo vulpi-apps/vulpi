@@ -34,6 +34,8 @@ pub:
 	once bool
 	// allow_version_mismatch skips the CLI vs active `vulpi` V module version check.
 	allow_version_mismatch bool
+	// locked enforces exact tested V compiler and Vulpi module content-hash matching (`--locked`).
+	locked bool
 	// no_sign disables automatic codesigning for `bundle --format app`.
 	no_sign bool
 	// codegen_dts emits `.d.ts` declarations in `codegen`.
@@ -99,6 +101,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 	mut devtools := false
 	mut once := false
 	mut allow_version_mismatch := false
+	mut locked := false
 	mut no_sign := false
 	mut codegen_dts := false
 	mut codegen_schema := false
@@ -159,6 +162,10 @@ pub fn parse_args(args []string) !ParsedArgs {
 		}
 		if arg.starts_with('--out=') {
 			out_path = arg['--out='.len..]
+			continue
+		}
+		if arg.starts_with('--output=') {
+			out_path = arg['--output='.len..]
 			continue
 		}
 		if arg.starts_with('--from=') {
@@ -227,8 +234,11 @@ pub fn parse_args(args []string) !ParsedArgs {
 			'--once' {
 				once = true
 			}
-			'--allow-version-mismatch' {
+			'--allow-version-mismatch', '--allow-toolchain-mismatch' {
 				allow_version_mismatch = true
+			}
+			'--locked' {
+				locked = true
 			}
 			'--no-sign' {
 				no_sign = true
@@ -242,7 +252,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 			'--schema' {
 				codegen_schema = true
 			}
-			'--write' {
+			'--write', '--update-config' {
 				write_files = true
 			}
 			'--dry-run' {
@@ -296,9 +306,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 				port = parse_port_arg(args[i])!
 				i++
 			}
-			'--out' {
+			'--out', '--output', '-o' {
 				if i >= args.len {
-					return error('--out requires a path')
+					return error('${arg} requires a path')
 				}
 				out_path = args[i]
 				i++
@@ -411,7 +421,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 			}
 			'doctor', 'info', 'capabilities', 'version', 'help', 'build', 'dev', 'run', 'test',
 			'check', 'bundle', 'package', 'lint', 'inspect', 'plugin', 'permissions', 'update',
-			'migrate', 'benchmark', 'clean', 'codegen', 'init', 'schema', 'completion' {
+			'migrate', 'benchmark', 'clean', 'codegen', 'init', 'icon', 'schema', 'completion' {
 				if command == '' {
 					command = arg
 				} else if command == 'plugin' && subcommand == ''
@@ -440,13 +450,13 @@ pub fn parse_args(args []string) !ParsedArgs {
 					target = arg
 					continue
 				}
-				if command == 'init' && target == '' {
+				if command in ['init', 'icon'] && target == '' {
 					target = arg
 					continue
 				}
 				if command in ['build', 'dev', 'run', 'test', 'check', 'bundle', 'package', 'lint',
 					'inspect', 'plugin', 'permissions', 'migrate', 'benchmark', 'clean', 'codegen',
-					'capabilities', 'doctor'] && !has_path {
+					'capabilities', 'doctor', 'icon'] && !has_path {
 					path = arg
 					has_path = true
 					continue
@@ -490,6 +500,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 		devtools:               devtools
 		once:                   once
 		allow_version_mismatch: allow_version_mismatch
+		locked:                 locked
 		no_sign:                no_sign
 		codegen_dts:            codegen_dts
 		codegen_schema:         codegen_schema
@@ -531,6 +542,7 @@ pub fn help_text() string {
 		'  capabilities              Print the deny-by-default capability policy\n' +
 		'  version                   Print CLI version\n' +
 		'  init [name]               Delegate project creation to create-vlang-app or create-node-app\n' +
+		'  icon <source>             Generate desktop PNGs, .ico, .icns, Android mipmaps, and iOS AppIcon set\n' +
 		'  build [path]              Build a project to target/release/<name>[.exe] (or target/debug/)\n' +
 		'  dev [path]                Watch, build, and run with optional --devtools and devUrl HMR\n' +
 		'  run [path]                Run the built application (building first if missing)\n' +
@@ -560,7 +572,10 @@ pub fn help_text() string {
 		'  --no-qr                   Suppress terminal QR code in mobile dev\n' +
 		'  --devtools                Enable webview developer tools in dev\n' +
 		'  --once                    Exit vulpi dev on initial build failure instead of waiting for changes\n' +
-		'  --allow-version-mismatch  Bypass active vulpi V module vs CLI version check\n' +
+		'  --allow-version-mismatch  Bypass active V toolchain and vulpi module verification\n' +
+		'  --locked                  Fail if V compiler or vulpi module content hash differs from tested build\n' +
+		'  --output <dir>            Output directory for icon/codegen/schema\n' +
+		'  --update-config           Update vulpi.config.json bundle icon paths when running vulpi icon\n' +
 		'  --no-sign                 Skip automatic macOS/Windows code signing during bundle/package\n' +
 		'  --json                    Print machine-readable JSON\n' +
 		'  -V, --version             Print CLI version\n' +
@@ -662,7 +677,7 @@ pub fn run_cli(argv []string) int {
 			return 0
 		}
 		'build' {
-			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+			enforce_toolchain_and_module(parsed.path, parsed.locked, parsed.allow_version_mismatch) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
@@ -680,7 +695,7 @@ pub fn run_cli(argv []string) int {
 			return code
 		}
 		'dev' {
-			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+			enforce_toolchain_and_module(parsed.path, parsed.locked, parsed.allow_version_mismatch) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
@@ -711,13 +726,17 @@ pub fn run_cli(argv []string) int {
 			return run_dev_loop(plan, parsed.devtools)
 		}
 		'run' {
+			enforce_toolchain_and_module(parsed.path, parsed.locked, parsed.allow_version_mismatch) or {
+				eprintln('error: ${err.msg()}')
+				return 1
+			}
 			return handle_run(parsed)
 		}
 		'test' {
 			return handle_test(parsed)
 		}
 		'bundle' {
-			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+			enforce_toolchain_and_module(parsed.path, parsed.locked, parsed.allow_version_mismatch) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
@@ -747,14 +766,14 @@ pub fn run_cli(argv []string) int {
 			return 0
 		}
 		'package' {
-			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+			enforce_toolchain_and_module(parsed.path, parsed.locked, parsed.allow_version_mismatch) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
 			return handle_package(parsed)
 		}
 		'check' {
-			check_vulpi_module_version(parsed.path, parsed.allow_version_mismatch) or {
+			enforce_toolchain_and_module(parsed.path, parsed.locked, parsed.allow_version_mismatch) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
@@ -864,6 +883,9 @@ pub fn run_cli(argv []string) int {
 		}
 		'init' {
 			return handle_init(parsed)
+		}
+		'icon' {
+			return handle_icon(parsed)
 		}
 		'schema' {
 			return handle_schema(parsed)

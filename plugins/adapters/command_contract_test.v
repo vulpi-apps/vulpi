@@ -88,11 +88,12 @@ fn test_command_manifest_matches_registered_handlers_and_specs() {
 		_ = router.get_spec(cmd)!
 	}
 
-	// Verify command_specs() (150) plus parity_command_specs() (11) plus wave2_track2_command_specs() (17) equals all_command_specs() (178).
+	// Verify command_specs() (150) plus parity_command_specs() (11) plus wave2_track2_command_specs() (17) plus wave3_track3_command_specs() (3) equals all_command_specs() (181).
 	assert command_specs().len == 150
 	assert parity_command_specs().len == 11
 	assert wave2_track2_command_specs().len == 17
-	assert all_command_specs().len == 178
+	assert wave3_track3_command_specs().len == 3
+	assert all_command_specs().len == 181
 }
 
 // test_app_info_capabilities_and_renderer_capabilities covers `app.info`,
