@@ -4,6 +4,18 @@ module webview
 import sync
 import x.json2
 
+// AcceleratorMode controls whether a menu item's keyboard shortcut is actively
+// captured by the OS menu bar, omitted, or shown as display-only hint text.
+pub enum AcceleratorMode {
+	// default binds the explicit `accelerator` or the OS default for predefined roles.
+	default
+	// none suppresses both explicit and OS default role accelerators.
+	none
+	// display_only shows the shortcut text in the menu item without binding an
+	// active OS accelerator grab, allowing the webview/editor to handle keydown.
+	display_only
+}
+
 // MenuItemKind identifies the native representation of a menu item.
 pub enum MenuItemKind {
 	action
@@ -99,6 +111,10 @@ pub:
 	// emit_event_only emits `menu:action` instead of executing native WebKit
 	// editing commands on predefined roles such as `undo`/`redo` (`DESK-12`).
 	emit_event_only bool
+	// accelerator_mode selects whether the accelerator is actively captured
+	// (`.default`), omitted (`.none`), or shown as hint text without grabbing
+	// keyboard input (`.display_only`).
+	accelerator_mode AcceleratorMode = .default
 }
 
 // NormalizedAccelerator holds a validated, cross-platform keyboard accelerator.
@@ -143,6 +159,96 @@ pub interface MenuBatchUpdateHost {
 pub interface PopupMenuPositionHost {
 	// show_context_menu_at displays a native context popup at optional `(x, y)` coordinates.
 	show_context_menu_at(items []MenuItem, opts PopupMenuOptions) !
+}
+
+// MenuActionCallback receives native menu item activations directly in V
+// host code without requiring a JS page round trip.
+pub type MenuActionCallback = fn (id string)
+
+@[heap]
+struct MenuActionHub {
+mut:
+	mu        &sync.Mutex = sync.new_mutex()
+	callbacks []MenuActionCallback
+}
+
+const g_menu_action_hub = &MenuActionHub{
+	mu: sync.new_mutex()
+}
+
+// on_menu_action registers a V-side callback invoked whenever a custom or
+// `emit_event_only` native menu item is activated, even when the window is
+// hidden or minimized and no page round trip is possible.
+pub fn on_menu_action(cb MenuActionCallback) {
+	if cb == unsafe { nil } {
+		return
+	}
+	mut hub := g_menu_action_hub
+	hub.mu.lock()
+	defer { hub.mu.unlock() }
+	hub.callbacks << cb
+}
+
+// clear_menu_action_callbacks removes all registered V-side menu action callbacks.
+pub fn clear_menu_action_callbacks() {
+	mut hub := g_menu_action_hub
+	hub.mu.lock()
+	defer { hub.mu.unlock() }
+	hub.callbacks.clear()
+}
+
+fn dispatch_menu_action(id string) {
+	if id == '' {
+		return
+	}
+	mut hub := g_menu_action_hub
+	hub.mu.lock()
+	cbs := hub.callbacks.clone()
+	hub.mu.unlock()
+	for cb in cbs {
+		if cb != unsafe { nil } {
+			cb(id)
+		}
+	}
+}
+
+// parse_accelerator_mode parses a case-insensitive `AcceleratorMode` string.
+pub fn parse_accelerator_mode(raw string) !AcceleratorMode {
+	return match raw.trim_space().to_lower() {
+		'', 'default' { AcceleratorMode.default }
+		'none', 'off', 'disabled' { AcceleratorMode.none }
+		'display_only', 'display-only', 'display' { AcceleratorMode.display_only }
+		else {
+			return InvalidConfigError{
+				message: 'webview: unknown accelerator mode "${raw}"'
+			}
+		}
+	}
+}
+
+// compute_about_icon_target_size computes the target dimensions for an About
+// dialog icon, scaling down only when either dimension exceeds `max_dim`
+// (default 128 px) while preserving aspect ratio.
+pub fn compute_about_icon_target_size(width int, height int, max_dim int) (int, int) {
+	if width <= 0 || height <= 0 {
+		return 0, 0
+	}
+	limit := if max_dim > 0 { max_dim } else { 128 }
+	if width <= limit && height <= limit {
+		return width, height
+	}
+	if width >= height {
+		mut nh := int(f64(height) * f64(limit) / f64(width) + 0.5)
+		if nh < 1 {
+			nh = 1
+		}
+		return limit, nh
+	}
+	mut nw := int(f64(width) * f64(limit) / f64(height) + 0.5)
+	if nw < 1 {
+		nw = 1
+	}
+	return nw, limit
 }
 
 // menu_action_event is the bridge event emitted for a native selection.
@@ -655,19 +761,20 @@ fn update_menu_accelerators_in_tree(items []MenuItem, updates map[string]string,
 			next_accel = updates[item.id]
 		}
 		out << MenuItem{
-			kind:            item.kind
-			id:              item.id
-			label:           item.label
-			enabled:         item.enabled
-			children:        next_children
-			accelerator:     next_accel
-			role:            item.role
-			checked:         item.checked
-			is_check:        item.is_check
-			visible:         item.visible
-			icon_path:       item.icon_path
-			about_options:   item.about_options
-			emit_event_only: item.emit_event_only
+			kind:             item.kind
+			id:               item.id
+			label:            item.label
+			enabled:          item.enabled
+			children:         next_children
+			accelerator:      next_accel
+			role:             item.role
+			checked:          item.checked
+			is_check:         item.is_check
+			visible:          item.visible
+			icon_path:        item.icon_path
+			about_options:    item.about_options
+			emit_event_only:  item.emit_event_only
+			accelerator_mode: item.accelerator_mode
 		}
 	}
 	return out
@@ -691,35 +798,37 @@ fn update_menu_item_in_tree(items []MenuItem, id string, op MenuMutationKind, st
 		if item.id == id {
 			found = true
 			out << MenuItem{
-				kind:            item.kind
-				id:              item.id
-				label:           item.label
-				enabled:         if op == .set_enabled { bool_val } else { item.enabled }
-				children:        next_children
-				accelerator:     if op == .set_accelerator { str_val } else { item.accelerator }
-				role:            item.role
-				checked:         if op == .set_checked { bool_val } else { item.checked }
-				is_check:        if op == .set_checked { true } else { item.is_check }
-				visible:         item.visible
-				icon_path:       item.icon_path
-				about_options:   item.about_options
-				emit_event_only: item.emit_event_only
+				kind:             item.kind
+				id:               item.id
+				label:            item.label
+				enabled:          if op == .set_enabled { bool_val } else { item.enabled }
+				children:         next_children
+				accelerator:      if op == .set_accelerator { str_val } else { item.accelerator }
+				role:             item.role
+				checked:          if op == .set_checked { bool_val } else { item.checked }
+				is_check:         if op == .set_checked { true } else { item.is_check }
+				visible:          item.visible
+				icon_path:        item.icon_path
+				about_options:    item.about_options
+				emit_event_only:  item.emit_event_only
+				accelerator_mode: item.accelerator_mode
 			}
 		} else {
 			out << MenuItem{
-				kind:            item.kind
-				id:              item.id
-				label:           item.label
-				enabled:         item.enabled
-				children:        next_children
-				accelerator:     item.accelerator
-				role:            item.role
-				checked:         item.checked
-				is_check:        item.is_check
-				visible:         item.visible
-				icon_path:       item.icon_path
-				about_options:   item.about_options
-				emit_event_only: item.emit_event_only
+				kind:             item.kind
+				id:               item.id
+				label:            item.label
+				enabled:          item.enabled
+				children:         next_children
+				accelerator:      item.accelerator
+				role:             item.role
+				checked:          item.checked
+				is_check:         item.is_check
+				visible:          item.visible
+				icon_path:        item.icon_path
+				about_options:    item.about_options
+				emit_event_only:  item.emit_event_only
+				accelerator_mode: item.accelerator_mode
 			}
 		}
 	}
@@ -858,7 +967,7 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 			}
 		}
 		mut accel := ''
-		if item.accelerator.trim_space() != '' {
+		if item.accelerator_mode != .none && item.accelerator.trim_space() != '' {
 			parsed := parse_accelerator(item.accelerator)!
 			accel = parsed.canonical
 		}
@@ -978,6 +1087,7 @@ fn flatten_menu(items []MenuItem, parent int, depth int, application bool, mut e
 			about_icon_png:      png_ptr
 			about_icon_png_len:  i32(about_png.len)
 			emit_event_only:     if item.emit_event_only { i32(1) } else { i32(0) }
+			accelerator_mode:    i32(item.accelerator_mode)
 		}
 		if eff_kind == .submenu {
 			flatten_menu(item.children, index, depth + 1, application, mut entries, mut

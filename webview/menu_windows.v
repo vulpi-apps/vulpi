@@ -17,6 +17,18 @@ $if windows {
 		store_menu_tree(u64(ctx), updated)
 	}
 
+	// on_windows_menu_action dispatches native menu item activations to V-side
+	// handlers registered via `on_menu_action`.
+	fn on_windows_menu_action(_ctx voidptr, c_id &char) {
+		if c_id == unsafe { nil } {
+			return
+		}
+		id := unsafe { c_id.vstring().clone() }
+		if id != '' {
+			dispatch_menu_action(id)
+		}
+	}
+
 	// set_menu replaces the native menu bar; an empty tree clears it.
 	// Main thread only.
 	pub fn (wv WindowsWebView) set_menu(items []MenuItem) ! {

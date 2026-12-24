@@ -26,8 +26,13 @@ typedef struct VulpiMenuEntry {
     const unsigned char *about_icon_png;
     int about_icon_png_len;
     int emit_event_only;
+    int accelerator_mode; // 0=default, 1=none, 2=display_only
 } VulpiMenuEntry;
 
 // Callback invoked when a native check menu item toggles state.
 typedef void (*VulpiMenuCheckToggleFn)(void *ctx, const char *id, int checked);
+
+// Callback invoked directly in V host code when a custom or emit_event_only
+// menu item is activated (works even when no webview window is visible).
+typedef void (*VulpiMenuActionFn)(void *ctx, const char *id);
 #endif

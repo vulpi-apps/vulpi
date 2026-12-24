@@ -185,18 +185,55 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
         wide_title = vulpi_dialog_wide(title);
         if (!wide_title || FAILED(dialog->lpVtbl->SetTitle(dialog, wide_title))) goto done;
     }
-    if (default_name && *default_name) {
-        wide_name = vulpi_dialog_wide(default_name);
-        if (wide_name) dialog->lpVtbl->SetFileName(dialog, wide_name);
-    }
+    const char *eff_name = (default_name && *default_name) ? default_name : NULL;
+    char *split_dir = NULL;
     if (default_path && *default_path) {
         wide_dir = vulpi_dialog_wide(default_path);
         if (wide_dir) {
-            if (SUCCEEDED(SHCreateItemFromParsingName(wide_dir, NULL, &IID_IShellItem, (void **)&folder_item)) && folder_item) {
-                dialog->lpVtbl->SetFolder(dialog, folder_item);
+            DWORD attrs = GetFileAttributesW(wide_dir);
+            int is_dir = (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+            size_t plen = strnlen(default_path, 8192);
+            int ends_sep = (plen > 0 && (default_path[plen - 1] == '\\' || default_path[plen - 1] == '/'));
+            if (kind == 1 && !is_dir && !ends_sep) {
+                const char *last_sep = NULL;
+                for (size_t k = plen; k > 0; --k) {
+                    if (default_path[k - 1] == '\\' || default_path[k - 1] == '/') {
+                        last_sep = default_path + (k - 1);
+                        break;
+                    }
+                }
+                if (last_sep != NULL) {
+                    size_t dlen = (size_t)(last_sep - default_path);
+                    if (dlen == 2 && default_path[1] == ':') dlen = 3;
+                    if (dlen > 0) {
+                        split_dir = (char *)calloc(dlen + 1, 1);
+                        if (split_dir) {
+                            memcpy(split_dir, default_path, dlen);
+                            free(wide_dir);
+                            wide_dir = vulpi_dialog_wide(split_dir);
+                        }
+                    }
+                    if (!eff_name && last_sep[1] != '\0') {
+                        eff_name = last_sep + 1;
+                    }
+                } else if (!eff_name) {
+                    eff_name = default_path;
+                    free(wide_dir);
+                    wide_dir = NULL;
+                }
+            }
+            if (wide_dir) {
+                if (SUCCEEDED(SHCreateItemFromParsingName(wide_dir, NULL, &IID_IShellItem, (void **)&folder_item)) && folder_item) {
+                    dialog->lpVtbl->SetFolder(dialog, folder_item);
+                }
             }
         }
     }
+    if (eff_name && *eff_name) {
+        wide_name = vulpi_dialog_wide(eff_name);
+        if (wide_name) dialog->lpVtbl->SetFileName(dialog, wide_name);
+    }
+    free(split_dir);
     if (kind != 2 && filters_spec && *filters_spec) {
         vulpi_dialog_apply_win_filters(dialog, filters_spec);
     }
@@ -344,15 +381,31 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
             if (!caption) return NULL;
             panel.title = caption;
         }
+        NSString *effName = (kind == 1 && default_name && *default_name)
+            ? [NSString stringWithUTF8String:default_name] : nil;
         if (default_path && *default_path) {
-            NSString *nsDir = [NSString stringWithUTF8String:default_path];
-            if (nsDir.length > 0) {
-                panel.directoryURL = [NSURL fileURLWithPath:nsDir];
+            NSString *nsPath = [NSString stringWithUTF8String:default_path];
+            if (nsPath.length > 0) {
+                BOOL isDir = NO;
+                BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:nsPath isDirectory:&isDir];
+                if (kind == 1 && !(exists && isDir) && ![nsPath hasSuffix:@"/"]) {
+                    NSString *parentDir = [nsPath stringByDeletingLastPathComponent];
+                    NSString *baseName = [nsPath lastPathComponent];
+                    if (parentDir.length > 0) {
+                        panel.directoryURL = [NSURL fileURLWithPath:parentDir isDirectory:YES];
+                    }
+                    if ((!effName || effName.length == 0) && baseName.length > 0 &&
+                        ![baseName isEqualToString:@"/"] && ![baseName isEqualToString:@"."] &&
+                        ![baseName isEqualToString:@".."]) {
+                        effName = baseName;
+                    }
+                } else {
+                    panel.directoryURL = [NSURL fileURLWithPath:nsPath isDirectory:YES];
+                }
             }
         }
-        if (kind == 1 && default_name && *default_name) {
-            NSString *nsName = [NSString stringWithUTF8String:default_name];
-            if (nsName.length > 0) panel.nameFieldStringValue = nsName;
+        if (kind == 1 && effName != nil && effName.length > 0) {
+            panel.nameFieldStringValue = effName;
         }
         if (kind != 2) {
             NSArray *exts = vulpi_darwin_build_allowed_types(filters_spec);
@@ -498,6 +551,7 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
     gtk_file_chooser_set_local_only(chooser, TRUE);
     if (kind == 0 && multiple) gtk_file_chooser_set_select_multiple(chooser, TRUE);
     if (kind == 1) gtk_file_chooser_set_do_overwrite_confirmation(chooser, confirm_overwrite != 0);
+    gchar *derived_name = NULL;
     if (default_path && *default_path) {
         if (g_file_test(default_path, G_FILE_TEST_IS_DIR)) {
             gtk_file_chooser_set_current_folder(chooser, default_path);
@@ -515,6 +569,17 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
                     gtk_file_chooser_set_current_folder(chooser, fallback);
                 }
             }
+            if (kind == 1 && !(default_name && *default_name)) {
+                size_t dplen = strlen(default_path); // DevSkim: ignore DS140021 (NUL-terminated dialog default_path)
+                if (dplen > 0 && default_path[dplen - 1] != '/') {
+                    gchar *base = g_path_get_basename(default_path);
+                    if (base && *base && strcmp(base, ".") != 0 && strcmp(base, "..") != 0 && strcmp(base, "/") != 0) {
+                        derived_name = base;
+                    } else {
+                        g_free(base);
+                    }
+                }
+            }
             g_free(dir);
         }
     } else if (kind == 1) {
@@ -525,9 +590,13 @@ static char *vulpi_dialog_pick_ex(int kind, const char *title, const char *defau
             gtk_file_chooser_set_current_folder(chooser, fallback);
         }
     }
-    if (kind == 1 && default_name && *default_name) {
-        gtk_file_chooser_set_current_name(chooser, default_name);
+    if (kind == 1) {
+        const char *eff_save_name = (default_name && *default_name) ? default_name : derived_name;
+        if (eff_save_name && *eff_save_name) {
+            gtk_file_chooser_set_current_name(chooser, eff_save_name);
+        }
     }
+    g_free(derived_name);
     if (kind != 2) {
         vulpi_gtk_apply_filters(chooser, filters_spec);
     }

@@ -22,6 +22,7 @@ $if windows {
 
 	fn C.vulpi_sidecar_win_spawn(app_path &u16, cmd_line &u16, env_block voidptr, working_dir &u16, mandatory i32, max_mem u64, max_procs u64, max_cpu u64, out &C.VulpiSidecarWinSpawnResult) i32
 	fn C.vulpi_sidecar_win_write(h voidptr, buf voidptr, len uint) i32
+	fn C.vulpi_sidecar_win_write_cancellable(h voidptr, buf voidptr, len uint, cancelled &i32) i32
 	fn C.vulpi_sidecar_win_read(h voidptr, buf voidptr, cap uint) i32
 	fn C.vulpi_sidecar_win_wait(proc voidptr, exit_code &i32) i32
 	fn C.vulpi_sidecar_win_terminate_tree(job voidptr, proc voidptr)
@@ -93,10 +94,23 @@ $if windows {
 	}
 
 	fn platform_write_pipe(child &SpawnedChild, data []u8) !int {
+		return platform_write_pipe_cancellable(child, data, unsafe { nil })
+	}
+
+	fn platform_write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &i32) !int {
 		if data.len == 0 {
 			return 0
 		}
-		n := unsafe { C.vulpi_sidecar_win_write(child.stdin_handle, data.data, uint(data.len)) }
+		n := unsafe {
+			C.vulpi_sidecar_win_write_cancellable(child.stdin_handle, data.data, uint(data.len),
+				cancelled)
+		}
+		if n == -3 {
+			return error('vulpi.plugins.sidecar: stdin write cancelled')
+		}
+		if n == -2 {
+			return error('vulpi.plugins.sidecar: stdin pipe closed (EPIPE)')
+		}
 		if n < 0 {
 			return error('vulpi.plugins.sidecar: Windows stdin write failed')
 		}

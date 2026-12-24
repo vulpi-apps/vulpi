@@ -2,11 +2,13 @@
 #import <Cocoa/Cocoa.h>
 #import <UserNotifications/UserNotifications.h>
 
-typedef void (*VulpiDarwinNotifActivatedFn)(const char *id, const char *action, const char *token);
+typedef void (*VulpiDarwinNotifActivatedFn)(const char *id, const char *action, const char *token, int already_focused);
 typedef void (*VulpiDarwinNotifClosedFn)(const char *id, unsigned int reason);
+typedef void (*VulpiDarwinNotifStateFn)(const char *id, int state, const char *error_msg);
 
 static VulpiDarwinNotifActivatedFn g_darwin_notif_cb = NULL;
 static VulpiDarwinNotifClosedFn g_darwin_notif_closed_cb = NULL;
+static VulpiDarwinNotifStateFn g_darwin_notif_state_cb = NULL;
 static void *g_darwin_notif_focus_window = NULL;
 static char g_darwin_notif_app_name[128] = "Vulpi";
 static char g_darwin_notif_click_actions[256] = "default";
@@ -17,6 +19,23 @@ void vulpi_notification_set_activated_cb(void *cb) {
 
 void vulpi_notification_set_closed_cb(void *cb) {
 	g_darwin_notif_closed_cb = (VulpiDarwinNotifClosedFn)cb;
+}
+
+void vulpi_notification_set_state_cb(void *cb) {
+	g_darwin_notif_state_cb = (VulpiDarwinNotifStateFn)cb;
+}
+
+static void vulpi_darwin_emit_state_async(NSString *ident, int state, NSString *errMsg) {
+	if (g_darwin_notif_state_cb == NULL) return;
+	NSString *idCopy = [(ident ?: @"") copy];
+	NSString *errCopy = [(errMsg ?: @"") copy];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (g_darwin_notif_state_cb != NULL) {
+			g_darwin_notif_state_cb([idCopy UTF8String] ?: "", state, [errCopy UTF8String] ?: "");
+		}
+		[idCopy release];
+		[errCopy release];
+	});
 }
 
 void vulpi_notification_set_focus_window(void *win) {
@@ -84,6 +103,17 @@ void vulpi_notification_get_app_name(char *buf, int cap) {
 	(void)center;
 	NSString *identCopy = [(response.notification.request.identifier ?: @"") copy];
 	NSString *actRaw = response.actionIdentifier ?: @"default";
+	if ([actRaw isEqualToString:UNNotificationDismissActionIdentifier]) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (g_darwin_notif_closed_cb != NULL) {
+				// Reason 2 matches D-Bus NotificationClosed "dismissed by user".
+				g_darwin_notif_closed_cb([identCopy UTF8String] ?: "", 2u);
+			}
+			[identCopy release];
+		});
+		completionHandler();
+		return;
+	}
 	if ([actRaw isEqualToString:UNNotificationDefaultActionIdentifier]) {
 		actRaw = @"default";
 	}
@@ -101,11 +131,13 @@ void vulpi_notification_get_app_name(char *buf, int cap) {
 			if (win == nil && app.windows.count > 0) {
 				win = app.windows[0];
 			}
+			int focused = 0;
 			if (win != nil) {
 				[win makeKeyAndOrderFront:nil];
+				focused = 1;
 			}
 			if (g_darwin_notif_cb != NULL) {
-				g_darwin_notif_cb([identCopy UTF8String] ?: "", actStr, "");
+				g_darwin_notif_cb([identCopy UTF8String] ?: "", actStr, "", focused);
 			}
 		}
 		[identCopy release];
@@ -133,43 +165,28 @@ static VulpiNotificationDelegate *g_darwin_notif_delegate = nil;
 @end
 
 void *vulpi_notification_show_ex(const char *id, const char *title, const char *body, const char *action_label) {
-	(void)action_label;
 	if (![NSThread isMainThread] || CGMainDisplayID() == 0) return NULL;
 	@autoreleasepool {
 		NSString *heading = [NSString stringWithUTF8String:title];
 		NSString *message = [NSString stringWithUTF8String:body];
 		if (!heading || !message) return NULL;
+		NSString *reqId = (id != NULL && id[0] != '\0')
+		    ? [NSString stringWithUTF8String:id]
+		    : [[NSUUID UUID] UUIDString];
+		if (reqId == nil || reqId.length == 0) reqId = [[NSUUID UUID] UUIDString];
 		NSBundle *bundle = [NSBundle mainBundle];
 		// UNUserNotificationCenter requires a bundled .app with CFBundleIdentifier.
-		// For unbundled dev binaries, try NSUserNotificationCenter fallback or report
-		// an explicit error on the ticket instead of failing silently (DESK-2).
+		// Report an explicit failure status and emit one failure state event for
+		// unbundled binaries rather than silently dropping click/close callbacks (#234).
 		if (!bundle.bundleIdentifier ||
 		    ![bundle.bundlePath.pathExtension isEqualToString:@"app"]) {
-			VulpiNotificationJob *fallbackJob = [[VulpiNotificationJob alloc] init];
-			if (!fallbackJob) return NULL;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-			@try {
-				NSUserNotificationCenter *legacyCenter = [NSUserNotificationCenter defaultUserNotificationCenter];
-				if (legacyCenter != nil) {
-					NSUserNotification *notif = [[NSUserNotification alloc] init];
-					notif.title = heading;
-					notif.informativeText = message;
-					[legacyCenter deliverNotification:notif];
-					[notif release];
-					fallbackJob.submissionState = 1;
-					fallbackJob.errorMessage = @"";
-					return (void *)fallbackJob;
-				}
-			} @catch (NSException *ex) {
-				fallbackJob.errorMessage = ex.reason ?: @"notifications require a bundled .app on macOS";
-			}
-#pragma clang diagnostic pop
-			fallbackJob.submissionState = -1;
-			if (fallbackJob.errorMessage.length == 0) {
-				fallbackJob.errorMessage = @"notifications require a bundled .app with CFBundleIdentifier on macOS";
-			}
-			return (void *)fallbackJob;
+			VulpiNotificationJob *unbundledJob = [[VulpiNotificationJob alloc] init];
+			if (!unbundledJob) return NULL;
+			NSString *errText = @"notifications require a bundled .app with CFBundleIdentifier on macOS";
+			unbundledJob.submissionState = -1;
+			unbundledJob.errorMessage = errText;
+			vulpi_darwin_emit_state_async(reqId, -1, errText);
+			return (void *)unbundledJob;
 		}
 		UNUserNotificationCenter *center = nil;
 		@try {
@@ -192,29 +209,59 @@ void *vulpi_notification_show_ex(const char *id, const char *title, const char *
 		UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
 		content.title = heading;
 		content.body = message;
-		NSString *reqId = (id != NULL && id[0] != '\0')
-		    ? [NSString stringWithUTF8String:id]
-		    : [[NSUUID UUID] UUIDString];
-		if (reqId == nil || reqId.length == 0) reqId = [[NSUUID UUID] UUIDString];
+		// Register category with UNNotificationCategoryOptionCustomDismissAction so
+		// macOS delivers UNNotificationDismissActionIdentifier to onNotificationClosed (#234).
+		NSString *catId = @"vulpi.notification.default";
+		NSMutableArray<UNNotificationAction *> *catActions = [NSMutableArray array];
+		if (action_label != NULL && action_label[0] != '\0') {
+			NSString *actTitle = [NSString stringWithUTF8String:action_label];
+			if (actTitle != nil && actTitle.length > 0) {
+				UNNotificationAction *act = [UNNotificationAction
+				    actionWithIdentifier:actTitle
+				                   title:actTitle
+				                 options:UNNotificationActionOptionForeground];
+				if (act != nil) {
+					[catActions addObject:act];
+					catId = [@"vulpi.notification.action." stringByAppendingString:actTitle];
+				}
+			}
+		}
+		UNNotificationCategory *cat = [UNNotificationCategory
+		    categoryWithIdentifier:catId
+		                   actions:catActions
+		         intentIdentifiers:@[]
+		                   options:UNNotificationCategoryOptionCustomDismissAction];
+		if (cat != nil) {
+			[center setNotificationCategories:[NSSet setWithObject:cat]];
+			content.categoryIdentifier = catId;
+		}
 		UNNotificationRequest *request = [UNNotificationRequest
 		    requestWithIdentifier:reqId content:content trigger:nil];
 		[content release];
 		if (!request) { [job release]; return NULL; }
+		NSString *reqIdCopy = [reqId copy];
 		[center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
 		    completionHandler:^(BOOL granted, NSError *error) {
 			if (!granted || error) {
-				job.errorMessage = error ? error.localizedDescription : @"notification authorization denied";
+				NSString *errText = error ? error.localizedDescription : @"notification authorization denied";
+				job.errorMessage = errText;
 				job.submissionState = -1;
+				vulpi_darwin_emit_state_async(reqIdCopy, -1, errText);
+				[reqIdCopy release];
 				return;
 			}
 			[center addNotificationRequest:request withCompletionHandler:^(NSError *submitError) {
 				if (submitError) {
-					job.errorMessage = submitError.localizedDescription ?: @"notification submission failed";
+					NSString *errText = submitError.localizedDescription ?: @"notification submission failed";
+					job.errorMessage = errText;
 					job.submissionState = -1;
+					vulpi_darwin_emit_state_async(reqIdCopy, -1, errText);
 				} else {
 					job.errorMessage = @"";
 					job.submissionState = 1;
+					vulpi_darwin_emit_state_async(reqIdCopy, 1, @"");
 				}
+				[reqIdCopy release];
 			}];
 		}];
 		return (void *)job;

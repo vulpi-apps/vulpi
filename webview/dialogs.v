@@ -200,6 +200,48 @@ pub fn resolve_save_dialog_dir(default_path string, docs_dir string, home_dir st
 	return home_dir.trim_space()
 }
 
+// resolve_save_dialog_target splits a save dialog's `default_path` into
+// `(directory, filename)` when `default_path` points to a file path rather than
+// a directory. Explicit `default_name` takes precedence over the split basename.
+pub fn resolve_save_dialog_target(default_path string, default_name string, is_dir bool) (string, string) {
+	if default_path == '' {
+		return '', default_name
+	}
+	if is_dir || default_path.ends_with('/') || default_path.ends_with('\\') {
+		return default_path, default_name
+	}
+	// Find the last path separator (`/` or `\`).
+	mut last_sep := -1
+	for i := default_path.len - 1; i >= 0; i-- {
+		ch := default_path[i]
+		if ch == `/` || ch == `\\` {
+			last_sep = i
+			break
+		}
+	}
+	mut dir := ''
+	mut base := ''
+	if last_sep < 0 {
+		dir = ''
+		base = default_path
+	} else if last_sep == 0 {
+		dir = default_path[..1]
+		base = default_path[1..]
+	} else if last_sep == 2 && default_path[1] == `:` {
+		// Windows drive root like `C:\report.pdf` or `C:/report.pdf`.
+		dir = default_path[..3]
+		base = default_path[3..]
+	} else {
+		dir = default_path[..last_sep]
+		base = default_path[last_sep + 1..]
+	}
+	if base == '' || base == '.' || base == '..' {
+		return default_path, default_name
+	}
+	eff_name := if default_name != '' { default_name } else { base }
+	return dir, eff_name
+}
+
 fn default_save_dialog_dir() string {
 	home := os.home_dir()
 	docs := os.join_path(home, 'Documents')
@@ -210,24 +252,31 @@ fn default_save_dialog_dir() string {
 }
 
 fn effective_dialog_options(opts DialogOptions) DialogOptions {
-	if opts.kind != .save_file || opts.default_path.trim_space() != '' {
+	if opts.kind != .save_file {
 		return opts
 	}
-	$if linux || android || ios {
-		// Linux C helper prefers g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS)
-		// with fallback to g_get_home_dir() when default_path is empty.
-		// Android SAF and iOS UIDocumentPicker select destinations interactively.
-		return opts
-	} $else {
-		return DialogOptions{
-			kind:              opts.kind
-			title:             opts.title
-			default_path:      default_save_dialog_dir()
-			default_name:      opts.default_name
-			filters:           opts.filters
-			multiple:          opts.multiple
-			confirm_overwrite: opts.confirm_overwrite
+	is_existing_dir := opts.default_path != '' && os.is_dir(opts.default_path)
+	mut eff_dir, eff_name := resolve_save_dialog_target(opts.default_path, opts.default_name,
+		is_existing_dir)
+	if eff_dir.trim_space() == '' {
+		$if !(linux || android || ios) {
+			// Linux C helper prefers g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS)
+			// with fallback to g_get_home_dir() when default_path is empty.
+			// Android SAF and iOS UIDocumentPicker select destinations interactively.
+			eff_dir = default_save_dialog_dir()
 		}
+	}
+	if eff_dir == opts.default_path && eff_name == opts.default_name {
+		return opts
+	}
+	return DialogOptions{
+		kind:              opts.kind
+		title:             opts.title
+		default_path:      eff_dir
+		default_name:      eff_name
+		filters:           opts.filters
+		multiple:          opts.multiple
+		confirm_overwrite: opts.confirm_overwrite
 	}
 }
 

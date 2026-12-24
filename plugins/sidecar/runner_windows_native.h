@@ -8,6 +8,54 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef PIPE_REJECT_REMOTE_CLIENTS
+#define PIPE_REJECT_REMOTE_CLIENTS 0x00000008
+#endif
+#ifndef FILE_FLAG_FIRST_PIPE_INSTANCE
+#define FILE_FLAG_FIRST_PIPE_INSTANCE 0x00080000
+#endif
+
+static volatile LONG g_vulpi_win_pipe_seq = 0;
+
+static int vulpi_sidecar_win_create_stdin_pipe(HANDLE *out_read, HANDLE *out_write, SECURITY_ATTRIBUTES *sa) {
+	LONG seq = InterlockedIncrement(&g_vulpi_win_pipe_seq);
+	wchar_t pipe_name[128];
+	_snwprintf(pipe_name, sizeof(pipe_name) / sizeof(pipe_name[0]),
+		L"\\\\.\\pipe\\vulpi-sidecar-in-%lu-%ld",
+		(unsigned long)GetCurrentProcessId(), (long)seq);
+	pipe_name[(sizeof(pipe_name) / sizeof(pipe_name[0])) - 1] = L'\0';
+
+	HANDLE w = CreateNamedPipeW(
+		pipe_name,
+		PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+		PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+		1,
+		65536,
+		65536,
+		0,
+		NULL
+	);
+	if (w == INVALID_HANDLE_VALUE) {
+		return 0;
+	}
+	HANDLE r = CreateFileW(
+		pipe_name,
+		GENERIC_READ,
+		0,
+		sa,
+		OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL,
+		NULL
+	);
+	if (r == INVALID_HANDLE_VALUE) {
+		CloseHandle(w);
+		return 0;
+	}
+	*out_read = r;
+	*out_write = w;
+	return 1;
+}
+
 typedef struct VulpiSidecarWinSpawnResult {
 	int pid;
 	void *process_handle;
@@ -44,7 +92,7 @@ static int vulpi_sidecar_win_spawn(
 	HANDLE in_r = NULL, in_w = NULL;
 	HANDLE out_r = NULL, out_w = NULL;
 	HANDLE err_r = NULL, err_w = NULL;
-	if (!CreatePipe(&in_r, &in_w, &sa, 0) ||
+	if (!vulpi_sidecar_win_create_stdin_pipe(&in_r, &in_w, &sa) ||
 		!CreatePipe(&out_r, &out_w, &sa, 0) ||
 		!CreatePipe(&err_r, &err_w, &sa, 0)) {
 		snprintf(out->err_msg, sizeof(out->err_msg), "sidecar: CreatePipe failed (%lu)", GetLastError());
@@ -169,23 +217,69 @@ static int vulpi_sidecar_win_spawn(
 	return 0;
 }
 
-static int vulpi_sidecar_win_write(void *h, const void *buf, size_t len) {
+static int vulpi_sidecar_win_write_cancellable(void *h, const void *buf, size_t len, volatile int32_t *cancelled) {
 	if (h == NULL || (buf == NULL && len > 0)) {
+		return -1;
+	}
+	HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (ev == NULL) {
 		return -1;
 	}
 	size_t off = 0;
 	while (off < len) {
-		DWORD chunk = (DWORD)((len - off) > 65536 ? 65536 : (len - off));
+		if (cancelled != NULL && InterlockedCompareExchange((volatile LONG *)cancelled, 0, 0) != 0) {
+			CloseHandle(ev);
+			return -3;
+		}
+		ResetEvent(ev);
+		OVERLAPPED ov;
+		memset(&ov, 0, sizeof(ov));
+		ov.hEvent = ev;
+		DWORD chunk = (DWORD)((len - off) > 16384 ? 16384 : (len - off));
 		DWORD written = 0;
-		if (!WriteFile((HANDLE)h, (const char *)buf + off, chunk, &written, NULL)) {
-			return -1;
+		BOOL ok = WriteFile((HANDLE)h, (const char *)buf + off, chunk, &written, &ov);
+		if (!ok) {
+			DWORD e = GetLastError();
+			if (e != ERROR_IO_PENDING) {
+				CloseHandle(ev);
+				return (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA) ? -2 : -1;
+			}
+			for (;;) {
+				DWORD w = WaitForSingleObject(ev, 20);
+				if (w == WAIT_OBJECT_0) {
+					if (!GetOverlappedResult((HANDLE)h, &ov, &written, FALSE)) {
+						DWORD oe = GetLastError();
+						CloseHandle(ev);
+						return (oe == ERROR_BROKEN_PIPE || oe == ERROR_NO_DATA) ? -2 : -1;
+					}
+					break;
+				}
+				if (cancelled != NULL && InterlockedCompareExchange((volatile LONG *)cancelled, 0, 0) != 0) {
+					CancelIoEx((HANDLE)h, &ov);
+					GetOverlappedResult((HANDLE)h, &ov, &written, TRUE);
+					CloseHandle(ev);
+					return -3;
+				}
+				if (w != WAIT_TIMEOUT) {
+					CancelIoEx((HANDLE)h, &ov);
+					GetOverlappedResult((HANDLE)h, &ov, &written, TRUE);
+					CloseHandle(ev);
+					return -1;
+				}
+			}
 		}
 		if (written == 0) {
+			CloseHandle(ev);
 			return -1;
 		}
 		off += (size_t)written;
 	}
+	CloseHandle(ev);
 	return (int)off;
+}
+
+static int vulpi_sidecar_win_write(void *h, const void *buf, size_t len) {
+	return vulpi_sidecar_win_write_cancellable(h, buf, len, NULL);
 }
 
 static int vulpi_sidecar_win_read(void *h, void *buf, size_t cap) {

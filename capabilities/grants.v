@@ -59,6 +59,10 @@ pub:
 	webview_id string
 	// expires_at is the Unix expiry timestamp in seconds (`0` = never expires).
 	expires_at i64
+	// native_path marks that `path` originated from a native OS dialog or file
+	// drop rather than page-supplied input, so trailing whitespace and literal
+	// `%2e` filename bytes are preserved instead of trimmed or percent-decoded.
+	native_path bool
 }
 
 // DynamicGrant represents an active dynamic filesystem grant.
@@ -78,6 +82,8 @@ pub:
 	expires_at i64
 	// created_at is the Unix creation timestamp in seconds.
 	created_at i64
+	// native_path records whether this grant came from a native picker or drop.
+	native_path bool
 }
 
 // PickedTargetToken represents a one-time opaque capability token bound to the
@@ -189,24 +195,28 @@ pub fn file_uri_to_path(raw string) !string {
 	return decoded
 }
 
-// clean_grant_path removes redundant `/` and `.` segments, preserves leading `/`
-// (and Windows drive letter + `/` separator normalization on Windows only),
-// supports Android `content://` URIs and local `file://` security-scoped URLs,
-// and rejects `\0`, `..` traversal, and percent-encoded traversal. Backslashes
-// are treated as literal filename bytes on POSIX (`!windows`).
-pub fn clean_grant_path(raw string) !string {
-	trimmed := raw.trim_space()
-	if trimmed == '' {
+// clean_native_grant_path normalizes a filesystem path originating from a
+// native OS dialog or file drop without trimming whitespace or percent-decoding
+// literal `%2e` filename characters. NUL bytes and literal `..` segments are
+// still rejected; `content://` and `file://` URIs use their URL handlers.
+pub fn clean_native_grant_path(raw string) !string {
+	if raw == '' {
 		return error('capabilities.grants: grant path must not be empty')
 	}
-	if is_content_uri(trimmed) {
-		return clean_content_uri(trimmed)
+	if raw.contains('\0') {
+		return error('capabilities.grants: null byte denied in grant path')
 	}
-	mut effective := trimmed
-	if is_file_uri(trimmed) {
-		effective = file_uri_to_path(trimmed)!
+	if is_content_uri(raw) {
+		return clean_content_uri(raw)
 	}
-	check_decoded_traversal(effective)!
+	mut effective := raw
+	if is_file_uri(raw) {
+		effective = file_uri_to_path(raw)!
+	}
+	return normalize_grant_segments(effective, raw)
+}
+
+fn normalize_grant_segments(effective string, orig_raw string) !string {
 	mut norm := effective
 	$if windows {
 		norm = effective.replace('\\', '/')
@@ -227,7 +237,7 @@ pub fn clean_grant_path(raw string) !string {
 			continue
 		}
 		if seg == '..' {
-			return error('capabilities.grants: path traversal denied in "${raw}"')
+			return error('capabilities.grants: path traversal denied in "${orig_raw}"')
 		}
 		parts << seg
 	}
@@ -244,6 +254,27 @@ pub fn clean_grant_path(raw string) !string {
 		return error('capabilities.grants: grant path must not be empty')
 	}
 	return parts.join('/')
+}
+
+// clean_grant_path removes redundant `/` and `.` segments, preserves leading `/`
+// (and Windows drive letter + `/` separator normalization on Windows only),
+// supports Android `content://` URIs and local `file://` security-scoped URLs,
+// and rejects `\0`, `..` traversal, and percent-encoded traversal. Backslashes
+// are treated as literal filename bytes on POSIX (`!windows`).
+pub fn clean_grant_path(raw string) !string {
+	trimmed := raw.trim_space()
+	if trimmed == '' {
+		return error('capabilities.grants: grant path must not be empty')
+	}
+	if is_content_uri(trimmed) {
+		return clean_content_uri(trimmed)
+	}
+	mut effective := trimmed
+	if is_file_uri(trimmed) {
+		effective = file_uri_to_path(trimmed)!
+	}
+	check_decoded_traversal(effective)!
+	return normalize_grant_segments(effective, raw)
 }
 
 // GrantRegistry manages dynamic filesystem grants with thread-safe lookup,
@@ -271,20 +302,25 @@ pub fn (mut r GrantRegistry) grant(req GrantRequest) !DynamicGrant {
 
 // grant_at validates `req` and records a `DynamicGrant` at Unix time `now_unix`.
 pub fn (mut r GrantRegistry) grant_at(req GrantRequest, now_unix i64) !DynamicGrant {
-	cleaned := canonicalize_grant_path(clean_grant_path(req.path)!)
+	cleaned := if req.native_path {
+		canonicalize_native_grant_path(clean_native_grant_path(req.path)!)
+	} else {
+		canonicalize_grant_path(clean_grant_path(req.path)!)
+	}
 	mode_str := grant_mode_name(req.mode)
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	id := 'grant-${r.next_id}'
 	r.next_id++
 	entry := DynamicGrant{
-		id:         id
-		path:       cleaned
-		mode:       mode_str
-		persistent: req.persistent
-		webview_id: req.webview_id.trim_space()
-		expires_at: req.expires_at
-		created_at: now_unix
+		id:          id
+		path:        cleaned
+		mode:        mode_str
+		persistent:  req.persistent
+		webview_id:  req.webview_id.trim_space()
+		expires_at:  req.expires_at
+		created_at:  now_unix
+		native_path: req.native_path
 	}
 	r.grants << entry
 	return entry
@@ -297,7 +333,13 @@ pub fn (mut r GrantRegistry) check(path string, mode GrantMode, webview_id strin
 
 // check_at reports whether `path` is covered at Unix time `now_unix`.
 pub fn (mut r GrantRegistry) check_at(path string, mode GrantMode, webview_id string, now_unix i64) bool {
-	cleaned := canonicalize_grant_path(clean_grant_path(path) or { return false })
+	strict_raw := clean_grant_path(path) or { '' }
+	strict_cleaned := if strict_raw != '' { canonicalize_grant_path(strict_raw) } else { '' }
+	native_raw := clean_native_grant_path(path) or { '' }
+	native_cleaned := if native_raw != '' { canonicalize_native_grant_path(native_raw) } else { '' }
+	if strict_cleaned == '' && native_cleaned == '' {
+		return false
+	}
 	wv := webview_id.trim_space()
 	r.mu.rlock()
 	defer { r.mu.runlock() }
@@ -316,11 +358,32 @@ pub fn (mut r GrantRegistry) check_at(path string, mode GrantMode, webview_id st
 			continue
 		}
 		if g_mode in [.dir, .dir_read, .dir_read_write] {
-			if grant_path_within_dir(cleaned, g.path) {
+			if strict_cleaned != '' && grant_path_within_dir(strict_cleaned, g.path) {
 				return true
 			}
-		} else if cleaned == g.path {
-			return true
+			// For native directory grants whose own name contains trailing spaces
+			// or literal `%2e`, allow descendants only if the relative tail under
+			// the granted directory passes strict traversal checks.
+			if g.native_path && native_cleaned != '' && grant_path_within_dir(native_cleaned, g.path) {
+				norm_dir := g.path.trim_right('/')
+				if native_cleaned == norm_dir {
+					return true
+				}
+				rel_tail := native_cleaned[norm_dir.len + 1..]
+				mut tail_ok := true
+				check_decoded_traversal(rel_tail) or { tail_ok = false }
+				if tail_ok {
+					return true
+				}
+			}
+		} else {
+			if g.native_path {
+				if native_cleaned != '' && native_cleaned == g.path {
+					return true
+				}
+			} else if strict_cleaned != '' && strict_cleaned == g.path {
+				return true
+			}
 		}
 	}
 	return false
@@ -350,19 +413,24 @@ pub fn (mut r GrantRegistry) list_active(now_unix i64) []DynamicGrant {
 // revoke removes any grant matching `id_or_path` (by grant ID or cleaned path)
 // and reports whether at least one grant was removed.
 pub fn (mut r GrantRegistry) revoke(id_or_path string) bool {
-	target := id_or_path.trim_space()
-	if target == '' {
+	if id_or_path == '' {
 		return false
 	}
+	target := id_or_path.trim_space()
 	raw_cleaned := clean_grant_path(target) or { '' }
 	cleaned := if raw_cleaned != '' { canonicalize_grant_path(raw_cleaned) } else { '' }
+	native_raw := clean_native_grant_path(id_or_path) or { '' }
+	native_cleaned := if native_raw != '' { canonicalize_native_grant_path(native_raw) } else { '' }
 	r.mu.lock()
 	defer { r.mu.unlock() }
 	mut kept := []DynamicGrant{cap: r.grants.len}
 	mut removed := false
 	for g in r.grants {
-		if g.id == target || (cleaned != '' && g.path == cleaned)
-			|| (raw_cleaned != '' && g.path == raw_cleaned) {
+		if (target != '' && g.id == target)
+			|| (cleaned != '' && g.path == cleaned)
+			|| (raw_cleaned != '' && g.path == raw_cleaned)
+			|| (native_cleaned != '' && g.path == native_cleaned)
+			|| (native_raw != '' && g.path == native_raw) {
 			removed = true
 			continue
 		}
@@ -586,16 +654,21 @@ pub fn (mut r GrantRegistry) load_persistent(file_path string) !int {
 		if g.expires_at > 0 && now >= g.expires_at {
 			continue
 		}
-		cleaned := canonicalize_grant_path(clean_grant_path(g.path) or { continue })
+		cleaned := if g.native_path {
+			canonicalize_native_grant_path(clean_native_grant_path(g.path) or { continue })
+		} else {
+			canonicalize_grant_path(clean_grant_path(g.path) or { continue })
+		}
 		_ := parse_grant_mode(g.mode) or { continue }
 		r.grants << DynamicGrant{
-			id:         if g.id != '' { g.id } else { 'grant-${r.next_id}' }
-			path:       cleaned
-			mode:       g.mode
-			persistent: true
-			webview_id: g.webview_id
-			expires_at: g.expires_at
-			created_at: g.created_at
+			id:          if g.id != '' { g.id } else { 'grant-${r.next_id}' }
+			path:        cleaned
+			mode:        g.mode
+			persistent:  true
+			webview_id:  g.webview_id
+			expires_at:  g.expires_at
+			created_at:  g.created_at
+			native_path: g.native_path
 		}
 		r.next_id++
 		loaded++
@@ -641,19 +714,20 @@ fn grant_path_within_dir(candidate string, dir_path string) bool {
 // grant_dropped_paths validates and records dynamic read-only grants for
 // user-dropped local paths (`.dir_read` for directories, `.read` for files)
 // scoped to `webview_id` so drops never escalate to write access (H-5).
+// Native OS paths are preserved without trimming spaces or percent-decoding.
 pub fn (mut r GrantRegistry) grant_dropped_paths(paths []string, webview_id string, persistent bool) ![]DynamicGrant {
 	mut out := []DynamicGrant{cap: paths.len}
 	for raw in paths {
-		trimmed := raw.trim_space()
-		if trimmed == '' {
+		if raw == '' {
 			continue
 		}
-		mode := if os.is_dir(trimmed) { GrantMode.dir_read } else { GrantMode.read }
+		mode := if os.is_dir(raw) { GrantMode.dir_read } else { GrantMode.read }
 		out << r.grant(GrantRequest{
-			path:       trimmed
-			mode:       mode
-			persistent: persistent
-			webview_id: webview_id
+			path:        raw
+			mode:        mode
+			persistent:  persistent
+			webview_id:  webview_id
+			native_path: true
 		})!
 	}
 	return out
@@ -663,17 +737,17 @@ pub fn (mut r GrantRegistry) grant_dropped_paths(paths []string, webview_id stri
 // dialog paths scoped to `webview_id`. Read-only directory selections grant
 // `.dir_read` (never `.write` / `.read_write`), while write/read_write
 // directory selections grant `.dir_read_write` (H-5).
+// Native OS paths are preserved without trimming spaces or percent-decoding.
 pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, webview_id string, persistent bool) ![]DynamicGrant {
 	mut out := []DynamicGrant{cap: paths.len}
 	for raw in paths {
-		trimmed := raw.trim_space()
-		if trimmed == '' {
+		if raw == '' {
 			continue
 		}
 		eff_mode := if mode in [.dir, .dir_read, .dir_read_write] {
 			mode
-		} else if is_content_uri(trimmed) {
-			if trimmed.contains('/tree/') && !trimmed.contains('/document/') {
+		} else if is_content_uri(raw) {
+			if raw.contains('/tree/') && !raw.contains('/document/') {
 				if mode == .read {
 					GrantMode.dir_read
 				} else {
@@ -683,10 +757,10 @@ pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, 
 				mode
 			}
 		} else {
-			local_check := if is_file_uri(trimmed) {
-				file_uri_to_path(trimmed) or { trimmed }
+			local_check := if is_file_uri(raw) {
+				file_uri_to_path(raw) or { raw }
 			} else {
-				trimmed
+				raw
 			}
 			if os.is_dir(local_check) {
 				if mode == .read {
@@ -699,26 +773,28 @@ pub fn (mut r GrantRegistry) grant_dialog_paths(paths []string, mode GrantMode, 
 			}
 		}
 		out << r.grant(GrantRequest{
-			path:       trimmed
-			mode:       eff_mode
-			persistent: persistent
-			webview_id: webview_id
+			path:        raw
+			mode:        eff_mode
+			persistent:  persistent
+			webview_id:  webview_id
+			native_path: true
 		})!
 	}
 	return out
 }
 
-// canonicalize_grant_path resolves existing ancestor symlinks (e.g. macOS
-// `/tmp` -> `/private/tmp`) while keeping non-existent suffixes normalized and
-// preserving Android `content://` URIs verbatim.
-fn canonicalize_grant_path(cleaned string) string {
+fn canonicalize_grant_path_impl(cleaned string, native bool) string {
 	if is_content_uri(cleaned) {
 		return cleaned
 	}
 	if os.exists(cleaned) {
 		real := os.real_path(cleaned)
 		if real != '' {
-			return clean_grant_path(real) or { cleaned }
+			return if native {
+				clean_native_grant_path(real) or { cleaned }
+			} else {
+				clean_grant_path(real) or { cleaned }
+			}
 		}
 	}
 	mut cur := cleaned
@@ -752,11 +828,26 @@ fn canonicalize_grant_path(cleaned string) string {
 				} else {
 					real_parent + '/' + rev.join('/')
 				}
-				return clean_grant_path(joined) or { cleaned }
+				return if native {
+					clean_native_grant_path(joined) or { cleaned }
+				} else {
+					clean_grant_path(joined) or { cleaned }
+				}
 			}
 			break
 		}
 		cur = parent
 	}
 	return cleaned
+}
+
+// canonicalize_grant_path resolves existing ancestor symlinks (e.g. macOS
+// `/tmp` -> `/private/tmp`) while keeping non-existent suffixes normalized and
+// preserving Android `content://` URIs verbatim.
+fn canonicalize_grant_path(cleaned string) string {
+	return canonicalize_grant_path_impl(cleaned, false)
+}
+
+fn canonicalize_native_grant_path(cleaned string) string {
+	return canonicalize_grant_path_impl(cleaned, true)
 }

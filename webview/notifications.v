@@ -10,6 +10,10 @@ pub const notification_activated_event = 'notification:activated'
 // notification_closed_event is the bridge event emitted when a desktop notification closes (`DESK-2`).
 pub const notification_closed_event = 'notification:closed'
 
+// notification_state_event is the bridge event emitted once an asynchronous
+// notification reaches its final OS delivery state (`submitted` or `failed`).
+pub const notification_state_event = 'notification:state'
+
 $if linux || darwin || windows || android || ios {
 	fn C.vulpi_notification_set_click_actions(actions_csv &char)
 }
@@ -43,6 +47,10 @@ pub:
 	action string
 	// activation_token is the Linux/Wayland `xdg-activation` token when supplied.
 	activation_token string
+	// already_focused is true when the native notification handler already
+	// focused or activated the target window (for example via Wayland
+	// `xdg-activation`), so runtime callers must not issue a second focus call.
+	already_focused bool
 }
 
 // NotificationActivatedCallback receives desktop notification click/activation events.
@@ -60,12 +68,28 @@ pub:
 // NotificationClosedCallback receives desktop notification close events.
 pub type NotificationClosedCallback = fn (ev NotificationClosedEvent)
 
+// NotificationStateEvent reports the final asynchronous delivery outcome
+// (`submitted` or `failed`) for a notification submission.
+pub struct NotificationStateEvent {
+pub:
+	// id is the resolved notification identifier.
+	id string
+	// state is `'submitted'` or `'failed'`.
+	state string
+	// error_message contains the native failure reason when `state == 'failed'`.
+	error_message string
+}
+
+// NotificationStateCallback receives final notification delivery state updates.
+pub type NotificationStateCallback = fn (ev NotificationStateEvent)
+
 @[heap]
 struct NotificationHub {
 mut:
 	mu               &sync.Mutex = sync.new_mutex()
 	callbacks        []NotificationActivatedCallback
 	closed_callbacks []NotificationClosedCallback
+	state_callbacks  []NotificationStateCallback
 	next_id          u64 = 1
 }
 
@@ -129,13 +153,26 @@ pub fn on_notification_closed(cb NotificationClosedCallback) {
 	hub.closed_callbacks << cb
 }
 
-// clear_notification_callbacks removes all registered activation and close callbacks.
+// on_notification_state registers a callback invoked once per notification when
+// its asynchronous OS submission reaches a final state (`submitted` or `failed`).
+pub fn on_notification_state(cb NotificationStateCallback) {
+	if cb == unsafe { nil } {
+		return
+	}
+	mut hub := g_notif_hub
+	hub.mu.lock()
+	defer { hub.mu.unlock() }
+	hub.state_callbacks << cb
+}
+
+// clear_notification_callbacks removes all registered activation, close, and state callbacks.
 pub fn clear_notification_callbacks() {
 	mut hub := g_notif_hub
 	hub.mu.lock()
 	defer { hub.mu.unlock() }
 	hub.callbacks.clear()
 	hub.closed_callbacks.clear()
+	hub.state_callbacks.clear()
 }
 
 // set_notification_focus_window registers the native window handle raised on
@@ -176,6 +213,11 @@ pub fn bridge_notification_closed_script(ev NotificationClosedEvent) string {
 	return bridge_emit_script(notification_closed_event, json2.encode(ev))
 }
 
+// bridge_notification_state_script builds a `window.__vulpi__.emit` call for `ev`.
+pub fn bridge_notification_state_script(ev NotificationStateEvent) string {
+	return bridge_emit_script(notification_state_event, json2.encode(ev))
+}
+
 fn dispatch_notification_activated(ev NotificationActivatedEvent) {
 	mut hub := g_notif_hub
 	hub.mu.lock()
@@ -192,6 +234,18 @@ fn dispatch_notification_closed(ev NotificationClosedEvent) {
 	mut hub := g_notif_hub
 	hub.mu.lock()
 	cbs := hub.closed_callbacks.clone()
+	hub.mu.unlock()
+	for cb in cbs {
+		if cb != unsafe { nil } {
+			cb(ev)
+		}
+	}
+}
+
+fn dispatch_notification_state(ev NotificationStateEvent) {
+	mut hub := g_notif_hub
+	hub.mu.lock()
+	cbs := hub.state_callbacks.clone()
 	hub.mu.unlock()
 	for cb in cbs {
 		if cb != unsafe { nil } {

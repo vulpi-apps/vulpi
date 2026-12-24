@@ -1,7 +1,13 @@
 module fs
 
+import net.unix
 import os
+import time
 import vulpi.capabilities
+
+$if !windows {
+	fn C.mkfifo(path &char, mode u32) i32
+}
 
 // make_test_root returns a unique temporary root and ensures it is empty.
 fn make_test_root(name string) string {
@@ -394,4 +400,101 @@ fn test_multi_root_fs_policy_enforcement() ! {
 		ro_denied = true
 	}
 	assert ro_denied
+}
+
+// test_fifo_socket_device_rejected_with_typed_error verifies #245: reading or
+// copying a FIFO, Unix socket, device, or directory fails immediately with
+// NonRegularFileError instead of hanging an IPC worker.
+fn test_fifo_socket_device_rejected_with_typed_error() ! {
+	root := make_test_root('nonreg')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	scoped := new_scoped_fs(root)!
+	scoped.mkdir('sub')!
+
+	// Directory returns NonRegularFileError.
+	mut dir_typed := false
+	scoped.read_bytes('sub') or {
+		if err is NonRegularFileError {
+			dir_typed = err.file_type == 'directory'
+		}
+	}
+	assert dir_typed
+
+	$if !windows {
+		// 1. Named pipe (FIFO) with no writer must fail immediately, never hang.
+		fifo_path := os.join_path(root, 'pipe.fifo')
+		assert C.mkfifo(&char(fifo_path.str), 0o600) == 0
+
+		mut fifo_read_typed := false
+		scoped.read_bytes('pipe.fifo') or {
+			if err is NonRegularFileError {
+				fifo_read_typed = err.file_type == 'fifo'
+			}
+		}
+		assert fifo_read_typed
+
+		mut fifo_copy_typed := false
+		scoped.copy('pipe.fifo', 'out.bin') or {
+			if err is NonRegularFileError {
+				fifo_copy_typed = err.file_type == 'fifo'
+			}
+		}
+		assert fifo_copy_typed
+
+		// 2. Unix domain socket must fail immediately with NonRegularFileError.
+		sock_path := os.join_path(root, 'test.sock')
+		mut listener := unix.listen_stream(sock_path)!
+		defer { listener.close() or {} }
+		mut sock_typed := false
+		scoped.read_bytes('test.sock') or {
+			if err is NonRegularFileError {
+				sock_typed = err.file_type == 'socket'
+			}
+		}
+		assert sock_typed
+
+		// 3. Character device (/dev/null) must fail immediately with NonRegularFileError.
+		if os.exists('/dev/null') {
+			dev_fs := new_scoped_fs('/dev')!
+			mut dev_typed := false
+			dev_fs.read_bytes('null') or {
+				if err is NonRegularFileError {
+					dev_typed = err.file_type == 'char_device'
+				}
+			}
+			assert dev_typed
+		}
+	}
+}
+
+// test_stat_and_tree_subsecond_modified_ms verifies #245: FileStat.modified_ms
+// and FileTreeNode.modified_ms preserve millisecond precision so two writes
+// within the same second are distinguishable.
+fn test_stat_and_tree_subsecond_modified_ms() ! {
+	root := make_test_root('mtime_ms')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	scoped := new_scoped_fs(root)!
+
+	scoped.write('a.txt', 'v1')!
+	st1 := scoped.stat('a.txt')!
+	assert st1.modified_at > 0
+	assert st1.modified_ms >= st1.modified_at * 1000
+	assert st1.modified_ms < (st1.modified_at + 1) * 1000
+
+	time.sleep(25 * time.millisecond)
+	scoped.write('a.txt', 'v2')!
+	st2 := scoped.stat('a.txt')!
+	assert st2.modified_ms > st1.modified_ms, 'expected st2.modified_ms (${st2.modified_ms}) > st1.modified_ms (${st1.modified_ms})'
+
+	nodes := scoped.tree('', TreeOptions{ depth: 2, max_entries: 16 })!
+	mut found := false
+	for n in nodes {
+		if n.path == 'a.txt' {
+			found = true
+			assert n.modified_ms == st2.modified_ms
+		}
+	}
+	assert found
 }

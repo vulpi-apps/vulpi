@@ -129,3 +129,53 @@ fn test_notification_closed_dispatch_script_and_error_message() {
 	closed_ticket := NotificationTicket{}
 	assert closed_ticket.error_message() == ''
 }
+
+fn test_notification_already_focused_and_final_state_event() {
+	clear_notification_callbacks()
+	defer { clear_notification_callbacks() }
+
+	// #233: NotificationActivatedEvent carries already_focused so Wayland does not focus twice.
+	mut focused_seen := []bool{}
+	mut focused_ptr := &focused_seen
+	on_notification_activated(fn [mut focused_ptr] (ev NotificationActivatedEvent) {
+		unsafe {
+			*focused_ptr << ev.already_focused
+		}
+	})
+	dispatch_notification_activated(NotificationActivatedEvent{
+		id:               'n-wl'
+		action:           'default'
+		activation_token: 'tok-abc'
+		already_focused:  true
+	})
+	assert focused_seen == [true]
+
+	// #234: Final delivery state event reports submitted / failed + reason once per notification.
+	mut states := []string{}
+	mut states_ptr := &states
+	on_notification_state(fn [mut states_ptr] (ev NotificationStateEvent) {
+		unsafe {
+			*states_ptr << '${ev.id}:${ev.state}:${ev.error_message}'
+		}
+	})
+	sev_fail := NotificationStateEvent{
+		id:            'n-denied'
+		state:         'failed'
+		error_message: 'notification authorization denied'
+	}
+	sev_ok := NotificationStateEvent{
+		id:            'n-ok'
+		state:         'submitted'
+		error_message: ''
+	}
+	dispatch_notification_state(sev_fail)
+	dispatch_notification_state(sev_ok)
+	assert states == [
+		'n-denied:failed:notification authorization denied',
+		'n-ok:submitted:',
+	]
+	assert notification_state_event == 'notification:state'
+	state_js := bridge_notification_state_script(sev_fail)
+	assert state_js.contains('window.__vulpi__.emit("notification:state"')
+	assert state_js.contains('notification authorization denied')
+}

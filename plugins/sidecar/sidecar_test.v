@@ -2445,3 +2445,130 @@ fn test_issue_256_lifecycle_races_end_events_reaping_run_ids_pipes_pdeathsig() {
 		assert macos_rejected
 	}
 }
+
+// test_sidecar_bounded_nonblocking_stdin_writes verifies #257 on POSIX and Windows:
+// FIFO order + graceful EOF on close_stdin, bounded queue limit (StdinQueueFullError),
+// write_stdin_with_timeout (StdinWriteTimeoutError), close_stdin_immediate, cancel_run,
+// and non-blocking concurrent commands while a child never reads stdin.
+fn test_sidecar_bounded_nonblocking_stdin_writes() ! {
+	base := os.join_path(os.temp_dir(), 'vulpi_sidecar_stdin_257_${os.getpid()}')
+	os.rmdir_all(base) or {}
+	defer { os.rmdir_all(base) or {} }
+	helper := build_sidecar_test_helper(base, 'stdin-257-helper')!
+
+	mut reg := Registry{}
+	reg.register_profile(SidecarProfile{
+		name:       'echo'
+		executable: helper
+		fixed_args: ['echo-stdin']
+	})!
+	reg.register_profile(SidecarProfile{
+		name:       'sleeper'
+		executable: helper
+		fixed_args: ['sleep']
+	})!
+	mut mgr := new_sidecar_manager(reg)
+	defer { mgr.shutdown() }
+
+	// 1. Order and EOF are preserved across queued chunks + graceful close_stdin.
+	echo_col := &StreamCollector{}
+	echo_id := mgr.spawn_streaming('echo', SidecarRunOptions{
+		max_stdin_queue_bytes: 65536
+	}, fn [echo_col] (ev SidecarStreamEvent) {
+		if ev.kind == .stdout {
+			mut c := unsafe { echo_col }
+			c.mu.lock()
+			defer { c.mu.unlock() }
+			c.stdout_buf << ev.chunk
+		}
+	})!
+	mut expected := ''
+	for i in 0 .. 12 {
+		piece := 'chunk-${i:02d}|'
+		expected += piece
+		assert mgr.write_stdin(echo_id, piece.bytes())! == piece.len
+	}
+	mgr.close_stdin(echo_id)!
+	// Writes after close_stdin are rejected immediately.
+	mut after_close_err := false
+	mgr.write_stdin(echo_id, 'late'.bytes()) or { after_close_err = true }
+	assert after_close_err
+
+	echo_res := mgr.wait_run(echo_id)!
+	assert echo_res.exit_code == 0
+	assert echo_col.stdout_buf.bytestr() == 'OUT:' + expected
+
+	// 2. Child that never reads stdin hits StdinQueueFullError without blocking,
+	//    timeout fails with StdinWriteTimeoutError, unrelated commands still run,
+	//    and close_stdin_immediate + cancel_run complete promptly.
+	stalled_id := mgr.spawn_streaming('sleeper', SidecarRunOptions{
+		max_stdin_queue_bytes: 32768
+	}, unsafe { nil })!
+
+	// Fill OS pipe buffer + 32 KiB per-run queue until StdinQueueFullError triggers.
+	chunk_16k := []u8{len: 16384, init: u8(`X`)}
+	mut hit_queue_full := false
+	t_fill := time.now()
+	for _ in 0 .. 128 {
+		mgr.write_stdin(stalled_id, chunk_16k) or {
+			if err is StdinQueueFullError {
+				hit_queue_full = true
+				break
+			}
+			assert false, 'unexpected stdin write error: ${err.msg()}'
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	assert hit_queue_full, 'expected StdinQueueFullError when child never reads stdin'
+	assert (time.now() - t_fill).milliseconds() < 3000
+
+	// write_stdin_with_timeout returns StdinWriteTimeoutError after deadline.
+	t_to := time.now()
+	mut hit_timeout := false
+	mgr.write_stdin_with_timeout(stalled_id, chunk_16k, 75) or {
+		if err is StdinWriteTimeoutError {
+			hit_timeout = true
+		}
+	}
+	to_ms := (time.now() - t_to).milliseconds()
+	assert hit_timeout, 'expected StdinWriteTimeoutError on full queue'
+	assert to_ms >= 50 && to_ms < 2000, 'unexpected timeout elapsed: ${to_ms}ms'
+
+	// Unrelated sidecar command executes cleanly while stalled_id has a full stdin queue.
+	other_col := &StreamCollector{}
+	other_id := mgr.spawn_streaming('echo', SidecarRunOptions{}, fn [other_col] (ev SidecarStreamEvent) {
+		if ev.kind == .stdout {
+			mut c := unsafe { other_col }
+			c.mu.lock()
+			defer { c.mu.unlock() }
+			c.stdout_buf << ev.chunk
+		}
+	})!
+	assert mgr.write_stdin(other_id, 'unrelated-ok'.bytes())! == 12
+	mgr.close_stdin(other_id)!
+	other_res := mgr.wait_run(other_id)!
+	assert other_res.exit_code == 0
+	assert other_col.stdout_buf.bytestr() == 'OUT:unrelated-ok'
+
+	// close_stdin_immediate does not block even while writer is stalled on pipe.
+	t_imm := time.now()
+	mgr.close_stdin_immediate(stalled_id)!
+	assert (time.now() - t_imm).milliseconds() < 500
+	assert mgr.cancel_run(stalled_id)
+	stalled_res := mgr.wait_run(stalled_id)!
+	assert stalled_res.cancelled
+
+	// 3. cancel_run cancels a second stalled run with a full queue promptly.
+	stalled2 := mgr.spawn_streaming('sleeper', SidecarRunOptions{
+		max_stdin_queue_bytes: 32768
+	}, unsafe { nil })!
+	for _ in 0 .. 128 {
+		mgr.write_stdin(stalled2, chunk_16k) or { break }
+		time.sleep(2 * time.millisecond)
+	}
+	t_can := time.now()
+	assert mgr.cancel_run(stalled2)
+	assert (time.now() - t_can).milliseconds() < 500
+	stalled2_res := mgr.wait_run(stalled2)!
+	assert stalled2_res.cancelled
+}

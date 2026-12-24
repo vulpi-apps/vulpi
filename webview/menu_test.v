@@ -618,3 +618,87 @@ fn test_menu_in_place_mutations_preserve_tree_and_handle_errors() ! {
 		assert err_count == 4
 	}
 }
+
+fn test_menu_accelerator_mode_about_icon_scale_and_v_action_handler() ! {
+	// #229: AcceleratorMode parsing and MenuItem flattening.
+	assert parse_accelerator_mode('')! == .default
+	assert parse_accelerator_mode('default')! == .default
+	assert parse_accelerator_mode('none')! == .none
+	assert parse_accelerator_mode('off')! == .none
+	assert parse_accelerator_mode('display_only')! == .display_only
+	assert parse_accelerator_mode('display-only')! == .display_only
+
+	mut bad_mode := false
+	parse_accelerator_mode('bogus') or {
+		assert err is InvalidConfigError
+		bad_mode = true
+	}
+	assert bad_mode
+
+	items := [
+		MenuItem{
+			kind:     .submenu
+			label:    'Edit'
+			children: [
+				MenuItem{
+					id:               'undo_display'
+					role:             .undo
+					accelerator_mode: .display_only
+					emit_event_only:  true
+				},
+				MenuItem{
+					id:               'paste_none'
+					role:             .paste
+					accelerator:      'CmdOrCtrl+V'
+					accelerator_mode: .none
+				},
+				MenuItem{
+					id:               'new_window'
+					label:            'New Window'
+					accelerator:      'CmdOrCtrl+N'
+					accelerator_mode: .default
+				},
+			]
+		},
+	]
+	prepared := prepare_menu_owned(items, true)!
+	assert prepared.entries.len == 4
+	assert prepared.entries[1].accelerator_mode == int(AcceleratorMode.display_only)
+	assert prepared.entries[2].accelerator_mode == int(AcceleratorMode.none)
+	// Mode `.none` clears even an explicitly supplied accelerator.
+	assert unsafe { cstring_to_vstring(prepared.entries[2].accelerator) } == ''
+	assert prepared.entries[3].accelerator_mode == int(AcceleratorMode.default)
+	assert unsafe { cstring_to_vstring(prepared.entries[3].accelerator) } == 'CmdOrCtrl+N'
+
+	// Stored-tree mutations preserve accelerator_mode.
+	key := u64(443322)
+	store_menu_tree(key, items)
+	defer { store_menu_tree(key, []MenuItem{}) }
+	updated := mutate_stored_menu_tree(key, 'undo_display', .set_enabled, '', false)!
+	assert updated[0].children[0].accelerator_mode == .display_only
+	assert updated[0].children[1].accelerator_mode == .none
+
+	// #229: About icon target sizing scales down only above 128 px preserving aspect ratio.
+	w1, h1 := compute_about_icon_target_size(64, 32, 128)
+	assert w1 == 64 && h1 == 32
+	w2, h2 := compute_about_icon_target_size(128, 128, 128)
+	assert w2 == 128 && h2 == 128
+	w3, h3 := compute_about_icon_target_size(256, 128, 128)
+	assert w3 == 128 && h3 == 64
+	w4, h4 := compute_about_icon_target_size(100, 400, 128)
+	assert w4 == 32 && h4 == 128
+
+	// #230: V-side menu action callback fires without requiring a webview page round trip.
+	clear_menu_action_callbacks()
+	defer { clear_menu_action_callbacks() }
+	mut fired := []string{}
+	mut fired_ptr := &fired
+	on_menu_action(fn [mut fired_ptr] (id string) {
+		unsafe {
+			*fired_ptr << id
+		}
+	})
+	dispatch_menu_action('new_window')
+	dispatch_menu_action('settings')
+	assert fired == ['new_window', 'settings']
+}

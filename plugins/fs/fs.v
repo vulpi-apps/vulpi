@@ -17,6 +17,22 @@ module fs
 
 import os
 
+// NonRegularFileError is returned when a file read or copy encounters a
+// directory, FIFO (named pipe), Unix socket, or device node instead of a
+// regular file.
+pub struct NonRegularFileError {
+	Error
+pub:
+	path      string
+	file_type string
+	message   string
+}
+
+// msg returns the human-readable non-regular file error message.
+pub fn (e NonRegularFileError) msg() string {
+	return e.message
+}
+
 // FileStat describes metadata for an entry inside a `ScopedFs`.
 pub struct FileStat {
 pub:
@@ -30,6 +46,8 @@ pub:
 	is_link bool
 	// modified_at is the last modification Unix timestamp in seconds.
 	modified_at i64
+	// modified_ms is the last modification Unix timestamp in milliseconds.
+	modified_ms i64
 	// mode is the POSIX permission/mode bits.
 	mode u32
 }
@@ -420,12 +438,13 @@ fn (s ScopedFs) walk_tree(dir_rel string, cur_depth int, max_depth int, max_entr
 			continue
 		}
 		size_u64 := if st.is_dir || st.size <= 0 { u64(0) } else { u64(st.size) }
+		mod_ms := if st.modified_ms != 0 { st.modified_ms } else { st.modified_at * 1000 }
 		nodes << FileTreeNode{
 			path:        child_rel
 			name:        name
 			is_dir:      st.is_dir
 			size:        size_u64
-			modified_ms: st.modified_at * 1000
+			modified_ms: mod_ms
 		}
 		if st.is_dir && cur_depth < max_depth && nodes.len < max_entries {
 			s.walk_tree(child_rel, cur_depth + 1, max_depth, max_entries, mut nodes)!

@@ -12,6 +12,40 @@ import vulpi.plugins.confinement
 // default_max_output_bytes caps cumulative stdout+stderr bytes when omitted (16 MiB).
 pub const default_max_output_bytes = u64(16 * 1024 * 1024)
 
+// default_max_stdin_queue_bytes caps queued per-run stdin bytes when omitted (1 MiB).
+pub const default_max_stdin_queue_bytes = u64(1024 * 1024)
+
+// StdinQueueFullError is returned when a non-blocking `write_stdin` call would
+// exceed the run's bounded `max_stdin_queue_bytes` limit.
+pub struct StdinQueueFullError {
+	Error
+pub:
+	run_id       string
+	queued_bytes u64
+	limit_bytes  u64
+	message      string
+}
+
+// msg returns the human-readable stdin queue full error message.
+pub fn (e StdinQueueFullError) msg() string {
+	return e.message
+}
+
+// StdinWriteTimeoutError is returned when `write_stdin_with_timeout` expires
+// before sufficient queue capacity becomes available.
+pub struct StdinWriteTimeoutError {
+	Error
+pub:
+	run_id     string
+	timeout_ms int
+	message    string
+}
+
+// msg returns the human-readable stdin write timeout error message.
+pub fn (e StdinWriteTimeoutError) msg() string {
+	return e.message
+}
+
 // max_cancel_tombstones bounds the pre-spawn cancellation ring buffer (`KEPT_CANCELS`).
 pub const max_cancel_tombstones = 16
 
@@ -93,6 +127,10 @@ pub:
 	timeout_ms int
 	// max_output_bytes caps cumulative stdout+stderr bytes (0 uses profile/default cap).
 	max_output_bytes u64
+	// max_stdin_queue_bytes caps queued interactive stdin bytes per run
+	// (0 uses `default_max_stdin_queue_bytes`, 1 MiB). Writes that would exceed
+	// this limit fail immediately with `StdinQueueFullError` unless a timeout is supplied.
+	max_stdin_queue_bytes u64
 	// grants optionally verifies `.path_arg` dynamic grants.
 	grants &capabilities.GrantRegistry = unsafe { nil }
 	// window_id identifies the requesting window when querying `grants`.
@@ -167,29 +205,39 @@ pub:
 
 @[heap]
 struct ActiveRun {
-	run_id            string
-	channel_id        string
-	command           string
-	kill_pgid_on_exit bool = true
-	drain_timeout_ms  int  = default_drain_timeout_ms
+	run_id                string
+	channel_id            string
+	command               string
+	kill_pgid_on_exit     bool = true
+	drain_timeout_ms      int  = default_drain_timeout_ms
+	max_stdin_queue_bytes u64  = default_max_stdin_queue_bytes
 mut:
-	child           SpawnedChild
-	max_output      u64
-	stdin_mu        &sync.Mutex = sync.new_mutex()
-	io_mu           &sync.Mutex = sync.new_mutex()
-	reap_mu         &sync.Mutex = sync.new_mutex()
-	stdin_closed    bool
-	exited          bool
-	reaped          bool
-	wait_outcome    ChildWaitOutcome
-	cancelled       bool
-	cancel_flag     i32
-	stop_read_flag  i32
-	timed_out       bool
-	output_exceeded bool
-	bytes_stdout    u64
-	bytes_stderr    u64
-	done_ch         chan SidecarExitResult = chan SidecarExitResult{cap: 1}
+	child                SpawnedChild
+	max_output           u64
+	stdin_mu             &sync.Mutex = sync.new_mutex()
+	io_mu                &sync.Mutex = sync.new_mutex()
+	reap_mu              &sync.Mutex = sync.new_mutex()
+	stdin_queue          [][]u8
+	stdin_queued_bytes   u64
+	stdin_closing        bool
+	stdin_closed         bool
+	stdin_writer_started bool
+	stdin_abort_flag     i32
+	stdin_err            string
+	stdin_wake           chan bool = chan bool{cap: 1}
+	stdin_space_ch       chan bool = chan bool{cap: 1}
+	stdin_writer_done    chan bool = chan bool{cap: 1}
+	exited               bool
+	reaped               bool
+	wait_outcome         ChildWaitOutcome
+	cancelled            bool
+	cancel_flag          i32
+	stop_read_flag       i32
+	timed_out            bool
+	output_exceeded      bool
+	bytes_stdout         u64
+	bytes_stderr         u64
+	done_ch              chan SidecarExitResult = chan SidecarExitResult{cap: 1}
 }
 
 // SidecarManager supervises concurrent, confined, streaming sidecar processes
@@ -486,15 +534,22 @@ pub fn (mut m SidecarManager) spawn_streaming(name string, opts SidecarRunOption
 	} else {
 		default_drain_timeout_ms
 	}
+	max_stdin_q := if opts.max_stdin_queue_bytes > 0 {
+		opts.max_stdin_queue_bytes
+	} else {
+		default_max_stdin_queue_bytes
+	}
 	mut run := &ActiveRun{
-		run_id:            run_id
-		channel_id:        channel_id
-		command:           name
-		kill_pgid_on_exit: opts.kill_pgid_on_exit
-		drain_timeout_ms:  drain_ms
-		child:             child
-		max_output:        max_out
-		stdin_closed:      opts.close_stdin_on_spawn
+		run_id:                run_id
+		channel_id:            channel_id
+		command:               name
+		kill_pgid_on_exit:     opts.kill_pgid_on_exit
+		drain_timeout_ms:      drain_ms
+		max_stdin_queue_bytes: max_stdin_q
+		child:                 child
+		max_output:            max_out
+		stdin_closing:         opts.close_stdin_on_spawn
+		stdin_closed:          opts.close_stdin_on_spawn
 	}
 	if opts.close_stdin_on_spawn {
 		platform_close_stdin(mut run.child)
@@ -576,10 +631,85 @@ fn build_clean_env_with_overrides(profile SidecarProfile, env_override map[strin
 }
 
 fn write_pipe_cancellable(child &SpawnedChild, data []u8, cancelled &i32) !int {
-	$if linux || macos {
+	$if linux || macos || windows {
 		return platform_write_pipe_cancellable(child, data, cancelled)
 	} $else {
 		return platform_write_pipe(child, data)
+	}
+}
+
+fn signal_chan_nb(ch chan bool) {
+	select {
+		ch <- true {
+		}
+		else {
+		}
+	}
+}
+
+// stdin_writer_loop drains a run's bounded stdin queue in FIFO order onto the
+// child's non-blocking/overlapped stdin pipe and closes the pipe once drained
+// (after `close_stdin`) or immediately on abort/cancel/exit.
+fn stdin_writer_loop(mut run ActiveRun) {
+	defer {
+		run.stdin_mu.lock()
+		if !run.stdin_closed {
+			run.stdin_closed = true
+			platform_close_stdin(mut run.child)
+		}
+		run.stdin_queue.clear()
+		run.stdin_queued_bytes = 0
+		run.stdin_mu.unlock()
+		signal_chan_nb(run.stdin_space_ch)
+		run.stdin_writer_done <- true
+	}
+	for {
+		run.stdin_mu.lock()
+		if run.stdin_abort_flag != 0 || run.cancel_flag != 0 || run.exited {
+			run.stdin_mu.unlock()
+			return
+		}
+		if run.stdin_queue.len == 0 {
+			if run.stdin_closing {
+				run.stdin_mu.unlock()
+				return
+			}
+			run.stdin_mu.unlock()
+			_ = <-run.stdin_wake
+			continue
+		}
+		chunk := run.stdin_queue[0]
+		run.stdin_queue.delete(0)
+		run.stdin_mu.unlock()
+
+		mut off := 0
+		for off < chunk.len {
+			if run.stdin_abort_flag != 0 || run.cancel_flag != 0 {
+				return
+			}
+			end := if off + 16384 < chunk.len { off + 16384 } else { chunk.len }
+			slice := chunk[off..end]
+			written := write_pipe_cancellable(&run.child, slice, &run.stdin_abort_flag) or {
+				run.stdin_mu.lock()
+				if run.stdin_err == '' {
+					run.stdin_err = err.msg()
+				}
+				run.stdin_mu.unlock()
+				return
+			}
+			if written <= 0 {
+				break
+			}
+			off += written
+			run.stdin_mu.lock()
+			if run.stdin_queued_bytes >= u64(written) {
+				run.stdin_queued_bytes -= u64(written)
+			} else {
+				run.stdin_queued_bytes = 0
+			}
+			run.stdin_mu.unlock()
+			signal_chan_nb(run.stdin_space_ch)
+		}
 	}
 }
 
@@ -999,10 +1129,21 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 		}
 	}
 
+	run.stdin_abort_flag = 1
 	run.stdin_mu.lock()
 	run.exited = true
-	platform_close_stdin(mut run.child)
+	run.stdin_closing = true
+	writer_running := run.stdin_writer_started
+	if !writer_running && !run.stdin_closed {
+		run.stdin_closed = true
+		platform_close_stdin(mut run.child)
+	}
 	run.stdin_mu.unlock()
+	signal_chan_nb(run.stdin_wake)
+	signal_chan_nb(run.stdin_space_ch)
+	if writer_running {
+		_ = <-run.stdin_writer_done
+	}
 
 	run.io_mu.lock()
 	was_cancelled := run.cancelled
@@ -1106,8 +1247,19 @@ fn supervise_sidecar_run(mut m SidecarManager, mut run ActiveRun, timeout_ms int
 	run.done_ch <- final_res
 }
 
-// write_stdin writes raw bytes to an active sidecar's standard input pipe.
+// write_stdin enqueues raw bytes into an active sidecar's bounded stdin queue
+// without blocking the caller on pipe backpressure. Returns `StdinQueueFullError`
+// immediately when adding `data` would exceed `max_stdin_queue_bytes`.
+// Queued chunks are delivered strictly in FIFO order by the run's writer goroutine.
 pub fn (mut m SidecarManager) write_stdin(run_id string, data []u8) !int {
+	return m.write_stdin_with_timeout(run_id, data, 0)
+}
+
+// write_stdin_with_timeout enqueues raw bytes into an active sidecar's bounded
+// stdin queue, waiting up to `timeout_ms` milliseconds for queue space when full
+// (`timeout_ms <= 0` fails immediately with `StdinQueueFullError`).
+// Returns `StdinWriteTimeoutError` if the deadline expires before space frees.
+pub fn (mut m SidecarManager) write_stdin_with_timeout(run_id string, data []u8, timeout_ms int) !int {
 	m.mu.lock()
 	mut run := m.active[run_id] or {
 		m.mu.unlock()
@@ -1115,15 +1267,101 @@ pub fn (mut m SidecarManager) write_stdin(run_id string, data []u8) !int {
 	}
 	m.mu.unlock()
 
-	run.stdin_mu.lock()
-	defer { run.stdin_mu.unlock() }
-	if run.exited || run.stdin_closed || run.cancel_flag != 0 {
-		return error('vulpi.plugins.sidecar: stdin is already closed for "${run_id}"')
+	if data.len == 0 {
+		run.stdin_mu.lock()
+		defer { run.stdin_mu.unlock() }
+		if run.exited || run.stdin_closing || run.stdin_closed || run.cancel_flag != 0
+			|| run.stdin_abort_flag != 0 {
+			return error('vulpi.plugins.sidecar: stdin is already closed for "${run_id}"')
+		}
+		if run.stdin_err != '' {
+			return error(run.stdin_err)
+		}
+		return 0
 	}
-	return write_pipe_cancellable(&run.child, data, &run.cancel_flag)
+
+	need := u64(data.len)
+	deadline := if timeout_ms > 0 {
+		time.now().add(i64(timeout_ms) * time.millisecond)
+	} else {
+		time.Time{}
+	}
+
+	for {
+		run.stdin_mu.lock()
+		if run.exited || run.stdin_closing || run.stdin_closed || run.cancel_flag != 0
+			|| run.stdin_abort_flag != 0 {
+			err_detail := run.stdin_err
+			run.stdin_mu.unlock()
+			if err_detail != '' {
+				return error(err_detail)
+			}
+			return error('vulpi.plugins.sidecar: stdin is already closed for "${run_id}"')
+		}
+		if run.stdin_err != '' {
+			err_detail := run.stdin_err
+			run.stdin_mu.unlock()
+			return error(err_detail)
+		}
+		if need > run.max_stdin_queue_bytes {
+			queued := run.stdin_queued_bytes
+			limit := run.max_stdin_queue_bytes
+			run.stdin_mu.unlock()
+			return StdinQueueFullError{
+				run_id:       run_id
+				queued_bytes: queued
+				limit_bytes:  limit
+				message:      'vulpi.plugins.sidecar: stdin queue full for "${run_id}" (${need} bytes exceeds limit ${limit})'
+			}
+		}
+		if run.stdin_queued_bytes + need <= run.max_stdin_queue_bytes {
+			run.stdin_queue << data.clone()
+			run.stdin_queued_bytes += need
+			need_start := !run.stdin_writer_started
+			if need_start {
+				run.stdin_writer_started = true
+			}
+			run.stdin_mu.unlock()
+			if need_start {
+				spawn stdin_writer_loop(mut run)
+			}
+			signal_chan_nb(run.stdin_wake)
+			return data.len
+		}
+		queued := run.stdin_queued_bytes
+		limit := run.max_stdin_queue_bytes
+		run.stdin_mu.unlock()
+
+		if timeout_ms <= 0 {
+			return StdinQueueFullError{
+				run_id:       run_id
+				queued_bytes: queued
+				limit_bytes:  limit
+				message:      'vulpi.plugins.sidecar: stdin queue full for "${run_id}" (${queued}/${limit} bytes queued)'
+			}
+		}
+		rem := deadline - time.now()
+		if rem <= 0 {
+			return StdinWriteTimeoutError{
+				run_id:     run_id
+				timeout_ms: timeout_ms
+				message:    'vulpi.plugins.sidecar: stdin write timed out after ${timeout_ms}ms for "${run_id}"'
+			}
+		}
+		wait_slice := if rem < 15 * time.millisecond { rem } else { 15 * time.millisecond }
+		select {
+			_ := <-run.stdin_space_ch {
+			}
+			wait_slice {
+			}
+		}
+	}
+	return data.len
 }
 
-// close_stdin closes an active sidecar's standard input pipe so EOF is delivered.
+// close_stdin marks an active sidecar's stdin for graceful EOF: any bytes
+// already accepted into the stdin queue are flushed in order before the pipe
+// is closed, while future `write_stdin` calls are rejected immediately.
 pub fn (mut m SidecarManager) close_stdin(run_id string) ! {
 	m.mu.lock()
 	mut run := m.active[run_id] or {
@@ -1133,9 +1371,40 @@ pub fn (mut m SidecarManager) close_stdin(run_id string) ! {
 	m.mu.unlock()
 
 	run.stdin_mu.lock()
-	defer { run.stdin_mu.unlock() }
-	run.stdin_closed = true
-	platform_close_stdin(mut run.child)
+	run.stdin_closing = true
+	writer_running := run.stdin_writer_started
+	if !writer_running && !run.stdin_closed {
+		run.stdin_closed = true
+		platform_close_stdin(mut run.child)
+	}
+	run.stdin_mu.unlock()
+	signal_chan_nb(run.stdin_wake)
+	signal_chan_nb(run.stdin_space_ch)
+}
+
+// close_stdin_immediate discards any queued stdin bytes, interrupts an
+// in-progress blocked pipe write, and closes the child's stdin pipe promptly.
+pub fn (mut m SidecarManager) close_stdin_immediate(run_id string) ! {
+	m.mu.lock()
+	mut run := m.active[run_id] or {
+		m.mu.unlock()
+		return error('vulpi.plugins.sidecar: unknown or finished run_id "${run_id}"')
+	}
+	m.mu.unlock()
+
+	run.stdin_abort_flag = 1
+	run.stdin_mu.lock()
+	run.stdin_closing = true
+	run.stdin_queue.clear()
+	run.stdin_queued_bytes = 0
+	writer_running := run.stdin_writer_started
+	if !writer_running && !run.stdin_closed {
+		run.stdin_closed = true
+		platform_close_stdin(mut run.child)
+	}
+	run.stdin_mu.unlock()
+	signal_chan_nb(run.stdin_wake)
+	signal_chan_nb(run.stdin_space_ch)
 }
 
 // cancel_run terminates an active sidecar process tree (pgid / Job Object) or
@@ -1152,14 +1421,22 @@ pub fn (mut m SidecarManager) cancel_run(run_id string) bool {
 		run.cancelled = true
 		run.io_mu.unlock()
 		// CONF-8: Signal cancellation and terminate the child tree BEFORE acquiring
-		// `stdin_mu`, so a blocked `write_stdin` wakes immediately without deadlock.
+		// `stdin_mu`, so any blocked stdin writer or timeout waiter wakes immediately.
 		run.cancel_flag = 1
+		run.stdin_abort_flag = 1
 		terminate_run_tree(mut run)
 
 		run.stdin_mu.lock()
-		run.stdin_closed = true
-		platform_close_stdin(mut run.child)
+		run.stdin_closing = true
+		run.stdin_queue.clear()
+		run.stdin_queued_bytes = 0
+		if !run.stdin_writer_started && !run.stdin_closed {
+			run.stdin_closed = true
+			platform_close_stdin(mut run.child)
+		}
 		run.stdin_mu.unlock()
+		signal_chan_nb(run.stdin_wake)
+		signal_chan_nb(run.stdin_space_ch)
 		return true
 	}
 	if id in m.reserved {

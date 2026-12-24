@@ -175,6 +175,7 @@ fn content_uri_stat(uri string) !FileStat {
 			is_file:     is_dir == 0
 			is_link:     false
 			modified_at: mod_sec
+			modified_ms: mod_sec * 1000
 			mode:        if is_dir != 0 { u32(0o700) } else { u32(0o600) }
 		}
 	} $else {

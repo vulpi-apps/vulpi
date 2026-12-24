@@ -23,6 +23,7 @@ $if linux || darwin || windows || android || ios {
 	fn C.vulpi_notification_show_with_app(id &char, title &char, body &char, action_label &char, app_name &char) voidptr
 	fn C.vulpi_notification_set_activated_cb(cb voidptr)
 	fn C.vulpi_notification_set_closed_cb(cb voidptr)
+	fn C.vulpi_notification_set_state_cb(cb voidptr)
 	fn C.vulpi_notification_set_focus_window(win voidptr)
 	fn C.vulpi_notification_set_app_name(app_name &char)
 	fn C.vulpi_notification_get_app_name(buf &char, cap i32)
@@ -30,7 +31,7 @@ $if linux || darwin || windows || android || ios {
 	fn C.vulpi_notification_error(handle voidptr) &char
 	fn C.vulpi_notification_close(handle voidptr)
 
-	fn on_native_notification_activated(c_id &char, c_action &char, c_token &char) {
+	fn on_native_notification_activated(c_id &char, c_action &char, c_token &char, already_focused i32) {
 		unsafe {
 			id := if c_id != nil { c_id.vstring().clone() } else { '' }
 			action := if c_action != nil { c_action.vstring().clone() } else { 'default' }
@@ -39,6 +40,7 @@ $if linux || darwin || windows || android || ios {
 				id:               id
 				action:           action
 				activation_token: token
+				already_focused:  already_focused != 0
 			})
 		}
 	}
@@ -49,6 +51,19 @@ $if linux || darwin || windows || android || ios {
 			dispatch_notification_closed(NotificationClosedEvent{
 				id:     id
 				reason: reason
+			})
+		}
+	}
+
+	fn on_native_notification_state(c_id &char, state_code i32, c_err &char) {
+		unsafe {
+			id := if c_id != nil { c_id.vstring().clone() } else { '' }
+			err_msg := if c_err != nil { c_err.vstring().clone() } else { '' }
+			state_name := if state_code == 1 { 'submitted' } else { 'failed' }
+			dispatch_notification_state(NotificationStateEvent{
+				id:            id
+				state:         state_name
+				error_message: err_msg
 			})
 		}
 	}
@@ -72,6 +87,7 @@ $if linux || darwin || windows || android || ios {
 	fn native_notification_show(opts NotificationOptions) !NotificationTicket {
 		C.vulpi_notification_set_activated_cb(voidptr(on_native_notification_activated))
 		C.vulpi_notification_set_closed_cb(voidptr(on_native_notification_closed))
+		C.vulpi_notification_set_state_cb(voidptr(on_native_notification_state))
 		id := next_notification_id(opts.id)
 		app := opts.app_name.trim_space()
 		handle := C.vulpi_notification_show_with_app(id.str, opts.title.str, opts.body.str,

@@ -284,3 +284,62 @@ fn test_content_uri_and_file_uri_grants() ! {
 	assert loaded == 1
 	assert reg2.check(doc_uri, .write, 'main')
 }
+
+// test_native_picker_and_drop_preserve_spaces_and_literal_percent2e verifies #232:
+// real OS paths with trailing spaces or literal `%2e%2e%2f` sequences are accepted
+// from native pickers/drops while page-supplied traversal remains strictly denied.
+fn test_native_picker_and_drop_preserve_spaces_and_literal_percent2e() ! {
+	tmp_dir := os.join_path(os.temp_dir(), 'vulpi_grants_232_${os.getpid()}')
+	os.rmdir_all(tmp_dir) or {}
+	os.mkdir_all(tmp_dir)!
+	defer { os.rmdir_all(tmp_dir) or {} }
+
+	mut reg := new_grant_registry()
+
+	// 1. Literal `%2e%2e%2f` filename granted via native dialog and drop.
+	pct_file := os.join_path(tmp_dir, 'report%2e%2e%2fv1.txt')
+	os.write_file(pct_file, 'literal-percent')!
+	issued_pct := reg.grant_dialog_paths([pct_file], .read, 'main', true)!
+	assert issued_pct.len == 1
+	assert issued_pct[0].native_path
+	assert reg.check(pct_file, .read, 'main')
+	assert !reg.check(os.join_path(tmp_dir, '../v1.txt'), .read, 'main')
+
+	// 2. Filename with trailing space (POSIX; Windows strips trailing spaces on NTFS).
+	$if !windows {
+		space_file := os.join_path(tmp_dir, 'notes ')
+		os.write_file(space_file, 'trailing-space')!
+		issued_space := reg.grant_dropped_paths([space_file], 'main', true)!
+		assert issued_space.len == 1
+		assert issued_space[0].path.ends_with('notes ')
+		assert reg.check(space_file, .read, 'main')
+		// Must not match the different filename without the trailing space.
+		assert !reg.check(os.join_path(tmp_dir, 'notes'), .read, 'main')
+
+		// Persistence preserves native_path flag and trailing spaces / literal %2e.
+		store_file := os.join_path(tmp_dir, 'native_grants.json')
+		reg.save_persistent(store_file)!
+		mut reg2 := new_grant_registry()
+		loaded := reg2.load_persistent(store_file)!
+		assert loaded == 2
+		assert reg2.check(pct_file, .read, 'main')
+		assert reg2.check(space_file, .read, 'main')
+		assert !reg2.check(os.join_path(tmp_dir, 'notes'), .read, 'main')
+		assert reg2.revoke(space_file)
+		assert !reg2.check(space_file, .read, 'main')
+	}
+
+	// 3. Page-supplied percent-encoded and literal traversal remain strictly rejected.
+	mut page_pct_rejected := false
+	reg.grant(GrantRequest{
+		path:       '${tmp_dir}/%2e%2e/secret.txt'
+		mode:       .read
+		webview_id: 'main'
+	}) or { page_pct_rejected = true }
+	assert page_pct_rejected
+
+	// Even when a directory is natively granted, traversal inside it is rejected.
+	_ := reg.grant_dialog_paths([tmp_dir], .read, 'main', false)!
+	assert !reg.check('${tmp_dir}/%2e%2e/secret.txt', .read, 'main')
+	assert !reg.check('${tmp_dir}/../secret.txt', .read, 'main')
+}

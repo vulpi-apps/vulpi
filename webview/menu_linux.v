@@ -3,6 +3,9 @@ module webview
 // vulpi_gtk_menu_set_check_cb registers the C->V callback for native check-item toggles.
 fn C.vulpi_gtk_menu_set_check_cb(cb voidptr)
 
+// vulpi_gtk_menu_set_action_cb registers the C->V callback for native menu activations.
+fn C.vulpi_gtk_menu_set_action_cb(cb voidptr)
+
 // vulpi_gtk_menu_popup_at displays a GTK context menu at optional coordinates
 // and evaluates `closed_script` when the popup closes.
 fn C.vulpi_gtk_menu_popup_at(window voidptr, view voidptr, entries voidptr, count i32, has_x i32, x f64, has_y i32, y f64, closed_script &char) i32
@@ -28,6 +31,16 @@ fn on_linux_menu_check_toggle(ctx voidptr, c_id &char, checked i32) {
 	store_menu_tree(u64(ctx), updated)
 }
 
+fn on_linux_menu_action(_ctx voidptr, c_id &char) {
+	if c_id == unsafe { nil } {
+		return
+	}
+	id := unsafe { c_id.vstring().clone() }
+	if id != '' {
+		dispatch_menu_action(id)
+	}
+}
+
 // set_menu replaces the native menu bar; an empty tree clears it.
 // Main thread only.
 pub fn (wv LinuxWebView) set_menu(items []MenuItem) ! {
@@ -40,6 +53,7 @@ pub fn (wv LinuxWebView) set_menu(items []MenuItem) ! {
 	}
 	unsafe {
 		C.vulpi_gtk_menu_set_check_cb(voidptr(on_linux_menu_check_toggle))
+		C.vulpi_gtk_menu_set_action_cb(voidptr(on_linux_menu_action))
 		if C.vulpi_gtk_menu_set(wv.window, wv.view, prepared.entries.data, i32(prepared.entries.len)) == 0 {
 			return BackendError{
 				message: 'webview: native menu installation failed'

@@ -11,6 +11,7 @@ import os
 #include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
+#include "@VMODROOT/fs/fs_nix_native.h"
 
 fn C.openat(dirfd i32, pathname &char, flags i32, ...int) i32
 fn C.mkdirat(dirfd i32, pathname &char, mode u32) i32
@@ -25,6 +26,25 @@ fn C.dup(fd i32) i32
 fn C.fsync(fd i32) i32
 fn C.renameat(olddirfd i32, oldpath &char, newdirfd i32, newpath &char) i32
 fn C.fchmod(fd i32, mode u32) i32
+fn C.vulpi_fs_stat_mtime_ms(st &C.stat) i64
+fn C.vulpi_fs_stat_ftype(st &C.stat) i32
+fn C.vulpi_fs_clear_nonblock(fd i32) i32
+
+fn non_regular_file_error(orig_path string, ftype i32) IError {
+	kind, detail := match ftype {
+		2 { 'directory', 'is a directory' }
+		3 { 'fifo', 'is a named pipe (FIFO), not a regular file' }
+		4 { 'socket', 'is a socket, not a regular file' }
+		5 { 'char_device', 'is a character device, not a regular file' }
+		6 { 'block_device', 'is a block device, not a regular file' }
+		else { 'special', 'is not a regular file' }
+	}
+	return NonRegularFileError{
+		path:      orig_path
+		file_type: kind
+		message:   'vulpi.plugins.fs: "${orig_path}" ${detail}'
+	}
+}
 
 const max_symlink_hops = 40
 
@@ -182,10 +202,13 @@ fn open_parent_dir_fd(root_fd i32, resolved_root string, initial_parts []string,
 	return error('vulpi.plugins.fs: unreachable')
 }
 
-// nix_open_file_for_read opens a file inside `root` for reading with `O_NOFOLLOW`.
+// nix_open_file_for_read opens a regular file inside `root` for reading with
+// `O_NOFOLLOW | O_NONBLOCK`, verifies `S_ISREG` via `fstat` so FIFOs, sockets,
+// devices, and directories fail immediately with `NonRegularFileError`, and
+// clears `O_NONBLOCK` before returning the descriptor.
 fn nix_open_file_for_read(root string, cleaned string, orig_path string) !i32 {
 	if cleaned == '' {
-		return error('vulpi.plugins.fs: cannot read root directory')
+		return non_regular_file_error(orig_path, 2)
 	}
 	root_fd, resolved_root := open_root_fd(root)!
 	defer { C.close(root_fd) }
@@ -194,13 +217,24 @@ fn nix_open_file_for_read(root string, cleaned string, orig_path string) !i32 {
 	for {
 		parent_fd, leaf, parent_parts, _ := open_parent_dir_fd(root_fd, resolved_root,
 			parts, orig_path, false)!
-		fd := C.openat(parent_fd, &char(leaf.str), C.O_RDONLY | C.O_NOFOLLOW | C.O_CLOEXEC)
+		fd := C.openat(parent_fd, &char(leaf.str), C.O_RDONLY | C.O_NOFOLLOW | C.O_CLOEXEC | C.O_NONBLOCK)
 		if fd >= 0 {
 			C.close(parent_fd)
 			mut st := C.stat{}
-			if C.fstat(fd, &st) == 0 && (u32(st.st_mode) & u32(C.S_IFMT)) == u32(C.S_IFDIR) {
+			if C.fstat(fd, &st) != 0 {
+				err_no := int(C.errno)
 				C.close(fd)
-				return error('vulpi.plugins.fs: "${orig_path}" is a directory')
+				return error('vulpi.plugins.fs: fstat failed for "${orig_path}": ${os.posix_get_error_msg(err_no)}')
+			}
+			ft := C.vulpi_fs_stat_ftype(&st)
+			if ft != 1 {
+				C.close(fd)
+				return non_regular_file_error(orig_path, ft)
+			}
+			if C.vulpi_fs_clear_nonblock(fd) != 0 {
+				err_no := int(C.errno)
+				C.close(fd)
+				return error('vulpi.plugins.fs: fcntl failed for "${orig_path}": ${os.posix_get_error_msg(err_no)}')
 			}
 			return fd
 		}
@@ -218,13 +252,23 @@ fn nix_open_file_for_read(root string, cleaned string, orig_path string) !i32 {
 			parts = resolve_symlink_in_root(resolved_root, parent_parts, target, orig_path)!
 			continue
 		}
+		mut st := C.stat{}
+		if C.fstatat(parent_fd, &char(leaf.str), &st, C.AT_SYMLINK_NOFOLLOW) == 0 {
+			ft := C.vulpi_fs_stat_ftype(&st)
+			if ft != 1 && ft != 7 {
+				C.close(parent_fd)
+				return non_regular_file_error(orig_path, ft)
+			}
+		}
 		C.close(parent_fd)
 		return error('vulpi.plugins.fs: cannot open "${orig_path}": ${os.posix_get_error_msg(err_no)}')
 	}
 	return error('vulpi.plugins.fs: unreachable')
 }
 
-// nix_open_file_for_write opens or creates a file inside `root` for writing with `O_NOFOLLOW`.
+// nix_open_file_for_write opens or creates a regular file inside `root` for
+// writing with `O_NOFOLLOW | O_NONBLOCK`, rejecting FIFOs, sockets, devices,
+// and directories before truncating and clearing `O_NONBLOCK`.
 fn nix_open_file_for_write(root string, cleaned string, orig_path string) !i32 {
 	os.mkdir_all(root)!
 	root_fd, resolved_root := open_root_fd(root)!
@@ -234,10 +278,31 @@ fn nix_open_file_for_write(root string, cleaned string, orig_path string) !i32 {
 	for {
 		parent_fd, leaf, parent_parts, _ := open_parent_dir_fd(root_fd, resolved_root,
 			parts, orig_path, true)!
-		fd := C.openat(parent_fd, &char(leaf.str), C.O_WRONLY | C.O_CREAT | C.O_TRUNC | C.O_NOFOLLOW | C.O_CLOEXEC,
+		fd := C.openat(parent_fd, &char(leaf.str), C.O_WRONLY | C.O_CREAT | C.O_NOFOLLOW | C.O_CLOEXEC | C.O_NONBLOCK,
 			0o644)
 		if fd >= 0 {
 			C.close(parent_fd)
+			mut st := C.stat{}
+			if C.fstat(fd, &st) != 0 {
+				err_no := int(C.errno)
+				C.close(fd)
+				return error('vulpi.plugins.fs: fstat failed for "${orig_path}": ${os.posix_get_error_msg(err_no)}')
+			}
+			ft := C.vulpi_fs_stat_ftype(&st)
+			if ft != 1 {
+				C.close(fd)
+				return non_regular_file_error(orig_path, ft)
+			}
+			if C.ftruncate(fd, 0) != 0 {
+				err_no := int(C.errno)
+				C.close(fd)
+				return error('vulpi.plugins.fs: truncate failed for "${orig_path}": ${os.posix_get_error_msg(err_no)}')
+			}
+			if C.vulpi_fs_clear_nonblock(fd) != 0 {
+				err_no := int(C.errno)
+				C.close(fd)
+				return error('vulpi.plugins.fs: fcntl failed for "${orig_path}": ${os.posix_get_error_msg(err_no)}')
+			}
 			return fd
 		}
 		err_no := int(C.errno)
@@ -253,6 +318,14 @@ fn nix_open_file_for_write(root string, cleaned string, orig_path string) !i32 {
 			}
 			parts = resolve_symlink_in_root(resolved_root, parent_parts, target, orig_path)!
 			continue
+		}
+		mut st := C.stat{}
+		if C.fstatat(parent_fd, &char(leaf.str), &st, C.AT_SYMLINK_NOFOLLOW) == 0 {
+			ft := C.vulpi_fs_stat_ftype(&st)
+			if ft != 1 && ft != 7 {
+				C.close(parent_fd)
+				return non_regular_file_error(orig_path, ft)
+			}
 		}
 		C.close(parent_fd)
 		return error('vulpi.plugins.fs: cannot open "${orig_path}" for write: ${os.posix_get_error_msg(err_no)}')
@@ -575,6 +648,7 @@ fn stat_from_c(st C.stat, saw_link bool) FileStat {
 		is_file:     ftype == u32(C.S_IFREG)
 		is_link:     saw_link || ftype == u32(C.S_IFLNK)
 		modified_at: i64(st.st_mtime)
+		modified_ms: C.vulpi_fs_stat_mtime_ms(&st)
 		mode:        mode & 0o7777
 	}
 }

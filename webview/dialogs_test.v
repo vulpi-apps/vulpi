@@ -158,5 +158,44 @@ fn test_save_dialog_default_dir_and_test_overrides() {
 		}))
 		hooked := pick_path(DialogOptions{ kind: .save_file, default_name: 'clip.wav' })!
 		assert hooked.path == '/tmp/hook-clip.wav'
+
+		// #232: default_path with filename splits into folder + default_name for save dialogs.
+		set_dialog_test_hook(DialogTestHook(fn (opts DialogOptions) !DialogResult {
+			return DialogResult{
+				path:  '${opts.default_path}|${opts.default_name}'
+				paths: ['${opts.default_path}|${opts.default_name}']
+			}
+		}))
+		split_res := pick_path(DialogOptions{
+			kind:         .save_file
+			default_path: '/tmp/report.pdf'
+		})!
+		assert split_res.path == '/tmp|report.pdf'
+
+		// Explicit default_name is preserved while default_path directory is extracted.
+		explicit_res := pick_path(DialogOptions{
+			kind:         .save_file
+			default_path: '/tmp/other.pdf'
+			default_name: 'custom.pdf'
+		})!
+		assert explicit_res.path == '/tmp|custom.pdf'
 	}
+
+	// Pure cross-platform save path splitting (POSIX and Windows paths).
+	d1, n1 := resolve_save_dialog_target('/tmp/report.pdf', '', false)
+	assert d1 == '/tmp' && n1 == 'report.pdf'
+	d2, n2 := resolve_save_dialog_target('/tmp/report.pdf', 'override.pdf', false)
+	assert d2 == '/tmp' && n2 == 'override.pdf'
+	d3, n3 := resolve_save_dialog_target('/tmp', '', true)
+	assert d3 == '/tmp' && n3 == ''
+	d4, n4 := resolve_save_dialog_target('/tmp/', '', false)
+	assert d4 == '/tmp/' && n4 == ''
+	d5, n5 := resolve_save_dialog_target('C:\\Users\\Alice\\report.pdf', '', false)
+	assert d5 == 'C:\\Users\\Alice' && n5 == 'report.pdf'
+	d6, n6 := resolve_save_dialog_target('C:\\report.pdf', '', false)
+	assert d6 == 'C:\\' && n6 == 'report.pdf'
+	d7, n7 := resolve_save_dialog_target('/report.pdf', '', false)
+	assert d7 == '/' && n7 == 'report.pdf'
+	d8, n8 := resolve_save_dialog_target('report.pdf', '', false)
+	assert d8 == '' && n8 == 'report.pdf'
 }

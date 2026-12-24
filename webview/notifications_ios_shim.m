@@ -11,11 +11,13 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef void (*VulpiIosNotifActivatedFn)(const char *id, const char *action, const char *token);
+typedef void (*VulpiIosNotifActivatedFn)(const char *id, const char *action, const char *token, int already_focused);
 typedef void (*VulpiIosNotifClosedFn)(const char *id, unsigned int reason);
+typedef void (*VulpiIosNotifStateFn)(const char *id, int state, const char *error_msg);
 
 static VulpiIosNotifActivatedFn g_ios_notif_cb = NULL;
 static VulpiIosNotifClosedFn g_ios_notif_closed_cb = NULL;
+static VulpiIosNotifStateFn g_ios_notif_state_cb = NULL;
 static char g_ios_notif_app_name[128] = "Vulpi";
 static char g_ios_notif_click_actions[256] = "default";
 
@@ -25,6 +27,23 @@ void vulpi_notification_set_activated_cb(void *cb) {
 
 void vulpi_notification_set_closed_cb(void *cb) {
 	g_ios_notif_closed_cb = (VulpiIosNotifClosedFn)cb;
+}
+
+void vulpi_notification_set_state_cb(void *cb) {
+	g_ios_notif_state_cb = (VulpiIosNotifStateFn)cb;
+}
+
+static void vulpi_ios_emit_state_async(NSString *ident, int state, NSString *errMsg) {
+	if (g_ios_notif_state_cb == NULL) return;
+	NSString *idCopy = [(ident ?: @"") copy];
+	NSString *errCopy = [(errMsg ?: @"") copy];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (g_ios_notif_state_cb != NULL) {
+			g_ios_notif_state_cb([idCopy UTF8String] ?: "", state, [errCopy UTF8String] ?: "");
+		}
+		[idCopy release];
+		[errCopy release];
+	});
 }
 
 void vulpi_notification_set_focus_window(void *win) {
@@ -101,7 +120,7 @@ void vulpi_notification_get_app_name(char *buf, int cap) {
 		const char *filterStr = [filterCopy UTF8String] ?: "default";
 		if (vulpi_ios_notif_action_matches(filterStr, actStr)) {
 			if (g_ios_notif_cb != NULL) {
-				g_ios_notif_cb([identCopy UTF8String] ?: "", actStr, "");
+				g_ios_notif_cb([identCopy UTF8String] ?: "", actStr, "", 0);
 			}
 		}
 		[identCopy release];
@@ -178,21 +197,29 @@ void *vulpi_notification_show_ex(const char *id, const char *title, const char *
 			[job release];
 			return NULL;
 		}
+		NSString *reqIdCopy = [reqId copy];
 		[center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge)
 		                      completionHandler:^(BOOL granted, NSError *error) {
 			if (!granted || error != nil) {
-				job.errorMessage = error != nil ? error.localizedDescription : @"notification authorization denied";
+				NSString *errText = error != nil ? error.localizedDescription : @"notification authorization denied";
+				job.errorMessage = errText;
 				job.submissionState = -1;
+				vulpi_ios_emit_state_async(reqIdCopy, -1, errText);
+				[reqIdCopy release];
 				return;
 			}
 			[center addNotificationRequest:request withCompletionHandler:^(NSError *submitError) {
 				if (submitError != nil) {
-					job.errorMessage = submitError.localizedDescription ?: @"notification submission failed";
+					NSString *errText = submitError.localizedDescription ?: @"notification submission failed";
+					job.errorMessage = errText;
 					job.submissionState = -1;
+					vulpi_ios_emit_state_async(reqIdCopy, -1, errText);
 				} else {
 					job.errorMessage = @"";
 					job.submissionState = 1;
+					vulpi_ios_emit_state_async(reqIdCopy, 1, @"");
 				}
+				[reqIdCopy release];
 			}];
 		}];
 		return (void *)job;

@@ -9,8 +9,9 @@
 #include <string.h>
 #include "webview_android_jni.h"
 
-typedef void (*VulpiAndroidNotifActivatedFn)(const char *id, const char *action, const char *token);
+typedef void (*VulpiAndroidNotifActivatedFn)(const char *id, const char *action, const char *token, int already_focused);
 typedef void (*VulpiAndroidNotifClosedFn)(const char *id, unsigned int reason);
+typedef void (*VulpiAndroidNotifStateFn)(const char *id, int state, const char *error_msg);
 
 typedef struct VulpiAndroidNotifJob {
 	int state; // 0=pending, 1=submitted, -1=failed
@@ -19,6 +20,7 @@ typedef struct VulpiAndroidNotifJob {
 
 static VulpiAndroidNotifActivatedFn g_android_notif_cb = NULL;
 static VulpiAndroidNotifClosedFn g_android_notif_closed_cb = NULL;
+static VulpiAndroidNotifStateFn g_android_notif_state_cb = NULL;
 static char g_android_notif_app_name[128] = "Vulpi";
 static char g_android_notif_click_actions[256] = "default";
 
@@ -43,7 +45,7 @@ static inline void vulpi_android_notif_dispatch_activated(const char *id, const 
 	if (g_android_notif_cb == NULL) return;
 	const char *act = (action != NULL && action[0] != '\0') ? action : "default";
 	if (vulpi_android_notif_action_matches(g_android_notif_click_actions, act)) {
-		g_android_notif_cb(id != NULL ? id : "", act, "");
+		g_android_notif_cb(id != NULL ? id : "", act, "", 0);
 	}
 }
 
@@ -84,6 +86,10 @@ static inline void vulpi_notification_set_activated_cb(void *cb) {
 
 static inline void vulpi_notification_set_closed_cb(void *cb) {
 	g_android_notif_closed_cb = (VulpiAndroidNotifClosedFn)cb;
+}
+
+static inline void vulpi_notification_set_state_cb(void *cb) {
+	g_android_notif_state_cb = (VulpiAndroidNotifStateFn)cb;
 }
 
 static inline void vulpi_notification_set_focus_window(void *win) {
@@ -159,6 +165,9 @@ static inline void *vulpi_notification_show_with_app(const char *id, const char 
 	if (jtitle != NULL) (*env)->DeleteLocalRef(env, jtitle);
 	if (jid != NULL) (*env)->DeleteLocalRef(env, jid);
 	vulpi_notif_android_release(attached);
+	if (g_android_notif_state_cb != NULL) {
+		g_android_notif_state_cb(id != NULL ? id : "", job->state, job->error_msg);
+	}
 	return (void *)job;
 }
 

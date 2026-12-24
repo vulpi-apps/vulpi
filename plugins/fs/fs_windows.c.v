@@ -13,6 +13,15 @@ const get_file_ex_info_standard = i32(0)
 const movefile_replace_existing = u32(0x1)
 const movefile_write_through = u32(0x8)
 const windows_to_unix_epoch_100ns = u64(116444736000000000)
+const generic_read = u32(0x80000000)
+const file_share_read = u32(0x1)
+const file_share_write = u32(0x2)
+const file_share_delete = u32(0x4)
+const open_existing = u32(3)
+const file_attribute_normal = u32(0x80)
+const file_type_disk = u32(0x0001)
+const file_type_char = u32(0x0002)
+const file_type_pipe = u32(0x0003)
 
 // Win32FileAttributeData mirrors Win32 `WIN32_FILE_ATTRIBUTE_DATA` (36 bytes,
 // nine 32-bit fields, identical ABI on MSVC and MinGW x86_64/arm64).
@@ -31,15 +40,24 @@ struct Win32FileAttributeData {
 fn C.GetFileAttributesW(&u16) u32
 fn C.GetFileAttributesExW(&u16, i32, voidptr) int
 fn C.MoveFileExW(&u16, &u16, u32) int
+fn C.CreateFileW(&u16, u32, u32, voidptr, u32, u32, voidptr) voidptr
+fn C.GetFileType(voidptr) u32
+fn C.ReadFile(voidptr, voidptr, u32, &u32, voidptr) int
+fn C.CloseHandle(voidptr) int
 fn C.GetLastError() u32
 
-// win_filetime_to_unix converts a Win32 `FILETIME` pair to Unix epoch seconds.
-fn win_filetime_to_unix(low u32, high u32) i64 {
+// win_filetime_to_unix_ms converts a Win32 `FILETIME` pair to Unix epoch milliseconds.
+fn win_filetime_to_unix_ms(low u32, high u32) i64 {
 	ticks := (u64(high) << 32) | u64(low)
 	if ticks <= windows_to_unix_epoch_100ns {
 		return 0
 	}
-	return i64((ticks - windows_to_unix_epoch_100ns) / u64(10000000))
+	return i64((ticks - windows_to_unix_epoch_100ns) / u64(10000))
+}
+
+// win_filetime_to_unix converts a Win32 `FILETIME` pair to Unix epoch seconds.
+fn win_filetime_to_unix(low u32, high u32) i64 {
+	return win_filetime_to_unix_ms(low, high) / 1000
 }
 
 // win32_lstat_raw queries `GetFileAttributesExW` directly (without following
@@ -64,12 +82,14 @@ fn win32_lstat_raw(path string) !FileStat {
 	} else {
 		if is_readonly { u32(0o444) } else { u32(0o644) }
 	}
+	mod_ms := win_filetime_to_unix_ms(data.ft_write_low, data.ft_write_high)
 	return FileStat{
 		size:        size
 		is_dir:      is_dir_attr && !is_reparse
 		is_file:     !is_dir_attr && !is_reparse
 		is_link:     is_reparse
-		modified_at: win_filetime_to_unix(data.ft_write_low, data.ft_write_high)
+		modified_at: mod_ms / 1000
+		modified_ms: mod_ms
 		mode:        mode
 	}
 }
@@ -96,10 +116,53 @@ fn resolve_safe_windows(root string, orig_path string) !string {
 	return resolved
 }
 
-// platform_read_bytes reads bytes from `orig_path` on Windows.
+// platform_read_bytes reads bytes from a regular disk file on Windows,
+// rejecting directories, pipes, and character devices with NonRegularFileError.
 fn platform_read_bytes(root string, _cleaned string, orig_path string) ![]u8 {
 	resolved := resolve_safe_windows(root, orig_path)!
-	return os.read_bytes(resolved)!
+	attrs := C.GetFileAttributesW(resolved.to_wide())
+	if attrs != invalid_file_attributes && (attrs & file_attribute_directory) != 0 {
+		return NonRegularFileError{
+			path:      orig_path
+			file_type: 'directory'
+			message:   'vulpi.plugins.fs: "${orig_path}" is a directory'
+		}
+	}
+	h := C.CreateFileW(resolved.to_wide(), generic_read, file_share_read | file_share_write | file_share_delete,
+		unsafe { nil }, open_existing, file_attribute_normal, unsafe { nil })
+	invalid_handle := unsafe { voidptr(-1) }
+	if h == unsafe { nil } || h == invalid_handle {
+		code := C.GetLastError()
+		return error('vulpi.plugins.fs: cannot open "${orig_path}" (win32 error ${code})')
+	}
+	defer { C.CloseHandle(h) }
+	ft := C.GetFileType(h)
+	if ft != file_type_disk {
+		kind, detail := match ft {
+			file_type_pipe { 'fifo', 'is a pipe, not a regular file' }
+			file_type_char { 'char_device', 'is a character device, not a regular file' }
+			else { 'special', 'is not a regular file' }
+		}
+		return NonRegularFileError{
+			path:      orig_path
+			file_type: kind
+			message:   'vulpi.plugins.fs: "${orig_path}" ${detail}'
+		}
+	}
+	mut out := []u8{}
+	mut buf := []u8{len: 16384}
+	for {
+		mut got := u32(0)
+		if C.ReadFile(h, buf.data, u32(buf.len), &got, unsafe { nil }) == 0 {
+			code := C.GetLastError()
+			return error('vulpi.plugins.fs: read failed for "${orig_path}" (win32 error ${code})')
+		}
+		if got == 0 {
+			break
+		}
+		out << buf[..int(got)]
+	}
+	return out
 }
 
 // platform_write_bytes writes bytes to `orig_path` on Windows.
@@ -160,6 +223,7 @@ fn platform_stat(root string, _cleaned string, orig_path string) !FileStat {
 			is_file:     target_stat.is_file
 			is_link:     true
 			modified_at: target_stat.modified_at
+			modified_ms: target_stat.modified_ms
 			mode:        target_stat.mode
 		}
 	}
@@ -195,6 +259,7 @@ fn platform_stat_path(path string) !FileStat {
 			is_file:     target_stat.is_file
 			is_link:     true
 			modified_at: target_stat.modified_at
+			modified_ms: target_stat.modified_ms
 			mode:        target_stat.mode
 		}
 	}

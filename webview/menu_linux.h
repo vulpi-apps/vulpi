@@ -6,9 +6,14 @@
 #include <string.h>
 
 static VulpiMenuCheckToggleFn g_vulpi_menu_check_cb = NULL;
+static VulpiMenuActionFn g_vulpi_menu_action_cb = NULL;
 
 static void vulpi_gtk_menu_set_check_cb(void *cb) {
     g_vulpi_menu_check_cb = (VulpiMenuCheckToggleFn)cb;
+}
+
+static void vulpi_gtk_menu_set_action_cb(void *cb) {
+    g_vulpi_menu_action_cb = (VulpiMenuActionFn)cb;
 }
 
 typedef struct {
@@ -29,6 +34,7 @@ typedef struct {
     int is_check;
     int is_application;
     int emit_event_only;
+    int accel_mode; // 0=default, 1=none, 2=display_only
     guint accel_key;
     GdkModifierType accel_mods;
     GtkWidget *window;
@@ -83,6 +89,37 @@ static void vulpi_gtk_menu_toggled(GtkCheckMenuItem *item, gpointer unused) {
     }
 }
 
+// vulpi_gtk_scale_about_pixbuf scales `pb` down only when width or height
+// exceeds 128 px, preserving aspect ratio for PNG, file, and RGBA icons.
+static GdkPixbuf *vulpi_gtk_scale_about_pixbuf(GdkPixbuf *pb) {
+    if (pb == NULL) return NULL;
+    const int max_dim = 128;
+    int pw = gdk_pixbuf_get_width(pb);
+    int ph = gdk_pixbuf_get_height(pb);
+    if (pw <= 0 || ph <= 0) return NULL;
+    if (pw <= max_dim && ph <= max_dim) {
+        g_object_ref(pb);
+        return pb;
+    }
+    int nw = pw;
+    int nh = ph;
+    if (pw >= ph) {
+        nw = max_dim;
+        nh = (int)((double)ph * (double)max_dim / (double)pw + 0.5);
+        if (nh < 1) nh = 1;
+    } else {
+        nh = max_dim;
+        nw = (int)((double)pw * (double)max_dim / (double)ph + 0.5);
+        if (nw < 1) nw = 1;
+    }
+    GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pb, nw, nh, GDK_INTERP_BILINEAR);
+    if (scaled != NULL) {
+        return scaled;
+    }
+    g_object_ref(pb);
+    return pb;
+}
+
 static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
     (void)unused;
     VulpiGtkMenuData *d = (VulpiGtkMenuData *)g_object_get_data(G_OBJECT(item), "vulpi-menu-data");
@@ -105,29 +142,23 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
                 if (gdk_pixbuf_loader_write(loader, d->about_icon_png, (gsize)d->about_icon_png_len, &lerr) &&
                     gdk_pixbuf_loader_close(loader, &lerr)) {
                     GdkPixbuf *pb = gdk_pixbuf_loader_get_pixbuf(loader);
-                    if (pb != NULL) {
-                        int pw = gdk_pixbuf_get_width(pb);
-                        int ph = gdk_pixbuf_get_height(pb);
-                        if (pw != 64 || ph != 64) {
-                            GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pb, 64, 64, GDK_INTERP_BILINEAR);
-                            if (scaled) {
-                                gtk_about_dialog_set_logo(dlg, scaled);
-                                g_object_unref(scaled);
-                            } else {
-                                gtk_about_dialog_set_logo(dlg, pb);
-                            }
-                        } else {
-                            gtk_about_dialog_set_logo(dlg, pb);
-                        }
+                    GdkPixbuf *logo = vulpi_gtk_scale_about_pixbuf(pb);
+                    if (logo != NULL) {
+                        gtk_about_dialog_set_logo(dlg, logo);
+                        g_object_unref(logo);
                     }
                 }
                 if (lerr) g_error_free(lerr);
                 g_object_unref(loader);
             }
         } else if (d->about_icon && d->about_icon[0]) {
-            GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale(d->about_icon, 64, 64, TRUE, NULL);
-            if (pb) {
-                gtk_about_dialog_set_logo(dlg, pb);
+            GdkPixbuf *pb = gdk_pixbuf_new_from_file(d->about_icon, NULL);
+            if (pb != NULL) {
+                GdkPixbuf *logo = vulpi_gtk_scale_about_pixbuf(pb);
+                if (logo != NULL) {
+                    gtk_about_dialog_set_logo(dlg, logo);
+                    g_object_unref(logo);
+                }
                 g_object_unref(pb);
             }
         } else if (d->about_icon_rgba != NULL && d->about_icon_w > 0 && d->about_icon_h > 0) {
@@ -139,16 +170,10 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
                     d->about_icon_w, d->about_icon_h, d->about_icon_w * 4,
                     vulpi_gtk_pixbuf_free, NULL);
                 if (pb) {
-                    if (d->about_icon_w != 64 || d->about_icon_h != 64) {
-                        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pb, 64, 64, GDK_INTERP_BILINEAR);
-                        if (scaled) {
-                            gtk_about_dialog_set_logo(dlg, scaled);
-                            g_object_unref(scaled);
-                        } else {
-                            gtk_about_dialog_set_logo(dlg, pb);
-                        }
-                    } else {
-                        gtk_about_dialog_set_logo(dlg, pb);
+                    GdkPixbuf *logo = vulpi_gtk_scale_about_pixbuf(pb);
+                    if (logo != NULL) {
+                        gtk_about_dialog_set_logo(dlg, logo);
+                        g_object_unref(logo);
                     }
                     g_object_unref(pb);
                 } else {
@@ -159,9 +184,14 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
         if (d->window) gtk_window_set_transient_for(GTK_WINDOW(dlg), GTK_WINDOW(d->window));
         g_signal_connect(dlg, "response", G_CALLBACK(gtk_widget_destroy), NULL);
         gtk_widget_show(GTK_WIDGET(dlg));
-    } else if (d->emit_event_only && d->script && d->script[0] && d->view) {
-        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(d->view), d->script, -1,
-            NULL, NULL, NULL, NULL, NULL);
+    } else if (d->emit_event_only) {
+        if (g_vulpi_menu_action_cb != NULL && d->id && d->id[0]) {
+            g_vulpi_menu_action_cb((void *)d->window, d->id);
+        }
+        if (d->script && d->script[0] && d->view) {
+            webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(d->view), d->script, -1,
+                NULL, NULL, NULL, NULL, NULL);
+        }
     } else if (d->role == 3 && d->view) {
         webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(d->view), WEBKIT_EDITING_COMMAND_CUT);
     } else if (d->role == 4 && d->view) {
@@ -185,9 +215,14 @@ static void vulpi_gtk_menu_activate(GtkMenuItem *item, gpointer unused) {
     } else if (d->role == 15 && d->view) {
         webkit_web_view_execute_editing_command(WEBKIT_WEB_VIEW(d->view), WEBKIT_EDITING_COMMAND_REDO);
     }
-    if (!d->emit_event_only && d->role == 0 && d->script && d->script[0] && d->view) {
-        webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(d->view), d->script, -1,
-            NULL, NULL, NULL, NULL, NULL);
+    if (!d->emit_event_only && d->role == 0) {
+        if (g_vulpi_menu_action_cb != NULL && d->id && d->id[0]) {
+            g_vulpi_menu_action_cb((void *)d->window, d->id);
+        }
+        if (d->script && d->script[0] && d->view) {
+            webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(d->view), d->script, -1,
+                NULL, NULL, NULL, NULL, NULL);
+        }
     }
 }
 
@@ -367,6 +402,7 @@ static GtkWidget *vulpi_gtk_menu_build(GtkWidget *window, GtkWidget *view,
             data->is_check = entry->is_check ? 1 : 0;
             data->is_application = application ? 1 : 0;
             data->emit_event_only = entry->emit_event_only ? 1 : 0;
+            data->accel_mode = entry->accelerator_mode;
             data->window = window;
             data->view = view;
             g_object_set_data_full(G_OBJECT(item), "vulpi-menu-data", data, vulpi_gtk_menu_data_free);
@@ -374,16 +410,26 @@ static GtkWidget *vulpi_gtk_menu_build(GtkWidget *window, GtkWidget *view,
                 g_signal_connect(item, "toggled", G_CALLBACK(vulpi_gtk_menu_toggled), NULL);
             }
             g_signal_connect(item, "activate", G_CALLBACK(vulpi_gtk_menu_activate), NULL);
-            const char *eff_accel = (entry->accelerator && entry->accelerator[0])
-                ? entry->accelerator
-                : (application ? vulpi_gtk_default_role_accel(entry->role) : NULL);
-            if (accel_group != NULL && eff_accel != NULL && eff_accel[0]) {
-                guint akey = 0;
-                GdkModifierType amods = 0;
-                if (vulpi_gtk_parse_accel(eff_accel, &akey, &amods) && akey != 0) {
-                    gtk_widget_add_accelerator(item, "activate", accel_group, akey, amods, GTK_ACCEL_VISIBLE);
-                    data->accel_key = akey;
-                    data->accel_mods = amods;
+            if (entry->accelerator_mode != 1) { // 1 == none: suppress both explicit and default role accel
+                const char *eff_accel = (entry->accelerator && entry->accelerator[0])
+                    ? entry->accelerator
+                    : (application ? vulpi_gtk_default_role_accel(entry->role) : NULL);
+                if (eff_accel != NULL && eff_accel[0]) {
+                    guint akey = 0;
+                    GdkModifierType amods = 0;
+                    if (vulpi_gtk_parse_accel(eff_accel, &akey, &amods) && akey != 0) {
+                        if (entry->accelerator_mode == 2) {
+                            // display_only: show shortcut hint without capturing keystrokes in GtkAccelGroup.
+                            GtkWidget *child = gtk_bin_get_child(GTK_BIN(item));
+                            if (child != NULL && GTK_IS_ACCEL_LABEL(child)) {
+                                gtk_accel_label_set_accel(GTK_ACCEL_LABEL(child), akey, amods);
+                            }
+                        } else if (accel_group != NULL) {
+                            gtk_widget_add_accelerator(item, "activate", accel_group, akey, amods, GTK_ACCEL_VISIBLE);
+                            data->accel_key = akey;
+                            data->accel_mods = amods;
+                        }
+                    }
                 }
             }
         }
@@ -526,6 +572,20 @@ static int vulpi_gtk_menu_apply_item_accel(GtkWidget *item, GtkAccelGroup *accel
         gtk_widget_remove_accelerator(item, accel_group, data->accel_key, data->accel_mods);
         data->accel_key = 0;
         data->accel_mods = 0;
+    }
+    if (data->accel_mode == 1) {
+        return 1;
+    }
+    if (data->accel_mode == 2) {
+        GtkWidget *child = gtk_bin_get_child(GTK_BIN(item));
+        if (child != NULL && GTK_IS_ACCEL_LABEL(child)) {
+            if (accel && accel[0] && new_key != 0) {
+                gtk_accel_label_set_accel(GTK_ACCEL_LABEL(child), new_key, new_mods);
+            } else {
+                gtk_accel_label_set_accel(GTK_ACCEL_LABEL(child), 0, (GdkModifierType)0);
+            }
+        }
+        return 1;
     }
     if (accel_group != NULL && accel && accel[0] && new_key != 0) {
         gtk_widget_add_accelerator(item, "activate", accel_group, new_key, new_mods, GTK_ACCEL_VISIBLE);

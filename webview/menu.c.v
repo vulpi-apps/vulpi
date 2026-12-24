@@ -28,4 +28,5 @@ struct C.VulpiMenuEntry {
 	about_icon_png      &u8
 	about_icon_png_len  i32
 	emit_event_only     i32
+	accelerator_mode    i32
 }
