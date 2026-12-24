@@ -5,10 +5,12 @@
 typedef void (*VulpiDarwinNotifActivatedFn)(const char *id, const char *action, const char *token, int already_focused);
 typedef void (*VulpiDarwinNotifClosedFn)(const char *id, unsigned int reason);
 typedef void (*VulpiDarwinNotifStateFn)(const char *id, int state, const char *error_msg);
+typedef void (*VulpiDarwinNotifReplyFn)(const char *id, const char *action, const char *input_value);
 
 static VulpiDarwinNotifActivatedFn g_darwin_notif_cb = NULL;
 static VulpiDarwinNotifClosedFn g_darwin_notif_closed_cb = NULL;
 static VulpiDarwinNotifStateFn g_darwin_notif_state_cb = NULL;
+static VulpiDarwinNotifReplyFn g_darwin_notif_reply_cb = NULL;
 static void *g_darwin_notif_focus_window = NULL;
 static char g_darwin_notif_app_name[128] = "Vulpi";
 static char g_darwin_notif_click_actions[256] = "default";
@@ -23,6 +25,10 @@ void vulpi_notification_set_closed_cb(void *cb) {
 
 void vulpi_notification_set_state_cb(void *cb) {
 	g_darwin_notif_state_cb = (VulpiDarwinNotifStateFn)cb;
+}
+
+void vulpi_notification_set_reply_cb(void *cb) {
+	g_darwin_notif_reply_cb = (VulpiDarwinNotifReplyFn)cb;
 }
 
 static void vulpi_darwin_emit_state_async(NSString *ident, int state, NSString *errMsg) {
@@ -110,6 +116,23 @@ void vulpi_notification_get_app_name(char *buf, int cap) {
 				g_darwin_notif_closed_cb([identCopy UTF8String] ?: "", 2u);
 			}
 			[identCopy release];
+		});
+		completionHandler();
+		return;
+	}
+	if ([response isKindOfClass:[UNTextInputNotificationResponse class]]) {
+		UNTextInputNotificationResponse *textResp = (UNTextInputNotificationResponse *)response;
+		NSString *replyAct = [actRaw copy];
+		NSString *userText = [(textResp.userText ?: @"") copy];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (g_darwin_notif_reply_cb != NULL) {
+				g_darwin_notif_reply_cb([identCopy UTF8String] ?: "",
+				    [replyAct UTF8String] ?: "reply",
+				    [userText UTF8String] ?: "");
+			}
+			[identCopy release];
+			[replyAct release];
+			[userText release];
 		});
 		completionHandler();
 		return;
@@ -265,6 +288,168 @@ void *vulpi_notification_show_ex(const char *id, const char *title, const char *
 			}];
 		}];
 		return (void *)job;
+	}
+}
+
+void *vulpi_notification_show_rich(const char *id, const char *title, const char *body,
+    const char *subtitle, const char *action_label, const char *app_name,
+    const char *sound, const char *image, const char *group, const char *channel_id,
+    const char *action_type_id, int silent, int ongoing) {
+	(void)app_name; (void)channel_id; (void)ongoing;
+	if (![NSThread isMainThread] || CGMainDisplayID() == 0) return NULL;
+	@autoreleasepool {
+		NSString *heading = [NSString stringWithUTF8String:title];
+		NSString *message = [NSString stringWithUTF8String:body];
+		if (!heading || !message) return NULL;
+		NSString *reqId = (id != NULL && id[0] != '\0')
+		    ? [NSString stringWithUTF8String:id]
+		    : [[NSUUID UUID] UUIDString];
+		if (reqId == nil || reqId.length == 0) reqId = [[NSUUID UUID] UUIDString];
+		NSBundle *bundle = [NSBundle mainBundle];
+		if (!bundle.bundleIdentifier ||
+		    ![bundle.bundlePath.pathExtension isEqualToString:@"app"]) {
+			VulpiNotificationJob *unbundledJob = [[VulpiNotificationJob alloc] init];
+			if (!unbundledJob) return NULL;
+			NSString *errText = @"notifications require a bundled .app with CFBundleIdentifier on macOS";
+			unbundledJob.submissionState = -1;
+			unbundledJob.errorMessage = errText;
+			vulpi_darwin_emit_state_async(reqId, -1, errText);
+			return (void *)unbundledJob;
+		}
+		UNUserNotificationCenter *center = nil;
+		@try {
+			center = [UNUserNotificationCenter currentNotificationCenter];
+		} @catch (NSException *exception) {
+			(void)exception;
+			return NULL;
+		}
+		if (!center) return NULL;
+		if (g_darwin_notif_delegate == nil) {
+			g_darwin_notif_delegate = [[VulpiNotificationDelegate alloc] init];
+		}
+		if (center.delegate == nil) {
+			center.delegate = g_darwin_notif_delegate;
+		}
+		VulpiNotificationJob *job = [[VulpiNotificationJob alloc] init];
+		if (!job) return NULL;
+		job.submissionState = 0;
+		job.errorMessage = @"";
+		UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+		content.title = heading;
+		content.body = message;
+		if (subtitle != NULL && subtitle[0] != '\0') {
+			NSString *subStr = [NSString stringWithUTF8String:subtitle];
+			if (subStr != nil) content.subtitle = subStr;
+		}
+		if (silent) {
+			content.sound = nil;
+		} else if (sound != NULL && sound[0] != '\0' && strcmp(sound, "default") != 0) {
+			NSString *sndName = [NSString stringWithUTF8String:sound];
+			if (sndName != nil) {
+				content.sound = [UNNotificationSound soundNamed:sndName];
+			}
+		} else {
+			content.sound = [UNNotificationSound defaultSound];
+		}
+		if (group != NULL && group[0] != '\0') {
+			NSString *grp = [NSString stringWithUTF8String:group];
+			if (grp != nil) content.threadIdentifier = grp;
+		}
+		if (image != NULL && image[0] != '\0') {
+			NSString *imgPath = [NSString stringWithUTF8String:image];
+			if (imgPath != nil && [[NSFileManager defaultManager] fileExistsAtPath:imgPath]) {
+				NSURL *imgUrl = [NSURL fileURLWithPath:imgPath];
+				NSError *attErr = nil;
+				UNNotificationAttachment *att = [UNNotificationAttachment
+				    attachmentWithIdentifier:@"vulpi.image" URL:imgUrl options:nil error:&attErr];
+				if (att != nil) {
+					content.attachments = @[att];
+				}
+			}
+		}
+		if (action_type_id != NULL && action_type_id[0] != '\0') {
+			NSString *cat = [NSString stringWithUTF8String:action_type_id];
+			if (cat != nil) content.categoryIdentifier = cat;
+		} else {
+			NSString *catId = @"vulpi.notification.default";
+			NSMutableArray<UNNotificationAction *> *catActions = [NSMutableArray array];
+			if (action_label != NULL && action_label[0] != '\0') {
+				NSString *actTitle = [NSString stringWithUTF8String:action_label];
+				if (actTitle != nil && actTitle.length > 0) {
+					UNNotificationAction *act = [UNNotificationAction
+					    actionWithIdentifier:actTitle
+					                   title:actTitle
+					                 options:UNNotificationActionOptionForeground];
+					if (act != nil) {
+						[catActions addObject:act];
+						catId = [@"vulpi.notification.action." stringByAppendingString:actTitle];
+					}
+				}
+			}
+			UNNotificationCategory *cat = [UNNotificationCategory
+			    categoryWithIdentifier:catId
+			                   actions:catActions
+			         intentIdentifiers:@[]
+			                   options:UNNotificationCategoryOptionCustomDismissAction];
+			if (cat != nil) {
+				[center setNotificationCategories:[NSSet setWithObject:cat]];
+				content.categoryIdentifier = catId;
+			}
+		}
+		UNNotificationRequest *request = [UNNotificationRequest
+		    requestWithIdentifier:reqId content:content trigger:nil];
+		[content release];
+		if (!request) { [job release]; return NULL; }
+		NSString *reqIdCopy = [reqId copy];
+		[center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+		    completionHandler:^(BOOL granted, NSError *error) {
+			if (!granted || error) {
+				NSString *errText = error ? error.localizedDescription : @"notification authorization denied";
+				job.errorMessage = errText;
+				job.submissionState = -1;
+				vulpi_darwin_emit_state_async(reqIdCopy, -1, errText);
+				[reqIdCopy release];
+				return;
+			}
+			[center addNotificationRequest:request withCompletionHandler:^(NSError *submitError) {
+				if (submitError) {
+					NSString *errText = submitError.localizedDescription ?: @"notification submission failed";
+					job.errorMessage = errText;
+					job.submissionState = -1;
+					vulpi_darwin_emit_state_async(reqIdCopy, -1, errText);
+				} else {
+					job.errorMessage = @"";
+					job.submissionState = 1;
+					vulpi_darwin_emit_state_async(reqIdCopy, 1, @"");
+				}
+				[reqIdCopy release];
+			}];
+		}];
+		return (void *)job;
+	}
+}
+
+int vulpi_notification_close_id(const char *id) {
+	if (id == NULL || id[0] == '\0') return 0;
+	@autoreleasepool {
+		NSBundle *bundle = [NSBundle mainBundle];
+		if (!bundle.bundleIdentifier ||
+		    ![bundle.bundlePath.pathExtension isEqualToString:@"app"]) {
+			return 0;
+		}
+		UNUserNotificationCenter *center = nil;
+		@try {
+			center = [UNUserNotificationCenter currentNotificationCenter];
+		} @catch (NSException *exception) {
+			(void)exception;
+			return 0;
+		}
+		if (!center) return 0;
+		NSString *ident = [NSString stringWithUTF8String:id];
+		if (ident == nil) return 0;
+		[center removeDeliveredNotificationsWithIdentifiers:@[ident]];
+		[center removePendingNotificationRequestsWithIdentifiers:@[ident]];
+		return 1;
 	}
 }
 

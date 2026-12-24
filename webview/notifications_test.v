@@ -179,3 +179,81 @@ fn test_notification_already_focused_and_final_state_event() {
 	assert state_js.contains('window.__vulpi__.emit("notification:state"')
 	assert state_js.contains('notification authorization denied')
 }
+
+fn test_notification_rich_options_unsupported_fields_and_reply_event() ! {
+	clear_notification_callbacks()
+	defer { clear_notification_callbacks() }
+
+	opts := NotificationOptions{
+		id:             'rich-1'
+		title:          'New Message'
+		body:           'See attached screenshot'
+		subtitle:       'Direct Message'
+		sound:          'message-new-instant'
+		image:          '/tmp/preview.png'
+		group:          'chat-42'
+		silent:         false
+		ongoing:        true
+		channel_id:     'chat_high'
+		action_type_id: 'reply_cat'
+	}
+	opts.validate()!
+
+	// Unsupported fields are reported explicitly per platform rather than silently dropped.
+	linux_unsup := notification_unsupported_fields(opts, 'linux')
+	assert 'channel_id' in linux_unsup
+	assert 'subtitle' in linux_unsup
+	assert 'action_type_id' in linux_unsup
+	assert 'sound' !in linux_unsup
+	assert 'image' !in linux_unsup
+	assert 'group' !in linux_unsup
+	assert 'ongoing' !in linux_unsup
+
+	macos_unsup := notification_unsupported_fields(opts, 'macos')
+	assert 'channel_id' in macos_unsup
+	assert 'ongoing' in macos_unsup
+	assert 'sound' !in macos_unsup
+	assert 'image' !in macos_unsup
+	assert 'group' !in macos_unsup
+	assert 'subtitle' !in macos_unsup
+
+	win_unsup := notification_unsupported_fields(opts, 'windows')
+	assert 'channel_id' in win_unsup
+	assert 'group' in win_unsup
+	assert 'ongoing' in win_unsup
+	assert 'sound' !in win_unsup
+	assert 'image' !in win_unsup
+
+	android_unsup := notification_unsupported_fields(opts, 'android')
+	assert 'subtitle' in android_unsup
+	assert 'channel_id' !in android_unsup
+	assert 'ongoing' !in android_unsup
+
+	// NUL in rich options rejected.
+	mut bad_rich := false
+	NotificationOptions{
+		title: 'Bad'
+		image: '/tmp/a\x00.png'
+	}.validate() or { bad_rich = err is InvalidConfigError }
+	assert bad_rich
+
+	// Inline text reply dispatch & bridge script.
+	mut replies := []string{}
+	mut replies_ptr := &replies
+	on_notification_reply(fn [mut replies_ptr] (ev NotificationReplyEvent) {
+		unsafe {
+			*replies_ptr << '${ev.id}:${ev.action}:${ev.input_value}'
+		}
+	})
+	rev := NotificationReplyEvent{
+		id:          'rich-1'
+		action:      'quick_reply'
+		input_value: 'On my way!'
+	}
+	dispatch_notification_reply(rev)
+	assert replies == ['rich-1:quick_reply:On my way!']
+	assert notification_reply_event == 'notification:reply'
+	rjs := bridge_notification_reply_script(rev)
+	assert rjs.contains('window.__vulpi__.emit("notification:reply"')
+	assert rjs.contains('On my way!')
+}

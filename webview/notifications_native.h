@@ -10,10 +10,12 @@
 typedef void (*VulpiNotificationActivatedFn)(const char *id, const char *action, const char *token, int already_focused);
 typedef void (*VulpiNotificationClosedFn)(const char *id, unsigned int reason);
 typedef void (*VulpiNotificationStateFn)(const char *id, int state, const char *error_msg);
+typedef void (*VulpiNotificationReplyFn)(const char *id, const char *action, const char *input_value);
 
 static VulpiNotificationActivatedFn g_vulpi_notif_activated_cb = NULL;
 static VulpiNotificationClosedFn g_vulpi_notif_closed_cb = NULL;
 static VulpiNotificationStateFn g_vulpi_notif_state_cb = NULL;
+static VulpiNotificationReplyFn g_vulpi_notif_reply_cb = NULL;
 static void *g_vulpi_notif_focus_window = NULL;
 static char g_vulpi_notif_app_name[128] = "Vulpi";
 static char g_vulpi_notif_click_actions[256] = "default";
@@ -28,6 +30,10 @@ static void vulpi_notification_set_closed_cb(void *cb) {
 
 static void vulpi_notification_set_state_cb(void *cb) {
     g_vulpi_notif_state_cb = (VulpiNotificationStateFn)cb;
+}
+
+static void vulpi_notification_set_reply_cb(void *cb) {
+    g_vulpi_notif_reply_cb = (VulpiNotificationReplyFn)cb;
 }
 
 static void vulpi_notification_set_focus_window(void *win) {
@@ -64,6 +70,7 @@ static int vulpi_notification_action_matches(const char *filter_csv, const char 
 typedef struct {
     HWND window;
     NOTIFYICONDATAW icon;
+    HICON custom_balloon_icon;
     char id[256];
     char click_actions[256];
 } VulpiNotificationTicket;
@@ -74,6 +81,10 @@ static void vulpi_notification_remove(VulpiNotificationTicket *ticket) {
     ticket->window = NULL;
     KillTimer(window, 1);
     Shell_NotifyIconW(NIM_DELETE, &ticket->icon);
+    if (ticket->custom_balloon_icon) {
+        DestroyIcon(ticket->custom_balloon_icon);
+        ticket->custom_balloon_icon = NULL;
+    }
     SetWindowLongPtrW(window, GWLP_USERDATA, 0);
     DestroyWindow(window);
 }
@@ -184,6 +195,99 @@ static void vulpi_notification_get_app_name(char *buf, int cap) {
     snprintf(buf, (size_t)cap, "%s",
         g_vulpi_notif_app_name[0] != '\0' ? g_vulpi_notif_app_name : "Vulpi");
 }
+static void vulpi_win32_play_sound_async(const char *sound) {
+    if (!sound || !*sound || strcmp(sound, "default") == 0) return;
+    typedef BOOL (WINAPI *PlaySoundWFn)(LPCWSTR, HMODULE, DWORD);
+    HMODULE winmm = LoadLibraryW(L"winmm.dll");
+    if (!winmm) return;
+    PlaySoundWFn play_fn = (PlaySoundWFn)GetProcAddress(winmm, "PlaySoundW");
+    if (play_fn) {
+        wchar_t wpath[512] = {0};
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, sound, -1, wpath, 512) > 0) {
+            // SND_ASYNC (0x1) | SND_NODEFAULT (0x2) | SND_FILENAME (0x20000)
+            play_fn(wpath, NULL, 0x00020003u);
+        }
+    }
+}
+
+static void *vulpi_notification_show_rich(const char *id, const char *title,
+    const char *body, const char *subtitle, const char *action_label, const char *app_name,
+    const char *sound, const char *image, const char *group, const char *channel_id,
+    const char *action_type_id, int silent, int ongoing) {
+    (void)subtitle; (void)action_label; (void)app_name;
+    (void)group; (void)channel_id; (void)action_type_id; (void)ongoing;
+    VulpiNotificationTicket *ticket =
+        (VulpiNotificationTicket *)calloc(1, sizeof(*ticket));
+    if (!ticket) return NULL;
+    if (id && *id) snprintf(ticket->id, sizeof(ticket->id), "%s", id);
+    snprintf(ticket->click_actions, sizeof(ticket->click_actions), "%s",
+        g_vulpi_notif_click_actions[0] != '\0' ? g_vulpi_notif_click_actions : "default");
+    NOTIFYICONDATAW *icon = &ticket->icon;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, -1,
+        icon->szInfoTitle, (int)(sizeof(icon->szInfoTitle) / sizeof(wchar_t))) ||
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, body, -1,
+        icon->szInfo, (int)(sizeof(icon->szInfo) / sizeof(wchar_t)))) {
+        free(ticket); return NULL;
+    }
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = vulpi_notification_wndproc;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"VulpiNotificationWindow";
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        free(ticket); return NULL;
+    }
+    HWND window = CreateWindowExW(0, wc.lpszClassName, L"", 0,
+        0, 0, 0, 0, NULL, NULL, instance, NULL);
+    if (!window) { free(ticket); return NULL; }
+    ticket->window = window;
+    SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)ticket);
+    icon->cbSize = sizeof(*icon);
+    icon->hWnd = window;
+    icon->uID = 1;
+    icon->uFlags = NIF_ICON | NIF_MESSAGE;
+    icon->uCallbackMessage = VULPI_NOTIFICATION_MESSAGE;
+    icon->hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+    if (!icon->hIcon || !Shell_NotifyIconW(NIM_ADD, icon)) {
+        vulpi_notification_remove(ticket); free(ticket); return NULL;
+    }
+    icon->uFlags = NIF_INFO;
+    icon->dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    if (silent) {
+        icon->dwInfoFlags |= NIIF_NOSOUND;
+    }
+    if (image && *image) {
+        wchar_t wimg[1024] = {0};
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, image, -1, wimg, 1024) > 0) {
+            HICON custom_ic = (HICON)LoadImageW(NULL, wimg, IMAGE_ICON, 0, 0,
+                LR_LOADFROMFILE | LR_DEFAULTSIZE);
+            if (custom_ic) {
+                ticket->custom_balloon_icon = custom_ic;
+                icon->hBalloonIcon = custom_ic;
+                icon->dwInfoFlags = (icon->dwInfoFlags & ~NIIF_INFO) | NIIF_USER | NIIF_LARGE_ICON;
+            }
+        }
+    }
+    if (!Shell_NotifyIconW(NIM_MODIFY, icon) || !SetTimer(window, 1, 30000, NULL)) {
+        if (g_vulpi_notif_state_cb) {
+            g_vulpi_notif_state_cb(ticket->id, -1, "Windows shell notification submission failed");
+        }
+        vulpi_notification_remove(ticket); free(ticket); return NULL;
+    }
+    if (!silent && sound && *sound) {
+        vulpi_win32_play_sound_async(sound);
+    }
+    if (g_vulpi_notif_state_cb) {
+        g_vulpi_notif_state_cb(ticket->id, 1, "");
+    }
+    return ticket;
+}
+
+static int vulpi_notification_close_id(const char *id) {
+    (void)id;
+    return 0;
+}
+
 static void *vulpi_notification_show_with_app(const char *id, const char *title,
     const char *body, const char *action_label, const char *app_name) {
     (void)app_name;
@@ -222,6 +326,11 @@ typedef struct {
     char *title;
     char *raw_body;
     char *action_label;
+    char *sound;
+    char *image;
+    char *group;
+    int silent;
+    int ongoing;
     char *error_msg;
 } VulpiLinuxNotifTicket;
 
@@ -267,6 +376,9 @@ static void vulpi_linux_notif_ticket_unref(VulpiLinuxNotifTicket *t) {
         g_free(t->title);
         g_free(t->raw_body);
         g_free(t->action_label);
+        g_free(t->sound);
+        g_free(t->image);
+        g_free(t->group);
         g_free(t->error_msg);
         g_free(t);
     }
@@ -511,6 +623,26 @@ static void vulpi_linux_send_notify_now(GDBusConnection *bus, VulpiLinuxNotifTic
     char *body_text = use_markup
         ? g_markup_escape_text(ticket->raw_body ? ticket->raw_body : "", -1)
         : g_strdup(ticket->raw_body ? ticket->raw_body : "");
+    GVariantBuilder hints;
+    g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
+    if (ticket->silent) {
+        g_variant_builder_add(&hints, "{sv}", "suppress-sound", g_variant_new_boolean(TRUE));
+    } else if (ticket->sound && *ticket->sound && strcmp(ticket->sound, "default") != 0) {
+        if (strchr(ticket->sound, '/') != NULL) {
+            g_variant_builder_add(&hints, "{sv}", "sound-file", g_variant_new_string(ticket->sound));
+        } else {
+            g_variant_builder_add(&hints, "{sv}", "sound-name", g_variant_new_string(ticket->sound));
+        }
+    }
+    if (ticket->image && *ticket->image) {
+        g_variant_builder_add(&hints, "{sv}", "image-path", g_variant_new_string(ticket->image));
+    }
+    if (ticket->group && *ticket->group) {
+        g_variant_builder_add(&hints, "{sv}", "category", g_variant_new_string(ticket->group));
+    }
+    if (ticket->ongoing) {
+        g_variant_builder_add(&hints, "{sv}", "resident", g_variant_new_boolean(TRUE));
+    }
     g_dbus_connection_call(bus,
         "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
         "org.freedesktop.Notifications", "Notify",
@@ -520,7 +652,7 @@ static void vulpi_linux_send_notify_now(GDBusConnection *bus, VulpiLinuxNotifTic
             ticket->title ? ticket->title : "",
             body_text ? body_text : "",
             g_variant_new_strv(actions, 2),
-            g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0), -1),
+            g_variant_builder_end(&hints), -1),
         G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL,
         on_vulpi_notify_finished, ticket);
     g_free(body_text);
@@ -659,8 +791,11 @@ static void vulpi_notification_get_app_name(char *buf, int cap) {
     g_mutex_unlock(&g_vulpi_notif_mu);
 }
 
-static void *vulpi_notification_show_with_app(const char *id, const char *title,
-    const char *body, const char *action_label, const char *app_name) {
+static void *vulpi_notification_show_rich(const char *id, const char *title,
+    const char *body, const char *subtitle, const char *action_label, const char *app_name,
+    const char *sound, const char *image, const char *group, const char *channel_id,
+    const char *action_type_id, int silent, int ongoing) {
+    (void)subtitle; (void)channel_id; (void)action_type_id;
     const char *safe_title = title ? title : "";
     const char *safe_body = body ? body : "";
     if (!g_utf8_validate(safe_title, -1, NULL) || !g_utf8_validate(safe_body, -1, NULL)) return NULL;
@@ -680,6 +815,11 @@ static void *vulpi_notification_show_with_app(const char *id, const char *title,
     ticket->title = g_strdup(safe_title);
     ticket->raw_body = g_strdup(safe_body);
     ticket->action_label = g_strdup((action_label && *action_label) ? action_label : "");
+    ticket->sound = g_strdup((sound && *sound) ? sound : "");
+    ticket->image = g_strdup((image && *image) ? image : "");
+    ticket->group = g_strdup((group && *group) ? group : "");
+    ticket->silent = silent ? 1 : 0;
+    ticket->ongoing = ongoing ? 1 : 0;
     g_mutex_lock(&g_vulpi_notif_mu);
     ticket->click_actions = g_strdup(
         g_vulpi_notif_click_actions[0] != '\0' ? g_vulpi_notif_click_actions : "default");
@@ -698,6 +838,45 @@ static void *vulpi_notification_show_with_app(const char *id, const char *title,
         g_bus_get(G_BUS_TYPE_SESSION, NULL, on_vulpi_bus_ready, ticket);
     }
     return (void *)ticket;
+}
+
+static int vulpi_notification_close_id(const char *id) {
+    if (!id || !*id) return 0;
+    guint32 target_nid = 0;
+    GDBusConnection *bus = NULL;
+    g_mutex_lock(&g_vulpi_notif_mu);
+    if (g_vulpi_notif_map && g_vulpi_notif_bus) {
+        GHashTableIter iter;
+        gpointer key = NULL, val = NULL;
+        g_hash_table_iter_init(&iter, g_vulpi_notif_map);
+        while (g_hash_table_iter_next(&iter, &key, &val)) {
+            VulpiLinuxNotifEntry *e = (VulpiLinuxNotifEntry *)val;
+            if (e && e->app_id && strcmp(e->app_id, id) == 0) {
+                target_nid = e->dbus_id;
+                g_hash_table_iter_remove(&iter);
+                bus = (GDBusConnection *)g_object_ref(g_vulpi_notif_bus);
+                break;
+            }
+        }
+    }
+    g_mutex_unlock(&g_vulpi_notif_mu);
+    if (target_nid != 0 && bus != NULL) {
+        g_dbus_connection_call(bus,
+            "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications", "CloseNotification",
+            g_variant_new("(u)", target_nid),
+            NULL, G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL, NULL);
+        g_object_unref(bus);
+        return 1;
+    }
+    if (bus != NULL) g_object_unref(bus);
+    return 0;
+}
+
+static void *vulpi_notification_show_with_app(const char *id, const char *title,
+    const char *body, const char *action_label, const char *app_name) {
+    return vulpi_notification_show_rich(id, title, body, "", action_label, app_name,
+        "", "", "", "", "", 0, 0);
 }
 
 static void *vulpi_notification_show_ex(const char *id, const char *title,

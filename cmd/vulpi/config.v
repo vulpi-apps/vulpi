@@ -162,6 +162,10 @@ pub:
 	upload_testflight bool
 	// notarize enables Apple notarization helper validation.
 	notarize bool
+	// swift_packages lists pinned SwiftPM package dependencies for Xcode IDE projects.
+	swift_packages []bundler.IosSwiftPackageDependency
+	// cocoapods lists pinned CocoaPods dependencies for Podfile generation.
+	cocoapods []bundler.IosCocoaPodDependency
 }
 
 // VulpiMobileAndroidConfig holds Android-specific mobile configuration from `vulpi.config.json`.
@@ -187,6 +191,14 @@ pub:
 	play_app_signing bool
 	// reproducible_foss enables F-Droid reproducible FOSS builds.
 	reproducible_foss bool
+	// dependencies lists pinned Maven/Gradle dependencies for Android Studio IDE projects.
+	dependencies []bundler.AndroidMavenDependency
+	// kotlin enables Kotlin Android Gradle plugin support.
+	kotlin bool
+	// gradle_version pins the Gradle wrapper version.
+	gradle_version string
+	// agp_version pins the Android Gradle Plugin version.
+	agp_version string
 }
 
 // VulpiMobileStatusBarConfig holds mobile status-bar styling options from `vulpi.config.json`.
@@ -219,6 +231,8 @@ pub:
 	ios VulpiMobileIosConfig
 	// android holds Android-specific overrides.
 	android VulpiMobileAndroidConfig
+	// plugins lists third-party native mobile plugin declarations (sources, Maven/SPM/Pods, permissions, manifest entries).
+	plugins []bundler.MobileNativePluginSpec
 }
 
 // VulpiWindowConfig holds window configuration parsed from `window` or `windows[]`.
@@ -946,6 +960,8 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 			export_method:        cfg_str(m_ios_map, 'export_method')
 			upload_testflight:    cfg_bool(m_ios_map, 'upload_testflight')
 			notarize:             cfg_bool(m_ios_map, 'notarize')
+			swift_packages:       parse_ios_swift_packages(m_ios_map, 'swift_packages')
+			cocoapods:            parse_ios_cocoapods(m_ios_map, 'cocoapods')
 		}
 		android:     VulpiMobileAndroidConfig{
 			min_sdk:           and_min_sdk
@@ -958,7 +974,12 @@ pub fn parse_vulpi_config_json(raw string, vmod_content string, vmod_caps []stri
 			key_alias:         cfg_str(m_and_map, 'key_alias')
 			play_app_signing:  cfg_bool(m_and_map, 'play_app_signing')
 			reproducible_foss: cfg_bool(m_and_map, 'reproducible_foss')
+			dependencies:      parse_android_maven_deps(m_and_map, 'dependencies')
+			kotlin:            cfg_bool(m_and_map, 'kotlin')
+			gradle_version:    cfg_str(m_and_map, 'gradle_version')
+			agp_version:       cfg_str(m_and_map, 'agp_version')
 		}
+		plugins:     parse_mobile_native_plugins(m_map, 'plugins')
 	}
 
 	window_cfg := if w_any := root['window'] {

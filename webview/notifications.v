@@ -14,6 +14,10 @@ pub const notification_closed_event = 'notification:closed'
 // notification reaches its final OS delivery state (`submitted` or `failed`).
 pub const notification_state_event = 'notification:state'
 
+// notification_reply_event is the bridge event emitted when a user submits
+// an inline text reply from a notification action.
+pub const notification_reply_event = 'notification:reply'
+
 $if linux || darwin || windows || android || ios {
 	fn C.vulpi_notification_set_click_actions(actions_csv &char)
 }
@@ -36,6 +40,24 @@ pub:
 	// click_actions optionally lists native action keys that trigger activation
 	// (defaults to `['default']` when empty; `['*']` accepts any action).
 	click_actions []string
+	// sound optionally specifies a sound name (`default`, freedesktop sound name,
+	// or local audio file path) played when the notification arrives.
+	sound string
+	// image optionally specifies a local image file path rendered as a notification
+	// icon, attachment, or big-picture banner where supported.
+	image string
+	// group optionally specifies a grouping or thread identifier to collapse related notifications.
+	group string
+	// silent suppresses notification audio/vibration when true.
+	silent bool
+	// ongoing marks the notification as persistent/resident where supported (Linux/Android).
+	ongoing bool
+	// channel_id optionally selects an Android NotificationChannel identifier.
+	channel_id string
+	// subtitle optionally supplies a secondary heading where supported (macOS/iOS).
+	subtitle string
+	// action_type_id optionally references a registered action category (with buttons or text reply).
+	action_type_id string
 }
 
 // NotificationActivatedEvent describes a user click/activation of a desktop notification.
@@ -83,6 +105,20 @@ pub:
 // NotificationStateCallback receives final notification delivery state updates.
 pub type NotificationStateCallback = fn (ev NotificationStateEvent)
 
+// NotificationReplyEvent describes a user inline text reply submitted from a notification.
+pub struct NotificationReplyEvent {
+pub:
+	// id is the notification identifier.
+	id string
+	// action is the invoked reply action identifier.
+	action string
+	// input_value is the UTF-8 text entered by the user.
+	input_value string
+}
+
+// NotificationReplyCallback receives notification inline text reply events.
+pub type NotificationReplyCallback = fn (ev NotificationReplyEvent)
+
 @[heap]
 struct NotificationHub {
 mut:
@@ -90,6 +126,7 @@ mut:
 	callbacks        []NotificationActivatedCallback
 	closed_callbacks []NotificationClosedCallback
 	state_callbacks  []NotificationStateCallback
+	reply_callbacks  []NotificationReplyCallback
 	next_id          u64 = 1
 }
 
@@ -165,7 +202,19 @@ pub fn on_notification_state(cb NotificationStateCallback) {
 	hub.state_callbacks << cb
 }
 
-// clear_notification_callbacks removes all registered activation, close, and state callbacks.
+// on_notification_reply registers a callback invoked when a user submits an
+// inline text reply from a notification action.
+pub fn on_notification_reply(cb NotificationReplyCallback) {
+	if cb == unsafe { nil } {
+		return
+	}
+	mut hub := g_notif_hub
+	hub.mu.lock()
+	defer { hub.mu.unlock() }
+	hub.reply_callbacks << cb
+}
+
+// clear_notification_callbacks removes all registered activation, close, state, and reply callbacks.
 pub fn clear_notification_callbacks() {
 	mut hub := g_notif_hub
 	hub.mu.lock()
@@ -173,6 +222,7 @@ pub fn clear_notification_callbacks() {
 	hub.callbacks.clear()
 	hub.closed_callbacks.clear()
 	hub.state_callbacks.clear()
+	hub.reply_callbacks.clear()
 }
 
 // set_notification_focus_window registers the native window handle raised on
@@ -218,6 +268,11 @@ pub fn bridge_notification_state_script(ev NotificationStateEvent) string {
 	return bridge_emit_script(notification_state_event, json2.encode(ev))
 }
 
+// bridge_notification_reply_script builds a `window.__vulpi__.emit` call for `ev`.
+pub fn bridge_notification_reply_script(ev NotificationReplyEvent) string {
+	return bridge_emit_script(notification_reply_event, json2.encode(ev))
+}
+
 fn dispatch_notification_activated(ev NotificationActivatedEvent) {
 	mut hub := g_notif_hub
 	hub.mu.lock()
@@ -254,6 +309,18 @@ fn dispatch_notification_state(ev NotificationStateEvent) {
 	}
 }
 
+fn dispatch_notification_reply(ev NotificationReplyEvent) {
+	mut hub := g_notif_hub
+	hub.mu.lock()
+	cbs := hub.reply_callbacks.clone()
+	hub.mu.unlock()
+	for cb in cbs {
+		if cb != unsafe { nil } {
+			cb(ev)
+		}
+	}
+}
+
 fn next_notification_id(requested string) string {
 	trimmed := requested.trim_space()
 	if trimmed != '' {
@@ -282,6 +349,8 @@ mut:
 	handle voidptr
 	// id is the resolved notification identifier for this ticket.
 	id string
+	// unsupported lists any requested NotificationOptions fields unsupported on the active OS.
+	unsupported []string
 }
 
 // notification_id returns the resolved identifier associated with this ticket.
@@ -289,13 +358,128 @@ pub fn (ticket NotificationTicket) notification_id() string {
 	return ticket.id
 }
 
+// unsupported_fields returns any requested fields that are unsupported on the
+// active OS notification service (never silently dropped).
+pub fn (ticket NotificationTicket) unsupported_fields() []string {
+	return ticket.unsupported.clone()
+}
+
+// current_notification_platform returns the active platform identifier used
+// for notification capability reporting (`linux`, `macos`, `windows`, `android`, `ios`, or `unknown`).
+pub fn current_notification_platform() string {
+	$if android {
+		return 'android'
+	} $else $if ios {
+		return 'ios'
+	} $else $if macos {
+		return 'macos'
+	} $else $if windows {
+		return 'windows'
+	} $else $if linux {
+		return 'linux'
+	} $else {
+		return 'unknown'
+	}
+}
+
+// notification_unsupported_fields reports which non-empty/enabled fields in
+// `opts` are unsupported by the native notification backend on `platform`.
+pub fn notification_unsupported_fields(opts NotificationOptions, platform string) []string {
+	plat := platform.trim_space().to_lower()
+	mut unsup := []string{}
+	match plat {
+		'linux' {
+			if opts.channel_id.trim_space() != '' {
+				unsup << 'channel_id'
+			}
+			if opts.subtitle.trim_space() != '' {
+				unsup << 'subtitle'
+			}
+			if opts.action_type_id.trim_space() != '' {
+				unsup << 'action_type_id'
+			}
+		}
+		'macos', 'darwin' {
+			if opts.channel_id.trim_space() != '' {
+				unsup << 'channel_id'
+			}
+			if opts.ongoing {
+				unsup << 'ongoing'
+			}
+		}
+		'windows' {
+			if opts.channel_id.trim_space() != '' {
+				unsup << 'channel_id'
+			}
+			if opts.subtitle.trim_space() != '' {
+				unsup << 'subtitle'
+			}
+			if opts.group.trim_space() != '' {
+				unsup << 'group'
+			}
+			if opts.ongoing {
+				unsup << 'ongoing'
+			}
+			if opts.action_type_id.trim_space() != '' {
+				unsup << 'action_type_id'
+			}
+		}
+		'ios' {
+			if opts.channel_id.trim_space() != '' {
+				unsup << 'channel_id'
+			}
+			if opts.ongoing {
+				unsup << 'ongoing'
+			}
+		}
+		'android' {
+			if opts.subtitle.trim_space() != '' {
+				unsup << 'subtitle'
+			}
+		}
+		else {
+			if opts.sound.trim_space() != '' {
+				unsup << 'sound'
+			}
+			if opts.image.trim_space() != '' {
+				unsup << 'image'
+			}
+			if opts.group.trim_space() != '' {
+				unsup << 'group'
+			}
+			if opts.silent {
+				unsup << 'silent'
+			}
+			if opts.ongoing {
+				unsup << 'ongoing'
+			}
+			if opts.channel_id.trim_space() != '' {
+				unsup << 'channel_id'
+			}
+			if opts.subtitle.trim_space() != '' {
+				unsup << 'subtitle'
+			}
+			if opts.action_type_id.trim_space() != '' {
+				unsup << 'action_type_id'
+			}
+		}
+	}
+	return unsup
+}
+
 fn (opts NotificationOptions) validate() ! {
 	if opts.title.trim_space() == '' || opts.title.contains('\x00')
 		|| opts.body.contains('\x00') || opts.id.contains('\x00') || opts.id.len > 255
 		|| opts.action_label.contains('\x00') || opts.action_label.len > 128
-		|| opts.app_name.contains('\x00') || opts.app_name.len > 127 {
+		|| opts.app_name.contains('\x00') || opts.app_name.len > 127
+		|| opts.sound.contains('\x00') || opts.sound.len > 512
+		|| opts.image.contains('\x00') || opts.image.len > 1024
+		|| opts.group.contains('\x00') || opts.group.len > 255
+		|| opts.channel_id.contains('\x00') || opts.channel_id.len > 128
+		|| opts.subtitle.contains('\x00') || opts.subtitle.len > 256
+		|| opts.action_type_id.contains('\x00') || opts.action_type_id.len > 128 {
 		return InvalidConfigError{
-			message: 'webview: invalid notification title or body'
+			message: 'webview: invalid notification title, body, or rich option'
 		}
 	}
 	for act in opts.click_actions {
@@ -309,12 +493,20 @@ fn (opts NotificationOptions) validate() ! {
 
 fn (opts NotificationOptions) normalized() NotificationOptions {
 	return NotificationOptions{
-		title:         truncate_utf8(opts.title, 256)
-		body:          truncate_utf8(opts.body, 4096)
-		id:            opts.id
-		action_label:  opts.action_label
-		app_name:      opts.app_name
-		click_actions: opts.click_actions
+		title:          truncate_utf8(opts.title, 256)
+		body:           truncate_utf8(opts.body, 4096)
+		id:             opts.id
+		action_label:   opts.action_label
+		app_name:       opts.app_name
+		click_actions:  opts.click_actions
+		sound:          opts.sound.trim_space()
+		image:          opts.image.trim_space()
+		group:          opts.group.trim_space()
+		silent:         opts.silent
+		ongoing:        opts.ongoing
+		channel_id:     opts.channel_id.trim_space()
+		subtitle:       truncate_utf8(opts.subtitle.trim_space(), 256)
+		action_type_id: opts.action_type_id.trim_space()
 	}
 }
 
@@ -377,6 +569,19 @@ pub fn (ticket NotificationTicket) error_message() string {
 		return native_notification_error(ticket.handle)
 	} $else {
 		return ''
+	}
+}
+
+// dismiss_notification retracts a previously delivered notification by ID where supported.
+pub fn dismiss_notification(id string) bool {
+	trimmed := id.trim_space()
+	if trimmed == '' || trimmed.contains('\x00') {
+		return false
+	}
+	$if linux || darwin || windows || android || ios {
+		return native_notification_dismiss(trimmed)
+	} $else {
+		return false
 	}
 }
 

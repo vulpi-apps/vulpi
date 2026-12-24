@@ -863,6 +863,43 @@
               "type": "boolean",
               "default": false,
               "description": "Enable Apple notarization helper validation and dry-run planning."
+            },
+            "swift_packages": {
+              "type": "array",
+              "default": [],
+              "description": "Pinned Swift Package Manager (SwiftPM) dependencies wired into generated Xcode projects.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "url"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "url": { "type": "string", "minLength": 1 },
+                  "version": { "type": "string" },
+                  "revision": { "type": "string" },
+                  "checksum": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                  "products": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            },
+            "cocoapods": {
+              "type": "array",
+              "default": [],
+              "description": "Pinned CocoaPods dependencies emitted into `Podfile` for Xcode IDE projects.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "version"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "version": { "type": "string", "minLength": 1 },
+                  "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                  "source": { "type": "string" }
+                }
+              }
             }
           }
         },
@@ -923,6 +960,132 @@
               "type": "boolean",
               "default": false,
               "description": "Enable F-Droid / FOSS reproducible build mode (strips proprietary SDK hooks and normalizes ZIP timestamps)."
+            },
+            "kotlin": {
+              "type": "boolean",
+              "default": false,
+              "description": "Enable the Kotlin Android Gradle plugin in generated Android Studio projects."
+            },
+            "gradle_version": {
+              "type": "string",
+              "default": "8.7",
+              "description": "Pinned Gradle wrapper version for `vulpi android init`."
+            },
+            "agp_version": {
+              "type": "string",
+              "default": "8.5.2",
+              "description": "Pinned Android Gradle Plugin version for `vulpi android init`."
+            },
+            "dependencies": {
+              "type": "array",
+              "default": [],
+              "description": "Pinned Maven/Gradle third-party dependencies for Android Studio IDE builds.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["group", "artifact", "version"],
+                "properties": {
+                  "group": { "type": "string", "minLength": 1 },
+                  "artifact": { "type": "string", "minLength": 1 },
+                  "version": { "type": "string", "minLength": 1 },
+                  "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                  "scope": {
+                    "type": "string",
+                    "enum": ["implementation", "api", "compileOnly", "runtimeOnly"],
+                    "default": "implementation"
+                  },
+                  "repository": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "plugins": {
+          "type": "array",
+          "default": [],
+          "description": "Third-party native mobile plugins declaring Kotlin/Java/Swift sources, pinned Maven/SwiftPM/CocoaPods dependencies, permissions, and manifest entries.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "android_sources": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "ios_sources": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "android_dependencies": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["group", "artifact", "version"],
+                  "properties": {
+                    "group": { "type": "string", "minLength": 1 },
+                    "artifact": { "type": "string", "minLength": 1 },
+                    "version": { "type": "string", "minLength": 1 },
+                    "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                    "scope": {
+                      "type": "string",
+                      "enum": ["implementation", "api", "compileOnly", "runtimeOnly"]
+                    },
+                    "repository": { "type": "string" }
+                  }
+                }
+              },
+              "ios_swift_packages": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "url"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "url": { "type": "string", "minLength": 1 },
+                    "version": { "type": "string" },
+                    "revision": { "type": "string" },
+                    "checksum": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                    "products": {
+                      "type": "array",
+                      "items": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
+              },
+              "ios_cocoapods": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "version"],
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "version": { "type": "string", "minLength": 1 },
+                    "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+                    "source": { "type": "string" }
+                  }
+                }
+              },
+              "android_permissions": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "android_manifest_entries": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "ios_info_plist": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
+              "ios_entitlements": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              }
             }
           }
         }

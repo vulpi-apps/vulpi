@@ -1094,6 +1094,7 @@ pub fn all_command_specs() []ipc.CommandSpec {
 	specs << wave3_track3_command_specs()
 	specs << wave4_track2_command_specs()
 	specs << wave4_track1_command_specs()
+	specs << wave5_track3_command_specs()
 	return specs
 }
 

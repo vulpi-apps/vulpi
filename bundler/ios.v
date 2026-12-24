@@ -297,6 +297,11 @@ pub fn (c PackageConfig) ios_info_plist(is_simulator bool) !string {
 			}
 		}
 	}
+	for k, v in c.effective_ios_plugin_info_plist() {
+		if k !in usage_desc {
+			usage_desc[k] = v
+		}
+	}
 	for k, v in c.mobile_usage_descriptions {
 		trimmed_k := k.trim_space()
 		if trimmed_k != '' && v.trim_space() != '' {
@@ -347,10 +352,59 @@ pub fn ios_usage_descriptions_for_permission(raw string) map[string]string {
 				'NSFaceIDUsageDescription': 'Allow Face ID / biometric authentication for secure verification.'
 			}
 		}
+		'nfc' {
+			{
+				'NFCReaderUsageDescription': 'Allow NFC tag reading and writing when requested by the app.'
+			}
+		}
 		else {
 			map[string]string{}
 		}
 	}
+}
+
+// has_nfc_permission reports whether `c` explicitly enabled NFC (so apps
+// without NFC never emit NFC usage descriptions, entitlements, or CoreNFC linkage).
+pub fn (c PackageConfig) has_nfc_permission() bool {
+	for p in c.mobile_permissions {
+		low := p.trim_space().to_lower()
+		if low == 'nfc' || low == 'android.permission.nfc' {
+			return true
+		}
+	}
+	return 'NFCReaderUsageDescription' in c.mobile_usage_descriptions
+}
+
+// ios_entitlements_plist renders an iOS `.entitlements` plist when NFC or
+// plugin entitlements are declared, or an empty string when no entitlements are needed.
+pub fn (c PackageConfig) ios_entitlements_plist() string {
+	has_nfc := c.has_nfc_permission()
+	plugin_ents := c.effective_ios_plugin_entitlements()
+	if !has_nfc && plugin_ents.len == 0 {
+		return ''
+	}
+	mut lines := [
+		'<?xml version="1.0" encoding="UTF-8"?>',
+		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+		'<plist version="1.0">',
+		'<dict>',
+	]
+	if has_nfc {
+		lines << '\t<key>com.apple.developer.nfc.readersession.formats</key>'
+		lines << '\t<array>'
+		lines << '\t\t<string>NDEF</string>'
+		lines << '\t\t<string>TAG</string>'
+		lines << '\t</array>'
+	}
+	mut keys := plugin_ents.keys()
+	keys.sort()
+	for k in keys {
+		lines << '\t<key>${xml_escape(k)}</key>'
+		lines << '\t<string>${xml_escape(plugin_ents[k])}</string>'
+	}
+	lines << '</dict>'
+	lines << '</plist>'
+	return lines.join('\n') + '\n'
 }
 
 // ios_ota_manifest_plist renders an Apple `itms-services` OTA `manifest.plist`
@@ -698,6 +752,9 @@ pub fn (c PackageConfig) build_ios_app(source_dir string, entry_target string, o
 		'CoreGraphics', '-framework', 'Network', '-framework', 'LocalAuthentication', '-framework',
 		'AVFoundation', '-framework', 'CoreLocation', '-framework', 'UserNotifications', '-framework',
 		'Photos', '-framework', 'UniformTypeIdentifiers', '-ldl', '-lm', '-pthread']
+	if c.has_nfc_permission() {
+		link_cmd << ['-weak_framework', 'CoreNFC']
+	}
 	link_res := os.exec(link_cmd)
 	if link_res.exit_code != 0 {
 		return IosBuildError{

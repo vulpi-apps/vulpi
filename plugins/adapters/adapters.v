@@ -32,6 +32,7 @@ import vulpi.plugins.i18n
 import vulpi.plugins.idle
 import vulpi.plugins.localhost
 import vulpi.plugins.log
+import vulpi.plugins.notification as notif_plugin
 import vulpi.plugins.oauth
 import vulpi.plugins.opener
 import vulpi.plugins.osinfo
@@ -324,6 +325,7 @@ mut:
 	json_store_wired         bool
 	clipboard_mgr            &clipboard_plugin.ClipboardManager = unsafe { nil }
 	wave4_t1                 &Wave4Track1State                  = unsafe { nil }
+	notif_mgr                &notif_plugin.NotificationManager  = unsafe { nil }
 }
 
 // AdaptersOptions configures selective or partial `Adapters` construction (`IPC-12`, `IPC-11`).
@@ -675,6 +677,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 	register_wave3_track3_adapters(mut router, a)
 	register_wave4_track2_adapters(mut router, a)
 	register_wave4_track1_adapters(mut router, a)
+	register_wave5_track3_adapters(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {

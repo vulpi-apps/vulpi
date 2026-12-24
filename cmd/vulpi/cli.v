@@ -56,6 +56,8 @@ pub:
 	template string
 	// dry_run prints planned actions without executing external scaffolders in `init`.
 	dry_run bool
+	// force overwrites user-modified managed files in `android init` / `ios init`.
+	force bool
 	// manifest_path specifies an update manifest file for `update`.
 	manifest_path string
 	// key_input specifies private key hex or file for `update sign`.
@@ -113,6 +115,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 	mut runner := ''
 	mut template := ''
 	mut dry_run := false
+	mut force := false
 	mut manifest_path := ''
 	mut key_input := ''
 	mut pub_input := ''
@@ -261,6 +264,9 @@ pub fn parse_args(args []string) !ParsedArgs {
 			}
 			'--dry-run' {
 				dry_run = true
+			}
+			'--force' {
+				force = true
 			}
 			'--format' {
 				if format != '' {
@@ -427,9 +433,12 @@ pub fn parse_args(args []string) !ParsedArgs {
 			}
 			'doctor', 'info', 'capabilities', 'version', 'help', 'build', 'dev', 'run', 'test',
 			'check', 'bundle', 'package', 'lint', 'inspect', 'plugin', 'permissions', 'update',
-			'migrate', 'benchmark', 'clean', 'codegen', 'init', 'icon', 'schema', 'completion' {
+			'migrate', 'benchmark', 'clean', 'codegen', 'init', 'icon', 'schema', 'completion',
+			'android', 'ios' {
 				if command == '' {
 					command = arg
+				} else if command in ['android', 'ios'] && subcommand == '' && arg == 'init' {
+					subcommand = arg
 				} else if command == 'plugin' && subcommand == ''
 					&& arg in ['list', 'search', 'add', 'remove', 'update'] {
 					subcommand = arg
@@ -448,7 +457,8 @@ pub fn parse_args(args []string) !ParsedArgs {
 				if command == '' {
 					return error('unknown command: ${arg}')
 				}
-				if command in ['plugin', 'permissions', 'update', 'schema'] && subcommand == '' {
+				if command in ['plugin', 'permissions', 'update', 'schema', 'android', 'ios']
+					&& subcommand == '' {
 					subcommand = arg
 					continue
 				}
@@ -462,7 +472,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 				}
 				if command in ['build', 'dev', 'run', 'test', 'check', 'bundle', 'package', 'lint',
 					'inspect', 'plugin', 'permissions', 'migrate', 'benchmark', 'clean', 'codegen',
-					'capabilities', 'doctor', 'icon'] && !has_path {
+					'capabilities', 'doctor', 'icon', 'android', 'ios'] && !has_path {
 					path = arg
 					has_path = true
 					continue
@@ -516,6 +526,7 @@ pub fn parse_args(args []string) !ParsedArgs {
 		runner:                 runner
 		template:               template
 		dry_run:                dry_run
+		force:                  force
 		manifest_path:          manifest_path
 		key_input:              key_input
 		pub_input:              pub_input
@@ -548,6 +559,8 @@ pub fn help_text() string {
 		'  capabilities              Print the deny-by-default capability policy\n' +
 		'  version                   Print CLI version\n' +
 		'  init [name]               Delegate project creation to create-vlang-app or create-node-app\n' +
+		'  android <init|open>       Generate or open an Android Studio Gradle project with native deps\n' +
+		'  ios <init|open>           Generate or open an Xcode project with SwiftPM/CocoaPods native deps\n' +
 		'  icon <source>             Generate desktop PNGs, .ico, .icns, Android mipmaps, and iOS AppIcon set\n' +
 		'  build [path]              Build a project to target/release/<name>[.exe] (or target/debug/)\n' +
 		'  dev [path]                Watch, build, and run with optional --devtools and devUrl HMR\n' +
@@ -900,6 +913,9 @@ pub fn run_cli(argv []string) int {
 		}
 		'init' {
 			return handle_init(parsed)
+		}
+		'android', 'ios' {
+			return handle_mobile_ide(parsed)
 		}
 		'icon' {
 			return handle_icon(parsed)

@@ -121,6 +121,12 @@ pub fn (c PackageConfig) android_manifest_xml() !string {
 			}
 		}
 	}
+	for p in c.effective_android_plugin_permissions() {
+		if p != '' && p !in perms {
+			perms << p
+		}
+	}
+	has_nfc := 'android.permission.NFC' in perms
 	schemes := c.effective_mobile_url_schemes()
 
 	orientation_attr := match c.mobile_orientation {
@@ -144,6 +150,9 @@ pub fn (c PackageConfig) android_manifest_xml() !string {
 	lines << '    <uses-sdk android:minSdkVersion="${min_sdk}" android:targetSdkVersion="${target_sdk}" />'
 	for perm in perms {
 		lines << '    <uses-permission android:name="${xml_escape(perm)}" />'
+	}
+	if has_nfc {
+		lines << '    <uses-feature android:name="android.hardware.nfc" android:required="false" />'
 	}
 	lines << ''
 	lines << '    <application'
@@ -183,6 +192,12 @@ pub fn (c PackageConfig) android_manifest_xml() !string {
 	lines << '            android:authorities="${xml_escape(app_id)}.vulpi.fileprovider"'
 	lines << '            android:exported="false"'
 	lines << '            android:grantUriPermissions="true" />'
+	lines << '        <receiver'
+	lines << '            android:name="dev.vulpi.runtime.VulpiNotificationReceiver"'
+	lines << '            android:exported="false" />'
+	for extra_entry in c.effective_android_manifest_entries() {
+		lines << '        ${extra_entry}'
+	}
 	lines << '    </application>'
 	lines << '</manifest>'
 	return lines.join('\n') + '\n'
@@ -209,6 +224,7 @@ pub fn android_permission_entries(raw string) []string {
 		'biometrics', 'biometric' { ['android.permission.USE_BIOMETRIC'] }
 		'haptics', 'vibrate' { ['android.permission.VIBRATE'] }
 		'connectivity', 'network' { ['android.permission.ACCESS_NETWORK_STATE'] }
+		'nfc' { ['android.permission.NFC'] }
 		else { [trimmed] }
 	}
 }
@@ -525,6 +541,91 @@ public class VulpiFileProvider extends ContentProvider {
 '
 }
 
+// vulpi_notification_receiver_java returns `dev/vulpi/runtime/VulpiNotificationReceiver.java`
+// which fires scheduled local notifications via `NotificationManager` even when
+// the app process has exited (backed by `AlarmManager`).
+pub fn vulpi_notification_receiver_java() string {
+	return 'package dev.vulpi.runtime;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Build;
+
+public class VulpiNotificationReceiver extends BroadcastReceiver {
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onReceive(Context ctx, Intent intent) {
+        if (ctx == null || intent == null) return;
+        String id = intent.getStringExtra("vulpi_notif_id");
+        String title = intent.getStringExtra("vulpi_notif_title");
+        String body = intent.getStringExtra("vulpi_notif_body");
+        String channelId = intent.getStringExtra("vulpi_notif_channel");
+        String image = intent.getStringExtra("vulpi_notif_image");
+        String group = intent.getStringExtra("vulpi_notif_group");
+        boolean silent = intent.getBooleanExtra("vulpi_notif_silent", false);
+        boolean ongoing = intent.getBooleanExtra("vulpi_notif_ongoing", false);
+        if (channelId == null || channelId.isEmpty()) {
+            channelId = "vulpi_default";
+        }
+        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(
+                    channelId, "Vulpi", NotificationManager.IMPORTANCE_DEFAULT);
+            nm.createNotificationChannel(ch);
+        }
+        Notification.Builder builder = (Build.VERSION.SDK_INT >= 26)
+                ? new Notification.Builder(ctx, channelId)
+                : new Notification.Builder(ctx);
+        int iconRes = ctx.getApplicationInfo() != null ? ctx.getApplicationInfo().icon : 0;
+        if (iconRes == 0) iconRes = android.R.drawable.ic_dialog_info;
+        String effId = (id != null && !id.isEmpty()) ? id : ("sched-" + System.currentTimeMillis());
+        int intId = effId.hashCode();
+        Intent tap = new Intent(ctx, VulpiActivity.class);
+        tap.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        tap.putExtra("vulpi_notif_id", effId);
+        tap.putExtra("vulpi_notif_action", "default");
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getActivity(ctx, intId, tap, piFlags);
+        builder.setSmallIcon(iconRes)
+                .setContentTitle(title != null ? title : "")
+                .setContentText(body != null ? body : "")
+                .setAutoCancel(!ongoing)
+                .setOngoing(ongoing)
+                .setContentIntent(pi);
+        if (silent) {
+            builder.setOnlyAlertOnce(true);
+            if (Build.VERSION.SDK_INT < 26) {
+                builder.setSound(null);
+            }
+        }
+        if (group != null && !group.isEmpty() && Build.VERSION.SDK_INT >= 20) {
+            builder.setGroup(group);
+        }
+        if (image != null && !image.isEmpty()) {
+            try {
+                Bitmap bmp = BitmapFactory.decodeFile(image);
+                if (bmp != null) {
+                    builder.setLargeIcon(bmp);
+                    builder.setStyle(new Notification.BigPictureStyle().bigPicture(bmp));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        nm.notify(effId, intId, builder.build());
+    }
+}
+'
+}
+
 // vulpi_bridge_java returns `dev/vulpi/runtime/VulpiBridge.java` implementing
 // the single `@JavascriptInterface public void postMessage(String raw)` bridge,
 // UI-thread `volatile` origin/URL tracking (never calling `webView.getUrl()` in
@@ -535,12 +636,14 @@ pub fn vulpi_bridge_java() string {
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
@@ -551,6 +654,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -559,11 +663,19 @@ import android.hardware.biometrics.BiometricPrompt;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.AudioAttributes;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.net.Uri;
+import android.nfc.NdefMessage;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.nfc.tech.IsoDep;
+import android.nfc.tech.Ndef;
+import android.nfc.tech.NdefFormatable;
+import android.util.Base64;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -2502,6 +2614,449 @@ public class VulpiBridge {
         sPushDistributor = "";
         return true;
     }
+
+    // ---------- Rich Notifications, Channels, Inline Replies & AlarmManager Scheduling ----------
+    private static volatile String sActionTypesJson = "[]";
+
+    @SuppressWarnings("deprecation")
+    public static String showRichNotification(final String id, final String title, final String body,
+            final String actionLabel, final String appName, final String sound, final String image,
+            final String group, final String channelId, final String actionTypeId,
+            final boolean silent, final boolean ongoing) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return "Android activity unavailable";
+        Activity act = target.activity;
+        Context ctx = act.getApplicationContext();
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (act.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                int granted = requestPermission(4);
+                if (granted != 1) {
+                    return "POST_NOTIFICATIONS permission denied";
+                }
+            }
+        }
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return "NotificationManager unavailable";
+            String effChan = (channelId != null && !channelId.isEmpty()) ? channelId : NOTIF_CHANNEL_ID;
+            String effApp = (appName != null && !appName.isEmpty()) ? appName : "Vulpi";
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(effChan) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                        effChan, effApp, silent ? NotificationManager.IMPORTANCE_LOW : NotificationManager.IMPORTANCE_DEFAULT);
+                nm.createNotificationChannel(ch);
+            }
+            Notification.Builder builder = (Build.VERSION.SDK_INT >= 26)
+                    ? new Notification.Builder(ctx, effChan)
+                    : new Notification.Builder(ctx);
+            int iconRes = ctx.getApplicationInfo() != null ? ctx.getApplicationInfo().icon : 0;
+            if (iconRes == 0) iconRes = android.R.drawable.ic_dialog_info;
+            String effId = (id != null && !id.isEmpty()) ? id : ("notif-" + System.currentTimeMillis());
+            int intId = effId.hashCode();
+            Intent tapIntent = new Intent(ctx, act.getClass());
+            tapIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            tapIntent.putExtra("vulpi_notif_id", effId);
+            tapIntent.putExtra("vulpi_notif_action", "default");
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getActivity(ctx, intId, tapIntent, piFlags);
+            builder.setSmallIcon(iconRes)
+                    .setContentTitle(title != null ? title : "")
+                    .setContentText(body != null ? body : "")
+                    .setAutoCancel(!ongoing)
+                    .setOngoing(ongoing)
+                    .setContentIntent(pi);
+            if (silent) {
+                builder.setOnlyAlertOnce(true);
+                if (Build.VERSION.SDK_INT < 26) builder.setSound(null);
+            } else if (sound != null && !sound.isEmpty() && !"default".equals(sound) && Build.VERSION.SDK_INT < 26) {
+                builder.setSound(Uri.parse(sound));
+            }
+            if (group != null && !group.isEmpty() && Build.VERSION.SDK_INT >= 20) {
+                builder.setGroup(group);
+            }
+            if (image != null && !image.isEmpty()) {
+                Bitmap bmp = BitmapFactory.decodeFile(image);
+                if (bmp != null) {
+                    builder.setLargeIcon(bmp);
+                    builder.setStyle(new Notification.BigPictureStyle().bigPicture(bmp));
+                }
+            }
+            if (actionTypeId != null && !actionTypeId.isEmpty() && Build.VERSION.SDK_INT >= 20) {
+                RemoteInput ri = new RemoteInput.Builder("vulpi_reply_text").setLabel("Reply").build();
+                Intent repIntent = new Intent(ctx, act.getClass());
+                repIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                repIntent.putExtra("vulpi_notif_id", effId);
+                repIntent.putExtra("vulpi_notif_action", actionTypeId);
+                int repFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                        | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                PendingIntent repPi = PendingIntent.getActivity(ctx, intId ^ 0x3333, repIntent, repFlags);
+                builder.addAction(new Notification.Action.Builder(iconRes, "Reply", repPi).addRemoteInput(ri).build());
+            } else if (actionLabel != null && !actionLabel.isEmpty()) {
+                Intent actIntent = new Intent(ctx, act.getClass());
+                actIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                actIntent.putExtra("vulpi_notif_id", effId);
+                actIntent.putExtra("vulpi_notif_action", actionLabel);
+                PendingIntent actPi = PendingIntent.getActivity(ctx, intId ^ 0x5a5a, actIntent, piFlags);
+                builder.addAction(new Notification.Action.Builder(iconRes, actionLabel, actPi).build());
+            }
+            nm.notify(effId, intId, builder.build());
+            return "ok";
+        } catch (Exception e) {
+            return e.getMessage() != null ? e.getMessage() : "notification failed";
+        }
+    }
+
+    public static boolean cancelNotification(final String id) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || id == null || id.isEmpty()) return false;
+        try {
+            NotificationManager nm = (NotificationManager) target.activity.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+            nm.cancel(id, id.hashCode());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean createNotificationChannel(final String id, final String name,
+            final String desc, final String importance, final String sound,
+            final boolean vibration, final boolean lights) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || id == null || id.isEmpty()) return false;
+        if (Build.VERSION.SDK_INT < 26) return true;
+        try {
+            NotificationManager nm = (NotificationManager) target.activity.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+            int imp = NotificationManager.IMPORTANCE_DEFAULT;
+            if ("none".equals(importance)) imp = NotificationManager.IMPORTANCE_NONE;
+            else if ("min".equals(importance)) imp = NotificationManager.IMPORTANCE_MIN;
+            else if ("low".equals(importance)) imp = NotificationManager.IMPORTANCE_LOW;
+            else if ("high".equals(importance) || "max".equals(importance)) imp = NotificationManager.IMPORTANCE_HIGH;
+            NotificationChannel ch = new NotificationChannel(id, name != null ? name : id, imp);
+            if (desc != null) ch.setDescription(desc);
+            ch.enableVibration(vibration);
+            ch.enableLights(lights);
+            if (sound != null && !sound.isEmpty() && !"default".equals(sound)) {
+                AudioAttributes aa = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .build();
+                ch.setSound(Uri.parse(sound), aa);
+            }
+            nm.createNotificationChannel(ch);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean deleteNotificationChannel(final String id) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || id == null || id.isEmpty()) return false;
+        if (Build.VERSION.SDK_INT < 26) return true;
+        try {
+            NotificationManager nm = (NotificationManager) target.activity.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+            nm.deleteNotificationChannel(id);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean registerNotificationActionTypes(final String typesJson) {
+        sActionTypesJson = typesJson != null ? typesJson : "[]";
+        return true;
+    }
+
+    public static boolean scheduleNotification(final String id, final String title, final String body,
+            final String channelId, final String sound, final String image, final String group,
+            final String actionTypeId, final boolean silent, final boolean ongoing,
+            final long triggerAtMs, final long intervalMs, final boolean repeats,
+            final boolean allowWhileIdle) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || id == null || id.isEmpty()) return false;
+        try {
+            Context ctx = target.activity.getApplicationContext();
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return false;
+            Intent intent = new Intent(ctx, VulpiNotificationReceiver.class);
+            intent.putExtra("vulpi_notif_id", id);
+            intent.putExtra("vulpi_notif_title", title != null ? title : "");
+            intent.putExtra("vulpi_notif_body", body != null ? body : "");
+            intent.putExtra("vulpi_notif_channel", channelId != null ? channelId : "");
+            intent.putExtra("vulpi_notif_sound", sound != null ? sound : "");
+            intent.putExtra("vulpi_notif_image", image != null ? image : "");
+            intent.putExtra("vulpi_notif_group", group != null ? group : "");
+            intent.putExtra("vulpi_notif_action_type", actionTypeId != null ? actionTypeId : "");
+            intent.putExtra("vulpi_notif_silent", silent);
+            intent.putExtra("vulpi_notif_ongoing", ongoing);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, id.hashCode(), intent, piFlags);
+            if (repeats && intervalMs > 0) {
+                am.setInexactRepeating(AlarmManager.RTC_WAKEUP, triggerAtMs, intervalMs, pi);
+            } else if (allowWhileIdle && Build.VERSION.SDK_INT >= 23) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static boolean cancelScheduledNotification(final String id) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null || id == null || id.isEmpty()) return false;
+        try {
+            Context ctx = target.activity.getApplicationContext();
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return false;
+            Intent intent = new Intent(ctx, VulpiNotificationReceiver.class);
+            int piFlags = PendingIntent.FLAG_NO_CREATE
+                    | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, id.hashCode(), intent, piFlags);
+            if (pi != null) {
+                am.cancel(pi);
+                pi.cancel();
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // ---------- NFC Tag Reading and Writing (NfcAdapter Reader Mode / Ndef / IsoDep) ----------
+    private static volatile CountDownLatch sNfcLatch = null;
+
+    private static String bytesToHex(byte[] bytes) {
+        if (bytes == null) return "";
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    public static int nfcIsAvailable() {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return 0;
+        try {
+            NfcAdapter adapter = NfcAdapter.getDefaultAdapter(target.activity);
+            if (adapter == null) return 0;
+            return adapter.isEnabled() ? 1 : 2;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public static boolean nfcCancel() {
+        final VulpiBridge target = primaryInstance;
+        boolean hadActive = false;
+        CountDownLatch latch = sNfcLatch;
+        if (latch != null) {
+            hadActive = true;
+            latch.countDown();
+            sNfcLatch = null;
+        }
+        if (target != null && Build.VERSION.SDK_INT >= 19) {
+            try {
+                NfcAdapter adapter = NfcAdapter.getDefaultAdapter(target.activity);
+                if (adapter != null) {
+                    adapter.disableReaderMode(target.activity);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return hadActive;
+    }
+
+    public static String nfcScan(final int timeoutMs, final String kind) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return "error:unavailable: Android activity unavailable";
+        NfcAdapter adapter = NfcAdapter.getDefaultAdapter(target.activity);
+        if (adapter == null) return "error:unavailable: device has no NFC hardware";
+        if (!adapter.isEnabled()) return "error:NFC adapter is disabled";
+        if (Build.VERSION.SDK_INT < 19) return "error:unavailable: NFC reader mode requires API 19+";
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> result = new AtomicReference<>("error:NFC scan timed out");
+        sNfcLatch = latch;
+        int flags = NfcAdapter.FLAG_READER_NFC_A | NfcAdapter.FLAG_READER_NFC_B
+                | NfcAdapter.FLAG_READER_NFC_F | NfcAdapter.FLAG_READER_NFC_V
+                | NfcAdapter.FLAG_READER_NFC_BARCODE;
+        if ("iso_dep".equals(kind)) {
+            flags |= NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
+        }
+        final int readerFlags = flags;
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                adapter.enableReaderMode(target.activity, new NfcAdapter.ReaderCallback() {
+                    @Override
+                    public void onTagDiscovered(Tag tag) {
+                        try {
+                            String uid = bytesToHex(tag.getId());
+                            String[] techs = tag.getTechList();
+                            StringBuilder techJson = new StringBuilder("[");
+                            for (int i = 0; i < techs.length; i++) {
+                                if (i > 0) techJson.append(",");
+                                String shortName = techs[i];
+                                int dot = shortName.lastIndexOf(\'.\');
+                                if (dot >= 0) shortName = shortName.substring(dot + 1);
+                                techJson.append("\"").append(shortName.replace("\"", "")).append("\"");
+                            }
+                            techJson.append("]");
+                            boolean writable = false;
+                            int maxSize = 0;
+                            String ndefB64 = "";
+                            Ndef ndef = Ndef.get(tag);
+                            if (ndef != null) {
+                                try {
+                                    ndef.connect();
+                                    writable = ndef.isWritable();
+                                    maxSize = ndef.getMaxSize();
+                                    NdefMessage msg = ndef.getNdefMessage();
+                                    if (msg == null) msg = ndef.getCachedNdefMessage();
+                                    if (msg != null) {
+                                        ndefB64 = Base64.encodeToString(msg.toByteArray(), Base64.NO_WRAP);
+                                    }
+                                } finally {
+                                    try { ndef.close(); } catch (Exception ignored) {}
+                                }
+                            } else {
+                                IsoDep iso = IsoDep.get(tag);
+                                if (iso != null) {
+                                    try { iso.connect(); } finally {
+                                        try { iso.close(); } catch (Exception ignored) {}
+                                    }
+                                }
+                            }
+                            result.set("{\"id\":\"" + uid + "\",\"tech\":" + techJson.toString()
+                                    + ",\"writable\":" + writable + ",\"max_size\":" + maxSize
+                                    + ",\"ndef_b64\":\"" + ndefB64 + "\"}");
+                        } catch (Exception e) {
+                            result.set("error:" + (e.getMessage() != null ? e.getMessage() : "NFC read failed"));
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+                }, readerFlags, null);
+            }
+        });
+        try {
+            latch.await(Math.max(500, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            result.set("error:NFC scan cancelled");
+        } finally {
+            sNfcLatch = null;
+            MAIN_HANDLER.post(new Runnable() {
+                @Override
+                public void run() {
+                    try { adapter.disableReaderMode(target.activity); } catch (Exception ignored) {}
+                }
+            });
+        }
+        return result.get();
+    }
+
+    public static String nfcWrite(final byte[] ndefBytes, final int timeoutMs, final boolean makeReadOnly) {
+        final VulpiBridge target = primaryInstance;
+        if (target == null) return "error:unavailable: Android activity unavailable";
+        if (ndefBytes == null || ndefBytes.length == 0) return "error:empty NDEF payload";
+        NfcAdapter adapter = NfcAdapter.getDefaultAdapter(target.activity);
+        if (adapter == null) return "error:unavailable: device has no NFC hardware";
+        if (!adapter.isEnabled()) return "error:NFC adapter is disabled";
+        if (Build.VERSION.SDK_INT < 19) return "error:unavailable: NFC reader mode requires API 19+";
+
+        final NdefMessage message;
+        try {
+            message = new NdefMessage(ndefBytes);
+        } catch (Exception e) {
+            return "error:invalid NDEF message: " + e.getMessage();
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<String> result = new AtomicReference<>("error:NFC write timed out");
+        sNfcLatch = latch;
+        final int readerFlags = NfcAdapter.FLAG_READER_NFC_A | NfcAdapter.FLAG_READER_NFC_B
+                | NfcAdapter.FLAG_READER_NFC_F | NfcAdapter.FLAG_READER_NFC_V;
+        MAIN_HANDLER.post(new Runnable() {
+            @Override
+            public void run() {
+                adapter.enableReaderMode(target.activity, new NfcAdapter.ReaderCallback() {
+                    @Override
+                    public void onTagDiscovered(Tag tag) {
+                        try {
+                            String uid = bytesToHex(tag.getId());
+                            Ndef ndef = Ndef.get(tag);
+                            if (ndef != null) {
+                                try {
+                                    ndef.connect();
+                                    if (!ndef.isWritable()) {
+                                        result.set("error:NFC tag is read-only");
+                                        return;
+                                    }
+                                    if (ndef.getMaxSize() < ndefBytes.length) {
+                                        result.set("error:NFC tag capacity too small");
+                                        return;
+                                    }
+                                    ndef.writeNdefMessage(message);
+                                    if (makeReadOnly && ndef.canMakeReadOnly()) {
+                                        ndef.makeReadOnly();
+                                    }
+                                } finally {
+                                    try { ndef.close(); } catch (Exception ignored) {}
+                                }
+                            } else {
+                                NdefFormatable fmt = NdefFormatable.get(tag);
+                                if (fmt == null) {
+                                    result.set("error:tag does not support NDEF");
+                                    return;
+                                }
+                                try {
+                                    fmt.connect();
+                                    if (makeReadOnly) {
+                                        fmt.formatReadOnly(message);
+                                    } else {
+                                        fmt.format(message);
+                                    }
+                                } finally {
+                                    try { fmt.close(); } catch (Exception ignored) {}
+                                }
+                            }
+                            result.set("{\"written\":true,\"bytes_written\":" + ndefBytes.length
+                                    + ",\"tag_id\":\"" + uid + "\"}");
+                        } catch (Exception e) {
+                            result.set("error:" + (e.getMessage() != null ? e.getMessage() : "NFC write failed"));
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+                }, readerFlags, null);
+            }
+        });
+        try {
+            latch.await(Math.max(500, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            result.set("error:NFC write cancelled");
+        } finally {
+            sNfcLatch = null;
+            MAIN_HANDLER.post(new Runnable() {
+                @Override
+                public void run() {
+                    try { adapter.disableReaderMode(target.activity); } catch (Exception ignored) {}
+                }
+            });
+        }
+        return result.get();
+    }
 }
 '
 }
@@ -2841,6 +3396,10 @@ pub fn (c PackageConfig) materialize_android_project(source_dir string, stage_di
 	os.write_file(fp_dest, vulpi_file_provider_java())!
 	written << 'java/dev/vulpi/runtime/VulpiFileProvider.java'
 
+	nr_dest := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiNotificationReceiver.java')
+	os.write_file(nr_dest, vulpi_notification_receiver_java())!
+	written << 'java/dev/vulpi/runtime/VulpiNotificationReceiver.java'
+
 	if c.resources_dir != '' {
 		written << copy_resources_tree(source_dir, c.resources_dir, os.join_path(stage_dir, 'assets',
 			'dist'), 'assets/dist')!
@@ -3125,8 +3684,9 @@ pub fn (c PackageConfig) build_android_apk(source_dir string, entry_target strin
 	act_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiActivity.java')
 	br_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiBridge.java')
 	fp_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiFileProvider.java')
+	nr_java := os.join_path(stage_dir, 'java', 'dev', 'vulpi', 'runtime', 'VulpiNotificationReceiver.java')
 	javac_res := os.exec([tc.javac, '-source', '11', '-target', '11', '-classpath', tc.android_jar,
-		'-d', classes_dir, act_java, br_java, fp_java])
+		'-d', classes_dir, act_java, br_java, fp_java, nr_java])
 	if javac_res.exit_code != 0 {
 		return AndroidBuildError{
 			message: 'javac failed (exit ${javac_res.exit_code}): ${javac_res.output.trim_space()}'

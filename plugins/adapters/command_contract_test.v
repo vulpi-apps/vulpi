@@ -88,14 +88,15 @@ fn test_command_manifest_matches_registered_handlers_and_specs() {
 		_ = router.get_spec(cmd)!
 	}
 
-	// Verify command_specs() (150) plus parity_command_specs() (11) plus wave2_track2_command_specs() (17) plus wave3_track3_command_specs() (3) plus wave4_track2_command_specs() (37) plus wave4_track1_command_specs() (40) equals all_command_specs() (258).
+	// Verify command_specs() (150) plus parity_command_specs() (11) plus wave2_track2_command_specs() (17) plus wave3_track3_command_specs() (3) plus wave4_track2_command_specs() (37) plus wave4_track1_command_specs() (40) plus wave5_track3_command_specs() (16) equals all_command_specs() (274).
 	assert command_specs().len == 150
 	assert parity_command_specs().len == 11
 	assert wave2_track2_command_specs().len == 17
 	assert wave3_track3_command_specs().len == 3
 	assert wave4_track2_command_specs().len == 37
 	assert wave4_track1_command_specs().len == 40
-	assert all_command_specs().len == 258
+	assert wave5_track3_command_specs().len == 16
+	assert all_command_specs().len == 274
 }
 
 // test_app_info_capabilities_and_renderer_capabilities covers `app.info`,

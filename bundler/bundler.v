@@ -238,6 +238,20 @@ pub:
 	// across Linux (`.desktop` + shared-mime-info), macOS (`CFBundleDocumentTypes`),
 	// Windows (ProgID + `OpenWithProgids`), and Android (`AndroidManifest.xml`).
 	file_associations []FileAssociation
+	// android_maven_dependencies lists pinned Maven/Gradle dependencies for Android IDE builds.
+	android_maven_dependencies []AndroidMavenDependency
+	// android_kotlin_enabled enables the Kotlin Android Gradle plugin in generated Android IDE projects.
+	android_kotlin_enabled bool
+	// android_gradle_version pins the Gradle wrapper version in generated Android IDE projects.
+	android_gradle_version string
+	// android_agp_version pins the Android Gradle Plugin version in generated Android IDE projects.
+	android_agp_version string
+	// ios_swift_packages lists pinned SwiftPM dependencies for generated Xcode IDE projects.
+	ios_swift_packages []IosSwiftPackageDependency
+	// ios_cocoapods lists pinned CocoaPods dependencies for `Podfile` generation.
+	ios_cocoapods []IosCocoaPodDependency
+	// mobile_native_plugins lists plugin-declared native sources, deps, permissions, and manifest entries.
+	mobile_native_plugins []MobileNativePluginSpec
 }
 
 // validate reports whether the package configuration is well formed.
