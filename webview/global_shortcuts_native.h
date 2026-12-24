@@ -52,10 +52,11 @@ static void *vulpi_shortcut_register_ex(const char *key, int mask,
     VulpiShortcut *shortcut = (VulpiShortcut *)calloc(1, sizeof(*shortcut));
     if (!shortcut) return NULL;
     if (id != NULL) {
-        size_t n = strlen(id);
-        if (n >= sizeof(shortcut->id)) n = sizeof(shortcut->id) - 1;
-        memcpy(shortcut->id, id, n);
-        shortcut->id[n] = '\0';
+        size_t i = 0;
+        for (; i + 1 < sizeof(shortcut->id) && id[i] != '\0'; ++i) {
+            shortcut->id[i] = id[i];
+        }
+        shortcut->id[i] = '\0';
     }
     shortcut->cb = cb;
     shortcut->cb_ctx = cb_ctx;
@@ -156,10 +157,11 @@ static void *vulpi_shortcut_register_ex(const char *key, int mask,
     VulpiShortcut *shortcut = (VulpiShortcut *)calloc(1, sizeof(*shortcut));
     if (!shortcut) return NULL;
     if (id != NULL) {
-        size_t n = strlen(id);
-        if (n >= sizeof(shortcut->shortcut_id)) n = sizeof(shortcut->shortcut_id) - 1;
-        memcpy(shortcut->shortcut_id, id, n);
-        shortcut->shortcut_id[n] = '\0';
+        size_t i = 0;
+        for (; i + 1 < sizeof(shortcut->shortcut_id) && id[i] != '\0'; ++i) {
+            shortcut->shortcut_id[i] = id[i];
+        }
+        shortcut->shortcut_id[i] = '\0';
     }
     shortcut->cb = cb;
     shortcut->cb_ctx = cb_ctx;
