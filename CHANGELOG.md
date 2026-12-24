@@ -4,6 +4,52 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-24
+
+### Added
+
+- **Multi-window identity, per-window capabilities, and native window options (`#295`, closes `#260`, `#261`):**
+  - Added `runtime.WindowCreateOptions`, `runtime.WindowInfo`, and `WebviewBackend.create_window_with(opts)`
+    with unique window labels, per-window URL/origin routing, per-label capability isolation
+    (`permissions_for_label`, trusted `ipc.Message.window`/`origin`), manifest `window_create` /
+    `allowed_labels` / `allowed_urls` policy checks, native parent-child stacking and teardown on
+    Linux/macOS/Windows, label-targeted event delivery (`emit_to_label`, `emit_to_window`), and
+    capability-gated `window.create`, `window.list`, and `window.get_by_label` commands.
+  - Added shared native `VulpiWindowOptions` (`webview/window_options_native.h`) for frameless,
+    transparent, always-on-top/bottom, custom-titlebar, size-constraint, and parent-owned windows
+    across Linux, macOS, and Windows, plus `webview.WindowOptionsHost` and all 11 runtime option
+    setters (`window.set_decorations`, `window.set_always_on_top`, `window.set_always_on_bottom`,
+    `window.set_resizable`, `window.set_closable`, `window.set_minimizable`, `window.set_maximizable`,
+    `window.set_min_size`, `window.set_max_size`, `window.set_icon`, and `window.center`).
+- **Mobile dialogs, clipboard, local notifications, and document URI grants (`#293`, closes `#280`):**
+  - Implemented native dialogs (Android Storage Access Framework `ACTION_OPEN_DOCUMENT` /
+    `ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT_TREE` and `AlertDialog.Builder`; iOS
+    `UIDocumentPickerViewController` with security-scoped URLs and `UIAlertController`),
+    UI-thread-safe clipboard (`ClipboardManager` / `UIPasteboard`), and local notifications
+    (`NotificationChannel`, API 33+ `POST_NOTIFICATIONS`, `UNUserNotificationCenter`, click
+    activation callbacks) on Android and iOS.
+  - Extended `GrantRegistry`, `MultiRootFs`, `ScopedFs`, and `Adapters` to grant and access
+    Android `content://` URIs via `ContentResolver` and iOS security-scoped `file://` URLs while
+    rejecting traversal and remote hosts.
+- **Custom system tray, peer-authenticated single-instance push deep links, and in-app updater (`#294`, closes `#270`, `#272`, `#243`):**
+  - Added multi-icon, worker-thread-safe `plugins/tray` with custom menus (submenus, check items,
+    separators), Linux SNI dbusmenu layout builder, PNG/RGBA/file/template icons, tray events,
+    `start_hidden` integration, explicit missing tray host reporting, and `tray.*` IPC adapters.
+  - Added peer-authenticated per-user forwarding (`SO_PEERCRED`, `getpeereid`, SID-protected DACL
+    named pipe) in `plugins/single_instance` with payload caps, background push listener thread,
+    main-window focus (including Wayland `XDG_ACTIVATION_TOKEN`), and scheme-validated cold-start /
+    pre-ready deep-link queuing in `plugins/deep_link` pushing `deep-link` events without polling.
+  - Added end-to-end `updater.Updater` runtime layer (`updater/client.v`, `updater/format.v`,
+    `plugins/updater`) with `vulpi.config.json` endpoint templates, build-time Ed25519
+    `VerifyPolicy`, streaming downloads with progress/cancel, install format detection, relaunch,
+    rollback health confirmation, real HTTPS E2E tests, and capability-gated `updater.*` IPC
+    adapters refusing web-supplied keys or endpoints (`179` total commands: `178` adapter + `1` builtin).
+
+### Changed
+
+- Bumped root module version (`v.mod`) and `examples/mobile-probe/vulpi.config.json` from `0.22.3`
+  to `0.23.0`.
+
 ## [0.22.3] - 2026-12-24
 
 ### Security
