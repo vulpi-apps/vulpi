@@ -103,7 +103,7 @@ static inline int vulpi_notif_apple_register_categories(const char *categories_j
 	@autoreleasepool {
 		UNUserNotificationCenter *center = vulpi_notif_apple_center();
 		if (center == nil) return 0;
-		NSData *data = [NSData dataWithBytes:categories_json length:strlen(categories_json)];
+		NSData *data = [NSData dataWithBytes:categories_json length:strnlen(categories_json, 65536)];
 		NSError *err = nil;
 		id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
 		if (err != nil || ![parsed isKindOfClass:[NSArray class]]) return 0;

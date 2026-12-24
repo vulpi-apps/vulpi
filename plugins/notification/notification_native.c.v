@@ -7,14 +7,14 @@ import time
 $if darwin || ios {
 	#flag darwin -framework UserNotifications -framework Foundation
 	#flag ios -framework UserNotifications -framework Foundation
-	#include "@VMODROOT/notification/notification_apple.h"
+	#include "@VMODROOT/notification_apple.h"
 
 	fn C.vulpi_notif_apple_schedule(id &char, title &char, body &char, subtitle &char, sound &char, image &char, group &char, action_type_id &char, silent int, delay_sec f64, repeats int) int
 	fn C.vulpi_notif_apple_cancel_pending(id &char) int
 	fn C.vulpi_notif_apple_remove_delivered(id &char) int
 	fn C.vulpi_notif_apple_register_categories(categories_json &char) int
 } $else $if android {
-	#include "@VMODROOT/notification/notification_android.h"
+	#include "@VMODROOT/notification_android.h"
 
 	fn C.vulpi_notif_android_schedule(id &char, title &char, body &char, channel_id &char, sound &char, image &char, group &char, action_type_id &char, silent int, ongoing int, trigger_at_ms i64, interval_ms i64, repeats int, allow_while_idle int) int
 	fn C.vulpi_notif_android_cancel_pending(id &char) int

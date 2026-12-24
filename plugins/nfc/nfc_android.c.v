@@ -2,7 +2,7 @@
 module nfc
 
 $if android {
-	#include "@VMODROOT/nfc/nfc_android.h"
+	#include "@VMODROOT/nfc_android.h"
 
 	fn C.vulpi_nfc_android_available() int
 	fn C.vulpi_nfc_android_scan(timeout_ms int, kind &char, out_buf &char, out_cap int) int

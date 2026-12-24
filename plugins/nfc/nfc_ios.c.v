@@ -3,7 +3,7 @@ module nfc
 
 $if ios {
 	#flag ios -weak_framework CoreNFC -framework Foundation
-	#include "@VMODROOT/nfc/nfc_ios.h"
+	#include "@VMODROOT/nfc_ios.h"
 
 	fn C.vulpi_nfc_ios_available() int
 	fn C.vulpi_nfc_ios_scan(alert_msg &char, timeout_ms int, out_buf &char, out_cap int) int

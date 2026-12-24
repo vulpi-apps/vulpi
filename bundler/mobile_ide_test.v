@@ -40,6 +40,7 @@ fn test_nfc_permissions_and_entitlements_are_strictly_opt_in() ! {
 
 fn test_android_nfc_and_rich_notification_jni_signature_parity() ! {
 	bridge := vulpi_bridge_java()
+	assert !bridge.contains('"""'), 'VulpiBridge.java must not contain Java 15 text-block quotes'
 	assert bridge.contains('public static int nfcIsAvailable()')
 	assert bridge.contains('public static String nfcScan(final int timeoutMs, final String kind)')
 	assert bridge.contains('public static String nfcWrite(final byte[] ndefBytes, final int timeoutMs, final boolean makeReadOnly)')

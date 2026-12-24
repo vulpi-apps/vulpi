@@ -2911,7 +2911,7 @@ public class VulpiBridge {
                                 String shortName = techs[i];
                                 int dot = shortName.lastIndexOf(\'.\');
                                 if (dot >= 0) shortName = shortName.substring(dot + 1);
-                                techJson.append("\"").append(shortName.replace("\"", "")).append("\"");
+                                techJson.append("\\"").append(shortName.replace("\\"", "")).append("\\"");
                             }
                             techJson.append("]");
                             boolean writable = false;
@@ -2939,9 +2939,9 @@ public class VulpiBridge {
                                     }
                                 }
                             }
-                            result.set("{\"id\":\"" + uid + "\",\"tech\":" + techJson.toString()
-                                    + ",\"writable\":" + writable + ",\"max_size\":" + maxSize
-                                    + ",\"ndef_b64\":\"" + ndefB64 + "\"}");
+                            result.set("{\\"id\\":\\"" + uid + "\\",\\"tech\\":" + techJson.toString()
+                                    + ",\\"writable\\":" + writable + ",\\"max_size\\":" + maxSize
+                                    + ",\\"ndef_b64\\":\\"" + ndefB64 + "\\"}");
                         } catch (Exception e) {
                             result.set("error:" + (e.getMessage() != null ? e.getMessage() : "NFC read failed"));
                         } finally {
@@ -3031,8 +3031,8 @@ public class VulpiBridge {
                                     try { fmt.close(); } catch (Exception ignored) {}
                                 }
                             }
-                            result.set("{\"written\":true,\"bytes_written\":" + ndefBytes.length
-                                    + ",\"tag_id\":\"" + uid + "\"}");
+                            result.set("{\\"written\\":true,\\"bytes_written\\":" + ndefBytes.length
+                                    + ",\\"tag_id\\":\\"" + uid + "\\"}");
                         } catch (Exception e) {
                             result.set("error:" + (e.getMessage() != null ? e.getMessage() : "NFC write failed"));
                         } finally {
