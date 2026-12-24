@@ -41,7 +41,6 @@ import vulpi.plugins.printing
 import vulpi.plugins.process as process_plugin
 import vulpi.plugins.process_info
 import vulpi.plugins.single_instance
-import vulpi.plugins.sql as sql_plugin
 import vulpi.plugins.storage
 import vulpi.plugins.tray
 import vulpi.plugins.updater as updater_plugin
@@ -316,8 +315,8 @@ mut:
 	updater_mgr              &updater_plugin.Manager        = unsafe { nil }
 	process_mgr              &process_plugin.ProcessManager = unsafe { nil }
 	process_mgr_wired        bool
-	cli_mgr                  &cli_plugin.CliManager    = unsafe { nil }
-	sql_mgr                  &sql_plugin.SqlManager    = unsafe { nil }
+	cli_mgr                  &cli_plugin.CliManager = unsafe { nil }
+	sql_provider             ?SqlProvider
 	ws_mgr                   &ws_plugin.WsManager      = unsafe { nil }
 	fs_handle_reg            &fs.HandleRegistry        = unsafe { nil }
 	fs_watch_mgr             &fs.WatchManager          = unsafe { nil }

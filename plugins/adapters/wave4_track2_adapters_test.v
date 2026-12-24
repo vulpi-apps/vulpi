@@ -11,7 +11,6 @@ import vulpi.ipc
 import vulpi.plugins.fs
 import vulpi.plugins.http
 import vulpi.plugins.log
-import vulpi.plugins.sql as sql_plugin
 import vulpi.plugins.websocket as ws_plugin
 
 fn make_wave4_test_root(name string) string {
@@ -50,6 +49,42 @@ fn test_wave4_track2_all_commands_deny_by_default() {
 	}
 }
 
+struct MockSqlProvider {
+mut:
+	rows []string
+}
+
+fn (mut m MockSqlProvider) run_named_query_json(db_alias string, stmt_name string, _window string, _params_json string) !string {
+	if db_alias != 'app' || stmt_name != 'list_items' {
+		return error('sql: statement "${db_alias}:${stmt_name}" denied by manifest SQL policy')
+	}
+	return '{"columns":["label","big","raw"],"rows":[${m.rows.join(',')}]}'
+}
+
+fn (mut m MockSqlProvider) run_named_execute_json(db_alias string, stmt_name string, _window string, params_json string) !string {
+	if db_alias != 'app' || stmt_name != 'insert_item' {
+		return error('sql: statement "${db_alias}:${stmt_name}" denied by manifest SQL policy')
+	}
+	m.rows << params_json
+	return '{"rows_affected":1,"last_insert_rowid":"${m.rows.len}"}'
+}
+
+fn (mut _m MockSqlProvider) list_allowed_statements_json(db_alias string, _window string) string {
+	if db_alias != '' && db_alias != 'app' {
+		return '[]'
+	}
+	return '[{"db":"app","name":"insert_item","kind":"execute"},{"db":"app","name":"list_items","kind":"query"}]'
+}
+
+fn (mut _m MockSqlProvider) applied_migrations_json(db_alias string, _window string) !string {
+	if db_alias != 'app' {
+		return error('sql: unknown db')
+	}
+	return '[{"version":1,"description":"create items","applied_at":1700000000}]'
+}
+
+fn (mut _m MockSqlProvider) close_all() {}
+
 fn test_wave4_sql_adapters_typed_round_trip_and_manifest_policy() {
 	root := make_wave4_test_root('sql')
 	defer { os.rmdir_all(root) or {} }
@@ -57,34 +92,7 @@ fn test_wave4_sql_adapters_typed_round_trip_and_manifest_policy() {
 	mut logger := log.new_logger(.debug)
 	ads := new_adapters(scoped, mut logger, grant_all_wave4('main'), 'main', '')
 	defer { ads.close_resources() }
-
-	mut db := sql_plugin.connect(':memory:')!
-	db.migrate([
-		sql_plugin.Migration{
-			version:     1
-			description: 'create items'
-			sql_text:    'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, big INTEGER, raw BLOB);'
-		},
-	])!
-
-	mut sm := ads.sql_manager()
-	sm.register_database('app', db)!
-	sm.register_statement('app', sql_plugin.NamedStatement{
-		name:            'insert_item'
-		sql_text:        'INSERT INTO items (label, big, raw) VALUES (?, ?, ?)'
-		kind:            .execute
-		allow_from_page: true
-	})!
-	sm.register_statement('app', sql_plugin.NamedStatement{
-		name:            'list_items'
-		sql_text:        'SELECT label, big, raw FROM items ORDER BY id ASC'
-		kind:            .query
-		allow_from_page: true
-	})!
-	sm.set_policy(sql_plugin.SqlPolicy{
-		enforce:            true
-		allowed_statements: ['app:insert_item', 'app:list_items']
-	})
+	ads.set_sql_provider(&MockSqlProvider{})
 
 	mut router := ipc.new_router()
 	ads.register(mut router)
@@ -340,12 +348,40 @@ fn test_wave4_http_upload_and_websocket_adapters() {
 	up_worker := spawn fn (mut ln net.TcpListener) {
 		mut c := ln.accept() or { return }
 		defer { c.close() or {} }
-		c.set_read_timeout(3 * time.second)
+		c.set_read_timeout(5 * time.second)
 		mut buf := []u8{len: 4096}
-		n := c.read(mut buf) or { return }
-		raw := buf[..n].bytestr()
-		body := raw.all_after('\r\n\r\n')
-		resp := '{"received":${body.len}}'
+		mut pending := []u8{}
+		mut head_end := -1
+		for head_end < 0 {
+			n := c.read(mut buf) or { return }
+			if n <= 0 {
+				return
+			}
+			pending << buf[..n]
+			for i := 0; i + 3 < pending.len; i++ {
+				if pending[i] == `\r` && pending[i + 1] == `\n` && pending[i + 2] == `\r`
+					&& pending[i + 3] == `\n` {
+					head_end = i
+					break
+				}
+			}
+		}
+		head := pending[..head_end].bytestr()
+		mut cl := 0
+		for line in head.split('\r\n') {
+			if line.to_lower().starts_with('content-length:') {
+				cl = line.all_after(':').trim_space().int()
+			}
+		}
+		mut got_body := pending.len - (head_end + 4)
+		for got_body < cl {
+			n := c.read(mut buf) or { break }
+			if n <= 0 {
+				break
+			}
+			got_body += n
+		}
+		resp := '{"received":${got_body}}'
 		c.write_string('HTTP/1.1 200 OK\r\nContent-Length: ${resp.len}\r\nConnection: close\r\n\r\n${resp}') or {}
 	}(mut up_ln)
 

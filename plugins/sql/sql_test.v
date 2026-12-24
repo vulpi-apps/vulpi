@@ -280,4 +280,10 @@ fn test_sql_manager_named_statements_and_manifest_policy() {
 	list := mgr.list_allowed_statements('app', 'main')
 	assert list.len == 1
 	assert list[0].name == 'get'
+
+	// Verify JSON provider bridge methods (adapters.SqlProvider structural contract).
+	q_json := mgr.run_named_query_json('app', 'get', 'main', '[{"type":"text","value":"k1"}]')!
+	assert q_json.contains('"type":"blob"')
+	assert mgr.list_allowed_statements_json('app', 'main').contains('"get"')
+	assert mgr.applied_migrations_json('app', 'main')!.contains('"version":1')
 }

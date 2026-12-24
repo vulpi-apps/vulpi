@@ -965,6 +965,51 @@ pub fn (mut m SqlManager) run_named_execute(db_alias string, stmt_name string, w
 	return db.execute_typed(stmt.sql_text, params)
 }
 
+fn decode_params_json(params_json string) ![]Value {
+	trimmed := params_json.trim_space()
+	if trimmed == '' || trimmed == '[]' {
+		return []Value{}
+	}
+	parsed := json2.decode[json2.Any](trimmed) or {
+		return error('sql: invalid params JSON: ${err.msg()}')
+	}
+	if parsed !is []json2.Any {
+		return error('sql: params JSON must be an array')
+	}
+	arr := parsed.as_array()
+	mut out := []Value{cap: arr.len}
+	for elem in arr {
+		out << decode_value_any(elem)!
+	}
+	return out
+}
+
+// run_named_query_json executes a page-permitted named query from JSON params
+// and returns the lossless typed JSON result (`adapters.SqlProvider`).
+pub fn (mut m SqlManager) run_named_query_json(db_alias string, stmt_name string, window string, params_json string) !string {
+	params := decode_params_json(params_json)!
+	rows := m.run_named_query(db_alias, stmt_name, window, params)!
+	return encode_typed_rows_json(rows)
+}
+
+// run_named_execute_json executes a page-permitted named write statement from
+// JSON params and returns JSON `{rows_affected, last_insert_rowid}` (`adapters.SqlProvider`).
+pub fn (mut m SqlManager) run_named_execute_json(db_alias string, stmt_name string, window string, params_json string) !string {
+	params := decode_params_json(params_json)!
+	res := m.run_named_execute(db_alias, stmt_name, window, params)!
+	return '{"rows_affected":${res.rows_affected},"last_insert_rowid":${json2.encode(res.last_insert_rowid.str())}}'
+}
+
+// list_allowed_statements_json returns JSON-encoded permitted statements (`adapters.SqlProvider`).
+pub fn (mut m SqlManager) list_allowed_statements_json(db_alias string, window string) string {
+	return json2.encode(m.list_allowed_statements(db_alias, window))
+}
+
+// applied_migrations_json returns JSON-encoded applied migrations (`adapters.SqlProvider`).
+pub fn (mut m SqlManager) applied_migrations_json(db_alias string, window string) !string {
+	return json2.encode(m.applied_migrations_for(db_alias, window)!)
+}
+
 // list_allowed_statements returns all page-accessible statements for `window` (and optional `db_alias`).
 pub fn (mut m SqlManager) list_allowed_statements(db_alias string, window string) []StatementInfo {
 	m.mu.lock()

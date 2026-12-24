@@ -19,7 +19,6 @@ import vulpi.ipc
 import vulpi.plugins.clipboard as clipboard_plugin
 import vulpi.plugins.fs
 import vulpi.plugins.http
-import vulpi.plugins.sql as sql_plugin
 import vulpi.plugins.storage
 import vulpi.plugins.websocket as ws_plugin
 
@@ -134,25 +133,34 @@ pub const command_clipboard_write_image = 'clipboard.write_image'
 // command_clipboard_clear is the IPC command and capability name for clearing the clipboard.
 pub const command_clipboard_clear = 'clipboard.clear'
 
-// set_sql_manager attaches a host `sql_plugin.SqlManager` to `a`.
-pub fn (a Adapters) set_sql_manager(mgr &sql_plugin.SqlManager) {
+// SqlProvider decouples `vulpi.plugins.adapters` from C `db.sqlite` linkage so
+// pure-V and Windows WebView builds do not require `sqlite3.o` unless the host
+// explicitly imports `vulpi.plugins.sql`. `sql.SqlManager` implements this
+// interface structurally.
+pub interface SqlProvider {
+mut:
+	run_named_query_json(db_alias string, stmt_name string, window string, params_json string) !string
+	run_named_execute_json(db_alias string, stmt_name string, window string, params_json string) !string
+	list_allowed_statements_json(db_alias string, window string) string
+	applied_migrations_json(db_alias string, window string) !string
+	close_all()
+}
+
+// set_sql_provider attaches a host `SqlProvider` (such as `sql.SqlManager`) to `a`.
+pub fn (a Adapters) set_sql_provider(provider SqlProvider) {
 	mut st := a.state
 	st.mu.lock()
 	defer { st.mu.unlock() }
-	st.sql_mgr = unsafe { mgr }
+	st.sql_provider = provider
 }
 
-// sql_manager returns the active `sql_plugin.SqlManager`, initializing an empty
-// deny-by-default one lazily if none has been attached.
-pub fn (a Adapters) sql_manager() &sql_plugin.SqlManager {
+fn (a Adapters) require_sql_provider() !SqlProvider {
 	mut st := a.state
 	st.mu.lock()
-	if isnil(st.sql_mgr) {
-		st.sql_mgr = sql_plugin.new_manager()
+	defer { st.mu.unlock() }
+	return st.sql_provider or {
+		return error('vulpi.plugins.adapters: no SQL provider attached (opt-in host sql.SqlManager required)')
 	}
-	mgr := st.sql_mgr
-	st.mu.unlock()
-	return mgr
 }
 
 // ws_manager returns the active `ws_plugin.WsManager`, initializing it lazily.
@@ -394,7 +402,8 @@ pub fn (a Adapters) close_wave4_track2_resources() {
 	mut reg := st.fs_handle_reg
 	mut wm := st.fs_watch_mgr
 	mut ws := st.ws_mgr
-	mut sql_m := st.sql_mgr
+	sql_p := st.sql_provider
+	st.sql_provider = none
 	st.mu.unlock()
 	if !isnil(js_mgr) {
 		js_mgr.close_all()
@@ -408,8 +417,9 @@ pub fn (a Adapters) close_wave4_track2_resources() {
 	if !isnil(ws) {
 		ws.close_all()
 	}
-	if !isnil(sql_m) {
-		sql_m.close_all()
+	if sp := sql_p {
+		mut msp := sp
+		msp.close_all()
 	}
 }
 
@@ -589,17 +599,14 @@ fn pick_json_i64(obj map[string]json2.Any, keys []string, fallback i64) i64 {
 	return fallback
 }
 
-fn parse_sql_params(obj map[string]json2.Any) ![]sql_plugin.Value {
-	mut out := []sql_plugin.Value{}
+fn encode_sql_params_json(obj map[string]json2.Any) !string {
 	if p_any := obj['params'] {
 		if p_any !is []json2.Any {
 			return error('vulpi.plugins.adapters: sql "params" must be an array')
 		}
-		for elem in p_any.as_array() {
-			out << sql_plugin.decode_value_any(elem)!
-		}
+		return storage.encode_any_canonical(p_any)
 	}
-	return out
+	return '[]'
 }
 
 // --- SQL handlers (#273) ---
@@ -612,10 +619,9 @@ fn (a Adapters) handle_sql_query(msg ipc.Message) !string {
 	if db_alias == '' || stmt_name == '' {
 		return error('vulpi.plugins.adapters: sql.query requires "db" and "statement"')
 	}
-	params := parse_sql_params(obj)!
-	mut mgr := a.sql_manager()
-	rows := mgr.run_named_query(db_alias, stmt_name, a.caller_window(msg), params)!
-	return sql_plugin.encode_typed_rows_json(rows)
+	params_json := encode_sql_params_json(obj)!
+	mut provider := a.require_sql_provider()!
+	return provider.run_named_query_json(db_alias, stmt_name, a.caller_window(msg), params_json)
 }
 
 fn (a Adapters) handle_sql_execute(msg ipc.Message) !string {
@@ -626,19 +632,24 @@ fn (a Adapters) handle_sql_execute(msg ipc.Message) !string {
 	if db_alias == '' || stmt_name == '' {
 		return error('vulpi.plugins.adapters: sql.execute requires "db" and "statement"')
 	}
-	params := parse_sql_params(obj)!
-	mut mgr := a.sql_manager()
-	res := mgr.run_named_execute(db_alias, stmt_name, a.caller_window(msg), params)!
-	return '{"rows_affected":${res.rows_affected},"last_insert_rowid":${json2.encode(res.last_insert_rowid.str())}}'
+	params_json := encode_sql_params_json(obj)!
+	mut provider := a.require_sql_provider()!
+	return provider.run_named_execute_json(db_alias, stmt_name, a.caller_window(msg), params_json)
 }
 
 fn (a Adapters) handle_sql_list_statements(msg ipc.Message) !string {
 	a.require_capability_msg(command_sql_list_statements, msg)!
 	obj := decode_json_object(msg.payload, command_sql_list_statements)!
 	db_alias := pick_json_string(obj, ['db', 'database'])
-	mut mgr := a.sql_manager()
-	list := mgr.list_allowed_statements(db_alias, a.caller_window(msg))
-	return json2.encode(list)
+	mut st := a.state
+	st.mu.lock()
+	sp_opt := st.sql_provider
+	st.mu.unlock()
+	if sp := sp_opt {
+		mut provider := sp
+		return provider.list_allowed_statements_json(db_alias, a.caller_window(msg))
+	}
+	return '[]'
 }
 
 fn (a Adapters) handle_sql_migrations(msg ipc.Message) !string {
@@ -648,9 +659,8 @@ fn (a Adapters) handle_sql_migrations(msg ipc.Message) !string {
 	if db_alias == '' {
 		return error('vulpi.plugins.adapters: sql.migrations requires "db"')
 	}
-	mut mgr := a.sql_manager()
-	hist := mgr.applied_migrations_for(db_alias, a.caller_window(msg))!
-	return json2.encode(hist)
+	mut provider := a.require_sql_provider()!
+	return provider.applied_migrations_json(db_alias, a.caller_window(msg))
 }
 
 // --- WebSocket & Upload handlers (#274) ---
