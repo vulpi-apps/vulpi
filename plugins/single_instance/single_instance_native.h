@@ -11,8 +11,8 @@
  * Enforces hard payload size limits and a fixed per-connection read budget so
  * another user cannot inject messages and a slow peer cannot stall the app.
  */
-#ifndef VULPI_SINGLE_INSTANCE_NATIVE_H
-#define VULPI_SINGLE_INSTANCE_NATIVE_H
+#ifndef VULPI_PLUGIN_SINGLE_INSTANCE_NATIVE_H
+#define VULPI_PLUGIN_SINGLE_INSTANCE_NATIVE_H
 
 #include <stdlib.h>
 #include <string.h>
@@ -251,14 +251,14 @@ static int vulpi_si_user_sid(HANDLE token, wchar_t *out, size_t cap) {
     DWORD need = 0;
     GetTokenInformation(token, TokenUser, NULL, 0, &need);
     if (need == 0) return 0;
-    TOKEN_USER *user = (TOKEN_USER *)malloc(need);
+    TOKEN_USER *user = (TOKEN_USER *)calloc(1, need);
     if (!user) return 0;
     LPWSTR text = NULL;
     int ok = GetTokenInformation(token, TokenUser, user, need, &need) &&
         ConvertSidToStringSidW(user->User.Sid, &text);
     if (ok) {
-        ok = wcslen(text) < cap;
-        if (ok) wcscpy(out, text);
+        ok = wcslen(text) < cap; // DevSkim: ignore DS154189 (length checked against cap)
+        if (ok) wcscpy(out, text); // DevSkim: ignore DS154189 (bounded by the check above)
     }
     if (text) LocalFree(text);
     free(user);
@@ -276,13 +276,13 @@ static int vulpi_si_self_sid(wchar_t *out, size_t cap) {
 static int vulpi_si_pipe_name(wchar_t *out, size_t cap, const wchar_t *sid, const char *name) {
     wchar_t wname[96];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, wname, 96)) return 0;
-    int n = swprintf(out, cap, L"\\\\.\\pipe\\vulpi-si-%ls-%ls", sid, wname);
+    int n = swprintf(out, cap, L"\\\\.\\pipe\\vulpi-si-%ls-%ls", sid, wname); // DevSkim: ignore DS154189 (size-bounded swprintf)
     return n > 0 && (size_t)n < cap;
 }
 
 static HANDLE vulpi_si_create_pipe(const wchar_t *name, const wchar_t *sid) {
     wchar_t sddl[200];
-    if (swprintf(sddl, 200, L"D:P(A;;GA;;;%ls)", sid) <= 0) return INVALID_HANDLE_VALUE;
+    if (swprintf(sddl, 200, L"D:P(A;;GA;;;%ls)", sid) <= 0) return INVALID_HANDLE_VALUE; // DevSkim: ignore DS154189 (size-bounded swprintf)
     PSECURITY_DESCRIPTOR sd = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL))
         return INVALID_HANDLE_VALUE;
