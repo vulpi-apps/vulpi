@@ -472,8 +472,10 @@ pub fn audit_config_wiring_json(raw_json string) ConfigWiringAudit {
 	return audit
 }
 
-// project_uses_vulpi_runtime reports whether the project entry directory imports
-// `vulpi.runtime` (or `vulpi.webview`) or has the `vulpi` V module available.
+// project_uses_vulpi_runtime reports whether the project's V sources import
+// `vulpi.runtime` (or `vulpi.webview`). Checking source imports rather than
+// merely `~/.vmodules/vulpi` presence ensures pure-V projects without GTK/WebKit
+// dependencies never get a generated `import vulpi.runtime` file injected.
 pub fn project_uses_vulpi_runtime(project_dir string, entry_file string) bool {
 	entry_dir_rel := os.dir(entry_file)
 	entry_dir_abs := if entry_dir_rel == '.' || entry_dir_rel == '' {
@@ -481,18 +483,28 @@ pub fn project_uses_vulpi_runtime(project_dir string, entry_file string) bool {
 	} else {
 		os.join_path(project_dir, entry_dir_rel)
 	}
-	if entries := os.ls(entry_dir_abs) {
-		for e in entries {
-			if !e.ends_with('.v') || e in ['vulpi_assets_gen.v', 'vulpi_config_gen.v'] {
-				continue
-			}
-			src := os.read_file(os.join_path(entry_dir_abs, e)) or { continue }
-			if src.contains('vulpi.runtime') || src.contains('vulpi.webview') {
-				return true
-			}
+	if dir_imports_vulpi_runtime(entry_dir_abs) {
+		return true
+	}
+	if entry_dir_abs != project_dir && dir_imports_vulpi_runtime(project_dir) {
+		return true
+	}
+	return false
+}
+
+fn dir_imports_vulpi_runtime(dir string) bool {
+	entries := os.ls(dir) or { return false }
+	for e in entries {
+		if !e.ends_with('.v') || e.ends_with('_test.v')
+			|| e in ['vulpi_assets_gen.v', 'vulpi_config_gen.v'] {
+			continue
+		}
+		src := os.read_file(os.join_path(dir, e)) or { continue }
+		if src.contains('vulpi.runtime') || src.contains('vulpi.webview') {
+			return true
 		}
 	}
-	return find_vulpi_module_root(project_dir) != ''
+	return false
 }
 
 // audit_project_config_wiring audits `vulpi.config.json` in `project_dir` and

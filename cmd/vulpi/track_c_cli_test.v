@@ -78,7 +78,24 @@ fn test_config_wiring_audit_rejects_unwired_security_settings_and_generates_embe
 	assert gen_src.contains('runtime.register_embedded_config_json(vulpi_embedded_config_json())')
 	assert gen_src.contains('strict_guards')
 
-	// 3. New bundle.deb, bundle.rpm, bundle.windows, and updater fields parse and validate against schema
+	// 3. Pure-V project (no vulpi.runtime import) skips config codegen when no security settings are configured,
+	//    and fails loudly when security settings are configured without vulpi.runtime.
+	pure_proj := os.join_path(root, 'pure-proj')
+	os.mkdir_all(pure_proj)!
+	os.write_file(os.join_path(pure_proj, 'v.mod'), "Module {\n\tname: 'pure'\n\tversion: '0.1.0'\n}\n")!
+	os.write_file(os.join_path(pure_proj, 'main.v'), 'module main\nfn main() { println("ok") }\n')!
+	os.write_file(os.join_path(pure_proj, 'vulpi.config.json'),
+		'{"name":"pure","version":"0.1.0"}')!
+	assert generate_embedded_config_file(pure_proj, 'main.v')! == ''
+	assert !os.exists(os.join_path(pure_proj, 'vulpi_config_gen.v'))
+
+	os.write_file(os.join_path(pure_proj, 'vulpi.config.json'),
+		'{"name":"pure","version":"0.1.0","webview":{"strict_guards":true}}')!
+	mut no_rt_err := ''
+	generate_embedded_config_file(pure_proj, 'main.v') or { no_rt_err = err.msg() }
+	assert no_rt_err.contains('vulpi.runtime is not linked')
+
+	// 4. New bundle.deb, bundle.rpm, bundle.windows, and updater fields parse and validate against schema
 	pkg_cfg_json := '{"app_id":"com.example.pkg","name":"pkg","version":"1.0.0","updater":{"active":true,"channel":"stable","endpoints":["https://updates.example.com/latest.json"],"auto_check":false},"bundle":{"emit_dpi_manifest":true,"deb":{"depends":["libnotify4"],"section":"net","priority":"optional"},"rpm":{"depends":["webkit2gtk4.1"],"release":"2"},"windows":{"sign_command":"osslsigncode sign {file}","digest_algorithm":"SHA256","timestamp_url":"https://timestamp.example.com","tsp":true}}}'
 	assert validate_json_against_schema(pkg_cfg_json, 'config', 'vulpi.config.json').len == 0
 	parsed := parse_vulpi_config_json(pkg_cfg_json, '', [])!
