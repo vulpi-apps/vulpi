@@ -2,6 +2,65 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [0.25.0] - 2026-12-25
+
+Completes Wave 5 and closes tracking roadmap `#287` (79/79 issues from `#208` through `#286`),
+reaching `297` total canonical IPC commands (`296` adapter + `1` builtin).
+
+### Added
+
+- **Advanced WebView options, cookies, downloads, `window.open`, and multi-webview
+  (`#308`, `#266`, `#267`, `#268`, `#269`):**
+  - Extended `webview.Config`, `runtime.WebviewBackendConfig`, `runtime.config_embed.v`, and
+    `VulpiWindowOptions` across Linux (WebKitGTK 4.1), macOS (`WKWebView`), and Windows
+    (WebView2) with `zoom`, `zoom_hotkeys_enabled`, `user_agent`, `initialization_scripts`
+    (top-frame or all-frames), `incognito`, `data_directory`, `data_store_identifier`,
+    `proxy_url`, and `background_color`, with hardened non-writable `window.__vulpi__` bridge
+    protection (`#266`).
+  - Wrapped `WebKitCookieManager` / `WebKitWebsiteDataManager`, `WKHTTPCookieStore` /
+    `WKWebsiteDataStore`, and `ICoreWebView2CookieManager` /
+    `ICoreWebView2Profile2::ClearBrowsingDataAll` with explicit non-wildcard capability
+    authorization (`require_explicit_cookie_capability`) so HttpOnly cookies are never exposed
+    by default or via `*` wildcards (`#267`).
+  - Wired native download handling (`download-started`, `WKDownloadDelegate`,
+    `ICoreWebView2_4::add_DownloadStarting`) with `on_download`, `on_download_event`, filename
+    sanitization, non-overwriting path resolution, and deny-by-default untrusted origins, plus
+    host-answered `on_new_window` (`#268`).
+  - Added `ChildWebview` and `MultiWebviewHost` across GTK 3 `GtkOverlay`, AppKit `NSView`
+    subviews, and multi-controller Win32/WebView2 `HWND` with logical bounds, `AutoResizeConfig`,
+    focus switching, independent child closing, isolated per-child capabilities, and 22 canonical
+    `webview.*` IPC commands (`#269`).
+- **Streaming binary IPC, HTTP/2 ALPN, and cross-platform WebDriver (`#306`, `#213`, `#254`,
+  `#283`):**
+  - Added bounded-memory streaming binary IPC (`ipc/binary_stream.v` and
+    `webview/binary_stream.v`) with `BinaryStreamReader`, `MemoryBinaryReader`,
+    `FileBinaryReader`, bounded `BinaryByteChannel`, temp-file spooling, off-UI-thread
+    `BinaryStreamPump` with cancel cleanup, and zero-copy file-backed `ProtocolResponse`
+    (`#213`).
+  - Added RFC 7541 HPACK with Huffman coding and RFC 9113 HTTP/2 framing, flow control, stream
+    multiplexing, `RST_STREAM(CANCEL)`, per-host connection pooling with dial coalescing, and
+    TLS ALPN `['h2', 'http/1.1']` negotiation with automatic HTTP/1.1 fallback (`#254`).
+  - Added Windows WebView2 `msedgedriver` compatibility checking (`automation/webview2_driver.v`),
+    loopback W3C-WebDriver-compatible macOS `WKWebView` test bridge driver
+    (`automation/bridge_driver.v`, stripped in `-prod` release builds unless
+    `-d vulpi_allow_automation` is passed), and `.github/workflows/automation-smoke.yml` (`#283`).
+- **Mobile NFC, rich notifications, and mobile native dependencies/IDE projects
+  (`#307`, `#278`, `#281`, `#282`):**
+  - Added `vulpi.plugins.nfc` with NDEF text/URI/MIME binary encoder/decoder, Android
+    `NfcAdapter` JNI bridge, iOS `CoreNFC` Objective-C shim, fail-closed `unavailable` desktop
+    reporting, and strictly opt-in Android/iOS permissions and entitlements (`#278`).
+  - Extended `webview/notifications*` and added `vulpi.plugins.notification` with OS-persistent
+    scheduling (`at`, `interval_ms`, `every`, `repeats`), notification channels with importance,
+    attachments/sounds/groups, action types with inline text replies, pending/delivered
+    management, and explicit `unsupported_fields` reporting (`#281`).
+  - Added optional pinned Gradle/Maven (with SHA-256 `gradle/verification-metadata.xml`),
+    SwiftPM, CocoaPods, and plugin native dependency declarations in `vulpi.config.json` + JSON
+    Schema while keeping the fast Gradle-free Android and direct clang iOS defaults, plus
+    non-destructive `vulpi android init|open` and `vulpi ios init|open` (`#282`).
+  - Added 16 deny-by-default `nfc.*` and `notification.*` commands in
+    `plugins/adapters/wave5_track3_adapters.v`, bringing `commands.manifest` to `297` total
+    commands (`296` adapter + `1` builtin).
+
 ## [0.24.0] - 2026-12-24
 
 ### Added
