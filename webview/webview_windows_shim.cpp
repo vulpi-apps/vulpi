@@ -3853,7 +3853,9 @@ extern "C" int vulpi_wv2_run_tray(void *handle_ptr, const char *icon_name,
     const size_t capacity = sizeof(handle->tray.szTip) / sizeof(wchar_t);
     size_t length = tip.size() < capacity - 1 ? tip.size() : capacity - 1;
     if (length && tip[length - 1] >= 0xd800 && tip[length - 1] <= 0xdbff) --length;
-    std::wmemcpy(handle->tray.szTip, tip.data(), length);
+    for (size_t i = 0; i < length; ++i) {
+        handle->tray.szTip[i] = tip[i];
+    }
     handle->tray.szTip[length] = L'\0';
     handle->taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     if (!tray_add(handle)) return 0;
