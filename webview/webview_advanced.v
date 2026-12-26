@@ -29,7 +29,7 @@ import sync
 import time
 import vulpi.capabilities
 import vulpi.ipc
-import x.json2
+import json2
 
 // min_zoom_factor is the minimum permitted webview zoom scale (10%).
 pub const min_zoom_factor = 0.1

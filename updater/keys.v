@@ -5,6 +5,7 @@ module updater
 
 import crypto.ed25519
 import crypto.rand
+import crypto.subtle
 import encoding.hex
 import json2
 import time
@@ -25,8 +26,15 @@ pub:
 // generate_keypair generates a fresh Ed25519 signing keypair using
 // cryptographic randomness (`crypto.rand`).
 pub fn generate_keypair() !KeyPair {
-	seed := rand.bytes(ed25519.seed_size)!
-	priv := ed25519.new_key_from_seed(seed)
+	mut seed := rand.bytes(ed25519.seed_size)!
+	defer {
+		subtle.secure_zero(mut seed)
+	}
+	mut priv := ed25519.new_key_from_seed(seed)
+	defer {
+		mut priv_bytes := []u8(priv)
+		subtle.secure_zero(mut priv_bytes)
+	}
 	pub_key := priv.public_key()
 	pub_hex := hex.encode(pub_key)
 	kid := key_id_for_public_key(pub_hex)!

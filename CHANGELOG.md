@@ -4,11 +4,42 @@ All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **Unified V `0.5.3` (`d339825c96`) and `vlang/vc` (`0e2608dd51`) toolchain pin:** updated all
+  GitHub Actions workflows, `cmd/vulpi/version.v` (`tested_v_commit` / `tested_v_short_commit`),
+  and `AGENTS.md`, and migrated remaining non-reserved `x.json2` imports to top-level `json2`.
+- **IPC and HTTP serialization/scanning hot paths:** adopted `json2.decode_standard[T]` and
+  `json2.encode_append` in `ipc`, added `simd.U8x16` + `Mask8x16.bitmask()` HTTP header-end
+  scanning in `plugins/http`, and annotated zero-allocation parsers in `capabilities`, `ipc`,
+  `webview`, and `plugins/http` with `@[noalloc]`.
+- **OAuth 2.0 PKCE stdlib integration:** delegated RFC 7636 `S256` verifier/challenge generation
+  in `plugins/oauth` to `vlib/x/oauth2`.
+
+### Security
+
+- **Secret hygiene (`x.secret` and `crypto.subtle.secure_zero`):** guarded proxy passwords, URL
+  Basic-auth credentials, and `ProtocolRegistry` IPC binary frame tokens with `secret.Secret` so
+  formatting and JSON serialization emit `[REDACTED]`, hashed proxy pool keys so plaintext
+  passwords never enter connection-pool keys, and wiped Ed25519 private-key/seed and credential
+  byte buffers via `crypto.subtle.secure_zero`.
+- **Bounded decompression (bomb protection):** enforced `compress.deflate.decompress_gzip_bounded`
+  / `decompress_bounded` in `plugins/http`, `compress.zlib.decompress_bounded` in `cmd/vulpi` PNG
+  decoding, and `compress.szip.open_with_limits` with `szip.untrusted_limits()` in `cmd/vulpi`
+  WebView2 extraction and `bundler/android.v`.
+- **Formal model checking and property testing:** added `vlib/x/verify` finite model-checking
+  proofs (safety, deadlock-freedom, liveness, and mutation gates) for `capabilities.PermissionSet`
+  and multi-window IPC lifecycle invariants, plus `vlib/quick` shrinking property tests for path
+  confinement and IPC wire codec round-trips.
+
 ### Fixed
 
 - **`ipc` builds again with current V 0.5.3:** the binary dispatch read function values from maps
   without an `or {}` block, which recent V compilers reject (`accessing a function map value
   requires an or {} block outside unsafe`).
+- **Additional V 0.5.3 function-map `or {}` and `v vet -u` hygiene:** updated shortcut callback
+  map reads in `plugins/adapters` and `plugins/shortcuts` tests and removed 4 unnecessary `unsafe`
+  blocks flagged by `v vet -u` in `runtime/crash_hook.v`.
 
 ## [0.25.0] - 2026-12-25
 

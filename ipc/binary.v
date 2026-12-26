@@ -118,6 +118,7 @@ pub:
 
 // Only inline short printable ASCII metadata that needs no JSON escapes.
 // Bound the extra scan for long IDs and leave Unicode handling to json2.
+@[noalloc]
 fn plain_binary_metadata(value string) bool {
 	if value.len > 128 {
 		return false
@@ -148,20 +149,31 @@ pub fn encode_binary_request(req BinaryRequest) !string {
 		'application/octet-stream'
 	}
 	b64 := base64.encode(req.data)
-	mut out := '{"id":${json2.encode(id)},"mime_type":${json2.encode(mime)},"total_bytes":${req.data.len},"data_b64":"${b64}"'
+	mut buf := []u8{cap: 96 + id.len + mime.len + b64.len + req.args_json.len}
+	buf << '{"id":'.bytes()
+	json2.encode_append(id, mut buf)
+	buf << ',"mime_type":'.bytes()
+	json2.encode_append(mime, mut buf)
+	buf << ',"total_bytes":'.bytes()
+	buf << req.data.len.str().bytes()
+	buf << ',"data_b64":"'.bytes()
+	buf << b64.bytes()
+	buf << `"`
 	if req.headers.len > 0 {
-		out += ',"headers":${json2.encode(req.headers)}'
+		buf << ',"headers":'.bytes()
+		json2.encode_append(req.headers, mut buf)
 	}
 	trimmed_args := req.args_json.trim_space()
 	if trimmed_args != '' {
-		if _ := json2.decode[json2.Any](trimmed_args) {
-			out += ',"args":${trimmed_args}'
+		buf << ',"args":'.bytes()
+		if _ := json2.decode_standard[json2.Any](trimmed_args) {
+			buf << trimmed_args.bytes()
 		} else {
-			out += ',"args":${json2.encode(req.args_json)}'
+			json2.encode_append(req.args_json, mut buf)
 		}
 	}
-	out += '}'
-	return out
+	buf << `}`
+	return buf.bytestr()
 }
 
 // encode_binary_envelope serializes `payload` into a JSON `BinaryEnvelope`.
@@ -211,7 +223,7 @@ fn binary_envelope_candidate(raw string) ?BinaryEnvelope {
 		return none
 	}
 	metadata := raw[..start] + '"}'
-	env := json2.decode[BinaryEnvelope](metadata) or { return none }
+	env := json2.decode_standard[BinaryEnvelope](metadata) or { return none }
 	if json2.encode(env) != metadata {
 		return none
 	}
@@ -243,7 +255,7 @@ pub fn decode_binary_envelope(raw string, max_bytes int) !BinaryPayload {
 			}
 		}
 	}
-	env := json2.decode[BinaryEnvelope](raw) or {
+	env := json2.decode_standard[BinaryEnvelope](raw) or {
 		return error('ipc: invalid binary envelope JSON: ${err.msg()}')
 	}
 	return decode_binary_payload(env, limit)

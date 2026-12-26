@@ -11,10 +11,10 @@
 module oauth
 
 import crypto.rand
-import crypto.sha256
 import crypto.subtle
 import encoding.base64
 import net.urllib
+import x.oauth2
 
 // FlowState tracks the lifecycle of an OAuth PKCE authorization session.
 pub enum FlowState {
@@ -106,16 +106,19 @@ pub fn base64url_no_pad(bytes []u8) string {
 	return base64.url_encode(bytes)
 }
 
-// compute_s256_challenge computes the RFC 7636 `S256` PKCE challenge for `verifier`.
+// compute_s256_challenge computes the RFC 7636 `S256` PKCE challenge for `verifier`
+// using V's stdlib `x.oauth2` PKCE implementation.
 pub fn compute_s256_challenge(verifier string) string {
-	digest := sha256.sum(verifier.bytes())
-	return base64url_no_pad(digest)
+	return oauth2.Pkce{
+		code_verifier: verifier
+	}.challenge()
 }
 
-// generate_code_verifier creates a 43-character cryptographically random PKCE verifier.
+// generate_code_verifier creates a 43-character cryptographically random PKCE verifier
+// via `x.oauth2.new_pkce()`.
 pub fn generate_code_verifier() !string {
-	bytes := rand.bytes(32)!
-	return base64url_no_pad(bytes)
+	pkce := oauth2.new_pkce()!
+	return pkce.code_verifier
 }
 
 // generate_state creates a cryptographically random OAuth CSRF `state` token.

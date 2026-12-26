@@ -5,7 +5,7 @@
 //   - Advanced window attributes (#265)
 module webview
 
-import x.json2
+import json2
 
 // window_focus_changed_event is emitted when native window focus changes.
 pub const window_focus_changed_event = 'window:focus_changed'

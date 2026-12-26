@@ -1,10 +1,14 @@
 module http
 
+import crypto.sha256
+import crypto.subtle
 import encoding.base64
+import encoding.hex
 import os
 import strconv
 import strings
 import time
+import x.secret
 
 struct ProxyEndpoint {
 	enabled    bool
@@ -12,7 +16,7 @@ struct ProxyEndpoint {
 	host       string
 	port       u16
 	username   string
-	password   string
+	password   secret.Secret
 	raw_url    string
 	source_env string
 }
@@ -235,14 +239,24 @@ fn parse_proxy_url_with_source(raw string, source_env string) !ProxyEndpoint {
 		src_note := if source_env != '' { ' (from ${source_env})' } else { '' }
 		return error('vulpi.plugins.http: malformed proxy url "${sanitize_proxy_for_error(trimmed)}"${src_note}')
 	}
+	// Never retain plaintext proxy passwords in `raw_url` or connection-pool keys.
+	// When credentials are present, append a truncated SHA-256 tag so distinct
+	// credentials never share a pooled tunnel while keeping secrets redacted.
+	mut safe_proxy_key := '${scheme}://${hostport}'
+	if username != '' || password != '' {
+		mut cred_buf := '${username}:${password}'.bytes()
+		cred_tag := hex.encode(sha256.sum(cred_buf)[..8])
+		subtle.secure_zero(mut cred_buf)
+		safe_proxy_key = '${scheme}://${hostport}#auth=${cred_tag}'
+	}
 	return ProxyEndpoint{
 		enabled:    true
 		scheme:     scheme
 		host:       host
 		port:       port
 		username:   username
-		password:   password
-		raw_url:    normalized
+		password:   secret.new(password)
+		raw_url:    safe_proxy_key
 		source_env: source_env
 	}
 }
@@ -465,8 +479,13 @@ fn establish_proxy_connect_tunnel(mut conn TransportConn, target ParsedHttpUrl, 
 	mut sb := strings.new_builder(256)
 	sb.write_string('CONNECT ${authority} HTTP/1.1\r\n')
 	sb.write_string('Host: ${authority}\r\n')
-	if proxy.username != '' || proxy.password != '' {
-		tok := base64.encode('${proxy.username}:${proxy.password}'.bytes())
+	proxy_pass := secret.reveal(proxy.password)
+	if proxy.username != '' || proxy_pass != '' {
+		mut cred_bytes := '${proxy.username}:${proxy_pass}'.bytes()
+		defer {
+			subtle.secure_zero(mut cred_bytes)
+		}
+		tok := base64.encode(cred_bytes)
 		sb.write_string('Proxy-Authorization: Basic ${tok}\r\n')
 	}
 	sb.write_string('\r\n')
@@ -514,9 +533,10 @@ fn socks5_reply_error_text(rep u8) string {
 // establish_socks5_tunnel negotiates RFC 1928 (and optional RFC 1929
 // username/password authentication) with a `socks5://` or `socks5h://` proxy.
 fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy ProxyEndpoint, deadline time.Time, has_deadline bool) ! {
-	has_creds := proxy.username != '' || proxy.password != ''
+	proxy_pass := secret.reveal(proxy.password)
+	has_creds := proxy.username != '' || proxy_pass != ''
 	if has_creds {
-		if proxy.username.len > 255 || proxy.password.len > 255 {
+		if proxy.username.len > 255 || proxy_pass.len > 255 {
 			return error('vulpi.plugins.http: SOCKS5 username/password exceeds 255 bytes')
 		}
 		conn.write_all([u8(0x05), 0x02, 0x00, 0x02], deadline, has_deadline, 0)!
@@ -535,9 +555,14 @@ fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy P
 		if !has_creds {
 			return error('vulpi.plugins.http: SOCKS5 proxy requires username/password authentication')
 		}
-		u_bytes := proxy.username.bytes()
-		p_bytes := proxy.password.bytes()
+		mut u_bytes := proxy.username.bytes()
+		mut p_bytes := proxy_pass.bytes()
 		mut auth_pkt := []u8{cap: 3 + u_bytes.len + p_bytes.len}
+		defer {
+			subtle.secure_zero(mut u_bytes)
+			subtle.secure_zero(mut p_bytes)
+			subtle.secure_zero(mut auth_pkt)
+		}
 		auth_pkt << u8(0x01)
 		auth_pkt << u8(u_bytes.len)
 		auth_pkt << u_bytes
@@ -606,8 +631,13 @@ fn establish_socks5_tunnel(mut conn TransportConn, target ParsedHttpUrl, proxy P
 }
 
 fn proxy_auth_header_value(proxy ProxyEndpoint) string {
-	if proxy.username == '' && proxy.password == '' {
+	proxy_pass := secret.reveal(proxy.password)
+	if proxy.username == '' && proxy_pass == '' {
 		return ''
 	}
-	return 'Basic ' + base64.encode('${proxy.username}:${proxy.password}'.bytes())
+	mut cred_bytes := '${proxy.username}:${proxy_pass}'.bytes()
+	defer {
+		subtle.secure_zero(mut cred_bytes)
+	}
+	return 'Basic ' + base64.encode(cred_bytes)
 }

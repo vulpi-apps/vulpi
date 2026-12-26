@@ -94,7 +94,7 @@ jobs:
       - name: Setup V
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          version: d339825c9603448b2cbff630078ffc2b746d5269
 
       - name: Link Vulpi into V modules
         run: |
@@ -761,7 +761,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/v
-          ref: 4446856e74ef128041009d756a0edbf8967a7130
+          ref: d339825c9603448b2cbff630078ffc2b746d5269
           persist-credentials: false
           path: _v_bootstrap
 
@@ -769,7 +769,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/vc
-          ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+          ref: 0e2608dd511682b3f447fd5728cd77785253cb11
           persist-credentials: false
           path: _v_bootstrap/vc
 
@@ -833,7 +833,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/v
-          ref: 4446856e74ef128041009d756a0edbf8967a7130
+          ref: d339825c9603448b2cbff630078ffc2b746d5269
           persist-credentials: false
           path: _v_bootstrap
 
@@ -841,7 +841,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/vc
-          ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+          ref: 0e2608dd511682b3f447fd5728cd77785253cb11
           persist-credentials: false
           path: _v_bootstrap/vc
 
@@ -970,14 +970,14 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          version: d339825c9603448b2cbff630078ffc2b746d5269
 
       - name: Checkout pinned V compiler source (macOS / Windows)
         if: matrix.os != 'ubuntu-24.04'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/v
-          ref: 4446856e74ef128041009d756a0edbf8967a7130
+          ref: d339825c9603448b2cbff630078ffc2b746d5269
           persist-credentials: false
           path: _v_bootstrap
 
@@ -986,7 +986,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/vc
-          ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+          ref: 0e2608dd511682b3f447fd5728cd77785253cb11
           persist-credentials: false
           path: _v_bootstrap/vc
 
@@ -1162,7 +1162,7 @@ jobs:
       - name: Setup V
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          version: d339825c9603448b2cbff630078ffc2b746d5269
 
       - name: Link Vulpi into V modules
         run: |
@@ -1274,7 +1274,7 @@ jobs:
       - name: Setup V
         uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          version: d339825c9603448b2cbff630078ffc2b746d5269
 
       - name: Link Vulpi into V modules
         run: |
@@ -1517,7 +1517,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/v
-          ref: 4446856e74ef128041009d756a0edbf8967a7130
+          ref: d339825c9603448b2cbff630078ffc2b746d5269
           persist-credentials: false
           path: _v_bootstrap
 
@@ -1525,7 +1525,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: vlang/vc
-          ref: 57198790d98d7f5d5099a22d062945eb64a128d2
+          ref: 0e2608dd511682b3f447fd5728cd77785253cb11
           persist-credentials: false
           path: _v_bootstrap/vc
 

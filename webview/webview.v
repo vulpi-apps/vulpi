@@ -51,7 +51,7 @@ module webview
 import os
 import vulpi.capabilities
 import vulpi.ipc
-import x.json2
+import json2
 
 // PageLoadPhase identifies the lifecycle phase of a main-frame navigation.
 pub enum PageLoadPhase {

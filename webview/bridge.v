@@ -839,14 +839,20 @@ pub fn is_valid_json_syntax(s string) bool {
 	return pos == s.len
 }
 
+@[noalloc]
 fn scan_json_ws(s string, start int) int {
 	mut pos := start
-	for pos < s.len && s[pos] in [` `, `\t`, `\r`, `\n`] {
+	for pos < s.len {
+		c := s[pos]
+		if c != ` ` && c != `\t` && c != `\r` && c != `\n` {
+			break
+		}
 		pos++
 	}
 	return pos
 }
 
+@[noalloc]
 fn scan_json_value(s string, start int, depth int) int {
 	if depth > 64 {
 		return -1
@@ -915,19 +921,20 @@ fn scan_json_value(s string, start int, depth int) int {
 			}
 		}
 		`t` {
-			if pos + 4 <= s.len && s[pos..pos + 4] == 'true' {
+			if pos + 4 <= s.len && s[pos + 1] == `r` && s[pos + 2] == `u` && s[pos + 3] == `e` {
 				return pos + 4
 			}
 			return -1
 		}
 		`f` {
-			if pos + 5 <= s.len && s[pos..pos + 5] == 'false' {
+			if pos + 5 <= s.len && s[pos + 1] == `a` && s[pos + 2] == `l` && s[pos + 3] == `s`
+				&& s[pos + 4] == `e` {
 				return pos + 5
 			}
 			return -1
 		}
 		`n` {
-			if pos + 4 <= s.len && s[pos..pos + 4] == 'null' {
+			if pos + 4 <= s.len && s[pos + 1] == `u` && s[pos + 2] == `l` && s[pos + 3] == `l` {
 				return pos + 4
 			}
 			return -1
@@ -942,6 +949,7 @@ fn scan_json_value(s string, start int, depth int) int {
 	return -1
 }
 
+@[noalloc]
 fn scan_json_string(s string, start int) int {
 	if start >= s.len || s[start] != `"` {
 		return -1
@@ -958,7 +966,8 @@ fn scan_json_string(s string, start int) int {
 				return -1
 			}
 			esc := s[pos]
-			if esc in [`"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t`] {
+			if esc == `"` || esc == `\\` || esc == `/` || esc == `b` || esc == `f`
+				|| esc == `n` || esc == `r` || esc == `t` {
 				pos++
 			} else if esc == `u` {
 				if pos + 4 >= s.len {
@@ -985,6 +994,7 @@ fn scan_json_string(s string, start int) int {
 	return -1
 }
 
+@[noalloc]
 fn scan_json_number(s string, start int) int {
 	mut pos := start
 	if pos < s.len && s[pos] == `-` {

@@ -15,10 +15,10 @@ pub const cli_version = vulpi_version
 pub const tested_v_version = '0.5.3'
 
 // tested_v_commit is the full 40-char V compiler commit SHA pinned in CI.
-pub const tested_v_commit = '4446856e74ef128041009d756a0edbf8967a7130'
+pub const tested_v_commit = 'd339825c9603448b2cbff630078ffc2b746d5269'
 
 // tested_v_short_commit is the short V compiler commit prefix printed by `v version`.
-pub const tested_v_short_commit = '4446856'
+pub const tested_v_short_commit = 'd339825'
 
 // vulpi_fingerprint_files lists canonical framework files hashed to detect
 // same-version Vulpi module drift across commits.

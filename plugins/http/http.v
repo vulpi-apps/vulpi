@@ -27,6 +27,7 @@ import net.urllib
 import strconv
 import strings
 import time
+import x.secret
 
 // default_max_bytes is the default response body size cap: 1 MiB.
 pub const default_max_bytes = 1024 * 1024
@@ -570,7 +571,7 @@ fn (c HttpClient) validate_url_with_userinfo(url string) !(string, string) {
 	c.validate_ssrf_host(host_for_match, explicit_allowed) or {
 		return make_http_error('validate', parsed.raw_url, err.msg(), 0, err.code())
 	}
-	return parsed.raw_url, parsed.basic_auth
+	return parsed.raw_url, secret.reveal(parsed.basic_auth)
 }
 
 // validate_ssrf_host rejects private/loopback/link-local/metadata IP literals
@@ -631,6 +632,7 @@ pub fn validate_raw_headers(headers [][2]string) ! {
 
 // is_valid_http_token reports whether `s` is a non-empty RFC 9110 §5.6.2 token:
 // `tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA`.
+@[noalloc]
 pub fn is_valid_http_token(s string) bool {
 	if s.len == 0 {
 		return false

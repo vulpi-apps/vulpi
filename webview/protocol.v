@@ -13,6 +13,7 @@ import sync
 import time
 import vulpi.capabilities
 import vulpi.ipc
+import x.secret
 
 // protocol_stream_chunk_bytes caps the default single-chunk slice size (2 MiB)
 // when an open-ended `Range: bytes=start-` request is materialized in memory;
@@ -726,7 +727,7 @@ mut:
 	allow_child_frame_app          bool
 	require_ipc_bin_origin         bool = true
 	ipc_bin_allowed_origins        []string
-	ipc_bin_frame_token            string
+	ipc_bin_frame_token            secret.Secret
 	window_names                   map[u64]string
 	ipc_bin_consume_on_fetch       bool
 	ipc_bin_oneshot                map[string]bool
@@ -929,7 +930,7 @@ pub fn (mut r ProtocolRegistry) set_ipc_bin_allowed_origins(origins []string) {
 pub fn (mut r ProtocolRegistry) set_ipc_bin_frame_token(token string) {
 	r.mu.lock()
 	defer { r.mu.unlock() }
-	r.ipc_bin_frame_token = token.trim_space()
+	r.ipc_bin_frame_token = secret.new(token.trim_space())
 }
 
 // register_webview_name associates a numeric `webview_id` with a runtime window name (`WEB-9`).
@@ -1503,7 +1504,7 @@ pub fn (mut r ProtocolRegistry) clear() {
 	r.allow_child_frame_app = false
 	r.require_ipc_bin_origin = true
 	r.ipc_bin_allowed_origins.clear()
-	r.ipc_bin_frame_token = ''
+	r.ipc_bin_frame_token = secret.new('')
 	r.window_names.clear()
 	r.binary_store = unsafe { nil }
 	r.ipc_bin_consume_on_fetch = false
@@ -2868,9 +2869,10 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req Proto
 	base_cors := r.cors_origin
 	allowed_origins := r.ipc_bin_allowed_origins.clone()
 	dev_origins := r.dev_origins.clone()
-	expected_tok := r.ipc_bin_frame_token
+	expected_tok_secret := r.ipc_bin_frame_token
 	r.mu.runlock()
 
+	expected_tok := secret.reveal(expected_tok_secret)
 	if expected_tok != '' {
 		req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
 		if req_tok == '' || !bridge_token_match(req_tok, expected_tok) {

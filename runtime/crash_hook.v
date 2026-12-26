@@ -84,7 +84,7 @@ const g_crash_state = &CrashHookState{}
 // on_crash registers a crash callback invoked synchronously when a panic or
 // fatal crash report is captured.
 pub fn on_crash(handler CrashHandler) {
-	mut st := unsafe { g_crash_state }
+	mut st := g_crash_state
 	st.mu.lock()
 	st.handlers << handler
 	st.mu.unlock()
@@ -93,7 +93,7 @@ pub fn on_crash(handler CrashHandler) {
 // clear_crash_handlers removes all registered `on_crash` callbacks and disables
 // native fatal-signal hooks.
 pub fn clear_crash_handlers() {
-	mut st := unsafe { g_crash_state }
+	mut st := g_crash_state
 	st.mu.lock()
 	st.handlers.clear()
 	signals_was_active := st.signals_active
@@ -111,7 +111,7 @@ pub fn configure_crash_hook(cfg CrashHookConfig) ! {
 	if cfg.crash_dir.trim_space() != '' {
 		os.mkdir_all(cfg.crash_dir)!
 	}
-	mut st := unsafe { g_crash_state }
+	mut st := g_crash_state
 	st.mu.lock()
 	st.cfg = cfg
 	want_signals := cfg.install_signal_handlers
@@ -200,7 +200,7 @@ pub fn sanitize_crash_message(raw string) string {
 // `cfg.crash_dir` (enforcing `cfg.max_reports`), and notifies registered
 // `on_crash` handlers.
 pub fn record_crash(kind CrashKind, signal_code int, message string) CrashReport {
-	mut st := unsafe { g_crash_state }
+	mut st := g_crash_state
 	st.mu.lock()
 	cfg := st.cfg
 	handlers := st.handlers.clone()
