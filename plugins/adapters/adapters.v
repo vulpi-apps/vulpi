@@ -569,6 +569,7 @@ pub fn (a Adapters) close_resources() {
 		gr.prune_expired(time.now().unix())
 	}
 	a.close_sidecar_resources()
+	a.close_terminal_resources()
 	a.close_single_instance_resources()
 	a.close_wave4_track2_resources()
 	a.close_wave4_track1_resources()
@@ -680,6 +681,7 @@ fn (a Adapters) register_all(mut router ipc.Router) {
 	register_wave4_track1_adapters(mut router, a)
 	register_wave5_track3_adapters(mut router, a)
 	register_wave5_track1_adapters(mut router, a)
+	register_terminal_commands(mut router, a)
 }
 
 fn command_requires_scoped_fs(cmd string) bool {

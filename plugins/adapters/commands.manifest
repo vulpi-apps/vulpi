@@ -184,6 +184,13 @@ adapter:store.reset
 adapter:store.save
 adapter:store.set
 adapter:store.values
+adapter:terminal.engine_info
+adapter:terminal.kill
+adapter:terminal.list
+adapter:terminal.resize
+adapter:terminal.snapshot
+adapter:terminal.spawn
+adapter:terminal.write
 adapter:tray.create
 adapter:tray.host_status
 adapter:tray.remove
