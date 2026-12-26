@@ -104,7 +104,13 @@ fn load_platform_system_ca_pem() string {
 		}
 		return ''
 	} $else $if windows {
-		return windows_export_system_roots_pem()
+		$if use_openssl ? {
+			return windows_export_system_roots_pem()
+		}
+		// V 0.5.3+ net.mbedtls automatically loads and filters the Windows ROOT
+		// trust store via `default_ca_store()` when `verify` is empty, skipping
+		// stale OS root certificates that mbedTLS cannot parse.
+		return ''
 	} $else $if android {
 		if os.is_dir('/system/etc/security/cacerts') {
 			pem := load_ca_dir_pem('/system/etc/security/cacerts')
