@@ -115,6 +115,12 @@ static int vulpi_term_pty_spawn_win(
             STARTUPINFOEXW si;
             memset(&si, 0, sizeof(si));
             si.StartupInfo.cb = sizeof(si);
+            /* Prevent inheriting redirected parent stdio pipes under CI runners so
+             * the child binds its console I/O to the ConPTY pseudo console. */
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = NULL;
+            si.StartupInfo.hStdOutput = NULL;
+            si.StartupInfo.hStdError = NULL;
             si.lpAttributeList = attr_list;
             DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
             ok = CreateProcessW(app_path, cmd_line, NULL, NULL, FALSE, flags, env_block, working_dir, &si.StartupInfo, &pi);

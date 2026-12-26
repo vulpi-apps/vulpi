@@ -367,7 +367,13 @@ fn test_real_pty_lifecycle_echo_resize_title_and_exit() {
 		}, none)!
 		assert info.pid > 0
 
-		for _ in 0 .. 120 {
+		for _ in 0 .. 160 {
+			snap_poll := mgr.snapshot('win-pty', 'main', SnapshotOptions{}) or {
+				TerminalSnapshot{}
+			}
+			if snap_poll.lines.join('\n').contains('VULPI_WIN_PTY_OK') {
+				break
+			}
 			list := mgr.list('main')
 			if list.len > 0 && list[0].exited {
 				break

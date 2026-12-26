@@ -505,13 +505,17 @@ fn terminal_reader_loop(sess_ptr &TerminalSession) {
 		if n == 0 {
 			w := pty_wait(&proc, false)
 			if w.exited {
-				// Drain any final buffered PTY bytes before reporting exit.
-				for _ in 0 .. 4 {
-					dn := pty_read(&proc, mut buf, 5, &sess.stop_flag)
+				// Drain any final buffered PTY/ConPTY bytes before reporting exit.
+				mut idle := 0
+				for idle < 15 {
+					dn := pty_read(&proc, mut buf, 10, &sess.stop_flag)
 					if dn > 0 {
 						dispatch_output_chunk(mut sess, buf[..dn].clone())
-					} else {
+						idle = 0
+					} else if dn < 0 {
 						break
+					} else {
+						idle++
 					}
 				}
 				finish_session_exit(mut sess, w.exit_code, w.signal)
