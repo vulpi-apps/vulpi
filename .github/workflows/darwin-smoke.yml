@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
         with:
-          version: 4446856e74ef128041009d756a0edbf8967a7130
+          version: d339825c9603448b2cbff630078ffc2b746d5269
       - name: Build bridge-probe
         shell: bash
         run: |

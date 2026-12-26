@@ -75,7 +75,7 @@ fn test_manager_callback_dispatch_and_lifecycle() {
 	}
 
 	// Simulate native OS trigger callback (pressed + released) without polling.
-	cb := host.callbacks['open_panel']
+	cb := host.callbacks['open_panel'] or { panic('missing open_panel shortcut callback') }
 	cb('open_panel', 'Ctrl+Alt+P', 'pressed')
 	cb('open_panel', 'Ctrl+Alt+P', 'released')
 	assert events.len == 2

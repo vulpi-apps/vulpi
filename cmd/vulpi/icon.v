@@ -193,9 +193,15 @@ pub fn decode_png_bytes(data []u8) !RgbaImage {
 		6 { 4 }
 		else { 4 }
 	}
-	raw := zlib.decompress(idat) or { return error('invalid PNG: zlib decompress failed: ${err.msg()}') }
 	stride := width * bpp
-	expected_len := height * (stride + 1)
+	expected_len_i64 := i64(height) * i64(stride + 1)
+	if expected_len_i64 <= 0 || expected_len_i64 > i64(max_int) {
+		return error('invalid PNG: decoded image size overflow (${width}x${height})')
+	}
+	expected_len := int(expected_len_i64)
+	raw := zlib.decompress_bounded(idat, expected_len) or {
+		return error('invalid PNG: zlib decompress failed: ${err.msg()}')
+	}
 	if raw.len < expected_len {
 		return error('invalid PNG: decompressed image data truncated (${raw.len} < ${expected_len})')
 	}

@@ -2,7 +2,7 @@
 module webview
 
 import sync
-import x.json2
+import json2
 import vulpi.platform
 
 // StatusBarStyle controls mobile status-bar foreground text and icon brightness.

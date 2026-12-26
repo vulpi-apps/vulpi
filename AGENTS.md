@@ -58,7 +58,7 @@ native capabilities** and active draft PRs **`vulpi-apps/vulpi#6`**
   (only `webview/v.mod` for `@VMODROOT` C shims and `plugins/v.mod` +
   `plugins/adapters/v.mod` for V `0.5.3` submodule isolation are allowlisted).
 - **Exact Pins:** Pin CI toolchains and actions to exact 40-char commit SHAs
-  and exact V commit SHAs (V `0.5.3`: `4446856e74ef128041009d756a0edbf8967a7130`).
+  and exact V commit SHAs (V `0.5.3`: `d339825c9603448b2cbff630078ffc2b746d5269`).
 - **Public Documentation (`missing_public_docs = 0`):** Every public module
   symbol (`pub fn`, `pub struct`, `pub interface`, `pub enum`, `pub type`,
   `pub const`) outside tests/examples/C shims carries a leading `//` doc

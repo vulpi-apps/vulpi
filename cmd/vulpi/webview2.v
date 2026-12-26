@@ -245,7 +245,7 @@ pub fn ensure_windows_webview2_sdk_for_arch(cache_dir string, vulpi_root string,
 		os.rm(nupkg) or {}
 		return error('WebView2 nupkg SHA-256 mismatch: got ${actual}, want ${webview2_nupkg_sha256}')
 	}
-	szip.extract_zip_to_dir(nupkg, cache_dir) or {
+	extract_zip_bounded(nupkg, cache_dir, szip.untrusted_limits()) or {
 		return error('failed extracting WebView2 SDK: ${err.msg()}')
 	}
 	resolved := inspect_webview2_cache_for_arch(cache_dir, vulpi_root, target_arch)
@@ -254,6 +254,57 @@ pub fn ensure_windows_webview2_sdk_for_arch(cache_dir string, vulpi_root string,
 		return error('WebView2 SDK extraction incomplete under ${cache_dir}')
 	}
 	return resolved
+}
+
+// extract_zip_bounded extracts `archive_path` into `dest_dir` using explicit
+// `szip.Limits` (such as `szip.untrusted_limits()`) and streaming entry writes,
+// rejecting path traversal, absolute entry names, and decompression bombs.
+pub fn extract_zip_bounded(archive_path string, dest_dir string, limits szip.Limits) ! {
+	if !os.is_dir(dest_dir) {
+		return error('destination directory does not exist: ${dest_dir}')
+	}
+	root := os.real_path(dest_dir)
+	mut z := szip.open_with_limits(archive_path, .no_compression, .read_only, limits)!
+	defer {
+		z.close()
+	}
+	total := z.total()!
+	for i in 0 .. total {
+		z.open_entry_by_index(i)!
+		raw_name := z.name()
+		norm := raw_name.replace('\\', '/')
+		if norm == '' || norm.starts_with('/') || norm.contains('\0') {
+			z.close_entry()
+			return error('invalid zip entry path: "${raw_name}"')
+		}
+		if norm.len >= 2 && norm[1] == `:` {
+			z.close_entry()
+			return error('invalid zip entry drive path: "${raw_name}"')
+		}
+		mut parts := []string{}
+		for seg in norm.split('/') {
+			if seg == '' || seg == '.' {
+				continue
+			}
+			if seg == '..' {
+				z.close_entry()
+				return error('zip path traversal denied: "${raw_name}"')
+			}
+			parts << seg
+		}
+		if parts.len == 0 {
+			z.close_entry()
+			continue
+		}
+		target := os.join_path(root, parts.join(os.path_separator))
+		if z.is_dir()! {
+			os.mkdir_all(target)!
+		} else {
+			os.mkdir_all(os.dir(target))!
+			z.extract_entry_streaming(target)!
+		}
+		z.close_entry()
+	}
 }
 
 // prepare_windows_build prepares the WebView2 SDK, compiles

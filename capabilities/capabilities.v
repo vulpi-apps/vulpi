@@ -129,6 +129,7 @@ pub fn is_path_allowed(scopes []string, path string) bool {
 }
 
 // hex_val returns the numeric value of an ASCII hex digit, or -1.
+@[noalloc]
 fn hex_val(ch u8) int {
 	if ch >= `0` && ch <= `9` {
 		return int(ch - `0`)

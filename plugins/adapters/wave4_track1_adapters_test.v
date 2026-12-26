@@ -372,7 +372,7 @@ fn test_wave4_track1_adapters_deny_by_default_and_granted_roundtrip() {
 	_ = router.dispatch(ipc.new_message('28', command_global_shortcut_register, '{"shortcut":"Ctrl+Shift+K","id":"palette"}'))!
 	assert router.dispatch(ipc.new_message('29', command_global_shortcut_is_registered, '{"id":"palette"}'))! == 'true'
 	assert router.dispatch(ipc.new_message('30', command_global_shortcut_list, '{}'))!.contains('palette')
-	cb := host.shortcut_cbs['palette']
+	cb := host.shortcut_cbs['palette'] or { panic('missing palette shortcut callback') }
 	cb('palette', 'Ctrl+Shift+K', 'pressed')
 	assert got_shortcut_ev.contains('"id":"palette"') && got_shortcut_ev.contains('"state":"pressed"')
 	_ = router.dispatch(ipc.new_message('31', command_global_shortcut_unregister, '{"id":"palette"}'))!

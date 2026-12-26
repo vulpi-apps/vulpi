@@ -254,6 +254,12 @@ pub fn encode_message(msg Message) string {
 	return json2.encode(msg)
 }
 
+// encode_message_append appends the JSON wire envelope for `msg` directly
+// into `dst` without allocating an intermediate string.
+pub fn encode_message_append(msg Message, mut dst []u8) {
+	json2.encode_append(msg, mut dst)
+}
+
 // decode_message parses a JSON IPC wire envelope, enforcing `max_bytes`
 // (defaulting to `default_max_message_bytes` when <= 0) before decoding
 // JSON and rejecting empty `id` or `command` fields.
@@ -265,7 +271,7 @@ pub fn decode_message(raw string, max_bytes int) !Message {
 	if raw.trim_space() == '' {
 		return error('ipc: message is empty')
 	}
-	msg := json2.decode[Message](raw) or {
+	msg := json2.decode_standard[Message](raw) or {
 		return error('ipc: invalid message JSON: ${err.msg()}')
 	}
 	if msg.id.trim_space() == '' {

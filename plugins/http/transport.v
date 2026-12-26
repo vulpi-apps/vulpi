@@ -1,15 +1,19 @@
 module http
 
 import compress.deflate
+import crypto.subtle
 import encoding.base64
 import io
+import math.bits
 import net
 import net.ssl
 import os
+import simd
 import strconv
 import strings
 import sync
 import time
+import x.secret
 
 #include "@VMODROOT/http/http_socket_native.h"
 
@@ -64,7 +68,7 @@ struct ParsedHttpUrl {
 	default_port   bool
 	request_target string
 	raw_url        string
-	basic_auth     string
+	basic_auth     secret.Secret
 }
 
 struct TransportConn {
@@ -624,7 +628,7 @@ fn parse_http_url_with_options(raw_url string, strip_fragment bool, allow_userin
 		}
 	}
 	mut authority := after_scheme[..auth_end]
-	mut basic_auth := ''
+	mut basic_auth := secret.new('')
 	mut clean_raw_url := trimmed
 	if at := authority.last_index('@') {
 		if !allow_userinfo {
@@ -638,7 +642,11 @@ fn parse_http_url_with_options(raw_url string, strip_fragment bool, allow_userin
 			user = creds[..colon]
 			pass = creds[colon + 1..]
 		}
-		basic_auth = 'Basic ' + base64.encode('${user}:${pass}'.bytes())
+		mut creds_bytes := '${user}:${pass}'.bytes()
+		defer {
+			subtle.secure_zero(mut creds_bytes)
+		}
+		basic_auth = secret.new('Basic ' + base64.encode(creds_bytes))
 		clean_raw_url = '${scheme}://${authority}${after_scheme[auth_end..]}'
 	}
 	if authority == '' {
@@ -1435,7 +1443,23 @@ fn find_header_end(buf []u8) ?int {
 	if buf.len < 4 {
 		return none
 	}
-	for i := 0; i <= buf.len - 4; i++ {
+	limit := buf.len - 3
+	cr := simd.splat_u8x16(`\r`)
+	mut i := 0
+	for i + 16 <= limit {
+		v := simd.load_u8x16_at(buf, i)
+		mut mask := v.eq(cr).bitmask()
+		for mask != 0 {
+			off := bits.trailing_zeros_16(mask)
+			pos := i + off
+			if buf[pos + 1] == `\n` && buf[pos + 2] == `\r` && buf[pos + 3] == `\n` {
+				return pos
+			}
+			mask &= mask - 1
+		}
+		i += 16
+	}
+	for ; i < limit; i++ {
 		if buf[i] == `\r` && buf[i + 1] == `\n` && buf[i + 2] == `\r` && buf[i + 3] == `\n` {
 			return i
 		}
@@ -1667,23 +1691,40 @@ fn server_wants_close(raw_headers [][2]string) bool {
 	return false
 }
 
+const hard_max_decompressed_body_bytes = 256 * 1024 * 1024
+
 fn decompress_body_bytes(encoding string, raw []u8, limit u64) ![]u8 {
 	enc := encoding.trim_space().to_lower()
 	if raw.len == 0 {
 		return raw
 	}
+	bound := if limit > 0 {
+		if limit > u64(max_int) {
+			max_int
+		} else {
+			int(limit)
+		}
+	} else {
+		hard_max_decompressed_body_bytes
+	}
 	decoded := if enc == 'gzip' || enc == 'x-gzip' {
 		if raw.len < 18 {
 			return error('vulpi.plugins.http: truncated gzip response body')
 		}
-		deflate.decompress_gzip(raw) or {
+		deflate.decompress_gzip_bounded(raw, bound) or {
+			if err is deflate.OutputLimitExceeded {
+				return error('vulpi.plugins.http: decompressed response body exceeds max_bytes ${limit}')
+			}
 			return error('vulpi.plugins.http: gzip decompression failed: ${err.msg()}')
 		}
 	} else if enc == 'deflate' {
 		if raw.len < 2 {
 			return error('vulpi.plugins.http: truncated deflate response body')
 		}
-		deflate.decompress(raw) or {
+		deflate.decompress_bounded(raw, bound) or {
+			if err is deflate.OutputLimitExceeded {
+				return error('vulpi.plugins.http: decompressed response body exceeds max_bytes ${limit}')
+			}
 			return error('vulpi.plugins.http: deflate decompression failed: ${err.msg()}')
 		}
 	} else {

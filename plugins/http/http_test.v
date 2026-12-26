@@ -8,6 +8,7 @@ import os
 import sync
 import time
 import vulpi.plugins.fs
+import x.secret
 
 // fake_ok returns a small body that names the fetched URL.
 fn fake_ok(url string) !string {
@@ -2255,7 +2256,7 @@ fn test_issue_252_proxy_without_scheme_and_credential_free_errors() ! {
 
 	ep3 := parse_proxy_url('alice:s3cr3t@proxy.example:8080')!
 	assert ep3.scheme == 'http' && ep3.host == 'proxy.example' && ep3.port == 8080
-	assert ep3.username == 'alice' && ep3.password == 's3cr3t'
+	assert ep3.username == 'alice' && secret.reveal(ep3.password) == 's3cr3t'
 
 	// 2. Works from HTTP_PROXY, HTTPS_PROXY, ALL_PROXY in both upper and lower case.
 	env_vars := ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']

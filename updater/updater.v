@@ -19,6 +19,7 @@ module updater
 
 import crypto.ed25519
 import crypto.sha256
+import crypto.subtle
 import encoding.base64
 import encoding.hex
 import semver
@@ -192,15 +193,22 @@ pub fn key_id_for_public_key(public_key_hex string) !string {
 // offline release tooling; it is never stored by this module.
 pub fn sign_manifest(manifest UpdateManifest, private_key_hex string) !UpdateManifest {
 	manifest.validate()!
-	raw := hex.decode(private_key_hex.trim_space()) or {
+	mut raw := hex.decode(private_key_hex.trim_space()) or {
 		return error('private key is not valid hex')
 	}
-	priv := if raw.len == ed25519.seed_size {
+	defer {
+		subtle.secure_zero(mut raw)
+	}
+	mut priv := if raw.len == ed25519.seed_size {
 		ed25519.new_key_from_seed(raw)
 	} else if raw.len == ed25519.private_key_size {
-		ed25519.PrivateKey(raw)
+		ed25519.PrivateKey(raw.clone())
 	} else {
 		return error('private key must be a ${ed25519.seed_size}-byte seed or ${ed25519.private_key_size}-byte key, got ${raw.len} bytes')
+	}
+	defer {
+		mut priv_bytes := []u8(priv)
+		subtle.secure_zero(mut priv_bytes)
 	}
 	public_key_hex := hex.encode(priv.public_key())
 	sig := ed25519.sign(priv, canonical_payload(manifest).bytes())!

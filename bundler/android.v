@@ -3797,7 +3797,7 @@ pub fn (c PackageConfig) build_android_aab(source_dir string, entry_target strin
 	}
 	os.mkdir_all(stage_dir)!
 	base_zip := os.join_path(stage_dir, 'base.zip')
-	mut z_in := szip.open(apk_path, .no_compression, .read_only) or {
+	mut z_in := szip.open_with_limits(apk_path, .no_compression, .read_only, szip.untrusted_limits()) or {
 		return AndroidBuildError{
 			message: 'failed reading built APK for AAB conversion: ${err.msg()}'
 		}
