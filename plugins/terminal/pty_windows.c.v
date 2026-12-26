@@ -167,7 +167,7 @@ $if windows {
 		if sig == 2 && !isnil(proc.in_write) {
 			// Send ETX (^C) to ConPTY input for SIGINT.
 			ctrl_c := [u8(0x03)]
-			_ = pty_write(proc, ctrl_c) or {}
+			_ = pty_write(proc, ctrl_c) or { 0 }
 			return
 		}
 		unsafe { C.vulpi_term_pty_terminate_win(proc.job_handle, proc.proc_handle) }

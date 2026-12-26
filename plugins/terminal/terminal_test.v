@@ -448,7 +448,7 @@ fn test_witty_vt_dynamic_c_abi_probe_and_upgrade() {
 		so_path := os.join_path(tmp_dir, 'libmock_witty_vt.${lib_ext}')
 
 		c_src := '#include <stdbool.h>\n' + '#include <stddef.h>\n' + '#include <stdint.h>\n' +
-			'#include <stdlib.h>\n' + '#include <string.h>\n' +
+			'#include <stdio.h>\n' + '#include <stdlib.h>\n' + '#include <string.h>\n' +
 			'typedef struct { uint8_t r, g, b; } Rgb;\n' +
 			'typedef struct { const uint16_t *a; size_t b; const uint16_t *c; size_t d; } Unk;\n' +
 			'typedef union { Unk u; int32_t ul; Rgb uc; uint8_t uc256; Rgb fg; Rgb bg; uint8_t b8; uint8_t f8; uint8_t bb8; uint8_t bf8; uint8_t b256; uint8_t f256; uint64_t pad[8]; } Val;\n' +
@@ -477,7 +477,7 @@ fn test_witty_vt_dynamic_c_abi_probe_and_upgrade() {
 			'void *ghostty_osc_end(void *p, uint8_t term) {\n' +
 			'  (void)term; Osc *o = (Osc*)p; o->buf[o->len] = 0;\n' +
 			"  if (o->len > 2 && (o->buf[0] == '0' || o->buf[0] == '2') && o->buf[1] == ';') {\n" +
-			'    strncpy(o->title, o->buf + 2, sizeof(o->title) - 1); o->valid = 1;\n' +
+			'    snprintf(o->title, sizeof(o->title), "%s", o->buf + 2); o->valid = 1;\n' +
 			'  }\n' + '  return o;\n' + '}\n' +
 			'int32_t ghostty_osc_command_type(void *cmd) { return ((Osc*)cmd)->valid ? 1 : 0; }\n' +
 			'bool ghostty_osc_command_data(void *cmd, int32_t k, void *out) {\n' +

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -227,8 +228,7 @@ static VulpiWittyVtHandle *vulpi_witty_vt_open(const char *override_path) {
             continue;
         }
         h->abi_version = h->abi_version_fn ? h->abi_version_fn() : 1;
-        strncpy(h->library_path, candidates[i], sizeof(h->library_path) - 1);
-        h->library_path[sizeof(h->library_path) - 1] = '\0';
+        snprintf(h->library_path, sizeof(h->library_path), "%s", candidates[i]);
         return h;
     }
     return NULL;
@@ -324,8 +324,7 @@ static int vulpi_witty_osc_parse_title(
     if (!h->osc_command_data(cmd, 1, (void *)&title) || !title) {
         return 0;
     }
-    strncpy(out_buf, title, out_cap - 1);
-    out_buf[out_cap - 1] = '\0';
+    snprintf(out_buf, out_cap, "%s", title);
     return 1;
 }
 
