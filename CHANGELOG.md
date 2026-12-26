@@ -2,6 +2,14 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **`ipc` builds again with current V 0.5.3:** the binary dispatch read function values from maps
+  without an `or {}` block, which recent V compilers reject (`accessing a function map value
+  requires an or {} block outside unsafe`).
+
 ## [0.25.0] - 2026-12-25
 
 Completes Wave 5 and closes tracking roadmap `#287` (79/79 issues from `#208` through `#286`),

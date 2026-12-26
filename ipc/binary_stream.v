@@ -930,19 +930,11 @@ pub fn (r Router) dispatch_binary_stream(command string, mut req BinaryStreamReq
 	mut st := r.ensure_state()
 	st.mu.rlock()
 	has_stream := command in st.stream_binary_handlers
-	stream_h := if has_stream {
-		st.stream_binary_handlers[command]
-	} else {
-		StreamingBinaryHandler(unsafe { nil })
-	}
+	stream_h := st.stream_binary_handlers[command] or { StreamingBinaryHandler(unsafe { nil }) }
 	has_raw := command in st.raw_binary_handlers
-	raw_h := if has_raw {
-		st.raw_binary_handlers[command]
-	} else {
-		RawBinaryHandler(unsafe { nil })
-	}
+	raw_h := st.raw_binary_handlers[command] or { RawBinaryHandler(unsafe { nil }) }
 	has_bin := command in st.binary_handlers
-	bin_h := if has_bin { st.binary_handlers[command] } else { BinaryHandler(unsafe { nil }) }
+	bin_h := st.binary_handlers[command] or { BinaryHandler(unsafe { nil }) }
 	cmd_limit := st.command_max_payload_bytes[command] or { 0 }
 	limit := if cmd_limit > 0 {
 		cmd_limit
