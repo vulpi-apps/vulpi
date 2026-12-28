@@ -7,26 +7,13 @@
 module osinfo
 
 import os
+import runtime
 
 $if !windows {
 	fn C.sysconf(name i32) i64
 }
 
 $if windows {
-	@[typedef]
-	struct C.SYSTEM_INFO {
-		dwOemId                     u32
-		dwPageSize                  u32
-		lpMinimumApplicationAddress voidptr
-		lpMaximumApplicationAddress voidptr
-		dwActiveProcessorMask       uint
-		dwNumberOfProcessors        u32
-		dwProcessorType             u32
-		dwAllocationGranularity     u32
-		wProcessorLevel             u16
-		wProcessorRevision          u16
-	}
-
 	@[typedef]
 	struct C.MEMORYSTATUS {
 		dwLength        u32
@@ -39,7 +26,6 @@ $if windows {
 		dwAvailVirtual  uint
 	}
 
-	fn C.GetSystemInfo(&C.SYSTEM_INFO)
 	fn C.GlobalMemoryStatus(&C.MEMORYSTATUS)
 }
 
@@ -200,20 +186,13 @@ pub fn arch() string {
 
 // cpu_cores returns the number of online logical CPU cores (>= 1).
 pub fn cpu_cores() int {
+	mut nr := runtime.nr_cpus()
 	$if windows {
-		sinfo := C.SYSTEM_INFO{}
-		C.GetSystemInfo(&sinfo)
-		mut nr := int(sinfo.dwNumberOfProcessors)
 		if nr <= 0 {
 			nr = os.getenv('NUMBER_OF_PROCESSORS').int()
 		}
-		return if nr > 0 { nr } else { 1 }
-	} $else $if linux || macos || android || ios {
-		cores := int(C.sysconf(C._SC_NPROCESSORS_ONLN))
-		return if cores > 0 { cores } else { 1 }
-	} $else {
-		return 1
 	}
+	return if nr > 0 { nr } else { 1 }
 }
 
 // parse_linux_meminfo parses `/proc/meminfo` text into `MemoryStats`.
