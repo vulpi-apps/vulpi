@@ -3,13 +3,14 @@
 // correlated by id; unknown commands fail closed with an error.
 //
 // `Router` is safe for concurrent use across threads via an internal
-// `sync.RwMutex`, supports bounded-timeout and async worker dispatch,
+// `sync.Mutex`, supports bounded-timeout and async worker dispatch,
 // tracks request cancellation (`ipc.cancel`) with pending eviction,
 // and coordinates streaming `Channel`s, binary payloads, and canonical
 // `CommandSpec` schemas.
 module ipc
 
 import json2
+import strings
 import sync
 import time
 
@@ -108,7 +109,6 @@ struct DispatchTarget {
 	binary_handler     BinaryHandler    = unsafe { nil }
 	raw_binary_handler RawBinaryHandler = unsafe { nil }
 	binary_store       &BinaryStore     = unsafe { nil }
-	binary_seq         u64
 	max_binary_bytes   int
 }
 
@@ -183,14 +183,13 @@ fn (mut j DispatchJob) clear() {
 @[heap]
 struct RouterState {
 mut:
-	mu                        &sync.RwMutex = sync.new_rwmutex()
+	mu                        &sync.Mutex = sync.new_mutex()
 	handlers                  map[string]Handler
 	async_handlers            map[string]AsyncHandler
 	binary_handlers           map[string]BinaryHandler
 	raw_binary_handlers       map[string]RawBinaryHandler
 	stream_binary_handlers    map[string]StreamingBinaryHandler
 	binary_store              &BinaryStore = unsafe { nil }
-	binary_seq                u64
 	max_payload_bytes         int
 	command_max_payload_bytes map[string]int
 	pending                   map[string]Message
@@ -206,10 +205,10 @@ mut:
 	schemas                   map[string]CommandSpec
 }
 
-// new_router_state allocates a fresh RouterState with an initialized RwMutex.
+// new_router_state allocates a fresh RouterState with an initialized Mutex.
 fn new_router_state() &RouterState {
 	return &RouterState{
-		mu: sync.new_rwmutex()
+		mu: sync.new_mutex()
 	}
 }
 
@@ -251,7 +250,9 @@ pub fn new_message(id string, command string, payload string) Message {
 
 // encode_message serializes `msg` to a JSON wire envelope.
 pub fn encode_message(msg Message) string {
-	return json2.encode(msg)
+	mut sb := strings.new_builder(64 + msg.id.len + msg.command.len + msg.payload.len)
+	json2.encode_append(msg, mut sb)
+	return sb.str()
 }
 
 // encode_message_append appends the JSON wire envelope for `msg` directly
@@ -303,10 +304,18 @@ pub fn (mut r Router) register(command string, handler Handler) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.handlers[command] = handler
-	st.async_handlers.delete(command)
-	st.binary_handlers.delete(command)
-	st.raw_binary_handlers.delete(command)
-	st.stream_binary_handlers.delete(command)
+	if st.async_handlers.len > 0 {
+		st.async_handlers.delete(command)
+	}
+	if st.binary_handlers.len > 0 {
+		st.binary_handlers.delete(command)
+	}
+	if st.raw_binary_handlers.len > 0 {
+		st.raw_binary_handlers.delete(command)
+	}
+	if st.stream_binary_handlers.len > 0 {
+		st.stream_binary_handlers.delete(command)
+	}
 }
 
 // register_async registers an asynchronous `AsyncHandler` for `command`,
@@ -316,10 +325,18 @@ pub fn (mut r Router) register_async(command string, handler AsyncHandler) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.async_handlers[command] = handler
-	st.handlers.delete(command)
-	st.binary_handlers.delete(command)
-	st.raw_binary_handlers.delete(command)
-	st.stream_binary_handlers.delete(command)
+	if st.handlers.len > 0 {
+		st.handlers.delete(command)
+	}
+	if st.binary_handlers.len > 0 {
+		st.binary_handlers.delete(command)
+	}
+	if st.raw_binary_handlers.len > 0 {
+		st.raw_binary_handlers.delete(command)
+	}
+	if st.stream_binary_handlers.len > 0 {
+		st.stream_binary_handlers.delete(command)
+	}
 }
 
 // register_binary registers a `BinaryHandler` returning raw `[]u8` for `command`,
@@ -329,10 +346,18 @@ pub fn (mut r Router) register_binary(command string, handler BinaryHandler) {
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.binary_handlers[command] = handler
-	st.handlers.delete(command)
-	st.async_handlers.delete(command)
-	st.raw_binary_handlers.delete(command)
-	st.stream_binary_handlers.delete(command)
+	if st.handlers.len > 0 {
+		st.handlers.delete(command)
+	}
+	if st.async_handlers.len > 0 {
+		st.async_handlers.delete(command)
+	}
+	if st.raw_binary_handlers.len > 0 {
+		st.raw_binary_handlers.delete(command)
+	}
+	if st.stream_binary_handlers.len > 0 {
+		st.stream_binary_handlers.delete(command)
+	}
 }
 
 // register_binary_raw registers a `RawBinaryHandler` receiving `BinaryRequest`
@@ -342,10 +367,18 @@ pub fn (mut r Router) register_binary_raw(command string, handler RawBinaryHandl
 	st.mu.lock()
 	defer { st.mu.unlock() }
 	st.raw_binary_handlers[command] = handler
-	st.handlers.delete(command)
-	st.async_handlers.delete(command)
-	st.binary_handlers.delete(command)
-	st.stream_binary_handlers.delete(command)
+	if st.handlers.len > 0 {
+		st.handlers.delete(command)
+	}
+	if st.async_handlers.len > 0 {
+		st.async_handlers.delete(command)
+	}
+	if st.binary_handlers.len > 0 {
+		st.binary_handlers.delete(command)
+	}
+	if st.stream_binary_handlers.len > 0 {
+		st.stream_binary_handlers.delete(command)
+	}
 }
 
 // register_with_limit registers `handler` for `command` with a per-command
@@ -402,8 +435,8 @@ pub fn (mut r Router) unregister(command string) {
 // has_handler reports whether a sync, async, or binary handler is registered for `command`.
 pub fn (r Router) has_handler(command string) bool {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return command in st.handlers || command in st.async_handlers || command in st.binary_handlers
 		|| command in st.raw_binary_handlers || command in st.stream_binary_handlers
 }
@@ -411,8 +444,8 @@ pub fn (r Router) has_handler(command string) bool {
 // has_async_handler reports whether an `AsyncHandler` is registered for `command`.
 pub fn (r Router) has_async_handler(command string) bool {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return command in st.async_handlers
 }
 
@@ -420,8 +453,8 @@ pub fn (r Router) has_async_handler(command string) bool {
 // `StreamingBinaryHandler` is registered for `command`.
 pub fn (r Router) has_binary_handler(command string) bool {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return command in st.binary_handlers || command in st.raw_binary_handlers
 		|| command in st.stream_binary_handlers
 }
@@ -431,8 +464,19 @@ pub fn (r Router) has_binary_handler(command string) bool {
 pub fn (r Router) copy_handlers(commands []string, mut dst Router) ! {
 	mut st := r.ensure_state()
 	mut dst_st := dst.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	if st == dst_st {
+		st.mu.lock()
+		defer { st.mu.unlock() }
+		for cmd in commands {
+			if cmd !in st.handlers && cmd !in st.async_handlers && cmd !in st.binary_handlers
+				&& cmd !in st.raw_binary_handlers {
+				return error('ipc: unknown command "${cmd}"')
+			}
+		}
+		return
+	}
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	dst_st.mu.lock()
 	defer { dst_st.mu.unlock() }
 	for cmd in commands {
@@ -478,8 +522,8 @@ pub fn (mut r Router) set_max_payload_bytes(max_bytes int) {
 // (falling back to `default_max_binary_bytes` when unset).
 pub fn (r Router) max_payload_bytes() int {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return if st.max_payload_bytes > 0 { st.max_payload_bytes } else { default_max_binary_bytes }
 }
 
@@ -506,18 +550,24 @@ pub fn (r Router) command_max_payload_bytes(command string) int {
 		return 0
 	}
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
-	if limit := st.command_max_payload_bytes[command] {
-		if limit > 0 {
-			return limit
+	st.mu.lock()
+	if st.command_max_payload_bytes.len > 0 {
+		if limit := st.command_max_payload_bytes[command] {
+			if limit > 0 {
+				st.mu.unlock()
+				return limit
+			}
 		}
 	}
-	if spec := st.schemas[command] {
-		if spec.max_payload_bytes > 0 {
-			return spec.max_payload_bytes
+	if st.schemas.len > 0 {
+		if spec := st.schemas[command] {
+			if spec.max_payload_bytes > 0 {
+				st.mu.unlock()
+				return spec.max_payload_bytes
+			}
 		}
 	}
+	st.mu.unlock()
 	return 0
 }
 
@@ -546,8 +596,8 @@ fn (r Router) command_limit_opt(command string) ?int {
 pub fn (r Router) max_registered_payload_bytes(default_limit int) int {
 	mut highest := if default_limit > 0 { default_limit } else { default_max_message_bytes }
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	for _, limit in st.command_max_payload_bytes {
 		if limit > highest {
 			highest = limit
@@ -566,8 +616,8 @@ pub fn (r Router) max_registered_payload_bytes(default_limit int) int {
 pub fn (r Router) command_payload_limits() map[string]int {
 	mut out := map[string]int{}
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	for cmd, spec in st.schemas {
 		if spec.max_payload_bytes > 0 {
 			out[cmd] = spec.max_payload_bytes
@@ -589,50 +639,65 @@ fn (r Router) lookup_dispatch_target(id string, command string) !DispatchTarget 
 	}
 	mut st := r.ensure_state()
 	st.mu.lock()
-	defer { st.mu.unlock() }
-	if id != '' && id in st.cancelled {
+	if st.cancelled.len > 0 && id != '' && id in st.cancelled {
+		st.mu.unlock()
 		return error('ipc: request "${id}" was cancelled')
 	}
 	if h := st.handlers[command] {
+		st.mu.unlock()
 		return DispatchTarget{
 			kind:         .sync
 			sync_handler: h
 		}
 	}
-	if ah := st.async_handlers[command] {
-		return DispatchTarget{
-			kind:          .async
-			async_handler: ah
+	if st.async_handlers.len > 0 {
+		if ah := st.async_handlers[command] {
+			st.mu.unlock()
+			return DispatchTarget{
+				kind:          .async
+				async_handler: ah
+			}
 		}
 	}
-	cmd_limit := st.command_max_payload_bytes[command] or { 0 }
-	max_bin := if cmd_limit > 0 {
-		cmd_limit
-	} else if st.max_payload_bytes > 0 {
-		st.max_payload_bytes
-	} else {
-		default_max_binary_bytes
-	}
-	if bh := st.binary_handlers[command] {
-		st.binary_seq++
-		return DispatchTarget{
-			kind:             .binary
-			binary_handler:   bh
-			binary_store:     st.binary_store
-			binary_seq:       st.binary_seq
-			max_binary_bytes: max_bin
+	if st.binary_handlers.len > 0 || st.raw_binary_handlers.len > 0 {
+		cmd_limit := if st.command_max_payload_bytes.len > 0 {
+			st.command_max_payload_bytes[command] or { 0 }
+		} else {
+			0
+		}
+		max_bin := if cmd_limit > 0 {
+			cmd_limit
+		} else if st.max_payload_bytes > 0 {
+			st.max_payload_bytes
+		} else {
+			default_max_binary_bytes
+		}
+		if st.binary_handlers.len > 0 {
+			if bh := st.binary_handlers[command] {
+				binary_store := st.binary_store
+				st.mu.unlock()
+				return DispatchTarget{
+					kind:             .binary
+					binary_handler:   bh
+					binary_store:     binary_store
+					max_binary_bytes: max_bin
+				}
+			}
+		}
+		if st.raw_binary_handlers.len > 0 {
+			if rbh := st.raw_binary_handlers[command] {
+				binary_store := st.binary_store
+				st.mu.unlock()
+				return DispatchTarget{
+					kind:               .raw_binary
+					raw_binary_handler: rbh
+					binary_store:       binary_store
+					max_binary_bytes:   max_bin
+				}
+			}
 		}
 	}
-	if rbh := st.raw_binary_handlers[command] {
-		st.binary_seq++
-		return DispatchTarget{
-			kind:               .raw_binary
-			raw_binary_handler: rbh
-			binary_store:       st.binary_store
-			binary_seq:         st.binary_seq
-			max_binary_bytes:   max_bin
-		}
-	}
+	st.mu.unlock()
 	return error('ipc: unknown command "${command}"')
 }
 
@@ -786,6 +851,20 @@ pub fn (r Router) dispatch_binary(msg Message) ![]u8 {
 // request id, or an unknown command, and it propagates any error
 // returned by the handler.
 pub fn (r Router) dispatch(msg Message) !string {
+	if msg.command == '' {
+		return error('ipc: empty command')
+	}
+	mut st := r.state
+	st.mu.lock()
+	if st.cancelled.len > 0 && msg.id != '' && msg.id in st.cancelled {
+		st.mu.unlock()
+		return error('ipc: request "${msg.id}" was cancelled')
+	}
+	if h := st.handlers[msg.command] {
+		st.mu.unlock()
+		return h(msg)
+	}
+	st.mu.unlock()
 	target := r.lookup_dispatch_target(msg.id, msg.command)!
 	match target.kind {
 		.sync { return target.sync_handler(msg) }
@@ -1429,8 +1508,8 @@ pub fn (mut r Router) finish_stream(channel_id string, run_token u64, _kind Stre
 // is currently active for `channel_id`.
 pub fn (r Router) is_stream_active(channel_id string, run_token u64) bool {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	cur := st.active_streams[channel_id] or { return false }
 	return if run_token == 0 { true } else { cur == run_token }
 }
@@ -1486,10 +1565,14 @@ pub fn (mut r Router) cancel(id string) bool {
 
 // is_cancelled reports whether `id` has been marked cancelled.
 pub fn (r Router) is_cancelled(id string) bool {
+	if id == '' {
+		return false
+	}
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
-	return id in st.cancelled
+	st.mu.lock()
+	res := st.cancelled.len > 0 && id in st.cancelled
+	st.mu.unlock()
+	return res
 }
 
 // clear_cancelled removes a stale cancellation tombstone for `id`.
@@ -1538,16 +1621,16 @@ pub fn (mut r Router) evict_expired(now_ms i64) []string {
 // pending_count returns the number of currently tracked pending requests.
 pub fn (r Router) pending_count() int {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return st.pending.len
 }
 
 // is_pending reports whether a request with `id` is still pending.
 pub fn (r Router) is_pending(id string) bool {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return id in st.pending
 }
 
@@ -1555,8 +1638,8 @@ pub fn (r Router) is_pending(id string) bool {
 // when no request with that id is pending.
 pub fn (r Router) pending(id string) !Message {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return st.pending[id] or { return error('ipc: unknown request id "${id}"') }
 }
 
@@ -1572,7 +1655,9 @@ pub fn (mut r Router) complete(response Message) !Message {
 		return error('ipc: unknown request id "${response.id}"')
 	}
 	st.pending.delete(response.id)
-	st.pending_meta.delete(response.id)
+	if st.pending_meta.len > 0 {
+		st.pending_meta.delete(response.id)
+	}
 	return request
 }
 

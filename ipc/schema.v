@@ -89,8 +89,8 @@ pub fn (mut r Router) register_spec(spec CommandSpec) ! {
 // get_spec returns the registered `CommandSpec` for `command`.
 pub fn (r Router) get_spec(command string) !CommandSpec {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return st.schemas[command] or {
 		return error('ipc: unknown command spec "${command}"')
 	}
@@ -99,7 +99,7 @@ pub fn (r Router) get_spec(command string) !CommandSpec {
 // specs returns all registered `CommandSpec` entries sorted by `command`.
 pub fn (r Router) specs() []CommandSpec {
 	mut st := r.ensure_state()
-	st.mu.rlock()
+	st.mu.lock()
 	mut keys := st.schemas.keys()
 	keys.sort()
 	mut out := []CommandSpec{cap: keys.len}
@@ -108,7 +108,7 @@ pub fn (r Router) specs() []CommandSpec {
 			out << s
 		}
 	}
-	st.mu.runlock()
+	st.mu.unlock()
 	return out
 }
 

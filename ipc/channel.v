@@ -399,8 +399,8 @@ pub fn (mut r Router) open_channel_for_window(id string, window_size int, owner_
 // get_channel returns the active streaming channel registered under `id`.
 pub fn (r Router) get_channel(id string) !&Channel {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return st.channels[id] or { return error('ipc: unknown channel "${id}"') }
 }
 
@@ -465,7 +465,7 @@ pub fn (mut r Router) cancel_channel(id string) bool {
 // channel_count returns the number of active channels on the router.
 pub fn (r Router) channel_count() int {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return st.channels.len
 }

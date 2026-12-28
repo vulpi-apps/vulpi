@@ -429,13 +429,14 @@ pub fn make_build_plan_with_config(project_dir string, project_name string, entr
 			'linux' {
 				if norm_cc != 'tcc' {
 					cmd << '-cflags'
-					// Limit C optimization time on clean builds and recompiles.
-					cmd << '-O1 -ffunction-sections -fdata-sections -fno-lto'
+					// Optimize for lean binaries with section-level dead code stripping.
+					cmd << '-Os -ffunction-sections -fdata-sections -fno-lto'
 					// WebKitGTK pulls in GModule's --export-dynamic via libsoup.
 					// Exporting every global keeps unused sections live even with
-					// --gc-sections. Override it after the pkg-config flags.
+					// --gc-sections. Override it after the pkg-config flags and
+					// drop unused shared library DT_NEEDED entries.
 					cmd << '-ldflags'
-					cmd << '-Wl,--gc-sections,--no-export-dynamic'
+					cmd << '-Wl,--gc-sections,--no-export-dynamic,--as-needed'
 				}
 			}
 			'macos' {

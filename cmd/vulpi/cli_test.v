@@ -120,8 +120,8 @@ fn test_build_plan_json() {
 			'-o', expected_out, '.']
 	} $else {
 		['v', '-prod', '-d', 'vulpi_release', '-cflags',
-			'-O1 -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
-			'-Wl,--gc-sections,--no-export-dynamic', '-o', expected_out, '.']
+			'-Os -ffunction-sections -fdata-sections -fno-lto', '-ldflags',
+			'-Wl,--gc-sections,--no-export-dynamic,--as-needed', '-o', expected_out, '.']
 	}
 	assert plan.profile == 'release'
 	assert plan.output == expected_out
@@ -764,7 +764,7 @@ fn test_linux_release_compiler_overrides() {
 	for cc in ['gcc', 'clang'] {
 		plan := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'linux', false, cc)!
 		assert plan.build_cmd[..8] == ['v', '-prod', '-d', 'vulpi_release', '-cc', cc, '-cflags',
-			'-O1 -ffunction-sections -fdata-sections -fno-lto']
+			'-Os -ffunction-sections -fdata-sections -fno-lto']
 	}
 	tcc := make_build_plan_with_cc('/tmp/app', 'app', '.', 'release', 'linux', false, 'tcc')!
 	assert '-cflags' !in tcc.build_cmd
@@ -782,9 +782,9 @@ fn test_release_build_plan_flags_cross_os_strip_and_schema_drag_drop() {
 		'-d',
 		'vulpi_release',
 		'-cflags',
-		'-O1 -ffunction-sections -fdata-sections -fno-lto',
+		'-Os -ffunction-sections -fdata-sections -fno-lto',
 		'-ldflags',
-		'-Wl,--gc-sections,--no-export-dynamic',
+		'-Wl,--gc-sections,--no-export-dynamic,--as-needed',
 		'-os',
 		'linux',
 		'-o',
