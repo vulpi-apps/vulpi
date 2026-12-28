@@ -705,7 +705,7 @@ pub fn (g &SchemeGate) wait_ready(timeout_ms int) bool {
 @[heap]
 pub struct ProtocolRegistry {
 mut:
-	mu                             &sync.RwMutex = sync.new_rwmutex()
+	mu                             &sync.Mutex = sync.new_mutex()
 	assets                         map[string]AssetEntry
 	spa_fallback                   bool = true
 	csp                            string
@@ -798,7 +798,7 @@ pub fn default_protocol_registry() &ProtocolRegistry {
 // new_protocol_registry allocates a fresh, thread-safe `ProtocolRegistry`.
 pub fn new_protocol_registry() &ProtocolRegistry {
 	return &ProtocolRegistry{
-		mu:                     sync.new_rwmutex()
+		mu:                     sync.new_mutex()
 		spa_fallback:           true
 		csp:                    default_csp_header
 		cors_origin:            '*'
@@ -1236,8 +1236,8 @@ pub fn (mut r ProtocolRegistry) unregister_scheme_handler(scheme string) {
 // registered_schemes returns all custom schemes currently registered on `r`.
 pub fn (r &ProtocolRegistry) registered_schemes() []string {
 	mut reg := unsafe { r }
-	reg.mu.rlock()
-	defer { reg.mu.runlock() }
+	reg.mu.lock()
+	defer { reg.mu.unlock() }
 	mut seen := map[string]bool{}
 	mut out := []string{cap: reg.schemes.len + reg.async_schemes.len}
 	for s, _ in reg.schemes {
@@ -1286,12 +1286,12 @@ pub fn (mut r ProtocolRegistry) mark_webview_scheme_ready(webview_id u64, scheme
 	}
 	norm := scheme.trim_space().to_lower()
 	key := webview_scheme_key(webview_id, norm)
-	r.mu.rlock()
+	r.mu.lock()
 	mut gate := r.view_gates[key] or {
-		r.mu.runlock()
+		r.mu.unlock()
 		return
 	}
-	r.mu.runlock()
+	r.mu.unlock()
 	gate.set_ready()
 }
 
@@ -1299,23 +1299,23 @@ pub fn (mut r ProtocolRegistry) mark_webview_scheme_ready(webview_id u64, scheme
 pub fn (mut r ProtocolRegistry) mark_webview_scheme_failed(webview_id u64, scheme string, reason string) {
 	if webview_id == 0 {
 		norm := scheme.trim_space().to_lower()
-		r.mu.rlock()
+		r.mu.lock()
 		mut g := r.gates[norm] or {
-			r.mu.runlock()
+			r.mu.unlock()
 			return
 		}
-		r.mu.runlock()
+		r.mu.unlock()
 		g.set_failed(reason)
 		return
 	}
 	norm := scheme.trim_space().to_lower()
 	key := webview_scheme_key(webview_id, norm)
-	r.mu.rlock()
+	r.mu.lock()
 	mut gate := r.view_gates[key] or {
-		r.mu.runlock()
+		r.mu.unlock()
 		return
 	}
-	r.mu.runlock()
+	r.mu.unlock()
 	gate.set_failed(reason)
 }
 
@@ -1352,8 +1352,8 @@ pub fn (r &ProtocolRegistry) webview_scheme_gate(webview_id u64, scheme string) 
 	norm := scheme.trim_space().to_lower()
 	key := webview_scheme_key(webview_id, norm)
 	mut reg := unsafe { r }
-	reg.mu.rlock()
-	defer { reg.mu.runlock() }
+	reg.mu.lock()
+	defer { reg.mu.unlock() }
 	if g := reg.view_gates[key] {
 		return g
 	}
@@ -1385,23 +1385,23 @@ pub fn (mut r ProtocolRegistry) set_scheme_gate(scheme string, gated bool) &Sche
 // mark_scheme_ready opens the `SchemeGate` for `scheme` so requests can proceed.
 pub fn (mut r ProtocolRegistry) mark_scheme_ready(scheme string) {
 	norm := scheme.trim_space().to_lower()
-	r.mu.rlock()
+	r.mu.lock()
 	mut gate := r.gates[norm] or {
-		r.mu.runlock()
+		r.mu.unlock()
 		return
 	}
-	r.mu.runlock()
+	r.mu.unlock()
 	gate.set_ready()
 }
 
 // mark_all_gates_ready opens every active `SchemeGate` on `r`.
 pub fn (mut r ProtocolRegistry) mark_all_gates_ready() {
-	r.mu.rlock()
+	r.mu.lock()
 	mut list := []&SchemeGate{cap: r.gates.len}
 	for _, g in r.gates {
 		list << g
 	}
-	r.mu.runlock()
+	r.mu.unlock()
 	for mut g in list {
 		g.set_ready()
 	}
@@ -1411,8 +1411,8 @@ pub fn (mut r ProtocolRegistry) mark_all_gates_ready() {
 pub fn (r &ProtocolRegistry) scheme_gate(scheme string) ?&SchemeGate {
 	norm := scheme.trim_space().to_lower()
 	mut reg := unsafe { r }
-	reg.mu.rlock()
-	defer { reg.mu.runlock() }
+	reg.mu.lock()
+	defer { reg.mu.unlock() }
 	if g := reg.gates[norm] {
 		return g
 	}
@@ -1696,9 +1696,9 @@ fn resolve_native_protocol_request_async_raw(req ProtocolRequest, user_data void
 // mismatch) so `fetch()` on cross-origin pages can inspect status and message.
 fn finalize_native_body_error(req ProtocolRequest, status int, reason string, msg string, error_code string) ProtocolResponse {
 	mut reg := default_protocol_registry()
-	reg.mu.rlock()
+	reg.mu.lock()
 	cors_origin := effective_request_cors_origin(req, reg.cors_origin, reg.dev_origins)
-	reg.mu.runlock()
+	reg.mu.unlock()
 	mut hdrs := {
 		'X-Content-Type-Options': 'nosniff'
 		'Cache-Control':          'no-store'
@@ -1826,8 +1826,11 @@ fn bad_request_response(msg string, cors_origin string) ProtocolResponse {
 }
 
 fn effective_request_cors_origin(req ProtocolRequest, cors_origin string, dev_origins []string) string {
+	if dev_origins.len == 0 || release_build() {
+		return cors_origin
+	}
 	caller := req.header('Origin').trim_space()
-	if caller != '' && !release_build() {
+	if caller != '' {
 		for dev in dev_origins {
 			if caller == dev {
 				return dev
@@ -1848,7 +1851,7 @@ fn (mut r ProtocolRegistry) resolve_with_responder_mode_raw(req ProtocolRequest,
 		return
 	}
 	scheme := protocol_component(req.scheme, parsed.scheme)
-	r.mu.rlock()
+	r.mu.lock()
 	gate := r.gates[scheme] or { unsafe { nil } }
 	view_gate := if req.webview_id != 0 {
 		r.view_gates[webview_scheme_key(req.webview_id, scheme)] or { unsafe { nil } }
@@ -1856,7 +1859,7 @@ fn (mut r ProtocolRegistry) resolve_with_responder_mode_raw(req ProtocolRequest,
 		unsafe { nil }
 	}
 	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
-	r.mu.runlock()
+	r.mu.unlock()
 
 	active_gate := if view_gate != unsafe { nil } { view_gate } else { gate }
 	if active_gate != unsafe { nil } && !active_gate.is_ready() {
@@ -1931,7 +1934,7 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async_raw(req ProtocolRequest, mod
 	range_hdr := req.effective_range()
 	vkey := if req.webview_id != 0 { webview_scheme_key(req.webview_id, scheme) } else { '' }
 
-	r.mu.rlock()
+	r.mu.lock()
 	mut async_handler := if vkey != '' {
 		r.view_async_schemes[vkey] or { r.async_schemes[scheme] or { unsafe { nil } } }
 	} else {
@@ -1960,7 +1963,7 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async_raw(req ProtocolRequest, mod
 	} else {
 		''
 	}
-	r.mu.runlock()
+	r.mu.unlock()
 
 	if scheme == 'vulpi' && host == 'ipc-bin' {
 		if is_child_frame_request(req) {
@@ -2104,7 +2107,7 @@ fn (mut r ProtocolRegistry) resolve_with_responder_mode(req ProtocolRequest, mod
 		return
 	}
 	scheme := protocol_component(req.scheme, parsed.scheme)
-	r.mu.rlock()
+	r.mu.lock()
 	gate := r.gates[scheme] or { unsafe { nil } }
 	view_gate := if req.webview_id != 0 {
 		r.view_gates[webview_scheme_key(req.webview_id, scheme)] or { unsafe { nil } }
@@ -2112,7 +2115,7 @@ fn (mut r ProtocolRegistry) resolve_with_responder_mode(req ProtocolRequest, mod
 		unsafe { nil }
 	}
 	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
-	r.mu.runlock()
+	r.mu.unlock()
 
 	active_gate := if view_gate != unsafe { nil } { view_gate } else { gate }
 	if active_gate != unsafe { nil } && !active_gate.is_ready() {
@@ -2187,7 +2190,7 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async(req ProtocolRequest, mode Re
 	range_hdr := req.effective_range()
 	vkey := if req.webview_id != 0 { webview_scheme_key(req.webview_id, scheme) } else { '' }
 
-	r.mu.rlock()
+	r.mu.lock()
 	mut async_handler := if vkey != '' {
 		r.view_async_schemes[vkey] or { r.async_schemes[scheme] or { unsafe { nil } } }
 	} else {
@@ -2216,7 +2219,7 @@ fn (mut r ProtocolRegistry) dispatch_resolved_async(req ProtocolRequest, mode Re
 	} else {
 		''
 	}
-	r.mu.runlock()
+	r.mu.unlock()
 
 	if scheme == 'vulpi' && host == 'ipc-bin' {
 		if is_child_frame_request(req) {
@@ -2403,7 +2406,13 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode(req ProtocolRequest, mode Res
 	} else {
 		req.header('Range')
 	}
-	range_hdr := req.effective_range()
+	range_hdr := if req.range != '' {
+		req.range.trim_space()
+	} else if req.raw_range != '' {
+		req.header('Range').trim_space()
+	} else {
+		raw_range.trim_space()
+	}
 	return r.resolve_with_body_mode_parsed(req, parsed, scheme, host, src_path, raw_host,
 		raw_path, raw_range, method, range_hdr, mode, true)
 }
@@ -2412,38 +2421,128 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 	trimmed := req.uri.trim_space()
 	vkey := if req.webview_id != 0 { webview_scheme_key(req.webview_id, scheme) } else { '' }
 
-	r.mu.rlock()
-	gate := r.gates[scheme] or { unsafe { nil } }
-	view_gate := if vkey != '' { r.view_gates[vkey] or { unsafe { nil } } } else { unsafe { nil } }
-	custom_handler := if vkey != '' {
-		r.view_schemes[vkey] or { r.schemes[scheme] or { unsafe { nil } } }
+	// Fast-path clean built-in vulpi://app/ and vulpi://localhost/ asset lookup
+	// inside a single read lock when no custom scheme or gate intercepts it.
+	is_builtin_app := scheme == 'vulpi' && (host == 'app' || host == 'localhost')
+		&& !parsed.malformed_pct && method != 'OPTIONS'
+	mut fast_req_path := ''
+	mut fast_path_valid := false
+	if is_builtin_app {
+		if cleaned_fast := clean_protocol_path(raw_path) {
+			fast_req_path = if cleaned_fast == '' { 'index.html' } else { cleaned_fast }
+			fast_path_valid = true
+		}
+	}
+
+	r.mu.lock()
+	gate := if r.gates.len > 0 { r.gates[scheme] or { unsafe { nil } } } else { unsafe { nil } }
+	view_gate := if vkey != '' && r.view_gates.len > 0 {
+		r.view_gates[vkey] or { unsafe { nil } }
 	} else {
+		unsafe { nil }
+	}
+	custom_handler := if vkey != '' && r.view_schemes.len > 0 {
+		r.view_schemes[vkey] or {
+			if r.schemes.len > 0 { r.schemes[scheme] or { unsafe { nil } } } else { unsafe { nil } }
+		}
+	} else if r.schemes.len > 0 {
 		r.schemes[scheme] or { unsafe { nil } }
-	}
-	async_handler := if vkey != '' {
-		r.view_async_schemes[vkey] or { r.async_schemes[scheme] or { unsafe { nil } } }
 	} else {
+		unsafe { nil }
+	}
+	async_handler := if vkey != '' && r.view_async_schemes.len > 0 {
+		r.view_async_schemes[vkey] or {
+			if r.async_schemes.len > 0 {
+				r.async_schemes[scheme] or { unsafe { nil } }
+			} else {
+				unsafe { nil }
+			}
+		}
+	} else if r.async_schemes.len > 0 {
 		r.async_schemes[scheme] or { unsafe { nil } }
-	}
-	custom_opts := if vkey != '' {
-		r.view_scheme_opts[vkey] or { r.scheme_opts[scheme] or { CustomSchemeOptions{} } }
 	} else {
+		unsafe { nil }
+	}
+	custom_opts := if vkey != '' && r.view_scheme_opts.len > 0 {
+		r.view_scheme_opts[vkey] or {
+			if r.scheme_opts.len > 0 {
+				r.scheme_opts[scheme] or { CustomSchemeOptions{} }
+			} else {
+				CustomSchemeOptions{}
+			}
+		}
+	} else if r.scheme_opts.len > 0 {
 		r.scheme_opts[scheme] or { CustomSchemeOptions{} }
+	} else {
+		CustomSchemeOptions{}
 	}
 	mut store := r.binary_store
 	cors_origin := effective_request_cors_origin(req, r.cors_origin, r.dev_origins)
 	csp := r.csp
 	csp_disabled := r.csp_disabled
+	csp_nonce_enabled := r.csp_nonce_enabled
 	spa := r.spa_fallback
 	allow_child_app := r.allow_child_frame_app
 	win_name := if req.window_name != '' {
 		req.window_name
-	} else if req.webview_id != 0 {
+	} else if req.webview_id != 0 && r.window_names.len > 0 {
 		r.window_names[req.webview_id] or { '' }
 	} else {
 		''
 	}
-	r.mu.runlock()
+	mut fast_found := false
+	mut fast_entry := AssetEntry{}
+	mut custom_headers := map[string]string{}
+	mut ipc_bin_auth_checked := false
+	mut ipc_bin_token_ok := true
+	mut ipc_bin_origin_err := ''
+	mut ipc_bin_has_eviction := false
+	if custom_handler == unsafe { nil } && async_handler == unsafe { nil } {
+		if fast_path_valid {
+			if entry := r.assets[fast_req_path] {
+				fast_entry = entry
+				fast_found = true
+			} else if spa && !has_file_extension(fast_req_path) {
+				if fallback := r.assets['index.html'] {
+					fast_entry = fallback
+					fast_found = true
+				}
+			}
+			if fast_found && r.custom_response_headers.len > 0 {
+				custom_headers = r.custom_response_headers.clone()
+			}
+		} else if scheme == 'vulpi' && host == 'ipc-bin' && !parsed.malformed_pct
+			&& method != 'OPTIONS' {
+			ipc_bin_auth_checked = true
+			expected_tok := secret.reveal(r.ipc_bin_frame_token)
+			if expected_tok != '' {
+				req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
+				ipc_bin_token_ok = req_tok != '' && bridge_token_match(req_tok, expected_tok)
+			}
+			if ipc_bin_token_ok {
+				raw_origin := if req.request_origin.trim_space() != '' {
+					req.request_origin.trim_space()
+				} else {
+					req.header('Origin').trim_space()
+				}
+				if raw_origin != '' {
+					if !is_ipc_bin_origin_trusted(raw_origin, r.cors_origin,
+						r.ipc_bin_allowed_origins, r.dev_origins) {
+						ipc_bin_origin_err = 'Forbidden: untrusted Origin for ipc-bin'
+					}
+				} else if r.require_ipc_bin_origin {
+					ref_origin := extract_origin_from_referer(req.header('Referer'))
+					if !is_ipc_bin_origin_trusted(ref_origin, r.cors_origin,
+						r.ipc_bin_allowed_origins, r.dev_origins) {
+						ipc_bin_origin_err = 'Forbidden: missing Origin for ipc-bin'
+					}
+				}
+			}
+			ipc_bin_has_eviction = r.ipc_bin_consume_on_fetch || r.ipc_bin_oneshot.len > 0
+				|| r.ipc_bin_refcounts.len > 0
+		}
+	}
+	r.mu.unlock()
 
 	if check_gate {
 		active_gate := if view_gate != unsafe { nil } { view_gate } else { gate }
@@ -2554,7 +2653,8 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 
 	if host == 'ipc-bin' {
 		return r.resolve_ipc_bin(mut store, req, parsed.query, cleaned, method, range_hdr,
-			cors_origin, mode)
+			cors_origin, mode, ipc_bin_auth_checked, ipc_bin_token_ok, ipc_bin_origin_err,
+			ipc_bin_has_eviction)
 	}
 	if host != 'app' && host != 'localhost' {
 		return ProtocolResponse{
@@ -2584,20 +2684,31 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 		}
 	}
 
-	req_path := if cleaned == '' { 'index.html' } else { cleaned }
-	r.mu.rlock()
-	mut found := true
-	mut entry := r.assets[req_path] or {
-		found = false
-		AssetEntry{}
+	req_path := if fast_path_valid {
+		fast_req_path
+	} else if cleaned == '' {
+		'index.html'
+	} else {
+		cleaned
 	}
-	if !found && spa && !has_file_extension(req_path) {
-		if fallback := r.assets['index.html'] {
-			entry = fallback
+	mut found := fast_found
+	mut entry := fast_entry
+	if !fast_path_valid {
+		r.mu.lock()
+		if existing := r.assets[req_path] {
+			entry = existing
 			found = true
+		} else if spa && !has_file_extension(req_path) {
+			if fallback := r.assets['index.html'] {
+				entry = fallback
+				found = true
+			}
 		}
+		if found && r.custom_response_headers.len > 0 {
+			custom_headers = r.custom_response_headers.clone()
+		}
+		r.mu.unlock()
 	}
-	r.mu.runlock()
 	if !found {
 		mut headers404 := {
 			'X-Content-Type-Options': 'nosniff'
@@ -2622,13 +2733,11 @@ fn (mut r ProtocolRegistry) resolve_with_body_mode_parsed(req ProtocolRequest, p
 			headers:   headers404
 		}
 	}
-	r.mu.rlock()
-	custom_headers := r.custom_response_headers.clone()
-	csp_nonce_enabled := r.csp_nonce_enabled
-	r.mu.runlock()
 	mut headers := response_headers_with_origin(asset_response_headers, asset_headers_without_cors, cors_origin)
-	for hk, hv in custom_headers {
-		headers[hk] = hv
+	if custom_headers.len > 0 {
+		for hk, hv in custom_headers {
+			headers[hk] = hv
+		}
 	}
 	headers['Content-Type'] = entry.mime_type
 	mut eff_csp := csp
@@ -2738,7 +2847,7 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw 
 		|| cmd.contains('/') {
 		return error('webview.protocol: invalid ipc-bin invoke command "${cmd_raw}"')
 	}
-	r.mu.rlock()
+	r.mu.lock()
 	invoke_handler := if req.webview_id != 0 && req.webview_id in r.view_ipc_invoke_handlers {
 		r.view_ipc_invoke_handlers[req.webview_id] or { r.ipc_invoke_handler }
 	} else {
@@ -2760,7 +2869,7 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw 
 	base_cors := r.cors_origin
 	allowed_origins := r.ipc_bin_allowed_origins.clone()
 	dev_origins := r.dev_origins.clone()
-	r.mu.runlock()
+	r.mu.unlock()
 
 	if invoke_handler == unsafe { nil } && invoke_async_handler == unsafe { nil } {
 		return ipc_bin_forbidden_response('Forbidden: no secure ipc-bin invoke handler configured',
@@ -2816,17 +2925,14 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin_invoke(req ProtocolRequest, cmd_raw 
 
 fn is_ipc_bin_origin_trusted(caller_origin string, cors_origin string, allowed []string, dev_origins []string) bool {
 	trimmed := caller_origin.trim_space()
-	if trimmed == '' {
-		return false
-	}
-	low := trimmed.to_lower()
-	if low == 'null' {
+	if trimmed == '' || strings.equal_fold(trimmed, 'null') {
 		return false
 	}
 	if cors_origin != '' && cors_origin != '*' && trimmed == cors_origin {
 		return true
 	}
-	if (cors_origin == '' || cors_origin == '*') && trimmed in ['vulpi://app', 'vulpi://localhost'] {
+	if (cors_origin == '' || cors_origin == '*')
+		&& (trimmed == 'vulpi://app' || trimmed == 'vulpi://localhost') {
 		return true
 	}
 	for a in allowed {
@@ -2854,7 +2960,7 @@ fn extract_origin_from_referer(referer string) string {
 
 // resolve_ipc_bin serves a binary payload from the attached `ipc.BinaryStore`
 // and dispatches raw `POST`/`PUT` calls to `vulpi://ipc-bin/__invoke/<cmd>`.
-fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req ProtocolRequest, query string, id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode) !ProtocolResponse {
+fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req ProtocolRequest, query string, id string, method string, range_hdr string, cors_origin string, mode ResponseBodyMode, auth_checked bool, pre_token_ok bool, pre_origin_err string, pre_has_eviction bool) !ProtocolResponse {
 	if is_child_frame_request(req) {
 		return ipc_bin_forbidden_child_frame_response(cors_origin)
 	}
@@ -2864,38 +2970,48 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req Proto
 	if id == '' || id.contains('/') {
 		return error('webview.protocol: invalid ipc-bin id "${id}"')
 	}
-	r.mu.rlock()
-	require_origin := r.require_ipc_bin_origin
-	base_cors := r.cors_origin
-	allowed_origins := r.ipc_bin_allowed_origins.clone()
-	dev_origins := r.dev_origins.clone()
-	expected_tok_secret := r.ipc_bin_frame_token
-	r.mu.runlock()
+	mut token_ok := pre_token_ok
+	mut origin_err := pre_origin_err
+	mut has_eviction_policy := pre_has_eviction
+	if !auth_checked {
+		raw_origin := if req.request_origin.trim_space() != '' {
+			req.request_origin.trim_space()
+		} else {
+			req.header('Origin').trim_space()
+		}
+		r.mu.lock()
+		expected_tok := secret.reveal(r.ipc_bin_frame_token)
+		token_ok = if expected_tok != '' {
+			req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
+			req_tok != '' && bridge_token_match(req_tok, expected_tok)
+		} else {
+			true
+		}
+		if token_ok {
+			if raw_origin != '' {
+				if !is_ipc_bin_origin_trusted(raw_origin, r.cors_origin,
+					r.ipc_bin_allowed_origins, r.dev_origins) {
+					origin_err = 'Forbidden: untrusted Origin for ipc-bin'
+				}
+			} else if r.require_ipc_bin_origin {
+				ref_origin := extract_origin_from_referer(req.header('Referer'))
+				if !is_ipc_bin_origin_trusted(ref_origin, r.cors_origin,
+					r.ipc_bin_allowed_origins, r.dev_origins) {
+					origin_err = 'Forbidden: missing Origin for ipc-bin'
+				}
+			}
+		}
+		has_eviction_policy = r.ipc_bin_consume_on_fetch || r.ipc_bin_oneshot.len > 0
+			|| r.ipc_bin_refcounts.len > 0
+		r.mu.unlock()
+	}
 
-	expected_tok := secret.reveal(expected_tok_secret)
-	if expected_tok != '' {
-		req_tok := req.header('X-Vulpi-Frame-Token').trim_space()
-		if req_tok == '' || !bridge_token_match(req_tok, expected_tok) {
-			return ipc_bin_forbidden_response('Forbidden: missing or invalid frame token for ipc-bin',
-				cors_origin)
-		}
+	if !token_ok {
+		return ipc_bin_forbidden_response('Forbidden: missing or invalid frame token for ipc-bin',
+			cors_origin)
 	}
-	raw_origin := if req.request_origin.trim_space() != '' {
-		req.request_origin.trim_space()
-	} else {
-		req.header('Origin').trim_space()
-	}
-	if raw_origin != '' {
-		if !is_ipc_bin_origin_trusted(raw_origin, base_cors, allowed_origins, dev_origins) {
-			return ipc_bin_forbidden_response('Forbidden: untrusted Origin for ipc-bin',
-				cors_origin)
-		}
-	} else if require_origin {
-		ref_origin := extract_origin_from_referer(req.header('Referer'))
-		if !is_ipc_bin_origin_trusted(ref_origin, base_cors, allowed_origins, dev_origins) {
-			return ipc_bin_forbidden_response('Forbidden: missing Origin for ipc-bin',
-				cors_origin)
-		}
+	if origin_err != '' {
+		return ipc_bin_forbidden_response(origin_err, cors_origin)
 	}
 	if store == unsafe { nil } {
 		return ProtocolResponse{
@@ -2952,25 +3068,35 @@ fn (mut r ProtocolRegistry) resolve_ipc_bin(mut store ipc.BinaryStore, req Proto
 		headers, mode, true)
 
 	if method == 'GET' && (resp.status == 200 || (resp.status == 206 && resp.range_end + 1 >= resp.total_size)) {
-		consume_hdr := req.header('X-Vulpi-Consume').trim_space().to_lower()
-		req_consume := consume_hdr in ['1', 'true', 'yes'] || query_wants_consume(query)
-		mut should_evict := false
-		r.mu.lock()
-		if ref := r.ipc_bin_refcounts[id] {
-			if ref <= 1 {
-				r.ipc_bin_refcounts.delete(id)
-				r.ipc_bin_oneshot.delete(id)
+		consume_raw := req.header('X-Vulpi-Consume').trim_space()
+		req_consume := (consume_raw != '' && (consume_raw == '1'
+			|| strings.equal_fold(consume_raw, 'true') || strings.equal_fold(consume_raw, 'yes')))
+			|| query_wants_consume(query)
+		if req_consume || has_eviction_policy {
+			mut should_evict := false
+			r.mu.lock()
+			if r.ipc_bin_refcounts.len > 0 && id in r.ipc_bin_refcounts {
+				ref := r.ipc_bin_refcounts[id]
+				if ref <= 1 {
+					r.ipc_bin_refcounts.delete(id)
+					if r.ipc_bin_oneshot.len > 0 {
+						r.ipc_bin_oneshot.delete(id)
+					}
+					should_evict = true
+				} else {
+					r.ipc_bin_refcounts[id] = ref - 1
+				}
+			} else if req_consume || (r.ipc_bin_oneshot.len > 0 && id in r.ipc_bin_oneshot)
+				|| (r.ipc_bin_consume_on_fetch && range_hdr.trim_space() == '') {
+				if r.ipc_bin_oneshot.len > 0 {
+					r.ipc_bin_oneshot.delete(id)
+				}
 				should_evict = true
-			} else {
-				r.ipc_bin_refcounts[id] = ref - 1
 			}
-		} else if req_consume || id in r.ipc_bin_oneshot || (r.ipc_bin_consume_on_fetch && range_hdr.trim_space() == '') {
-			r.ipc_bin_oneshot.delete(id)
-			should_evict = true
-		}
-		r.mu.unlock()
-		if should_evict {
-			store.delete(id)
+			r.mu.unlock()
+			if should_evict {
+				store.delete(id)
+			}
 		}
 	}
 	return resp
@@ -3100,13 +3226,17 @@ fn response_body(data []u8, method string, mode ResponseBodyMode) []u8 {
 	return snapshot_bytes(data)
 }
 
-// V's array clone copies capacity, including spare space in a reused buffer.
-// A bounded slice limits both the allocation and the copy to the payload.
+// Allocate an exact-sized, pointer-free (noscan) copy so public responses own
+// independent bytes without spare capacity or GC pointer scanning overhead.
 fn snapshot_bytes(data []u8) []u8 {
-	if data.len == data.cap {
-		return data.clone()
+	if data.len == 0 {
+		return []u8{}
 	}
-	return data[..data.len].clone()
+	unsafe {
+		buf := malloc_noscan(data.len)
+		vmemcpy(buf, data.data, data.len)
+		return buf.vbytes(data.len)
+	}
 }
 
 // All callers supply fresh headers with MIME and range defaults.

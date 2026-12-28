@@ -914,8 +914,8 @@ pub fn (mut r Router) register_binary_stream_with_limit(command string, max_payl
 // has_binary_stream_handler reports whether a `StreamingBinaryHandler` is registered for `command`.
 pub fn (r Router) has_binary_stream_handler(command string) bool {
 	mut st := r.ensure_state()
-	st.mu.rlock()
-	defer { st.mu.runlock() }
+	st.mu.lock()
+	defer { st.mu.unlock() }
 	return command in st.stream_binary_handlers
 }
 
@@ -928,7 +928,7 @@ pub fn (r Router) dispatch_binary_stream(command string, mut req BinaryStreamReq
 		return error('ipc: request "${req.id}" was cancelled')
 	}
 	mut st := r.ensure_state()
-	st.mu.rlock()
+	st.mu.lock()
 	has_stream := command in st.stream_binary_handlers
 	stream_h := st.stream_binary_handlers[command] or { StreamingBinaryHandler(unsafe { nil }) }
 	has_raw := command in st.raw_binary_handlers
@@ -943,7 +943,7 @@ pub fn (r Router) dispatch_binary_stream(command string, mut req BinaryStreamReq
 	} else {
 		default_max_binary_bytes
 	}
-	st.mu.runlock()
+	st.mu.unlock()
 
 	if has_stream {
 		resp := stream_h(mut req) or {

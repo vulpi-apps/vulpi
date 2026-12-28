@@ -546,7 +546,11 @@ fn dispatch_bridge_message(ctx &BridgeContext, raw string, sender_origin string)
 		return BridgeOutcome{}
 	}
 	msg := parse_bridge_message_with_limit(raw, limit) or { return BridgeOutcome{} }
-	final_limit := resolve_bridge_command_limit(ctx.router, msg.command, default_limit)
+	final_limit := if msg.command == cmd_hint {
+		limit
+	} else {
+		resolve_bridge_command_limit(ctx.router, msg.command, default_limit)
+	}
 	if raw.len > final_limit {
 		return BridgeOutcome{
 			id:        msg.id
@@ -697,22 +701,22 @@ pub fn json_string_literal(value string) string {
 
 // Single-pass JSON/JS string literal encoder without `json2.encode` reflection
 // overhead, preserving byte-for-byte parity with `escape_js_json_literal(json2.encode(...))`.
-fn js_string_literal(value string) string {
+fn append_js_string_literal(mut b strings.Builder, value string) {
 	clean := sanitize_utf8_lossy(value)
 	// Fast scan: if no byte needs escaping, wrap in quotes directly.
 	mut needs_escape := false
 	mut i := 0
 	for i < clean.len {
-		b := clean[i]
-		if b < 0x20 || b == `"` || b == `\\` {
+		b_ch := clean[i]
+		if b_ch < 0x20 || b_ch == `"` || b_ch == `\\` {
 			needs_escape = true
 			break
 		}
-		if b == `<` && i + 1 < clean.len && clean[i + 1] == `/` {
+		if b_ch == `<` && i + 1 < clean.len && clean[i + 1] == `/` {
 			needs_escape = true
 			break
 		}
-		if b == 0xe2 && i + 2 < clean.len && clean[i + 1] == 0x80
+		if b_ch == 0xe2 && i + 2 < clean.len && clean[i + 1] == 0x80
 			&& (clean[i + 2] == 0xa8 || clean[i + 2] == 0xa9) {
 			needs_escape = true
 			break
@@ -720,13 +724,11 @@ fn js_string_literal(value string) string {
 		i++
 	}
 	if !needs_escape {
-		mut plain := strings.new_builder(clean.len + 2)
-		plain.write_u8(`"`)
-		plain.write_string(clean)
-		plain.write_u8(`"`)
-		return plain.str()
+		b.write_u8(`"`)
+		b.write_string(clean)
+		b.write_u8(`"`)
+		return
 	}
-	mut b := strings.new_builder(clean.len + 16)
 	b.write_u8(`"`)
 	mut seg_start := 0
 	i = 0
@@ -792,6 +794,11 @@ fn js_string_literal(value string) string {
 		b.write_string(clean[seg_start..])
 	}
 	b.write_u8(`"`)
+}
+
+fn js_string_literal(value string) string {
+	mut b := strings.new_builder(value.len + 2)
+	append_js_string_literal(mut b, value)
 	return b.str()
 }
 
@@ -1042,9 +1049,13 @@ fn scan_json_number(s string, start int) int {
 // Both values are JSON-encoded and escaped for inline JS safety, so quotes,
 // backslashes, `</script>`, and U+2028/U+2029 line terminators can never break out.
 pub fn bridge_resolve_script(id string, result string) string {
-	safe_id := js_string_literal(id)
-	safe_result := js_string_literal(result)
-	return 'window.__vulpi__ && window.__vulpi__._resolve(${safe_id}, ${safe_result});'
+	mut b := strings.new_builder(64 + id.len + result.len)
+	b.write_string('window.__vulpi__ && window.__vulpi__._resolve(')
+	append_js_string_literal(mut b, id)
+	b.write_string(', ')
+	append_js_string_literal(mut b, result)
+	b.write_string(');')
+	return b.str()
 }
 
 // bridge_reject_script builds the JavaScript that rejects the pending
@@ -1053,9 +1064,13 @@ pub fn bridge_resolve_script(id string, result string) string {
 // Both values are JSON-encoded and escaped for the same reason as in
 // `bridge_resolve_script`.
 pub fn bridge_reject_script(id string, error_msg string) string {
-	safe_id := js_string_literal(id)
-	safe_err := js_string_literal(error_msg)
-	return 'window.__vulpi__ && window.__vulpi__._reject(${safe_id}, ${safe_err});'
+	mut b := strings.new_builder(64 + id.len + error_msg.len)
+	b.write_string('window.__vulpi__ && window.__vulpi__._reject(')
+	append_js_string_literal(mut b, id)
+	b.write_string(', ')
+	append_js_string_literal(mut b, error_msg)
+	b.write_string(');')
+	return b.str()
 }
 
 // bridge_response_script builds the JavaScript response for `outcome`.

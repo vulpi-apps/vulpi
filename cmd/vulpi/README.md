@@ -13,9 +13,10 @@ check `pgrep -a -x v`, run one V command at a time, and keep `VJOBS=1` under a
 2 GiB `systemd-run --user --scope`.
 
 On Linux, `vulpi build --profile release` keeps V's `-prod` mode and uses
-`-O1` with GCC and Clang to reduce C compilation time. This can produce a
-larger executable than `-Os`. The linker still drops unused sections and
-the CLI strips the host binary when `strip` is available.
+`-Os -ffunction-sections -fdata-sections -fno-lto` with
+`-Wl,--gc-sections,--no-export-dynamic,--as-needed` for GCC and Clang,
+dropping unused sections and shared library entries before stripping the host
+binary when `strip` is available.
 
 ## Commands
 

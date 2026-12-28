@@ -487,12 +487,12 @@ fn handle_linux_event_stream(request voidptr, req ProtocolRequest, webview_id u6
 		return true
 	}
 	mut preg := default_protocol_registry()
-	preg.mu.rlock()
+	preg.mu.lock()
 	cors_origin := effective_request_cors_origin(req, preg.cors_origin, preg.dev_origins)
 	base_cors := preg.cors_origin
 	allowed_origins := preg.ipc_bin_allowed_origins.clone()
 	dev_origins := preg.dev_origins.clone()
-	preg.mu.runlock()
+	preg.mu.unlock()
 	caller_origin := if req.header('Origin').trim_space() != '' {
 		req.header('Origin').trim_space()
 	} else {

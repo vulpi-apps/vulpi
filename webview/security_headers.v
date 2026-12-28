@@ -84,8 +84,9 @@ pub fn (mut r ProtocolRegistry) set_response_headers(headers map[string]string) 
 // response_headers returns a snapshot of the configured custom response
 // headers emitted on `vulpi://app/` responses.
 pub fn (r ProtocolRegistry) response_headers() map[string]string {
-	r.mu.rlock()
-	defer { r.mu.runlock() }
+	mut mu := r.mu
+	mu.lock()
+	defer { mu.unlock() }
 	return r.custom_response_headers.clone()
 }
 

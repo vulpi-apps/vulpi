@@ -526,13 +526,15 @@ pub:
 	// max_total_bytes caps total buffered bytes across all entries.
 	max_total_bytes int = default_max_binary_bytes
 mut:
-	mu &sync.RwMutex = sync.new_rwmutex()
-	// Keep the first transfer inline. An empty id marks a vacant slot.
-	first       BinaryPayload
-	entries     map[string]BinaryPayload
-	one_shot    map[string]bool
-	meta        map[string]BinaryEntryMeta
-	total_bytes int
+	mu &sync.Mutex = sync.new_mutex()
+	// Keep the first transfer and its metadata inline. An empty id marks a vacant slot.
+	first          BinaryPayload
+	first_one_shot bool
+	first_meta     BinaryEntryMeta
+	entries        map[string]BinaryPayload
+	one_shot       map[string]bool
+	meta           map[string]BinaryEntryMeta
+	total_bytes    int
 }
 
 struct BinaryEntryMeta {
@@ -553,49 +555,51 @@ pub fn new_binary_store(max_total_bytes int) BinaryStore {
 	limit := if max_total_bytes > 0 { max_total_bytes } else { default_max_binary_bytes }
 	return BinaryStore{
 		max_total_bytes: limit
-		mu:              sync.new_rwmutex()
+		mu:              sync.new_mutex()
+	}
+}
+
+// Single-pass validation for BinaryStore ids without allocating.
+fn validate_binary_store_id(id string) ! {
+	mut has_non_space := false
+	for i := 0; i < id.len; i++ {
+		c := id[i]
+		if c == `/` || c == `\\` {
+			return error('ipc: unsafe binary store id "${id}"')
+		}
+		if c == `.` && i + 1 < id.len && id[i + 1] == `.` {
+			return error('ipc: unsafe binary store id "${id}"')
+		}
+		if c != ` ` && c != `\t` && c != `\r` && c != `\n` {
+			has_non_space = true
+		}
+	}
+	if !has_non_space {
+		return error('ipc: binary store id must not be empty')
 	}
 }
 
 // put stores `payload` under `payload.id`, enforcing `max_total_bytes`
 // and returning its `vulpi://ipc-bin/<id>` URI.
 pub fn (mut s BinaryStore) put(payload BinaryPayload) !string {
-	if payload.id.trim_space() == '' {
-		return error('ipc: binary store id must not be empty')
-	}
-	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
-		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
-		return error('ipc: unsafe binary store id "${payload.id}"')
-	}
-	s.store_payload(payload, false, 0, time.now().unix_milli())!
+	validate_binary_store_id(payload.id)!
+	s.store_payload(payload, false, 0, time.ticks())!
 	return ipc_bin_prefix + payload.id
 }
 
 // put_one_shot stores `payload` under `payload.id` marked for one-shot
 // consumption (evicted automatically on first `get_or_consume` or `consume`).
 pub fn (mut s BinaryStore) put_one_shot(payload BinaryPayload) !string {
-	if payload.id.trim_space() == '' {
-		return error('ipc: binary store id must not be empty')
-	}
-	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
-		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
-		return error('ipc: unsafe binary store id "${payload.id}"')
-	}
-	s.store_payload(payload, true, 0, time.now().unix_milli())!
+	validate_binary_store_id(payload.id)!
+	s.store_payload(payload, true, 0, time.ticks())!
 	return ipc_bin_prefix + payload.id
 }
 
 // put_for_generation stores `payload` tagged with page `generation` so
 // navigation reloads can purge stale entries cleanly.
 pub fn (mut s BinaryStore) put_for_generation(payload BinaryPayload, generation u64, one_shot bool) !string {
-	if payload.id.trim_space() == '' {
-		return error('ipc: binary store id must not be empty')
-	}
-	if payload.id.contains_u8(`/`) || payload.id.contains_u8(`\\`)
-		|| (payload.id.contains_u8(`.`) && payload.id.contains('..')) {
-		return error('ipc: unsafe binary store id "${payload.id}"')
-	}
-	s.store_payload(payload, one_shot, generation, time.now().unix_milli())!
+	validate_binary_store_id(payload.id)!
+	s.store_payload(payload, one_shot, generation, time.ticks())!
 	return ipc_bin_prefix + payload.id
 }
 
@@ -614,14 +618,13 @@ pub fn (mut s BinaryStore) put_random(mime_type string, data []u8, headers map[s
 		data:      data
 		headers:   headers
 	}
-	s.store_payload(payload, one_shot, generation, time.now().unix_milli())!
+	s.store_payload(payload, one_shot, generation, time.ticks())!
 	return id, ipc_bin_prefix + id
 }
 
 // Keep URI allocation outside the write lock.
 fn (mut s BinaryStore) store_payload(payload BinaryPayload, is_one_shot bool, generation u64, now_ms i64) ! {
 	s.mu.lock()
-	defer { s.mu.unlock() }
 	// Refill a vacant slot only when the map is empty so an id can
 	// never be present in both places, including during replacement.
 	inline_entry := s.first.id == payload.id || (s.first.id == '' && s.entries.len == 0)
@@ -634,33 +637,44 @@ fn (mut s BinaryStore) store_payload(payload BinaryPayload, is_one_shot bool, ge
 	}
 	remaining := s.total_bytes - prev_len
 	if payload.data.len > s.max_total_bytes - remaining {
+		s.mu.unlock()
 		return error('ipc: binary store capacity ${s.max_total_bytes} exceeded')
 	}
-	if inline_entry {
-		s.first = payload
-	} else {
-		s.entries[payload.id] = payload
-	}
-	if is_one_shot {
-		s.one_shot[payload.id] = true
-	} else {
-		s.one_shot.delete(payload.id)
-	}
-	s.meta[payload.id] = BinaryEntryMeta{
+	entry_meta := BinaryEntryMeta{
 		generation:    generation
 		created_at_ms: now_ms
 	}
+	if inline_entry {
+		s.first = payload
+		s.first_one_shot = is_one_shot
+		s.first_meta = entry_meta
+	} else {
+		s.entries[payload.id] = payload
+		if is_one_shot {
+			s.one_shot[payload.id] = true
+		} else if s.one_shot.len > 0 {
+			s.one_shot.delete(payload.id)
+		}
+		s.meta[payload.id] = entry_meta
+	}
 	s.total_bytes = remaining + payload.data.len
+	s.mu.unlock()
 }
 
 // get returns a copy of the binary payload stored at `id`.
 pub fn (mut s BinaryStore) get(id string) !BinaryPayload {
-	s.mu.rlock()
-	defer { s.mu.runlock() }
+	s.mu.lock()
 	if id != '' && id == s.first.id {
-		return s.first
+		payload := s.first
+		s.mu.unlock()
+		return payload
 	}
-	return s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
+	payload := s.entries[id] or {
+		s.mu.unlock()
+		return error('ipc: unknown binary payload "${id}"')
+	}
+	s.mu.unlock()
+	return payload
 }
 
 // take returns and removes the binary payload stored at `id`.
@@ -678,32 +692,63 @@ pub fn (mut s BinaryStore) consume(id string) !BinaryPayload {
 // get_or_consume removes and returns the payload if it was stored via `put_one_shot`,
 // otherwise returns a copy without removing it.
 pub fn (mut s BinaryStore) get_or_consume(id string) !BinaryPayload {
+	if id == '' {
+		return error('ipc: unknown binary payload "${id}"')
+	}
 	s.mu.lock()
-	defer { s.mu.unlock() }
-	if id != '' && id in s.one_shot {
-		return s.remove_locked(id) or { return error('ipc: unknown binary payload "${id}"') }
+	if id == s.first.id {
+		if s.first_one_shot {
+			payload := s.remove_locked(id) or {
+				s.mu.unlock()
+				return error('ipc: unknown binary payload "${id}"')
+			}
+			s.mu.unlock()
+			return payload
+		}
+		payload := s.first
+		s.mu.unlock()
+		return payload
 	}
-	if id != '' && id == s.first.id {
-		return s.first
+	if s.one_shot.len > 0 && id in s.one_shot {
+		payload := s.remove_locked(id) or {
+			s.mu.unlock()
+			return error('ipc: unknown binary payload "${id}"')
+		}
+		s.mu.unlock()
+		return payload
 	}
-	return s.entries[id] or { return error('ipc: unknown binary payload "${id}"') }
+	payload := s.entries[id] or {
+		s.mu.unlock()
+		return error('ipc: unknown binary payload "${id}"')
+	}
+	s.mu.unlock()
+	return payload
 }
 
 // delete removes any entry stored at `id`.
 pub fn (mut s BinaryStore) delete(id string) {
 	s.mu.lock()
-	defer { s.mu.unlock() }
-	s.remove_locked(id) or { return }
+	s.remove_locked(id)
+	s.mu.unlock()
 }
 
 fn (mut s BinaryStore) remove_locked(id string) ?BinaryPayload {
-	s.one_shot.delete(id)
-	s.meta.delete(id)
 	if id != '' && id == s.first.id {
 		payload := s.first
 		s.first = BinaryPayload{}
+		s.first_one_shot = false
+		s.first_meta = BinaryEntryMeta{}
 		s.total_bytes -= payload.data.len
 		return payload
+	}
+	if s.one_shot.len > 0 {
+		s.one_shot.delete(id)
+	}
+	if s.meta.len > 0 {
+		s.meta.delete(id)
+	}
+	if s.entries.len == 0 {
+		return none
 	}
 	payload := s.entries[id] or { return none }
 	s.entries.delete(id)
@@ -719,13 +764,21 @@ pub fn (mut s BinaryStore) purge_before_generation(min_generation u64) int {
 	}
 	s.mu.lock()
 	defer { s.mu.unlock() }
+	mut removed := 0
+	if s.first.id != '' && s.first_meta.generation > 0 && s.first_meta.generation < min_generation {
+		if _ := s.remove_locked(s.first.id) {
+			removed++
+		}
+	}
+	if s.meta.len == 0 {
+		return removed
+	}
 	mut to_remove := []string{}
 	for id, m in s.meta {
 		if m.generation > 0 && m.generation < min_generation {
 			to_remove << id
 		}
 	}
-	mut removed := 0
 	for id in to_remove {
 		if _ := s.remove_locked(id) {
 			removed++
@@ -737,7 +790,7 @@ pub fn (mut s BinaryStore) purge_before_generation(min_generation u64) int {
 // purge_expired removes entries older than `max_age_ms` milliseconds,
 // returning the number of evicted entries.
 pub fn (mut s BinaryStore) purge_expired(max_age_ms i64) int {
-	return s.purge_expired_at(max_age_ms, time.now().unix_milli())
+	return s.purge_expired_at(max_age_ms, time.ticks())
 }
 
 // purge_expired_at removes entries older than `max_age_ms` relative to `now_ms`.
@@ -747,13 +800,22 @@ pub fn (mut s BinaryStore) purge_expired_at(max_age_ms i64, now_ms i64) int {
 	}
 	s.mu.lock()
 	defer { s.mu.unlock() }
+	mut removed := 0
+	if s.first.id != '' && s.first_meta.created_at_ms > 0
+		&& now_ms - s.first_meta.created_at_ms >= max_age_ms {
+		if _ := s.remove_locked(s.first.id) {
+			removed++
+		}
+	}
+	if s.meta.len == 0 {
+		return removed
+	}
 	mut to_remove := []string{}
 	for id, m in s.meta {
 		if m.created_at_ms > 0 && now_ms - m.created_at_ms >= max_age_ms {
 			to_remove << id
 		}
 	}
-	mut removed := 0
 	for id in to_remove {
 		if _ := s.remove_locked(id) {
 			removed++
@@ -764,7 +826,7 @@ pub fn (mut s BinaryStore) purge_expired_at(max_age_ms i64, now_ms i64) int {
 
 // total_bytes_used returns the total buffered byte size in the store.
 pub fn (mut s BinaryStore) total_bytes_used() int {
-	s.mu.rlock()
-	defer { s.mu.runlock() }
+	s.mu.lock()
+	defer { s.mu.unlock() }
 	return s.total_bytes
 }
