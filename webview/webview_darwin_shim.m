@@ -21,6 +21,7 @@
 #include <signal.h>
 #include <float.h>
 #include "menu_native.h"
+#include "tray_native.h"
 #include "window_options_native.h"
 
 // The callback returns an autoreleased NSString or NULL for deferred or ignored messages.
@@ -772,6 +773,7 @@ typedef struct VulpiDarwinHandle VulpiDarwinHandle;
 @property(nonatomic, assign) VulpiDarwinHandle *handle;
 - (void)trayShow:(id)sender;
 - (void)trayQuit:(id)sender;
+- (void)trayAction:(id)sender;
 @end
 
 #if defined(__MAC_11_3) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_11_3
@@ -830,6 +832,9 @@ struct VulpiDarwinHandle {
 	int custom_titlebar;
 	int resizable;
 	NSStatusItem *trayItem;
+	int trayCloseToTray;
+	VulpiTrayActionCb trayActionCb;
+	void *trayActionCtx;
 	VulpiMenuCheckToggleFn checkToggleFn;
 	void *checkToggleCtx;
 	NSString *menuClosedScript;
@@ -928,12 +933,22 @@ static void vulpi_darwin_stop_loop(void) {
 	}
 }
 
+static pthread_mutex_t g_vulpi_darwin_tray_mu = PTHREAD_MUTEX_INITIALIZER;
+static VulpiDarwinHandle *g_vulpi_darwin_active_tray = NULL;
+
 static void vulpi_darwin_remove_tray(VulpiDarwinHandle *handle) {
+	pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+	if (g_vulpi_darwin_active_tray == handle) {
+		g_vulpi_darwin_active_tray = NULL;
+	}
+	pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
 	if (handle != NULL && handle->trayItem != nil) {
 		[handle->trayItem setMenu:nil];
 		[[NSStatusBar systemStatusBar] removeStatusItem:handle->trayItem];
 		[handle->trayItem release];
 		handle->trayItem = nil;
+		handle->trayActionCb = NULL;
+		handle->trayActionCtx = NULL;
 	}
 }
 
@@ -961,6 +976,7 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 		}
 	}
 	if (self.handle != NULL && self.handle->trayItem != nil
+	    && self.handle->trayCloseToTray != 0
 	    && [self.handle->trayItem isVisible]) {
 		[sender orderOut:nil];
 		return NO;
@@ -981,6 +997,23 @@ static void vulpi_darwin_maybe_stop_app(VulpiDarwinHandle *handle) {
 	if (self.handle == NULL) return;
 	self.handle->closed = 1;
 	vulpi_darwin_stop_loop();
+}
+
+- (void)trayAction:(id)sender {
+	if (self.handle == NULL || self.handle->trayItem == nil) return;
+	NSString *actionId = nil;
+	if ([sender isKindOfClass:[NSMenuItem class]]) {
+		id rep = [(NSMenuItem *)sender representedObject];
+		if ([rep isKindOfClass:[NSString class]]) actionId = (NSString *)rep;
+	}
+	const char *cid = actionId != nil ? [actionId UTF8String] : "";
+	if (self.handle->trayActionCb != NULL) {
+		self.handle->trayActionCb(cid != NULL ? cid : "", self.handle->trayActionCtx);
+	} else if (cid != NULL && strcmp(cid, "show") == 0) {
+		[self trayShow:sender];
+	} else if (cid != NULL && strcmp(cid, "quit") == 0) {
+		[self trayQuit:sender];
+	}
 }
 
 - (void)windowDidMove:(NSNotification *)notification {
@@ -3558,52 +3591,267 @@ int vulpi_darwin_menu_popup(void *handle_ptr, const VulpiMenuEntry *entries, int
 	return vulpi_darwin_menu_popup_at(handle_ptr, entries, count, 0, 0.0, 0.0, NULL);
 }
 
+static NSMenu *vulpi_darwin_build_tray_menu(VulpiDarwinHandle *handle, NSString *title,
+                                            const VulpiTrayMenuItem *items, int count) {
+	NSMenu *menu = [[NSMenu alloc] initWithTitle:(title != nil ? title : @"")];
+	[menu setAutoenablesItems:NO];
+	if (items == NULL || count <= 0) {
+		NSMenuItem *show = [[NSMenuItem alloc] initWithTitle:@"Show"
+		    action:@selector(trayShow:) keyEquivalent:@""];
+		show.target = handle->delegate;
+		[menu addItem:show];
+		[show release];
+		NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit"
+		    action:@selector(trayQuit:) keyEquivalent:@""];
+		quit.target = handle->delegate;
+		[menu addItem:quit];
+		[quit release];
+		return menu;
+	}
+	for (int i = 0; i < count; ++i) {
+		const VulpiTrayMenuItem *it = &items[i];
+		if (it->kind == 1) {
+			[menu addItem:[NSMenuItem separatorItem]];
+			continue;
+		}
+		NSString *lbl = (it->label != NULL) ? [NSString stringWithUTF8String:it->label] : @"";
+		if (lbl == nil) lbl = @"";
+		if (it->kind == 2 || it->enabled == 0) {
+			NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:lbl action:nil keyEquivalent:@""];
+			[mi setEnabled:NO];
+			[menu addItem:mi];
+			[mi release];
+		} else {
+			NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:lbl
+			    action:@selector(trayAction:) keyEquivalent:@""];
+			NSString *nsId = (it->id != NULL) ? [NSString stringWithUTF8String:it->id] : @"";
+			if (nsId == nil) nsId = @"";
+			[mi setRepresentedObject:nsId];
+			[mi setTarget:handle->delegate];
+			[mi setEnabled:YES];
+			[menu addItem:mi];
+			[mi release];
+		}
+	}
+	return menu;
+}
+
+typedef struct {
+	char *id;
+	char *label;
+	int kind;
+	int enabled;
+} VulpiDarwinTrayItemCopy;
+
+typedef struct {
+	VulpiDarwinTrayItemCopy *items;
+	int count;
+} VulpiDarwinTrayMenuUpdate;
+
+static void vulpi_darwin_free_menu_update(VulpiDarwinTrayMenuUpdate *upd) {
+	if (!upd) return;
+	for (int i = 0; i < upd->count; ++i) {
+		free(upd->items[i].id);
+		free(upd->items[i].label);
+	}
+	free(upd->items);
+	free(upd);
+}
+
 /* Run a regular Cocoa application with an optional menu-bar status item.
- * A native menu provides explicit Show and Quit actions. The existing
- * delegate owns no extra window; the same WKWebView survives orderOut.
+ * The existing delegate owns no extra window; the same WKWebView survives orderOut.
  */
-int vulpi_darwin_run_tray(void *handle_ptr, const char *icon_name,
-                         const char *tooltip) {
+int vulpi_darwin_run_tray_ex(void *handle_ptr, const char *icon_name,
+                             const unsigned char *icon_png, int icon_png_len,
+                             const char *tooltip,
+                             const VulpiTrayMenuItem *items, int item_count,
+                             int close_to_tray,
+                             VulpiTrayActionCb action_cb, void *action_ctx) {
 	VulpiDarwinHandle *handle = (VulpiDarwinHandle *)handle_ptr;
 	if (handle == NULL || handle->closed || handle->running
 	    || handle->trayItem != nil || ![NSThread isMainThread]) return 0;
-	NSString *name = [NSString stringWithUTF8String:icon_name];
-	NSString *tip = [NSString stringWithUTF8String:tooltip];
-	if (name == nil || tip == nil) return 0;
-	if ([name isEqualToString:@"application-x-executable"]) name = @"app.fill";
-	NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:tip];
-	if (image == nil) image = [NSImage imageNamed:name];
-	if (image == nil) return 0;
+	NSString *tip = (tooltip != NULL) ? [NSString stringWithUTF8String:tooltip] : nil;
+	if (tip == nil) return 0;
+	NSImage *icon = nil;
+	BOOL isTemplate = YES;
+	if (icon_png != NULL && icon_png_len > 0) {
+		NSData *pngData = [[NSData alloc] initWithBytes:icon_png length:(NSUInteger)icon_png_len];
+		NSImage *decoded = [[NSImage alloc] initWithData:pngData];
+		[pngData release];
+		if (decoded != nil) {
+			[decoded setSize:NSMakeSize(18.0, 18.0)];
+			icon = decoded;
+			isTemplate = NO;
+		}
+	}
+	if (icon == nil) {
+		NSString *name = (icon_name != NULL) ? [NSString stringWithUTF8String:icon_name] : nil;
+		if (name == nil) return 0;
+		if ([name isEqualToString:@"application-x-executable"]) name = @"app.fill";
+		NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:tip];
+		if (image == nil) image = [NSImage imageNamed:name];
+		if (image == nil) image = [NSImage imageWithSystemSymbolName:@"app.fill" accessibilityDescription:tip];
+		if (image == nil) return 0;
+		icon = [image copy];
+		isTemplate = YES;
+	}
 	NSStatusItem *item = [[NSStatusBar systemStatusBar]
 	    statusItemWithLength:NSSquareStatusItemLength];
 	if (item == nil || item.button == nil) {
+		[icon release];
 		if (item != nil) [[NSStatusBar systemStatusBar] removeStatusItem:item];
 		return 0;
 	}
 	handle->trayItem = [item retain];
-	// Do not allow the user to accidentally remove the only restore control.
+	handle->trayCloseToTray = close_to_tray ? 1 : 0;
+	handle->trayActionCb = action_cb;
+	handle->trayActionCtx = action_ctx;
 	item.behavior = 0;
-	NSImage *icon = [image copy];
-	[icon setTemplate:YES];
+	[icon setTemplate:isTemplate];
 	item.button.image = icon;
 	[icon release];
 	item.button.toolTip = tip;
-	NSMenu *menu = [[NSMenu alloc] initWithTitle:tip];
-	NSMenuItem *show = [[NSMenuItem alloc] initWithTitle:@"Show"
-	    action:@selector(trayShow:) keyEquivalent:@""];
-	show.target = handle->delegate;
-	[menu addItem:show];
-	[show release];
-	NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit"
-	    action:@selector(trayQuit:) keyEquivalent:@""];
-	quit.target = handle->delegate;
-	[menu addItem:quit];
-	[quit release];
+	NSMenu *menu = vulpi_darwin_build_tray_menu(handle, tip, items, item_count);
 	item.menu = menu;
 	[menu release];
+	pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+	g_vulpi_darwin_active_tray = handle;
+	pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
 	vulpi_darwin_run(handle);
 	vulpi_darwin_remove_tray(handle);
 	return 1;
+}
+
+int vulpi_darwin_run_tray(void *handle_ptr, const char *icon_name,
+                         const char *tooltip) {
+	return vulpi_darwin_run_tray_ex(handle_ptr, icon_name, NULL, 0, tooltip, NULL, 0, 1, NULL, NULL);
+}
+
+int vulpi_darwin_tray_is_active(void) {
+	pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+	int active = (g_vulpi_darwin_active_tray != NULL) ? 1 : 0;
+	pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+	return active;
+}
+
+void vulpi_darwin_tray_update_menu(const VulpiTrayMenuItem *items, int count) {
+	if (!vulpi_darwin_tray_is_active()) return;
+	VulpiDarwinTrayMenuUpdate *upd = (VulpiDarwinTrayMenuUpdate *)calloc(1, sizeof(VulpiDarwinTrayMenuUpdate));
+	if (!upd) return;
+	if (items != NULL && count > 0) {
+		upd->items = (VulpiDarwinTrayItemCopy *)calloc((size_t)count, sizeof(VulpiDarwinTrayItemCopy));
+		if (!upd->items) { free(upd); return; }
+		upd->count = count;
+		for (int i = 0; i < count; ++i) {
+			upd->items[i].id = strdup(items[i].id ? items[i].id : "");
+			upd->items[i].label = strdup(items[i].label ? items[i].label : "");
+			upd->items[i].kind = items[i].kind;
+			upd->items[i].enabled = items[i].enabled;
+		}
+	}
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle != NULL && handle->trayItem != nil && !handle->closed) {
+			VulpiTrayMenuItem *tmp = NULL;
+			if (upd->count > 0) {
+				tmp = (VulpiTrayMenuItem *)calloc((size_t)upd->count, sizeof(VulpiTrayMenuItem));
+				for (int i = 0; i < upd->count; ++i) {
+					tmp[i].id = upd->items[i].id;
+					tmp[i].label = upd->items[i].label;
+					tmp[i].kind = upd->items[i].kind;
+					tmp[i].enabled = upd->items[i].enabled;
+				}
+			}
+			NSString *tip = handle->trayItem.button != nil ? handle->trayItem.button.toolTip : @"";
+			NSMenu *menu = vulpi_darwin_build_tray_menu(handle, tip, tmp, upd->count);
+			handle->trayItem.menu = menu;
+			[menu release];
+			free(tmp);
+		}
+		vulpi_darwin_free_menu_update(upd);
+	});
+}
+
+void vulpi_darwin_tray_update_tooltip(const char *tooltip) {
+	if (!vulpi_darwin_tray_is_active() || tooltip == NULL) return;
+	char *copy = strdup(tooltip);
+	if (!copy) return;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle != NULL && handle->trayItem != nil && handle->trayItem.button != nil && !handle->closed) {
+			NSString *tip = [NSString stringWithUTF8String:copy];
+			if (tip != nil) handle->trayItem.button.toolTip = tip;
+		}
+		free(copy);
+	});
+}
+
+void vulpi_darwin_tray_set_close_to_tray(int enabled) {
+	if (!vulpi_darwin_tray_is_active()) return;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle != NULL && !handle->closed) {
+			handle->trayCloseToTray = enabled ? 1 : 0;
+		}
+	});
+}
+
+void vulpi_darwin_tray_show(void) {
+	if (!vulpi_darwin_tray_is_active()) return;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle != NULL && handle->delegate != nil && !handle->closed) {
+			[handle->delegate trayShow:nil];
+		}
+	});
+}
+
+void vulpi_darwin_tray_hide(void) {
+	if (!vulpi_darwin_tray_is_active()) return;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle != NULL && handle->window != nil && handle->trayItem != nil
+		    && [handle->trayItem isVisible] && !handle->closed) {
+			[handle->window orderOut:nil];
+		}
+	});
+}
+
+void vulpi_darwin_tray_toggle(void) {
+	if (!vulpi_darwin_tray_is_active()) return;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle == NULL || handle->window == nil || handle->closed) return;
+		if ([handle->window isVisible] && handle->trayItem != nil && [handle->trayItem isVisible]) {
+			[handle->window orderOut:nil];
+		} else if (handle->delegate != nil) {
+			[handle->delegate trayShow:nil];
+		}
+	});
+}
+
+void vulpi_darwin_tray_quit(void) {
+	if (!vulpi_darwin_tray_is_active()) return;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		pthread_mutex_lock(&g_vulpi_darwin_tray_mu);
+		VulpiDarwinHandle *handle = g_vulpi_darwin_active_tray;
+		pthread_mutex_unlock(&g_vulpi_darwin_tray_mu);
+		if (handle != NULL && handle->delegate != nil) {
+			[handle->delegate trayQuit:nil];
+		}
+	});
 }
 
 // vulpi_darwin_dispatch_main schedules `fn(data)` on GCD's main queue.

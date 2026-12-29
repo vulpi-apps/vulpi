@@ -45,10 +45,21 @@ webview.run_with_tray(mut view, tooltip: 'My app') or { panic(err) }
 | height                  | 768     | Initial height, 1–16384 pixels                 |
 | debug                   | false   | Developer tools where supported                |
 
-| `webview.run_with_tray` option | Default                  | Meaning                            |
-|--------------------------------|--------------------------|------------------------------------|
-| icon_name                      | application-x-executable | Native icon name (not a file path) |
-| tooltip                        | Vulpi                    | Native hover text                  |
+| `webview.run_with_tray` option | Default                  | Meaning                                                          |
+|--------------------------------|--------------------------|------------------------------------------------------------------|
+| id                             | vulpi                    | Tray item identifier (StatusNotifierItem Id on Linux)            |
+| icon_name                      | application-x-executable | Native icon name (not a file path)                               |
+| icon_png                       | empty                    | Optional PNG bytes for custom app tray icon (falls back to name) |
+| tooltip                        | Vulpi                    | Native hover text                                                |
+| menu                           | empty (Show + Quit)      | Custom `[]TrayMenuItem` entries (action, separator, label)       |
+| on_action                      | nil                      | Callback `fn (id string)` invoked when custom actions are clicked|
+| close_to_tray                  | true                     | Hide window to tray on close when a tray host is active          |
+
+Live tray controls (safe to call from any thread while `run_with_tray` is active):
+`webview.tray_set_menu(items)`, `webview.tray_set_tooltip(text)`,
+`webview.tray_set_close_to_tray(enabled)`, `webview.tray_show_window()`,
+`webview.tray_hide_window()`, `webview.tray_toggle_window()`,
+`webview.tray_quit()`, and `webview.tray_is_active()`.
 
 `create()` and `run_with_tray(mut view)` use the default configurations.
 Passing a `webview.Config` or `webview.TrayConfig` value explicitly is

@@ -9,6 +9,7 @@
 #include <gio/gio.h>
 #include <gtk/gtk.h>
 #include <string.h>
+#include "tray_native.h"
 
 #define VULPI_SNI_WATCHER "org.kde.StatusNotifierWatcher"
 #define VULPI_SNI_WATCHER_PATH "/StatusNotifierWatcher"
@@ -21,6 +22,9 @@ static const char vulpi_sni_xml[] =
     "<method name='SecondaryActivate'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>"
     "<method name='ContextMenu'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>"
     "<method name='Scroll'><arg type='i' direction='in'/><arg type='s' direction='in'/></method>"
+    "<signal name='NewTitle'/>"
+    "<signal name='NewIcon'/>"
+    "<signal name='NewToolTip'/>"
     "<property name='Category' type='s' access='read'/>"
     "<property name='Id' type='s' access='read'/>"
     "<property name='Title' type='s' access='read'/>"
@@ -49,6 +53,7 @@ static const char vulpi_sni_menu_xml[] =
     "<method name='EventGroup'><arg type='a(isvu)' direction='in'/><arg type='ai' direction='out'/></method>"
     "<method name='AboutToShow'><arg type='i' direction='in'/><arg type='b' direction='out'/></method>"
     "<method name='AboutToShowGroup'><arg type='ai' direction='in'/><arg type='ai' direction='out'/><arg type='ai' direction='out'/></method>"
+    "<signal name='LayoutUpdated'><arg type='u'/><arg type='i'/></signal>"
     "<property name='Version' type='u' access='read'/>"
     "<property name='TextDirection' type='s' access='read'/>"
     "<property name='Status' type='s' access='read'/>"
@@ -56,14 +61,28 @@ static const char vulpi_sni_menu_xml[] =
     "</interface></node>";
 
 typedef struct {
+    gchar *id;
+    gchar *label;
+    int kind;
+    gboolean enabled;
+} VulpiSniMenuItem;
+
+typedef struct {
     gint refs;
     GtkWidget *window; /* borrowed, held by run_sni until active is cleared */
     GDBusConnection *bus;
     GVariant *pixmap;
+    gchar *app_id;
     gchar *icon_name;
     gchar *tooltip;
     gchar *owner;
     gchar *registered_id;
+    VulpiSniMenuItem *items;
+    int item_count;
+    guint revision;
+    gboolean close_to_tray;
+    VulpiTrayActionCb action_cb;
+    void *action_ctx;
     gboolean active, ready, pending, destroyed;
     guint generation;
 } VulpiSni;
@@ -73,6 +92,42 @@ typedef struct {
     guint generation;
 } VulpiSniQuery;
 
+static VulpiSni *g_vulpi_active_sni = NULL;
+
+static void vulpi_sni_free_items(VulpiSniMenuItem *items, int count) {
+    if (!items) return;
+    for (int i = 0; i < count; ++i) {
+        g_free(items[i].id);
+        g_free(items[i].label);
+    }
+    g_free(items);
+}
+
+static VulpiSniMenuItem *vulpi_sni_clone_items(const VulpiTrayMenuItem *src, int count, int *out_count) {
+    if (!src || count <= 0) {
+        VulpiSniMenuItem *def = g_new0(VulpiSniMenuItem, 2);
+        def[0].id = g_strdup("show");
+        def[0].label = g_strdup("Show");
+        def[0].kind = 0;
+        def[0].enabled = TRUE;
+        def[1].id = g_strdup("quit");
+        def[1].label = g_strdup("Quit");
+        def[1].kind = 0;
+        def[1].enabled = TRUE;
+        *out_count = 2;
+        return def;
+    }
+    VulpiSniMenuItem *dst = g_new0(VulpiSniMenuItem, count);
+    for (int i = 0; i < count; ++i) {
+        dst[i].id = g_strdup(src[i].id ? src[i].id : "");
+        dst[i].label = g_strdup(src[i].label ? src[i].label : "");
+        dst[i].kind = src[i].kind;
+        dst[i].enabled = src[i].enabled ? TRUE : FALSE;
+    }
+    *out_count = count;
+    return dst;
+}
+
 static VulpiSni *vulpi_sni_ref(VulpiSni *sni) {
     sni->refs++;
     return sni;
@@ -81,11 +136,13 @@ static void vulpi_sni_unref(gpointer data) {
     VulpiSni *sni = data;
     if (--sni->refs) return;
     g_clear_object(&sni->bus);
-    g_variant_unref(sni->pixmap);
+    if (sni->pixmap) g_variant_unref(sni->pixmap);
+    g_free(sni->app_id);
     g_free(sni->icon_name);
     g_free(sni->tooltip);
     g_free(sni->owner);
     g_free(sni->registered_id);
+    vulpi_sni_free_items(sni->items, sni->item_count);
     g_free(sni);
 }
 
@@ -93,6 +150,25 @@ static void vulpi_sni_show(VulpiSni *sni) {
     if (sni->active && !sni->destroyed) {
         gtk_widget_show_all(sni->window);
         gtk_window_present(GTK_WINDOW(sni->window));
+    }
+}
+static void vulpi_sni_hide(VulpiSni *sni) {
+    if (sni->active && !sni->destroyed && sni->ready && !g_dbus_connection_is_closed(sni->bus)) {
+        gtk_widget_hide(sni->window);
+    }
+}
+static void vulpi_sni_toggle(VulpiSni *sni) {
+    if (!sni->active || sni->destroyed) return;
+    if (gtk_widget_get_visible(sni->window)) {
+        vulpi_sni_hide(sni);
+    } else {
+        vulpi_sni_show(sni);
+    }
+}
+static void vulpi_sni_quit(VulpiSni *sni) {
+    (void)sni;
+    if (gtk_main_level() > 0) {
+        gtk_main_quit();
     }
 }
 static void vulpi_sni_ready(VulpiSni *sni, gboolean ready) {
@@ -104,9 +180,9 @@ static void vulpi_sni_ready(VulpiSni *sni, gboolean ready) {
 static gboolean vulpi_sni_delete(GtkWidget *window, GdkEvent *event, gpointer data) {
     VulpiSni *sni = data;
     (void)event;
-    if (sni->ready && !g_dbus_connection_is_closed(sni->bus))
+    if (sni->close_to_tray && sni->ready && !g_dbus_connection_is_closed(sni->bus))
         gtk_widget_hide(window);
-    else
+    else if (gtk_main_level() > 0)
         gtk_main_quit();
     return TRUE;
 }
@@ -114,7 +190,8 @@ static void vulpi_sni_destroy(GtkWidget *window, gpointer data) {
     VulpiSni *sni = data;
     (void)window;
     sni->destroyed = TRUE;
-    gtk_main_quit();
+    if (gtk_main_level() > 0)
+        gtk_main_quit();
 }
 
 /* Convert GTK RGBA into protocol ARGB (network byte order). */
@@ -145,11 +222,11 @@ static GVariant *vulpi_sni_property(GDBusConnection *connection, const gchar *se
     VulpiSni *sni = data;
     (void)connection; (void)sender; (void)path; (void)interface;
     if (g_str_equal(name, "Category")) return g_variant_new_string("ApplicationStatus");
-    if (g_str_equal(name, "Id")) return g_variant_new_string("vulpi");
+    if (g_str_equal(name, "Id")) return g_variant_new_string(sni->app_id && sni->app_id[0] ? sni->app_id : "vulpi");
     if (g_str_equal(name, "Title")) return g_variant_new_string(sni->tooltip);
     if (g_str_equal(name, "Status")) return g_variant_new_string("Active");
     if (g_str_equal(name, "WindowId")) return g_variant_new_uint32(0);
-    if (g_str_equal(name, "IconName")) return g_variant_new_string(sni->icon_name);
+    if (g_str_equal(name, "IconName")) return g_variant_new_string(sni->icon_name ? sni->icon_name : "");
     if (g_str_equal(name, "IconPixmap")) return g_variant_ref(sni->pixmap);
     if (g_str_equal(name, "OverlayIconPixmap") || g_str_equal(name, "AttentionIconPixmap"))
         return vulpi_sni_empty_pixmap();
@@ -158,7 +235,7 @@ static GVariant *vulpi_sni_property(GDBusConnection *connection, const gchar *se
     if (g_str_equal(name, "ItemIsMenu")) return g_variant_new_boolean(FALSE);
     if (g_str_equal(name, "Menu")) return g_variant_new_object_path(VULPI_SNI_MENU);
     if (g_str_equal(name, "ToolTip"))
-        return g_variant_new("(s@a(iiay)ss)", sni->icon_name, g_variant_ref(sni->pixmap), sni->tooltip, "");
+        return g_variant_new("(s@a(iiay)ss)", sni->icon_name ? sni->icon_name : "", g_variant_ref(sni->pixmap), sni->tooltip, "");
     g_set_error(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_PROPERTY, "Unknown property");
     return NULL;
 }
@@ -166,36 +243,55 @@ static void vulpi_sni_method(GDBusConnection *connection, const gchar *sender,
     const gchar *path, const gchar *interface, const gchar *method, GVariant *parameters,
     GDBusMethodInvocation *invocation, gpointer data) {
     (void)connection; (void)sender; (void)path; (void)interface; (void)parameters;
-    /* Some hosts use Activate even when a dbusmenu is available. */
+    /* Left-click Activate restores and focuses the application window. */
     if (!g_str_equal(method, "Scroll")) vulpi_sni_show(data);
     g_dbus_method_invocation_return_value(invocation, NULL);
 }
 
-static GVariant *vulpi_sni_menu_props(gint id) {
+static GVariant *vulpi_sni_menu_props(VulpiSni *sni, gint id) {
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
-    if (id == 0) g_variant_builder_add(&b, "{sv}", "children-display", g_variant_new_string("submenu"));
-    else {
-        g_variant_builder_add(&b, "{sv}", "label", g_variant_new_string(id == 1 ? "Show" : "Quit"));
-        g_variant_builder_add(&b, "{sv}", "enabled", g_variant_new_boolean(TRUE));
-        g_variant_builder_add(&b, "{sv}", "visible", g_variant_new_boolean(TRUE));
+    if (id == 0) {
+        g_variant_builder_add(&b, "{sv}", "children-display", g_variant_new_string("submenu"));
+    } else if (id >= 1 && id <= sni->item_count) {
+        const VulpiSniMenuItem *it = &sni->items[id - 1];
+        if (it->kind == 1) {
+            g_variant_builder_add(&b, "{sv}", "type", g_variant_new_string("separator"));
+            g_variant_builder_add(&b, "{sv}", "visible", g_variant_new_boolean(TRUE));
+        } else {
+            gboolean enabled = (it->kind == 0) ? it->enabled : FALSE;
+            g_variant_builder_add(&b, "{sv}", "label", g_variant_new_string(it->label ? it->label : ""));
+            g_variant_builder_add(&b, "{sv}", "enabled", g_variant_new_boolean(enabled));
+            g_variant_builder_add(&b, "{sv}", "visible", g_variant_new_boolean(TRUE));
+        }
     }
     return g_variant_builder_end(&b);
 }
-static GVariant *vulpi_sni_layout(gint id, gint depth) {
+static GVariant *vulpi_sni_layout(VulpiSni *sni, gint id, gint depth) {
     GVariantBuilder children;
     g_variant_builder_init(&children, G_VARIANT_TYPE("av"));
     if (id == 0 && depth != 0) {
-        g_variant_builder_add(&children, "v", vulpi_sni_layout(1, 0));
-        g_variant_builder_add(&children, "v", vulpi_sni_layout(2, 0));
+        for (int i = 1; i <= sni->item_count; ++i) {
+            g_variant_builder_add(&children, "v", vulpi_sni_layout(sni, i, 0));
+        }
     }
-    return g_variant_new("(i@a{sv}@av)", id, vulpi_sni_menu_props(id), g_variant_builder_end(&children));
+    return g_variant_new("(i@a{sv}@av)", id, vulpi_sni_menu_props(sni, id), g_variant_builder_end(&children));
 }
 static gboolean vulpi_sni_menu_event(VulpiSni *sni, gint id, const gchar *event) {
-    if (id < 0 || id > 2) return FALSE;
+    if (id < 0 || id > sni->item_count) return FALSE;
+    if (id == 0) return TRUE;
     if (sni->active && g_str_equal(event, "clicked")) {
-        if (id == 1) vulpi_sni_show(sni);
-        if (id == 2) gtk_main_quit();
+        const VulpiSniMenuItem *it = &sni->items[id - 1];
+        if (it->kind == 0 && it->enabled) {
+            gchar *id_copy = g_strdup(it->id ? it->id : "");
+            if (sni->action_cb != NULL) {
+                sni->action_cb(id_copy, sni->action_ctx);
+            } else {
+                if (g_str_equal(id_copy, "show")) vulpi_sni_show(sni);
+                else if (g_str_equal(id_copy, "quit")) vulpi_sni_quit(sni);
+            }
+            g_free(id_copy);
+        }
     }
     return TRUE;
 }
@@ -208,9 +304,9 @@ static void vulpi_sni_menu_method(GDBusConnection *connection, const gchar *send
     if (g_str_equal(method, "GetLayout")) {
         g_variant_get_child(parameters, 0, "i", &id);
         g_variant_get_child(parameters, 1, "i", &depth);
-        if (id >= 0 && id <= 2) {
+        if (id >= 0 && id <= sni->item_count) {
             g_dbus_method_invocation_return_value(invocation,
-                g_variant_new("(u@(ia{sv}av))", 1u, vulpi_sni_layout(id, depth)));
+                g_variant_new("(u@(ia{sv}av))", sni->revision, vulpi_sni_layout(sni, id, depth)));
             return;
         }
     } else if (g_str_equal(method, "GetGroupProperties")) {
@@ -219,16 +315,16 @@ static void vulpi_sni_menu_method(GDBusConnection *connection, const gchar *send
         GVariantBuilder b;
         g_variant_builder_init(&b, G_VARIANT_TYPE("a(ia{sv})"));
         g_variant_iter_init(&iter, ids);
-        while (g_variant_iter_next(&iter, "i", &id)) if (id >= 0 && id <= 2)
-            g_variant_builder_add(&b, "(i@a{sv})", id, vulpi_sni_menu_props(id));
+        while (g_variant_iter_next(&iter, "i", &id)) if (id >= 0 && id <= sni->item_count)
+            g_variant_builder_add(&b, "(i@a{sv})", id, vulpi_sni_menu_props(sni, id));
         g_variant_unref(ids);
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(@a(ia{sv}))", g_variant_builder_end(&b)));
         return;
     } else if (g_str_equal(method, "GetProperty")) {
         const gchar *name;
         g_variant_get(parameters, "(i&s)", &id, &name);
-        if (id >= 0 && id <= 2) {
-            GVariant *props = g_variant_ref_sink(vulpi_sni_menu_props(id));
+        if (id >= 0 && id <= sni->item_count) {
+            GVariant *props = g_variant_ref_sink(vulpi_sni_menu_props(sni, id));
             GVariant *value = g_variant_lookup_value(props, name, NULL);
             g_variant_unref(props);
             if (value) {
@@ -264,7 +360,7 @@ static void vulpi_sni_menu_method(GDBusConnection *connection, const gchar *send
         return;
     } else if (g_str_equal(method, "AboutToShow")) {
         g_variant_get_child(parameters, 0, "i", &id);
-        if (id >= 0 && id <= 2) {
+        if (id >= 0 && id <= sni->item_count) {
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
             return;
         }
@@ -274,7 +370,7 @@ static void vulpi_sni_menu_method(GDBusConnection *connection, const gchar *send
         GVariantBuilder errors;
         g_variant_builder_init(&errors, G_VARIANT_TYPE("ai"));
         g_variant_iter_init(&iter, ids);
-        while (g_variant_iter_next(&iter, "i", &id)) if (id < 0 || id > 2)
+        while (g_variant_iter_next(&iter, "i", &id)) if (id < 0 || id > sni->item_count)
             g_variant_builder_add(&errors, "i", id);
         g_variant_unref(ids);
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(@ai@ai)",
@@ -382,8 +478,41 @@ static void vulpi_sni_bus_closed(GDBusConnection *bus, gboolean remote, GError *
     vulpi_sni_ready(data, FALSE);
 }
 
-static int vulpi_linux_run_sni(GtkWidget *window, const char *icon_name,
-                              const char *tooltip, GdkPixbuf *pixbuf) {
+static void vulpi_sni_apply_menu_on_main(VulpiSni *sni, VulpiSniMenuItem *items, int count) {
+    if (!sni || !sni->active) {
+        vulpi_sni_free_items(items, count);
+        return;
+    }
+    vulpi_sni_free_items(sni->items, sni->item_count);
+    sni->items = items;
+    sni->item_count = count;
+    sni->revision++;
+    if (sni->bus && !g_dbus_connection_is_closed(sni->bus)) {
+        g_dbus_connection_emit_signal(sni->bus, NULL, VULPI_SNI_MENU,
+            "com.canonical.dbusmenu", "LayoutUpdated",
+            g_variant_new("(ui)", sni->revision, (gint32)0), NULL);
+    }
+}
+
+static void vulpi_sni_apply_tooltip_on_main(VulpiSni *sni, gchar *tooltip) {
+    if (!sni || !sni->active) {
+        g_free(tooltip);
+        return;
+    }
+    g_free(sni->tooltip);
+    sni->tooltip = tooltip;
+    if (sni->bus && !g_dbus_connection_is_closed(sni->bus)) {
+        g_dbus_connection_emit_signal(sni->bus, NULL, VULPI_SNI_PATH,
+            "org.kde.StatusNotifierItem", "NewTitle", NULL, NULL);
+        g_dbus_connection_emit_signal(sni->bus, NULL, VULPI_SNI_PATH,
+            "org.kde.StatusNotifierItem", "NewToolTip", NULL, NULL);
+    }
+}
+
+static int vulpi_linux_run_sni_ex(GtkWidget *window, const char *app_id, const char *icon_name,
+                                  const char *tooltip, GdkPixbuf *pixbuf,
+                                  const VulpiTrayMenuItem *items, int item_count,
+                                  int close_to_tray, VulpiTrayActionCb action_cb, void *action_ctx) {
     gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, NULL, NULL);
     if (!address) return 0;
     GDBusConnection *bus = g_dbus_connection_new_for_address_sync(address,
@@ -396,9 +525,15 @@ static int vulpi_linux_run_sni(GtkWidget *window, const char *icon_name,
     sni->refs = 1;
     sni->bus = bus;
     sni->window = window;
-    sni->icon_name = g_strdup(icon_name);
-    sni->tooltip = g_strdup(tooltip);
+    sni->app_id = g_strdup((app_id && app_id[0]) ? app_id : "vulpi");
+    sni->icon_name = g_strdup(icon_name ? icon_name : "");
+    sni->tooltip = g_strdup(tooltip ? tooltip : "Vulpi");
     sni->pixmap = vulpi_sni_pixmap(pixbuf);
+    sni->items = vulpi_sni_clone_items(items, item_count, &sni->item_count);
+    sni->revision = 1;
+    sni->close_to_tray = close_to_tray ? TRUE : FALSE;
+    sni->action_cb = action_cb;
+    sni->action_ctx = action_ctx;
     sni->registered_id = g_strconcat(g_dbus_connection_get_unique_name(bus), VULPI_SNI_PATH, NULL);
     GDBusNodeInfo *item = g_dbus_node_info_new_for_xml(vulpi_sni_xml, NULL);
     GDBusNodeInfo *menu = g_dbus_node_info_new_for_xml(vulpi_sni_menu_xml, NULL);
@@ -409,6 +544,7 @@ static int vulpi_linux_run_sni(GtkWidget *window, const char *icon_name,
     int outcome = 0;
     if (item_id && menu_id) {
         sni->active = TRUE;
+        g_vulpi_active_sni = sni;
         g_object_ref(window);
         gulong delete_id = g_signal_connect(window, "delete-event", G_CALLBACK(vulpi_sni_delete), sni);
         gulong destroy_id = g_signal_connect(window, "destroy", G_CALLBACK(vulpi_sni_destroy), sni);
@@ -419,6 +555,7 @@ static int vulpi_linux_run_sni(GtkWidget *window, const char *icon_name,
         guint timer = g_timeout_add(1000, vulpi_sni_poll, sni);
         gtk_main();
         sni->active = FALSE;
+        g_vulpi_active_sni = NULL;
         g_source_remove(timer);
         g_bus_unwatch_name(watch);
         g_signal_handler_disconnect(bus, closed_id);
@@ -434,6 +571,11 @@ static int vulpi_linux_run_sni(GtkWidget *window, const char *icon_name,
     g_dbus_connection_close_sync(bus, NULL, NULL);
     vulpi_sni_unref(sni);
     return outcome;
+}
+
+static int vulpi_linux_run_sni(GtkWidget *window, const char *icon_name,
+                              const char *tooltip, GdkPixbuf *pixbuf) {
+    return vulpi_linux_run_sni_ex(window, "vulpi", icon_name, tooltip, pixbuf, NULL, 0, 1, NULL, NULL);
 }
 
 #endif

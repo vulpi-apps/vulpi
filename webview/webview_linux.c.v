@@ -200,6 +200,15 @@ fn C.vulpi_gtk_menu_popup(window voidptr, view voidptr, entries voidptr, count i
 // vulpi_linux_run_tray runs the GTK tray loop for a borrowed window.
 // 0 = setup failed, 1 = quit requested, 2 = window destroyed externally.
 fn C.vulpi_linux_run_tray(window voidptr, icon_name &char, tooltip &char) i32
+fn C.vulpi_linux_run_tray_ex(window voidptr, app_id &char, icon_name &char, icon_png &u8, icon_png_len i32, tooltip &char, items voidptr, item_count i32, close_to_tray i32, action_cb voidptr, action_ctx voidptr) i32
+fn C.vulpi_linux_tray_update_menu(items voidptr, count i32)
+fn C.vulpi_linux_tray_update_tooltip(tooltip &char)
+fn C.vulpi_linux_tray_set_close_to_tray(enabled i32)
+fn C.vulpi_linux_tray_show()
+fn C.vulpi_linux_tray_hide()
+fn C.vulpi_linux_tray_toggle()
+fn C.vulpi_linux_tray_quit()
+fn C.vulpi_linux_tray_is_active() i32
 
 // g_malloc allocates `n_bytes` from GLib's allocator.
 fn C.g_malloc(n_bytes u64) voidptr

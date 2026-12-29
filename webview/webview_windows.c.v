@@ -268,6 +268,15 @@ $if windows {
 
 	// vulpi_wv2_run_tray runs the native tray loop; 0 means setup failed.
 	fn C.vulpi_wv2_run_tray(handle voidptr, icon_name &char, tooltip &char) i32
+	fn C.vulpi_wv2_run_tray_ex(handle voidptr, icon_name &char, icon_png &u8, icon_png_len i32, tooltip &char, items voidptr, item_count i32, close_to_tray i32, action_cb voidptr, action_ctx voidptr) i32
+	fn C.vulpi_wv2_tray_update_menu(items voidptr, count i32)
+	fn C.vulpi_wv2_tray_update_tooltip(tooltip &char)
+	fn C.vulpi_wv2_tray_set_close_to_tray(enabled i32)
+	fn C.vulpi_wv2_tray_show()
+	fn C.vulpi_wv2_tray_hide()
+	fn C.vulpi_wv2_tray_toggle()
+	fn C.vulpi_wv2_tray_quit()
+	fn C.vulpi_wv2_tray_is_active() i32
 
 	// vulpi_wv2_dispatch_main posts `fn(data)` to the main-thread message loop.
 	fn C.vulpi_wv2_dispatch_main(cb voidptr, data voidptr)
