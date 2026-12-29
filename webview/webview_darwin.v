@@ -1824,7 +1824,24 @@ $if darwin {
 				message: 'webview: cannot run tray on a closed webview'
 			}
 		}
-		result := unsafe { C.vulpi_darwin_run_tray(wv.handle, cfg.icon_name.str, cfg.tooltip.str) }
+		c_items := to_c_tray_items(cfg.menu)
+		items_ptr := if c_items.len > 0 { voidptr(c_items.data) } else { unsafe { nil } }
+		png_ptr := if cfg.icon_png.len > 0 { &u8(cfg.icon_png.data) } else { unsafe { nil } }
+		mut cb_box := &TrayCallbackBox{}
+		cb_fn := if cfg.on_action != unsafe { nil } {
+			cb_box.set(cfg.on_action)
+			voidptr(vulpi_tray_action_trampoline)
+		} else {
+			unsafe { nil }
+		}
+		cb_ctx := if cb_fn != unsafe { nil } { voidptr(cb_box) } else { unsafe { nil } }
+		close_flag := if cfg.close_to_tray { i32(1) } else { i32(0) }
+		result := unsafe {
+			C.vulpi_darwin_run_tray_ex(wv.handle, cfg.icon_name.str, png_ptr,
+				i32(cfg.icon_png.len), cfg.tooltip.str, items_ptr, i32(c_items.len), close_flag,
+				cb_fn, cb_ctx)
+		}
+		cb_box.clear()
 		if result == 0 {
 			return BackendError{
 				message: 'webview: could not create native tray icon'

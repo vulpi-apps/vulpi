@@ -588,8 +588,19 @@ struct VulpiWv2Handle {
     NOTIFYICONDATAW tray{};
     bool tray_active = false;
     bool tray_mode = false;
+    bool tray_close_to_tray = true;
+    bool tray_owns_icon = false;
     UINT taskbar_created = 0;
     UINT_PTR tray_timer = 0;
+    struct TrayItem {
+        std::string id;
+        std::string label;
+        int kind = 0;
+        bool enabled = true;
+    };
+    std::vector<TrayItem> tray_items;
+    VulpiTrayActionCb tray_action_cb = nullptr;
+    void *tray_action_ctx = nullptr;
 };
 
 struct VulpiWv2SchemeRequestCtx {
@@ -993,20 +1004,39 @@ constexpr UINT kTrayMessage = WM_APP + 31;
 constexpr UINT_PTR kTrayTimer = 0x5654;
 constexpr UINT_PTR kShowFallbackTimer = 0x5655;
 
+static std::atomic<VulpiWv2Handle *> g_vulpi_win_active_tray{nullptr};
+
 void tray_show(VulpiWv2Handle *handle) {
     if (!handle || !handle->hwnd || handle->closed) return;
     ShowWindow(handle->hwnd, SW_RESTORE);
     SetForegroundWindow(handle->hwnd);
 }
 
+void tray_hide(VulpiWv2Handle *handle) {
+    if (!handle || !handle->hwnd || handle->closed || !handle->tray_active) return;
+    if (FindWindowW(L"Shell_TrayWnd", nullptr)) {
+        ShowWindow(handle->hwnd, SW_HIDE);
+    }
+}
+
 void tray_remove(VulpiWv2Handle *handle) {
     if (!handle) return;
+    VulpiWv2Handle *expected = handle;
+    g_vulpi_win_active_tray.compare_exchange_strong(expected, nullptr);
     if (handle->tray_active) Shell_NotifyIconW(NIM_DELETE, &handle->tray);
     handle->tray_active = false;
+    if (handle->tray_owns_icon && handle->tray.hIcon) {
+        DestroyIcon(handle->tray.hIcon);
+        handle->tray.hIcon = nullptr;
+        handle->tray_owns_icon = false;
+    }
     if (handle->tray_timer && handle->hwnd)
         KillTimer(handle->hwnd, handle->tray_timer);
     handle->tray_timer = 0;
     handle->tray_mode = false;
+    handle->tray_items.clear();
+    handle->tray_action_cb = nullptr;
+    handle->tray_action_ctx = nullptr;
 }
 
 bool tray_add(VulpiWv2Handle *handle) {
@@ -1019,11 +1049,38 @@ bool tray_add(VulpiWv2Handle *handle) {
     return handle->tray_active;
 }
 
+void tray_copy_tooltip(NOTIFYICONDATAW &tray, const char *tooltip) {
+    const std::wstring tip = utf8_to_utf16(tooltip ? tooltip : "");
+    const size_t capacity = sizeof(tray.szTip) / sizeof(wchar_t);
+    size_t length = tip.size() < capacity - 1 ? tip.size() : capacity - 1;
+    if (length && tip[length - 1] >= 0xd800 && tip[length - 1] <= 0xdbff) --length;
+    for (size_t i = 0; i < length; ++i) {
+        tray.szTip[i] = tip[i];
+    }
+    tray.szTip[length] = L'\0';
+}
+
 void tray_menu(VulpiWv2Handle *handle) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING, 1, L"Show");
-    AppendMenuW(menu, MF_STRING, 2, L"Quit");
+    std::vector<VulpiWv2Handle::TrayItem> snapshot = handle->tray_items;
+    if (snapshot.empty()) {
+        snapshot.push_back({"show", "Show", 0, true});
+        snapshot.push_back({"quit", "Quit", 0, true});
+    }
+    for (size_t i = 0; i < snapshot.size(); ++i) {
+        const auto &it = snapshot[i];
+        if (it.kind == 1) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        } else {
+            std::wstring label = utf8_to_utf16(it.label.c_str());
+            UINT flags = MF_STRING;
+            if (it.kind == 2 || !it.enabled) {
+                flags |= MF_DISABLED | MF_GRAYED;
+            }
+            AppendMenuW(menu, flags, static_cast<UINT_PTR>(i + 1), label.c_str());
+        }
+    }
     POINT pt{};
     GetCursorPos(&pt);
     SetForegroundWindow(handle->hwnd);
@@ -1031,10 +1088,18 @@ void tray_menu(VulpiWv2Handle *handle) {
         TPM_RIGHTBUTTON, pt.x, pt.y, 0, handle->hwnd, nullptr);
     DestroyMenu(menu);
     PostMessageW(handle->hwnd, WM_NULL, 0, 0);
-    if (command == 1) tray_show(handle);
-    if (command == 2) {
-        handle->closed = true;
-        PostQuitMessage(0);
+    if (command >= 1 && command <= snapshot.size()) {
+        const auto &chosen = snapshot[command - 1];
+        if (chosen.kind == 0 && chosen.enabled) {
+            if (handle->tray_action_cb != nullptr) {
+                handle->tray_action_cb(chosen.id.c_str(), handle->tray_action_ctx);
+            } else if (chosen.id == "show") {
+                tray_show(handle);
+            } else if (chosen.id == "quit") {
+                handle->closed = true;
+                PostQuitMessage(0);
+            }
+        }
     }
 }
 
@@ -1333,7 +1398,7 @@ LRESULT CALLBACK vulpi_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                     return 0;
                 }
             }
-            if (handle && handle->tray_active &&
+            if (handle && handle->tray_active && handle->tray_close_to_tray &&
                 FindWindowW(L"Shell_TrayWnd", nullptr)) {
                 ShowWindow(hwnd, SW_HIDE);
                 return 0;
@@ -3827,20 +3892,41 @@ extern "C" int vulpi_wv2_bounds_set(void *ptr, int x, int y, int w, int h, int p
     return SetWindowPos(handle->hwnd, nullptr, x, y, w, h,
         SWP_NOZORDER | SWP_NOACTIVATE) ? 1 : 0;
 }
-extern "C" int vulpi_wv2_run_tray(void *handle_ptr, const char *icon_name,
-                                  const char *tooltip) {
+extern "C" int vulpi_wv2_run_tray_ex(void *handle_ptr, const char *icon_name,
+                                     const unsigned char *icon_png, int icon_png_len,
+                                     const char *tooltip,
+                                     const VulpiTrayMenuItem *items, int item_count,
+                                     int close_to_tray,
+                                     VulpiTrayActionCb action_cb, void *action_ctx) {
     auto *handle = static_cast<VulpiWv2Handle *>(handle_ptr);
     if (!handle || handle->closed || !handle->hwnd || handle->tray_mode)
         return 0;
-    const std::wstring name = utf8_to_utf16(icon_name);
-    LPCWSTR resource = nullptr;
-    if (name == L"application-x-executable") resource = IDI_APPLICATION;
-    else if (name == L"dialog-information") resource = IDI_INFORMATION;
-    else if (name == L"dialog-warning") resource = IDI_WARNING;
-    else if (name == L"dialog-error") resource = IDI_ERROR;
-    if (!resource) return 0;
-    HICON icon = LoadIconW(nullptr, resource); // shared system icon; do not destroy
+    HICON icon = nullptr;
+    bool owns_icon = false;
+    if (icon_png != nullptr && icon_png_len > 0) {
+        icon = CreateIconFromResourceEx(
+            const_cast<PBYTE>(static_cast<const BYTE *>(icon_png)),
+            static_cast<DWORD>(icon_png_len),
+            TRUE, 0x00030000, 32, 32, LR_DEFAULTCOLOR);
+        if (icon != nullptr) owns_icon = true;
+    }
+    if (!icon) {
+        const std::wstring name = utf8_to_utf16(icon_name ? icon_name : "");
+        LPCWSTR resource = nullptr;
+        if (name == L"application-x-executable") resource = IDI_APPLICATION;
+        else if (name == L"dialog-information") resource = IDI_INFORMATION;
+        else if (name == L"dialog-warning") resource = IDI_WARNING;
+        else if (name == L"dialog-error") resource = IDI_ERROR;
+        else if (icon_png != nullptr && icon_png_len > 0) resource = IDI_APPLICATION;
+        if (!resource) return 0;
+        icon = LoadIconW(nullptr, resource); // shared system icon; do not destroy
+    }
     if (!icon) return 0;
+    const std::wstring tip = utf8_to_utf16(tooltip ? tooltip : "");
+    if (tip.empty()) {
+        if (owns_icon) DestroyIcon(icon);
+        return 0;
+    }
     handle->tray = {};
     handle->tray.cbSize = sizeof(handle->tray);
     handle->tray.hWnd = handle->hwnd;
@@ -3848,26 +3934,144 @@ extern "C" int vulpi_wv2_run_tray(void *handle_ptr, const char *icon_name,
     handle->tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     handle->tray.uCallbackMessage = kTrayMessage;
     handle->tray.hIcon = icon;
-    const std::wstring tip = utf8_to_utf16(tooltip);
-    if (tip.empty()) return 0;
-    const size_t capacity = sizeof(handle->tray.szTip) / sizeof(wchar_t);
-    size_t length = tip.size() < capacity - 1 ? tip.size() : capacity - 1;
-    if (length && tip[length - 1] >= 0xd800 && tip[length - 1] <= 0xdbff) --length;
-    for (size_t i = 0; i < length; ++i) {
-        handle->tray.szTip[i] = tip[i];
+    handle->tray_owns_icon = owns_icon;
+    handle->tray_close_to_tray = close_to_tray != 0;
+    handle->tray_action_cb = action_cb;
+    handle->tray_action_ctx = action_ctx;
+    handle->tray_items.clear();
+    if (items != nullptr && item_count > 0) {
+        handle->tray_items.reserve(static_cast<size_t>(item_count));
+        for (int i = 0; i < item_count; ++i) {
+            VulpiWv2Handle::TrayItem ti;
+            ti.id = items[i].id ? items[i].id : "";
+            ti.label = items[i].label ? items[i].label : "";
+            ti.kind = items[i].kind;
+            ti.enabled = items[i].enabled != 0;
+            handle->tray_items.push_back(std::move(ti));
+        }
     }
-    handle->tray.szTip[length] = L'\0';
+    tray_copy_tooltip(handle->tray, tooltip);
     handle->taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
-    if (!tray_add(handle)) return 0;
+    if (!tray_add(handle)) {
+        if (owns_icon) {
+            DestroyIcon(icon);
+            handle->tray.hIcon = nullptr;
+            handle->tray_owns_icon = false;
+        }
+        return 0;
+    }
     handle->tray_mode = true;
     handle->tray_timer = SetTimer(handle->hwnd, kTrayTimer, 1000, nullptr);
     if (!handle->tray_timer) {
         tray_remove(handle);
         return 0;
     }
+    g_vulpi_win_active_tray.store(handle);
     vulpi_wv2_run(handle);
     tray_remove(handle);
     return 1;
+}
+
+extern "C" int vulpi_wv2_run_tray(void *handle_ptr, const char *icon_name,
+                                  const char *tooltip) {
+    return vulpi_wv2_run_tray_ex(handle_ptr, icon_name, nullptr, 0, tooltip,
+                                 nullptr, 0, 1, nullptr, nullptr);
+}
+
+extern "C" int vulpi_wv2_tray_is_active(void) {
+    return g_vulpi_win_active_tray.load() != nullptr ? 1 : 0;
+}
+
+extern "C" void vulpi_wv2_tray_update_menu(const VulpiTrayMenuItem *items, int count) {
+    if (g_vulpi_win_active_tray.load() == nullptr) return;
+    auto *copy = new std::vector<VulpiWv2Handle::TrayItem>();
+    if (items != nullptr && count > 0) {
+        copy->reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            VulpiWv2Handle::TrayItem ti;
+            ti.id = items[i].id ? items[i].id : "";
+            ti.label = items[i].label ? items[i].label : "";
+            ti.kind = items[i].kind;
+            ti.enabled = items[i].enabled != 0;
+            copy->push_back(std::move(ti));
+        }
+    }
+    vulpi_wv2_dispatch_main([](void *data) {
+        auto *vec = static_cast<std::vector<VulpiWv2Handle::TrayItem> *>(data);
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle != nullptr && handle->tray_mode && !handle->closed) {
+            handle->tray_items = std::move(*vec);
+        }
+        delete vec;
+    }, copy);
+}
+
+extern "C" void vulpi_wv2_tray_update_tooltip(const char *tooltip) {
+    if (g_vulpi_win_active_tray.load() == nullptr || tooltip == nullptr) return;
+    auto *copy = new std::string(tooltip);
+    vulpi_wv2_dispatch_main([](void *data) {
+        auto *tip = static_cast<std::string *>(data);
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle != nullptr && handle->tray_active && !handle->closed) {
+            tray_copy_tooltip(handle->tray, tip->c_str());
+            Shell_NotifyIconW(NIM_MODIFY, &handle->tray);
+        }
+        delete tip;
+    }, copy);
+}
+
+extern "C" void vulpi_wv2_tray_set_close_to_tray(int enabled) {
+    if (g_vulpi_win_active_tray.load() == nullptr) return;
+    vulpi_wv2_dispatch_main([](void *data) {
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle != nullptr && handle->tray_mode && !handle->closed) {
+            handle->tray_close_to_tray = (data != nullptr);
+        }
+    }, enabled ? reinterpret_cast<void *>(1) : nullptr);
+}
+
+extern "C" void vulpi_wv2_tray_show(void) {
+    if (g_vulpi_win_active_tray.load() == nullptr) return;
+    vulpi_wv2_dispatch_main([](void *) {
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle != nullptr && handle->tray_mode && !handle->closed) {
+            tray_show(handle);
+        }
+    }, nullptr);
+}
+
+extern "C" void vulpi_wv2_tray_hide(void) {
+    if (g_vulpi_win_active_tray.load() == nullptr) return;
+    vulpi_wv2_dispatch_main([](void *) {
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle != nullptr && handle->tray_mode && !handle->closed) {
+            tray_hide(handle);
+        }
+    }, nullptr);
+}
+
+extern "C" void vulpi_wv2_tray_toggle(void) {
+    if (g_vulpi_win_active_tray.load() == nullptr) return;
+    vulpi_wv2_dispatch_main([](void *) {
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle == nullptr || !handle->tray_mode || handle->closed || !handle->hwnd) return;
+        if (IsWindowVisible(handle->hwnd)) {
+            tray_hide(handle);
+        } else {
+            tray_show(handle);
+        }
+    }, nullptr);
+}
+
+extern "C" void vulpi_wv2_tray_quit(void) {
+    if (g_vulpi_win_active_tray.load() == nullptr) return;
+    vulpi_wv2_dispatch_main([](void *) {
+        VulpiWv2Handle *handle = g_vulpi_win_active_tray.load();
+        if (handle != nullptr && handle->tray_mode) {
+            handle->closed = true;
+            PostQuitMessage(0);
+        }
+    }, nullptr);
 }
 
 class VulpiCapturePreviewHandler final : public ICoreWebView2CapturePreviewCompletedHandler {

@@ -7,6 +7,7 @@
 #define VULPI_WEBVIEW_WINDOWS_SHIM_H
 
 #include "menu_native.h"
+#include "tray_native.h"
 #include "window_options_native.h"
 
 #ifdef __cplusplus
@@ -314,6 +315,23 @@ int vulpi_wv2_menu_popup_at(void *handle, const VulpiMenuEntry *entries, int cou
 
 // vulpi_wv2_run_tray runs with a notification icon; 0 means setup failure.
 int vulpi_wv2_run_tray(void *handle, const char *icon_name, const char *tooltip);
+
+// vulpi_wv2_run_tray_ex runs with a notification icon, custom PNG icon, dynamic menu, and callback.
+int vulpi_wv2_run_tray_ex(void *handle, const char *icon_name,
+    const unsigned char *icon_png, int icon_png_len,
+    const char *tooltip,
+    const VulpiTrayMenuItem *items, int item_count,
+    int close_to_tray,
+    VulpiTrayActionCb action_cb, void *action_ctx);
+
+void vulpi_wv2_tray_update_menu(const VulpiTrayMenuItem *items, int count);
+void vulpi_wv2_tray_update_tooltip(const char *tooltip);
+void vulpi_wv2_tray_set_close_to_tray(int enabled);
+void vulpi_wv2_tray_show(void);
+void vulpi_wv2_tray_hide(void);
+void vulpi_wv2_tray_toggle(void);
+void vulpi_wv2_tray_quit(void);
+int vulpi_wv2_tray_is_active(void);
 
 // vulpi_wv2_dispatch_main posts `fn(data)` to the main-thread message loop.
 void vulpi_wv2_dispatch_main(VulpiWv2DispatchFn fn, void *data);
