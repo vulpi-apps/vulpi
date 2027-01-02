@@ -22,8 +22,9 @@ $if linux {
 @[typedef]
 struct C.VulpiWittyVtHandle {
 mut:
-	abi_version  u32
-	library_path [256]u8
+	abi_version    u32
+	library_path   [256]u8
+	version_string [64]u8
 }
 
 fn C.vulpi_witty_vt_open(override_path &char) &C.VulpiWittyVtHandle
@@ -55,6 +56,23 @@ fn resolve_witty_vt_override_path() string {
 	return raw
 }
 
+fn format_witty_abi_version(abi_raw u32, version_str string) string {
+	// witty-terminal/witty >= 0.0.17 packs ABI version as (major << 16) | (minor << 8) | patch.
+	if abi_raw >= 0x10000 {
+		major := (abi_raw >> 16) & 0xff
+		minor := (abi_raw >> 8) & 0xff
+		patch := abi_raw & 0xff
+		if version_str != '' {
+			return 'witty-vt-${version_str} (abi ${major}.${minor}.${patch})'
+		}
+		return 'ghostty-vt-c-${major}.${minor}.${patch}'
+	}
+	if version_str != '' {
+		return 'witty-vt-${version_str} (abi ${abi_raw})'
+	}
+	return 'ghostty-vt-c-${abi_raw}'
+}
+
 fn new_witty_vt_engine(cols int, rows int, max_scrollback int) ?&BuiltinVtEngine {
 	override_path := resolve_witty_vt_override_path()
 	c_override := if override_path != '' { override_path.str } else { unsafe { &char(nil) } }
@@ -63,7 +81,8 @@ fn new_witty_vt_engine(cols int, rows int, max_scrollback int) ?&BuiltinVtEngine
 		return none
 	}
 
-	abi_ver := 'ghostty-vt-c-${handle.abi_version}'
+	version_str := unsafe { cstring_to_vstring(&char(&handle.version_string[0])) }
+	abi_ver := format_witty_abi_version(handle.abi_version, version_str)
 	lib_path := unsafe { cstring_to_vstring(&char(&handle.library_path[0])) }
 
 	mut engine := new_builtin_vt_engine(cols, rows, max_scrollback)
