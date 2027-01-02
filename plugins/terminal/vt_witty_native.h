@@ -77,6 +77,7 @@ typedef bool (*vulpi_witty_osc_command_data_fn)(void *cmd, int32_t data_kind, vo
 
 typedef bool (*vulpi_witty_paste_is_safe_fn)(const char *data, size_t len);
 typedef uint32_t (*vulpi_witty_abi_version_fn)(void);
+typedef const char *(*vulpi_witty_version_string_fn)(void);
 
 typedef struct {
     void *dl_handle;
@@ -84,6 +85,7 @@ typedef struct {
     void *osc_parser;
     uint32_t abi_version;
     char library_path[256];
+    char version_string[64];
 
     vulpi_witty_sgr_new_fn sgr_new;
     vulpi_witty_sgr_free_fn sgr_free;
@@ -101,6 +103,7 @@ typedef struct {
 
     vulpi_witty_paste_is_safe_fn paste_is_safe;
     vulpi_witty_abi_version_fn abi_version_fn;
+    vulpi_witty_version_string_fn version_string_fn;
 } VulpiWittyVtHandle;
 
 static void *vulpi_witty_dlopen_one(const char *path) {
@@ -163,23 +166,33 @@ static void vulpi_witty_vt_close(VulpiWittyVtHandle *h) {
     free(h);
 }
 
+static void *vulpi_witty_dlsym_any(void *handle, const char *primary, const char *fallback) {
+    void *sym = vulpi_witty_dlsym(handle, primary);
+    if (!sym && fallback) {
+        sym = vulpi_witty_dlsym(handle, fallback);
+    }
+    return sym;
+}
+
 static int vulpi_witty_bind_symbols(VulpiWittyVtHandle *h) {
-    h->sgr_new = (vulpi_witty_sgr_new_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_sgr_new");
-    h->sgr_free = (vulpi_witty_sgr_free_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_sgr_free");
-    h->sgr_reset = (vulpi_witty_sgr_reset_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_sgr_reset");
-    h->sgr_set_params = (vulpi_witty_sgr_set_params_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_sgr_set_params");
-    h->sgr_next = (vulpi_witty_sgr_next_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_sgr_next");
+    /* Support both witty-terminal/witty native `witty_*` symbols and Ghostty-compatible `ghostty_*` aliases. */
+    h->sgr_new = (vulpi_witty_sgr_new_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_sgr_new", "ghostty_sgr_new");
+    h->sgr_free = (vulpi_witty_sgr_free_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_sgr_free", "ghostty_sgr_free");
+    h->sgr_reset = (vulpi_witty_sgr_reset_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_sgr_reset", "ghostty_sgr_reset");
+    h->sgr_set_params = (vulpi_witty_sgr_set_params_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_sgr_set_params", "ghostty_sgr_set_params");
+    h->sgr_next = (vulpi_witty_sgr_next_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_sgr_next", "ghostty_sgr_next");
 
-    h->osc_new = (vulpi_witty_osc_new_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_new");
-    h->osc_free = (vulpi_witty_osc_free_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_free");
-    h->osc_reset = (vulpi_witty_osc_reset_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_reset");
-    h->osc_next = (vulpi_witty_osc_next_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_next");
-    h->osc_end = (vulpi_witty_osc_end_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_end");
-    h->osc_command_type = (vulpi_witty_osc_command_type_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_command_type");
-    h->osc_command_data = (vulpi_witty_osc_command_data_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_osc_command_data");
+    h->osc_new = (vulpi_witty_osc_new_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_new", "ghostty_osc_new");
+    h->osc_free = (vulpi_witty_osc_free_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_free", "ghostty_osc_free");
+    h->osc_reset = (vulpi_witty_osc_reset_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_reset", "ghostty_osc_reset");
+    h->osc_next = (vulpi_witty_osc_next_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_next", "ghostty_osc_next");
+    h->osc_end = (vulpi_witty_osc_end_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_end", "ghostty_osc_end");
+    h->osc_command_type = (vulpi_witty_osc_command_type_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_command_type", "ghostty_osc_command_type");
+    h->osc_command_data = (vulpi_witty_osc_command_data_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_osc_command_data", "ghostty_osc_command_data");
 
-    h->paste_is_safe = (vulpi_witty_paste_is_safe_fn)vulpi_witty_dlsym(h->dl_handle, "ghostty_paste_is_safe");
-    h->abi_version_fn = (vulpi_witty_abi_version_fn)vulpi_witty_dlsym(h->dl_handle, "witty_vt_abi_version");
+    h->paste_is_safe = (vulpi_witty_paste_is_safe_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_paste_is_safe", "ghostty_paste_is_safe");
+    h->abi_version_fn = (vulpi_witty_abi_version_fn)vulpi_witty_dlsym_any(h->dl_handle, "witty_vt_abi_version", "ghostty_vt_abi_version");
+    h->version_string_fn = (vulpi_witty_version_string_fn)vulpi_witty_dlsym(h->dl_handle, "witty_vt_version_string");
 
     if (!h->sgr_new || !h->sgr_free || !h->sgr_set_params || !h->sgr_next ||
         !h->osc_new || !h->osc_free || !h->osc_reset || !h->osc_next ||
@@ -191,7 +204,7 @@ static int vulpi_witty_bind_symbols(VulpiWittyVtHandle *h) {
 }
 
 static VulpiWittyVtHandle *vulpi_witty_vt_open(const char *override_path) {
-    const char *candidates[6];
+    const char *candidates[8];
     int count = 0;
     if (override_path && override_path[0] != '\0') {
         candidates[count++] = override_path;
@@ -199,12 +212,16 @@ static VulpiWittyVtHandle *vulpi_witty_vt_open(const char *override_path) {
 #if defined(_WIN32)
     candidates[count++] = "witty-vt.dll";
     candidates[count++] = "libwitty-vt.dll";
+    candidates[count++] = "witty_vt.dll";
+    candidates[count++] = "libwitty_vt.dll";
 #elif defined(__APPLE__)
     candidates[count++] = "libwitty-vt.0.dylib";
     candidates[count++] = "libwitty-vt.dylib";
+    candidates[count++] = "libwitty_vt.dylib";
 #elif defined(__linux__)
     candidates[count++] = "libwitty-vt.so.0";
     candidates[count++] = "libwitty-vt.so";
+    candidates[count++] = "libwitty_vt.so";
 #endif
 
     for (int i = 0; i < count; i++) {
@@ -228,6 +245,12 @@ static VulpiWittyVtHandle *vulpi_witty_vt_open(const char *override_path) {
             continue;
         }
         h->abi_version = h->abi_version_fn ? h->abi_version_fn() : 1;
+        if (h->version_string_fn) {
+            const char *ver = h->version_string_fn();
+            if (ver && ver[0] != '\0') {
+                snprintf(h->version_string, sizeof(h->version_string), "%s", ver);
+            }
+        }
         snprintf(h->library_path, sizeof(h->library_path), "%s", candidates[i]);
         return h;
     }
