@@ -1,7 +1,8 @@
 // Capability-gated IPC adapters (`terminal.spawn`, `terminal.write`,
 // `terminal.resize`, `terminal.snapshot`, `terminal.kill`, `terminal.list`,
-// `terminal.engine_info`) and `ipc.CommandSpec` definitions for
-// `vulpi.plugins.terminal`.
+// `terminal.engine_info`, `terminal.search`, `terminal.selection`,
+// `terminal.memory_usage`, `terminal.format`, `terminal.kitty_graphics`) and
+// `ipc.CommandSpec` definitions for `vulpi.plugins.terminal`.
 module adapters
 
 import encoding.base64
@@ -30,6 +31,21 @@ pub const command_terminal_list = 'terminal.list'
 
 // command_terminal_engine_info is the capability and IPC command name for querying active VT backend info.
 pub const command_terminal_engine_info = 'terminal.engine_info'
+
+// command_terminal_search is the capability and IPC command name for searching scrollback and viewport rows.
+pub const command_terminal_search = 'terminal.search'
+
+// command_terminal_selection is the capability and IPC command name for getting, setting, or clearing selections.
+pub const command_terminal_selection = 'terminal.selection'
+
+// command_terminal_memory_usage is the capability and IPC command name for inspecting VT memory accounting.
+pub const command_terminal_memory_usage = 'terminal.memory_usage'
+
+// command_terminal_format is the capability and IPC command name for formatting terminal output as plain/vt/html.
+pub const command_terminal_format = 'terminal.format'
+
+// command_terminal_kitty_graphics is the capability and IPC command name for querying Kitty/Sixel graphics metadata.
+pub const command_terminal_kitty_graphics = 'terminal.kitty_graphics'
 
 @[heap]
 struct TerminalAdapterStore {
@@ -97,6 +113,51 @@ struct TerminalKillOutput {
 	closed     bool
 }
 
+struct TerminalSearchInput {
+	session_id     string
+	query          string
+	case_sensitive bool
+	use_regex      bool
+	wrap           bool
+	max_matches    int
+}
+
+struct TerminalSelectionInput {
+	session_id string
+	action     string = 'get'
+	start_row  int
+	start_col  int
+	end_row    int
+	end_col    int
+	mode       string = 'char'
+}
+
+struct TerminalSelectionOutput {
+	session_id string
+	range      term_plugin.SelectionRange
+	text       string
+}
+
+struct TerminalSessionIdInput {
+	session_id string
+}
+
+struct TerminalFormatInput {
+	session_id   string
+	format       string = 'plain'
+	unwrap       bool
+	trim         bool = true
+	emit_style   bool
+	emit_cursor  bool
+	emit_palette bool
+}
+
+struct TerminalFormatOutput {
+	session_id string
+	format     string
+	content    string
+}
+
 // terminal_manager returns (and lazily initializes) the `terminal.TerminalManager`
 // bound to this `Adapters` instance with a deny-by-default `TerminalPolicy`.
 pub fn (a Adapters) terminal_manager() &term_plugin.TerminalManager {
@@ -162,6 +223,21 @@ pub fn register_terminal_commands(mut router ipc.Router, a Adapters) {
 	})
 	router.register(command_terminal_engine_info, fn [a] (msg ipc.Message) !string {
 		return a.handle_terminal_engine_info(msg)!
+	})
+	router.register(command_terminal_search, fn [a] (msg ipc.Message) !string {
+		return a.handle_terminal_search(msg)!
+	})
+	router.register(command_terminal_selection, fn [a] (msg ipc.Message) !string {
+		return a.handle_terminal_selection(msg)!
+	})
+	router.register(command_terminal_memory_usage, fn [a] (msg ipc.Message) !string {
+		return a.handle_terminal_memory_usage(msg)!
+	})
+	router.register(command_terminal_format, fn [a] (msg ipc.Message) !string {
+		return a.handle_terminal_format(msg)!
+	})
+	router.register(command_terminal_kitty_graphics, fn [a] (msg ipc.Message) !string {
+		return a.handle_terminal_kitty_graphics(msg)!
 	})
 }
 
@@ -355,6 +431,128 @@ pub fn (a Adapters) handle_terminal_engine_info(msg ipc.Message) !string {
 	return json2.encode(mgr.engine_info())
 }
 
+// handle_terminal_search handles `terminal.search` across scrollback and viewport rows.
+pub fn (a Adapters) handle_terminal_search(msg ipc.Message) !string {
+	a.require_capability_msg(command_terminal_search, msg)!
+	inp := json2.decode[TerminalSearchInput](msg.payload) or {
+		return error('vulpi.plugins.adapters: invalid terminal.search JSON: ${err.msg()}')
+	}
+	if inp.session_id.trim_space() == '' {
+		return error('vulpi.plugins.adapters: terminal.search requires session_id')
+	}
+	mut mgr := a.terminal_manager()
+	res := mgr.search(inp.session_id, a.effective_window(msg), inp.query, term_plugin.SearchOptions{
+		case_sensitive: inp.case_sensitive
+		use_regex:      inp.use_regex
+		wrap:           inp.wrap
+		max_matches:    inp.max_matches
+	})!
+	return json2.encode(res)
+}
+
+// handle_terminal_selection handles `terminal.selection` (`get`, `set`, or `clear`).
+pub fn (a Adapters) handle_terminal_selection(msg ipc.Message) !string {
+	a.require_capability_msg(command_terminal_selection, msg)!
+	inp := json2.decode[TerminalSelectionInput](msg.payload) or {
+		return error('vulpi.plugins.adapters: invalid terminal.selection JSON: ${err.msg()}')
+	}
+	if inp.session_id.trim_space() == '' {
+		return error('vulpi.plugins.adapters: terminal.selection requires session_id')
+	}
+	mut mgr := a.terminal_manager()
+	win := a.effective_window(msg)
+	action := if inp.action.trim_space() == '' { 'get' } else { inp.action.trim_space().to_lower() }
+	match action {
+		'get' {
+			sel, text := mgr.selection_get(inp.session_id, win)!
+			return json2.encode(TerminalSelectionOutput{
+				session_id: inp.session_id
+				range:      sel
+				text:       text
+			})
+		}
+		'set' {
+			sel, text := mgr.selection_set(inp.session_id, win, term_plugin.SelectionRange{
+				active:    true
+				start_row: inp.start_row
+				start_col: inp.start_col
+				end_row:   inp.end_row
+				end_col:   inp.end_col
+				mode:      inp.mode
+			})!
+			return json2.encode(TerminalSelectionOutput{
+				session_id: inp.session_id
+				range:      sel
+				text:       text
+			})
+		}
+		'clear' {
+			sel := mgr.selection_clear(inp.session_id, win)!
+			return json2.encode(TerminalSelectionOutput{
+				session_id: inp.session_id
+				range:      sel
+				text:       ''
+			})
+		}
+		else {
+			return error('vulpi.plugins.adapters: unsupported terminal.selection action "${action}"')
+		}
+	}
+}
+
+// handle_terminal_memory_usage handles `terminal.memory_usage`.
+pub fn (a Adapters) handle_terminal_memory_usage(msg ipc.Message) !string {
+	a.require_capability_msg(command_terminal_memory_usage, msg)!
+	inp := json2.decode[TerminalSessionIdInput](msg.payload) or {
+		return error('vulpi.plugins.adapters: invalid terminal.memory_usage JSON: ${err.msg()}')
+	}
+	if inp.session_id.trim_space() == '' {
+		return error('vulpi.plugins.adapters: terminal.memory_usage requires session_id')
+	}
+	mut mgr := a.terminal_manager()
+	usage := mgr.memory_usage(inp.session_id, a.effective_window(msg))!
+	return json2.encode(usage)
+}
+
+// handle_terminal_format handles `terminal.format` (`plain`, `vt`, or `html`).
+pub fn (a Adapters) handle_terminal_format(msg ipc.Message) !string {
+	a.require_capability_msg(command_terminal_format, msg)!
+	inp := json2.decode[TerminalFormatInput](msg.payload) or {
+		return error('vulpi.plugins.adapters: invalid terminal.format JSON: ${err.msg()}')
+	}
+	if inp.session_id.trim_space() == '' {
+		return error('vulpi.plugins.adapters: terminal.format requires session_id')
+	}
+	mut mgr := a.terminal_manager()
+	norm, content := mgr.format(inp.session_id, a.effective_window(msg), term_plugin.FormatOptions{
+		format:       inp.format
+		unwrap:       inp.unwrap
+		trim:         inp.trim
+		emit_style:   inp.emit_style
+		emit_cursor:  inp.emit_cursor
+		emit_palette: inp.emit_palette
+	})!
+	return json2.encode(TerminalFormatOutput{
+		session_id: inp.session_id
+		format:     norm
+		content:    content
+	})
+}
+
+// handle_terminal_kitty_graphics handles `terminal.kitty_graphics`.
+pub fn (a Adapters) handle_terminal_kitty_graphics(msg ipc.Message) !string {
+	a.require_capability_msg(command_terminal_kitty_graphics, msg)!
+	inp := json2.decode[TerminalSessionIdInput](msg.payload) or {
+		return error('vulpi.plugins.adapters: invalid terminal.kitty_graphics JSON: ${err.msg()}')
+	}
+	if inp.session_id.trim_space() == '' {
+		return error('vulpi.plugins.adapters: terminal.kitty_graphics requires session_id')
+	}
+	mut mgr := a.terminal_manager()
+	info := mgr.kitty_graphics(inp.session_id, a.effective_window(msg))!
+	return json2.encode(info)
+}
+
 // terminal_command_specs returns canonical `ipc.CommandSpec` descriptors for
 // all `terminal.*` IPC commands.
 pub fn terminal_command_specs() []ipc.CommandSpec {
@@ -446,6 +644,78 @@ pub fn terminal_command_specs() []ipc.CommandSpec {
 			capability:       command_terminal_engine_info
 			payload_format:   'empty'
 			output_type_name: 'EngineInfo'
+		},
+		ipc.CommandSpec{
+			command:          command_terminal_search
+			description:      'Search scrollback and active viewport rows with literal or regex matching.'
+			capability:       command_terminal_search
+			payload_format:   'json'
+			input_type_name:  'TerminalSearchInput'
+			input_fields:     [
+				ipc.FieldSpec{ name: 'session_id', kind: .string_type },
+				ipc.FieldSpec{ name: 'query', kind: .string_type },
+				ipc.FieldSpec{ name: 'case_sensitive', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'use_regex', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'wrap', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'max_matches', kind: .int_type, required: false },
+			]
+			output_type_name: 'SearchResult'
+		},
+		ipc.CommandSpec{
+			command:          command_terminal_selection
+			description:      'Get, set, or clear the active terminal selection and extract selected text.'
+			capability:       command_terminal_selection
+			payload_format:   'json'
+			input_type_name:  'TerminalSelectionInput'
+			input_fields:     [
+				ipc.FieldSpec{ name: 'session_id', kind: .string_type },
+				ipc.FieldSpec{ name: 'action', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'start_row', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'start_col', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'end_row', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'end_col', kind: .int_type, required: false },
+				ipc.FieldSpec{ name: 'mode', kind: .string_type, required: false },
+			]
+			output_type_name: 'TerminalSelectionOutput'
+		},
+		ipc.CommandSpec{
+			command:          command_terminal_memory_usage
+			description:      'Query resident, scrollback, cold-page, and graphics memory accounting for a terminal session.'
+			capability:       command_terminal_memory_usage
+			payload_format:   'json'
+			input_type_name:  'TerminalSessionIdInput'
+			input_fields:     [
+				ipc.FieldSpec{ name: 'session_id', kind: .string_type },
+			]
+			output_type_name: 'TerminalMemoryUsage'
+		},
+		ipc.CommandSpec{
+			command:          command_terminal_format
+			description:      'Format the active terminal viewport as plain text, VT sequences, or HTML.'
+			capability:       command_terminal_format
+			payload_format:   'json'
+			input_type_name:  'TerminalFormatInput'
+			input_fields:     [
+				ipc.FieldSpec{ name: 'session_id', kind: .string_type },
+				ipc.FieldSpec{ name: 'format', kind: .string_type, required: false },
+				ipc.FieldSpec{ name: 'unwrap', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'trim', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'emit_style', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'emit_cursor', kind: .bool_type, required: false },
+				ipc.FieldSpec{ name: 'emit_palette', kind: .bool_type, required: false },
+			]
+			output_type_name: 'TerminalFormatOutput'
+		},
+		ipc.CommandSpec{
+			command:          command_terminal_kitty_graphics
+			description:      'Query Kitty and Sixel graphics image metadata and placements for a terminal session.'
+			capability:       command_terminal_kitty_graphics
+			payload_format:   'json'
+			input_type_name:  'TerminalSessionIdInput'
+			input_fields:     [
+				ipc.FieldSpec{ name: 'session_id', kind: .string_type },
+			]
+			output_type_name: 'KittyGraphicsInfo'
 		},
 	]
 }

@@ -35,6 +35,11 @@ fn test_terminal_adapters_deny_by_default() {
 		command_terminal_kill,
 		command_terminal_list,
 		command_terminal_engine_info,
+		command_terminal_search,
+		command_terminal_selection,
+		command_terminal_memory_usage,
+		command_terminal_format,
+		command_terminal_kitty_graphics,
 	]
 	for cmd in cmds {
 		mut blocked := false
@@ -130,6 +135,42 @@ fn test_terminal_adapters_engine_info_and_pty_ipc_flow() {
 		assert snap.cols == 90
 		assert snap.rows == 28
 		assert snap.lines.join('\n').contains('IPC_TERM_OK')
+
+		// New Witty 0.0.17 IPC commands: search, selection, memory_usage, format, kitty_graphics.
+		search_raw := router.dispatch(ipc.new_message('sr1', command_terminal_search,
+			'{"session_id":"ipc-term","query":"ipc_term_ok","case_sensitive":false}'))!
+		sr := json2.decode[term_plugin.SearchResult](search_raw)!
+		assert sr.total_matches >= 1
+		assert !sr.truncated
+		assert sr.matches[0].text == 'IPC_TERM_OK'
+
+		sel_set_raw := router.dispatch(ipc.new_message('sl1', command_terminal_selection,
+			'{"session_id":"ipc-term","action":"set","start_row":${sr.matches[0].row},"start_col":${sr.matches[0].start_col},"end_row":${sr.matches[0].row},"end_col":${sr.matches[0].end_col},"mode":"char"}'))!
+		sel_set := json2.decode[TerminalSelectionOutput](sel_set_raw)!
+		assert sel_set.range.active
+		assert sel_set.text == 'IPC_TERM_OK'
+
+		sel_clr_raw := router.dispatch(ipc.new_message('sl2', command_terminal_selection,
+			'{"session_id":"ipc-term","action":"clear"}'))!
+		sel_clr := json2.decode[TerminalSelectionOutput](sel_clr_raw)!
+		assert !sel_clr.range.active
+
+		mem_raw := router.dispatch(ipc.new_message('mu1', command_terminal_memory_usage,
+			'{"session_id":"ipc-term"}'))!
+		mem := json2.decode[term_plugin.TerminalMemoryUsage](mem_raw)!
+		assert mem.total_bytes > 0
+		assert mem.session_id == 'ipc-term'
+
+		fmt_raw := router.dispatch(ipc.new_message('fm1', command_terminal_format,
+			'{"session_id":"ipc-term","format":"html","trim":true}'))!
+		fmt := json2.decode[TerminalFormatOutput](fmt_raw)!
+		assert fmt.format == 'html'
+		assert fmt.content.contains('IPC_TERM_OK')
+
+		kg_raw := router.dispatch(ipc.new_message('kg1', command_terminal_kitty_graphics,
+			'{"session_id":"ipc-term"}'))!
+		kg := json2.decode[term_plugin.KittyGraphicsInfo](kg_raw)!
+		assert kg.session_id == 'ipc-term'
 
 		kill_raw := router.dispatch(ipc.new_message('k1', command_terminal_kill,
 			'{"session_id":"ipc-term","signal":"SIGTERM","close":true}'))!

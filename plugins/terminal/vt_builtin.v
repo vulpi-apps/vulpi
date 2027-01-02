@@ -203,6 +203,8 @@ mut:
 	utf8_buf        [4]u8
 	utf8_len        int
 	utf8_expected   int
+	bell_count      u64
+	selection       SelectionRange
 	hooks           ExternalSgrOscHooks
 }
 
@@ -412,7 +414,9 @@ fn (mut e BuiltinVtEngine) handle_c0(b u8) {
 				e.cursor_col = next_tab
 			}
 		}
-		0x07 {}
+		0x07 {
+			e.bell_count++
+		}
 		else {}
 	}
 }
@@ -1370,6 +1374,8 @@ pub fn (mut e BuiltinVtEngine) snapshot(session_id string, opts SnapshotOptions)
 		lines:            lines
 		scrollback_lines: sb_lines
 		cells:            cells
+		bell_count:       e.bell_count
+		selection:        e.selection
 	}
 }
 
@@ -1444,6 +1450,10 @@ pub fn (e &BuiltinVtEngine) engine_info() EngineInfo {
 				'osc-cwd',
 				'unicode-width',
 				'bracketed-paste',
+				'search',
+				'selection',
+				'memory-usage',
+				'format',
 				'libwitty-vt-sgr',
 				'libwitty-vt-osc',
 				'libwitty-vt-paste',
@@ -1469,11 +1479,85 @@ pub fn (e &BuiltinVtEngine) engine_info() EngineInfo {
 			'osc-cwd',
 			'unicode-width',
 			'bracketed-paste',
+			'search',
+			'selection',
+			'memory-usage',
+			'format',
 		]
 		max_cols:           max_cols
 		max_rows:           max_rows
 		max_scrollback:     hard_max_scrollback
 	}
+}
+
+fn (e &BuiltinVtEngine) combined_lines() []string {
+	grid := e.active_grid()
+	mut all := []string{cap: e.scrollback.len + e.rows}
+	all << e.scrollback
+	for r in 0 .. e.rows {
+		all << row_to_plain_text(grid[r])
+	}
+	return all
+}
+
+// search finds literal or regex matches across scrollback and active viewport rows.
+pub fn (mut e BuiltinVtEngine) search(query string, opts SearchOptions) []SearchMatch {
+	return search_lines(e.combined_lines(), query, opts)
+}
+
+// set_selection stores the active selection range on this engine.
+pub fn (mut e BuiltinVtEngine) set_selection(sel SelectionRange) {
+	mode := normalize_selection_mode(sel.mode)
+	e.selection = SelectionRange{
+		active:    sel.active && mode != 'none'
+		start_row: sel.start_row
+		start_col: sel.start_col
+		end_row:   sel.end_row
+		end_col:   sel.end_col
+		mode:      mode
+	}
+}
+
+// get_selection returns the current selection range.
+pub fn (e &BuiltinVtEngine) get_selection() SelectionRange {
+	return e.selection
+}
+
+// clear_selection clears any active selection range.
+pub fn (mut e BuiltinVtEngine) clear_selection() {
+	e.selection = SelectionRange{}
+}
+
+// selection_text extracts plain text covered by `sel` across scrollback and viewport rows.
+pub fn (mut e BuiltinVtEngine) selection_text(sel SelectionRange) string {
+	return extract_selection_text(e.combined_lines(), sel)
+}
+
+// memory_usage returns estimated resident/scrollback memory accounting for the built-in engine.
+pub fn (e &BuiltinVtEngine) memory_usage() TerminalMemoryUsage {
+	return estimate_builtin_memory_usage(e.cols, e.rows, e.scrollback)
+}
+
+// format_text formats the active viewport as `plain`, `vt` (plain fallback), or `html`.
+pub fn (mut e BuiltinVtEngine) format_text(opts FormatOptions) string {
+	grid := e.active_grid()
+	mut lines := []string{cap: e.rows}
+	for r in 0 .. e.rows {
+		lines << row_to_plain_text(grid[r])
+	}
+	return format_lines_fallback(lines, opts)
+}
+
+// kitty_graphics_info reports unavailable graphics ABI metadata for `BuiltinVtEngine`.
+pub fn (e &BuiltinVtEngine) kitty_graphics_info() KittyGraphicsInfo {
+	return KittyGraphicsInfo{
+		abi_available: false
+	}
+}
+
+// drain_replies returns no buffered VT query replies on `BuiltinVtEngine`.
+pub fn (mut e BuiltinVtEngine) drain_replies() []u8 {
+	return []u8{}
 }
 
 // close releases any external native parser handles attached to the VT engine.

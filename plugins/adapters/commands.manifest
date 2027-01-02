@@ -185,9 +185,14 @@ adapter:store.save
 adapter:store.set
 adapter:store.values
 adapter:terminal.engine_info
+adapter:terminal.format
 adapter:terminal.kill
+adapter:terminal.kitty_graphics
 adapter:terminal.list
+adapter:terminal.memory_usage
 adapter:terminal.resize
+adapter:terminal.search
+adapter:terminal.selection
 adapter:terminal.snapshot
 adapter:terminal.spawn
 adapter:terminal.write
