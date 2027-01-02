@@ -528,3 +528,257 @@ fn test_witty_vt_dynamic_c_abi_probe_and_upgrade() {
 		assert !vt.is_paste_safe('bad\n')
 	}
 }
+
+fn test_vt_query_search_selection_memory_format_kitty() {
+	mut vt := new_builtin_vt_engine(20, 4, 10)
+	defer { vt.close() }
+
+	vt.feed('hist alpha one\r\nhist beta two\r\nhist alpha three\r\nhist four\r\n'.bytes())
+	vt.feed('view <Alpha> end\r\nsecond line\x07'.bytes())
+
+	// Scrollback has 2 lines ("hist alpha one", "hist beta two"), viewport starts at row 2.
+	snap := vt.snapshot('q1', SnapshotOptions{})
+	assert snap.scrollback_len == 2
+	assert snap.bell_count == 1
+
+	// Case-insensitive literal search across scrollback + viewport.
+	m_ci := vt.search('alpha', SearchOptions{
+		case_sensitive: false
+	})
+	assert m_ci.len == 3
+	assert m_ci[0].row == 0
+	assert m_ci[0].start_col == 5
+	assert m_ci[0].end_col == 10
+	assert m_ci[0].text == 'alpha'
+	assert m_ci[2].row == 4
+	assert m_ci[2].text == 'Alpha'
+
+	// Case-sensitive search narrows to lowercase only.
+	m_cs := vt.search('alpha', SearchOptions{
+		case_sensitive: true
+	})
+	assert m_cs.len == 2
+
+	// Regex search matches digits/words.
+	m_re := vt.search('t[a-z]+', SearchOptions{
+		use_regex:      true
+		case_sensitive: true
+		max_matches:    2
+	})
+	assert m_re.len == 2
+
+	// Selection set/get/text/clear across char, line, and block modes.
+	vt.set_selection(SelectionRange{
+		active:    true
+		start_row: 4
+		start_col: 5
+		end_row:   4
+		end_col:   12
+		mode:      'char'
+	})
+	sel := vt.get_selection()
+	assert sel.active
+	assert sel.mode == 'char'
+	assert vt.selection_text(sel) == '<Alpha>'
+
+	line_sel := SelectionRange{
+		active:    true
+		start_row: 0
+		end_row:   1
+		mode:      'line'
+	}
+	assert vt.selection_text(line_sel) == 'hist alpha one\nhist beta two'
+
+	block_sel := SelectionRange{
+		active:    true
+		start_row: 0
+		start_col: 5
+		end_row:   1
+		end_col:   9
+		mode:      'block'
+	}
+	assert vt.selection_text(block_sel) == 'alph\nbeta'
+
+	vt.clear_selection()
+	assert !vt.get_selection().active
+
+	// Memory accounting and HTML escaping format.
+	mu := vt.memory_usage()
+	assert mu.backend == 'builtin-v'
+	assert mu.total_bytes > 0
+	assert mu.scrollback_rows == 2
+
+	html := vt.format_text(FormatOptions{
+		format: 'html'
+		trim:   true
+	})
+	assert html.contains('&lt;Alpha&gt;')
+	assert html.starts_with('<pre>')
+	assert html.ends_with('</pre>')
+
+	plain := vt.format_text(FormatOptions{
+		format: 'plain'
+		trim:   true
+	})
+	assert plain.contains('view <Alpha> end')
+
+	kg := vt.kitty_graphics_info()
+	assert !kg.abi_available
+	assert kg.image_count == 0
+}
+
+fn test_witty_vt_full_0_0_17_tier2_tier3_c11_abi() {
+	$if (linux && !android) || macos {
+		cc := os.find_abs_path_of_executable('cc') or { return }
+		tmp_dir := os.join_path(os.temp_dir(), 'vulpi_witty_full_${os.getpid()}')
+		os.mkdir_all(tmp_dir)!
+		defer { os.rmdir_all(tmp_dir) or {} }
+
+		c_path := os.join_path(tmp_dir, 'mock_witty_full.c')
+		lib_ext := $if macos { 'dylib' } $else { 'so' }
+		so_path := os.join_path(tmp_dir, 'libmock_witty_full.${lib_ext}')
+
+		c_src := '#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n' +
+			'typedef struct { uint8_t r, g, b; } Rgb;\n' +
+			'typedef struct { uint16_t cols, rows; uint32_t flags; size_t sb_b, sb_l; Rgb fg, bg, cur; uint8_t res[7]; } Opts;\n' +
+			'typedef struct { uint16_t x, y; int32_t style; bool vis, blink, wt, pw, in_vp; uint8_t res[3]; } Cur;\n' +
+			'typedef struct { bool a[16]; int32_t me, mf; } Modes;\n' +
+			'typedef struct { uint32_t cp; Rgb fg; uint8_t fgk; Rgb bg; uint8_t bgk; Rgb ul; uint8_t ulk; uint8_t fp, bp, up, wide, uls, sc; uint16_t sf; } Cell;\n' +
+			'typedef struct { uint16_t cols, rows; int32_t dirty; uint16_t dmin, dmax; int32_t scr; Cur cur; Rgb fg; bool hd; Rgb bg; bool hc; Rgb crgb; uint8_t res; } RInfo;\n' +
+			'typedef struct { int32_t fmt; bool b[11]; uint8_t res; } FOpts;\n' +
+			'typedef struct { size_t sz; uint64_t v[10]; uint32_t ki, kp; } Mem;\n' +
+			'typedef struct { size_t sz; bool cs, re, wrap; uint8_t res[5]; } SOpts;\n' +
+			'typedef struct { size_t sz; uint32_t row; uint16_t sc, ec; bool valid; uint8_t res[7]; } SMatch;\n' +
+			'typedef struct { size_t sz; uint32_t sr, er; uint16_t sc, ec; int32_t mode; bool active; uint8_t res[3]; } Sel;\n' +
+			'typedef struct { size_t sz; uint32_t id, w, h; uint64_t tx, rev; bool anon; uint8_t res[7]; } Img;\n' +
+			'typedef struct { size_t sz; uint32_t id; int32_t x, y, z; uint32_t w, h, sx, sy, sw, sh; } Plac;\n' +
+			'typedef struct { uint16_t cols, rows; char line[64]; size_t llen; Sel sel; int begin_called, end_called; } Term;\n' +
+			'typedef struct { Term *t; } RS;\n' +
+			'typedef struct { Term *t; int32_t fmt; } Fmt;\n' +
+			'typedef struct { Term *t; size_t count; } Srch;\n' +
+			'uint32_t witty_vt_abi_version(void) { return (1u << 16); }\n' +
+			'const char *witty_vt_version_string(void) { return "0.1.0"; }\n' +
+			'int32_t ghostty_sgr_new(const void *a, void **out) { (void)a; *out = calloc(1, 8); return 0; }\n' +
+			'void ghostty_sgr_free(void *p) { free(p); }\n' +
+			'void ghostty_sgr_reset(void *p) { (void)p; }\n' +
+			'int32_t ghostty_sgr_set_params(void *p, const uint16_t *pr, const char *s, size_t l) { (void)p;(void)pr;(void)s;(void)l; return 0; }\n' +
+			'bool ghostty_sgr_next(void *p, void *o) { (void)p;(void)o; return false; }\n' +
+			'int32_t ghostty_osc_new(const void *a, void **out) { (void)a; *out = calloc(1, 8); return 0; }\n' +
+			'void ghostty_osc_free(void *p) { free(p); }\n' +
+			'void ghostty_osc_reset(void *p) { (void)p; }\n' +
+			'void ghostty_osc_next(void *p, uint8_t b) { (void)p;(void)b; }\n' +
+			'void *ghostty_osc_end(void *p, uint8_t t) { (void)t; return p; }\n' +
+			'int32_t ghostty_osc_command_type(void *c) { (void)c; return 0; }\n' +
+			'bool ghostty_osc_command_data(void *c, int32_t k, void *o) { (void)c;(void)k;(void)o; return false; }\n' +
+			'bool ghostty_paste_is_safe(const char *d, size_t l) { (void)d;(void)l; return true; }\n' +
+			'int32_t witty_vt_terminal_new(const void *a, const Opts *o, void **out) { (void)a; Term *t = calloc(1, sizeof(Term)); t->cols = o ? o->cols : 80; t->rows = o ? o->rows : 24; *out = t; return 0; }\n' +
+			'void witty_vt_terminal_free(void *t) { free(t); }\n' +
+			'int32_t witty_vt_terminal_feed(void *tp, const uint8_t *b, size_t l) { Term *t = tp; size_t n = l < 63 ? l : 63; memcpy(t->line, b, n); t->line[n] = 0; t->llen = n; return 0; }\n' +
+			'int32_t witty_vt_terminal_resize(void *tp, uint16_t c, uint16_t r) { Term *t = tp; t->cols = c; t->rows = r; return 0; }\n' +
+			'void witty_vt_terminal_get_size(void *tp, uint16_t *c, uint16_t *r) { Term *t = tp; *c = t->cols; *r = t->rows; }\n' +
+			'int32_t witty_vt_terminal_active_screen(void *t) { (void)t; return 0; }\n' +
+			'int32_t witty_vt_terminal_get_cursor(void *t, Cur *o) { (void)t; memset(o, 0, sizeof(*o)); o->x = 3; o->y = 0; o->vis = true; return 0; }\n' +
+			'const char *witty_vt_terminal_get_title(void *t, size_t *l) { (void)t; *l = 11; return "Witty017Hdr"; }\n' +
+			'const char *witty_vt_terminal_get_cwd(void *t, size_t *l) { (void)t; *l = 4; return "/tmp"; }\n' +
+			'int32_t witty_vt_terminal_get_modes(void *t, Modes *o) { (void)t; memset(o, 0, sizeof(*o)); o->a[13] = true; return 0; }\n' +
+			'size_t witty_vt_terminal_scrollback_rows(void *t) { (void)t; return 0; }\n' +
+			'uint64_t witty_vt_terminal_bell_count(void *t) { (void)t; return 7; }\n' +
+			'int32_t witty_vt_memory_usage(void *t, Mem *o) { (void)t; o->v[0] = 4096; o->v[1] = 2048; o->ki = 1; o->kp = 1; return 0; }\n' +
+			'int32_t witty_vt_render_state_new(const void *a, void **out) { (void)a; *out = calloc(1, sizeof(RS)); return 0; }\n' +
+			'void witty_vt_render_state_free(void *p) { free(p); }\n' +
+			'int32_t witty_vt_render_state_update(void *rs, void *t) { ((RS*)rs)->t = t; return 0; }\n' +
+			'int32_t witty_vt_render_state_begin_update(void *rs, void *t) { ((RS*)rs)->t = t; ((Term*)t)->begin_called++; return 0; }\n' +
+			'int32_t witty_vt_render_state_end_update(void *rs) { ((RS*)rs)->t->end_called++; return 0; }\n' +
+			'int32_t witty_vt_render_state_get_info(void *rs, RInfo *o) { Term *t = ((RS*)rs)->t; memset(o, 0, sizeof(*o)); o->cols = t->cols; o->rows = t->rows; return 0; }\n' +
+			'int32_t witty_vt_render_state_get_row_cells(void *rs, uint16_t y, Cell *o, size_t max, size_t *cnt) { Term *t = ((RS*)rs)->t; if (y > 0) { *cnt = 0; return 0; } size_t n = t->llen < max ? t->llen : max; for (size_t i = 0; i < n; i++) { memset(&o[i], 0, sizeof(Cell)); o[i].cp = (uint8_t)t->line[i]; o[i].sf = 1; o[i].fgk = 2; o[i].fg.r = 10; o[i].fg.g = 20; o[i].fg.b = 30; } *cnt = n; return 0; }\n' +
+			'int32_t witty_vt_formatter_new(const void *a, void *t, const FOpts *o, void **out) { (void)a; Fmt *f = calloc(1, sizeof(Fmt)); f->t = t; f->fmt = o ? o->fmt : 0; *out = f; return 0; }\n' +
+			'void witty_vt_formatter_free(void *f) { free(f); }\n' +
+			'int32_t witty_vt_formatter_format_buf(void *fp, char *buf, size_t sz, size_t *ol) { Fmt *f = fp; const char *s = f->fmt == 2 ? "<pre>native</pre>" : "native"; size_t l = strlen(s); *ol = l; if (!buf || sz < l) return -1; memcpy(buf, s, l); return 0; }\n' +
+			'int32_t witty_vt_search_new(const void *a, void *t, void **out) { (void)a; Srch *s = calloc(1, sizeof(Srch)); s->t = t; *out = s; return 0; }\n' +
+			'void witty_vt_search_free(void *s) { free(s); }\n' +
+			'int32_t witty_vt_search_set_query(void *sp, const char *n, size_t l, const SOpts *o) { (void)o; Srch *s = sp; s->count = (l > 0 && strncmp(s->t->line, n, l) == 0) ? 1 : 0; return 0; }\n' +
+			'size_t witty_vt_search_match_count(void *sp) { return ((Srch*)sp)->count; }\n' +
+			'bool witty_vt_search_get_match(void *sp, size_t i, SMatch *o) { (void)sp; if (i != 0) return false; o->row = 0; o->sc = 0; o->ec = 5; o->valid = true; return true; }\n' +
+			'int32_t witty_vt_selection_set(void *t, const Sel *r) { ((Term*)t)->sel = *r; return 0; }\n' +
+			'int32_t witty_vt_selection_get(void *t, Sel *o) { *o = ((Term*)t)->sel; return 0; }\n' +
+			'void witty_vt_selection_clear(void *t) { memset(&((Term*)t)->sel, 0, sizeof(Sel)); }\n' +
+			'size_t witty_vt_kitty_image_count(void *t) { (void)t; return 1; }\n' +
+			'int32_t witty_vt_kitty_image_get(void *t, uint32_t id, Img *o) { (void)t; o->id = id; o->w = 320; o->h = 200; o->tx = 42; o->rev = 3; o->anon = false; return 0; }\n' +
+			'bool witty_vt_kitty_next_placement(void *t, size_t *c, Plac *o) { (void)t; if (*c > 0) return false; *c = 1; o->id = 99; o->x = 1; o->y = 2; o->z = -1; o->w = 10; o->h = 5; o->sx = 0; o->sy = 0; o->sw = 320; o->sh = 200; return true; }\n'
+		os.write_file(c_path, c_src)!
+
+		mut proc := os.new_process(cc)
+		proc.set_args(['-shared', '-fPIC', '-o', so_path, c_path])
+		proc.wait()
+		code := proc.code
+		proc.close()
+		if code != 0 {
+			return
+		}
+
+		os.setenv('VULPI_WITTY_VT_LIB', so_path, true)
+		defer { os.unsetenv('VULPI_WITTY_VT_LIB') }
+
+		mut vt := new_vt_engine(40, 6, 32, true)
+		defer { vt.close() }
+		info := vt.engine_info()
+		assert info.backend == 'libwitty-vt'
+		assert info.full_engine
+		assert info.abi_version == 'witty-vt-c-1.0.0'
+		assert info.library_version == '0.1.0'
+		assert info.has_search_abi
+		assert info.has_selection_abi
+		assert info.has_kitty_graphics_abi
+		assert info.has_render_lock_split
+		assert 'libwitty-vt-terminal' in info.capabilities
+		assert 'libwitty-vt-render-lock-split' in info.capabilities
+
+		vt.feed('hello witty'.bytes())
+		snap := vt.snapshot('full', SnapshotOptions{
+			include_cells: true
+		})
+		assert snap.title == 'Witty017Hdr'
+		assert snap.cwd == '/tmp'
+		assert snap.bell_count == 7
+		assert snap.kitty_image_count == 1
+		assert snap.kitty_placement_count == 1
+		assert snap.lines[0] == 'hello witty'
+		assert snap.cells[0][0].bold
+		assert snap.cells[0][0].fg.kind == 'rgb'
+		assert snap.cells[0][0].fg.r == 10
+
+		hits := vt.search('hello', SearchOptions{})
+		assert hits.len == 1
+		assert hits[0].start_col == 0
+		assert hits[0].end_col == 5
+		assert hits[0].text == 'hello'
+
+		vt.set_selection(SelectionRange{
+			active:    true
+			start_row: 0
+			start_col: 0
+			end_row:   0
+			end_col:   5
+			mode:      'char'
+		})
+		assert vt.get_selection().active
+		assert vt.selection_text(vt.get_selection()) == 'hello'
+		vt.clear_selection()
+		assert !vt.get_selection().active
+
+		mu := vt.memory_usage()
+		assert mu.backend == 'libwitty-vt'
+		assert mu.total_bytes == 4096
+		assert mu.kitty_image_count == 1
+
+		assert vt.format_text(FormatOptions{ format: 'html' }) == '<pre>native</pre>'
+
+		kg := vt.kitty_graphics_info()
+		assert kg.abi_available
+		assert kg.image_count == 1
+		assert kg.placement_count == 1
+		assert kg.images[0].image_id == 99
+		assert kg.images[0].width == 320
+		assert kg.placements[0].z == -1
+	}
+}

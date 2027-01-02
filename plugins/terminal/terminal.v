@@ -101,35 +101,152 @@ pub:
 // TerminalSnapshot captures the structured VT screen state of a terminal session.
 pub struct TerminalSnapshot {
 pub:
-	session_id       string
-	cols             int
-	rows             int
-	cursor_row       int
-	cursor_col       int
-	cursor_visible   bool
-	title            string
-	cwd              string
-	alt_screen       bool
-	bracketed_paste  bool
-	app_cursor_keys  bool
-	scrollback_len   int
-	dirty_rows       []int
-	lines            []string
-	scrollback_lines []string
-	cells            [][]TerminalCell
+	session_id            string
+	cols                  int
+	rows                  int
+	cursor_row            int
+	cursor_col            int
+	cursor_visible        bool
+	title                 string
+	cwd                   string
+	alt_screen            bool
+	bracketed_paste       bool
+	app_cursor_keys       bool
+	scrollback_len        int
+	dirty_rows            []int
+	lines                 []string
+	scrollback_lines      []string
+	cells                 [][]TerminalCell
+	bell_count            u64
+	kitty_image_count     u32
+	kitty_placement_count u32
+	selection             SelectionRange
+}
+
+// SearchOptions configures scrollback and viewport search matching.
+pub struct SearchOptions {
+pub:
+	case_sensitive bool
+	use_regex      bool
+	wrap           bool
+	max_matches    int = 256
+}
+
+// SearchMatch identifies a single text match across scrollback and active viewport rows.
+pub struct SearchMatch {
+pub:
+	row       int
+	start_col int
+	end_col   int
+	text      string
+}
+
+// SearchResult aggregates search matches and truncation metadata.
+pub struct SearchResult {
+pub:
+	session_id    string
+	query         string
+	total_matches int
+	truncated     bool
+	matches       []SearchMatch
+}
+
+// SelectionRange describes an active or cleared terminal text selection.
+pub struct SelectionRange {
+pub:
+	active    bool
+	start_row int
+	start_col int
+	end_row   int
+	end_col   int
+	mode      string = 'none'
+}
+
+// TerminalMemoryUsage reports resident, scrollback, cold-page, and graphics memory accounting.
+pub struct TerminalMemoryUsage {
+pub:
+	session_id               string
+	backend                  string
+	total_bytes              u64
+	primary_bytes            u64
+	primary_grid_bytes       u64
+	primary_scrollback_bytes u64
+	primary_cold_bytes       u64
+	alternate_bytes          u64
+	placement_bytes          u64
+	page_count               u64
+	cold_page_count          u64
+	scrollback_rows          u64
+	kitty_image_count        u32
+	kitty_placement_count    u32
+}
+
+// FormatOptions configures screen formatting output (`plain`, `vt`, or `html`).
+pub struct FormatOptions {
+pub:
+	format       string = 'plain'
+	unwrap       bool
+	trim         bool = true
+	emit_style   bool
+	emit_cursor  bool
+	emit_palette bool
+}
+
+// KittyImageInfo describes metadata for a Kitty or Sixel graphics image stored by the VT engine.
+pub struct KittyImageInfo {
+pub:
+	image_id       u32
+	width          u32
+	height         u32
+	transmit_time  u64
+	pixel_revision u64
+	anonymous      bool
+}
+
+// KittyImagePlacement describes one rendered placement of a Kitty or Sixel graphics image.
+pub struct KittyImagePlacement {
+pub:
+	image_id      u32
+	x             int
+	y             int
+	z             int
+	width         u32
+	height        u32
+	source_x      u32
+	source_y      u32
+	source_width  u32
+	source_height u32
+}
+
+// KittyGraphicsInfo summarizes image metadata and placements exposed by the active VT backend.
+pub struct KittyGraphicsInfo {
+pub:
+	session_id      string
+	abi_available   bool
+	image_count     int
+	placement_count int
+	images          []KittyImageInfo
+	placements      []KittyImagePlacement
 }
 
 // EngineInfo describes the active VT engine backend, ABI version, and capabilities.
 pub struct EngineInfo {
 pub:
-	backend            string
-	abi_version        string
-	witty_vt_available bool
-	library_path       string
-	capabilities       []string
-	max_cols           int = max_cols
-	max_rows           int = max_rows
-	max_scrollback     int = hard_max_scrollback
+	backend                string
+	abi_version            string
+	library_version        string
+	witty_vt_available     bool
+	full_engine            bool
+	has_search_abi         bool
+	has_selection_abi      bool
+	has_grid_ref_abi       bool
+	has_kitty_graphics_abi bool
+	has_render_lock_split  bool
+	library_path           string
+	capabilities           []string
+	max_cols               int = max_cols
+	max_rows               int = max_rows
+	max_scrollback         int = hard_max_scrollback
 }
 
 // TerminalEventKind identifies the type of real-time terminal session event.
@@ -241,11 +358,20 @@ pub interface VtEngine {
 	alt_screen() bool
 	is_paste_safe(data string) bool
 	engine_info() EngineInfo
+	get_selection() SelectionRange
+	memory_usage() TerminalMemoryUsage
+	kitty_graphics_info() KittyGraphicsInfo
 mut:
 	feed(data []u8)
 	resize(cols int, rows int)
 	snapshot(session_id string, opts SnapshotOptions) TerminalSnapshot
 	clear_dirty()
+	search(query string, opts SearchOptions) []SearchMatch
+	set_selection(sel SelectionRange)
+	clear_selection()
+	selection_text(sel SelectionRange) string
+	format_text(opts FormatOptions) string
+	drain_replies() []u8
 	close()
 }
 
@@ -326,6 +452,11 @@ pub fn manifest() plugins.Manifest {
 			'terminal.kill',
 			'terminal.list',
 			'terminal.engine_info',
+			'terminal.search',
+			'terminal.selection',
+			'terminal.memory_usage',
+			'terminal.format',
+			'terminal.kitty_graphics',
 		]
 		trusted:      true
 		description:  'First-party cross-platform PTY terminal plugin with libwitty-vt and built-in V VT engine.'

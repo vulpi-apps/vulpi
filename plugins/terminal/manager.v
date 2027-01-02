@@ -314,6 +314,122 @@ pub fn (mut m TerminalManager) scrollback_lines(session_id string, window string
 	return sess.vt.scrollback_lines(offset, limit)
 }
 
+// search finds literal or regex matches across scrollback and active viewport rows.
+pub fn (mut m TerminalManager) search(session_id string, window string, query string, opts SearchOptions) !SearchResult {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	cap_limit := clamp_search_max_matches(opts.max_matches)
+	probe_opts := SearchOptions{
+		...opts
+		max_matches: if cap_limit < hard_max_search_matches {
+			cap_limit + 1
+		} else {
+			hard_max_search_matches
+		}
+	}
+	mut matches := sess.vt.search(query, probe_opts)
+	truncated := matches.len > cap_limit
+	if truncated {
+		matches = matches[..cap_limit].clone()
+	}
+	return SearchResult{
+		session_id:    sess.id
+		query:         query
+		total_matches: matches.len
+		truncated:     truncated
+		matches:       matches
+	}
+}
+
+// selection_get returns the active selection range and extracted text for `session_id`.
+pub fn (mut m TerminalManager) selection_get(session_id string, window string) !(SelectionRange, string) {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	sel := sess.vt.get_selection()
+	text := if sel.active { sess.vt.selection_text(sel) } else { '' }
+	return sel, text
+}
+
+// selection_set sets the selection range on `session_id` and returns the normalized range and text.
+pub fn (mut m TerminalManager) selection_set(session_id string, window string, sel SelectionRange) !(SelectionRange, string) {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	sess.vt.set_selection(sel)
+	norm := sess.vt.get_selection()
+	text := if norm.active { sess.vt.selection_text(norm) } else { '' }
+	return norm, text
+}
+
+// selection_clear clears any active selection on `session_id`.
+pub fn (mut m TerminalManager) selection_clear(session_id string, window string) !SelectionRange {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	sess.vt.clear_selection()
+	return sess.vt.get_selection()
+}
+
+// memory_usage reports resident, scrollback, cold-page, and graphics memory accounting for `session_id`.
+pub fn (mut m TerminalManager) memory_usage(session_id string, window string) !TerminalMemoryUsage {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	usage := sess.vt.memory_usage()
+	return TerminalMemoryUsage{
+		...usage
+		session_id: sess.id
+	}
+}
+
+// format formats the active viewport of `session_id` as `plain`, `vt`, or `html`.
+pub fn (mut m TerminalManager) format(session_id string, window string, opts FormatOptions) !(string, string) {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	norm := format_kind_normalize(opts.format)
+	content := sess.vt.format_text(FormatOptions{
+		...opts
+		format: norm
+	})
+	return norm, content
+}
+
+// kitty_graphics returns Kitty/Sixel image metadata and placements for `session_id`.
+pub fn (mut m TerminalManager) kitty_graphics(session_id string, window string) !KittyGraphicsInfo {
+	mut sess := m.get_owned_session(session_id, window)!
+	sess.mu.lock()
+	defer { sess.mu.unlock() }
+	if sess.closed {
+		return error('vulpi.plugins.terminal: session "${session_id}" is closed')
+	}
+	info := sess.vt.kitty_graphics_info()
+	return KittyGraphicsInfo{
+		...info
+		session_id: sess.id
+	}
+}
+
 // signal sends a named signal (`SIGINT`, `SIGTERM`, `SIGKILL`, `SIGHUP`, `SIGQUIT`)
 // to the process group of `session_id`.
 pub fn (mut m TerminalManager) signal(session_id string, window string, sig_name string) ! {
