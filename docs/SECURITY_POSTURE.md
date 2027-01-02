@@ -26,6 +26,7 @@ modes on Linux, plus cross-platform suites on macOS and Windows) through
 | **Scoped filesystem & symlink containment** | Root-scoped filesystem access; rejects empty roots, `..` traversal, and symlink escapes outside allowed roots                                                                                                                                                                                                        | [ADR-0004](adr/0004-capabilities-ipc.md)                                             | [`plugins/fs/fs_test.v`](../plugins/fs/fs_test.v), [`plugins/fs/fs_fuzz_test.v`](../plugins/fs/fs_fuzz_test.v)                                                                                                                |
 | **HTTP SSRF & allowlist enforcement**       | Empty allowlist denies all; HTTPS required outside localhost; rejects embedded credentials and URL fragments; SSRF and DNS-rebinding protection; streaming byte caps; header redaction                                                                                                                               | [ADR-0004](adr/0004-capabilities-ipc.md)                                             | [`plugins/http/http_test.v`](../plugins/http/http_test.v), [`plugins/http/http_fuzz_test.v`](../plugins/http/http_fuzz_test.v)                                                                                                |
 | **OS-level process confinement & sidecars** | Fail-closed confinement policy using Landlock LSM + seccomp-bpf (Linux `x86_64` and `aarch64`; fails closed on unsupported architectures) + process groups + `close_range` + `setrlimit` on Linux, Seatbelt SBPL profiles on macOS, and Win32 Job Objects / restricted tokens on Windows; sidecars require registered absolute paths, reject NUL args, verify SHA-256, and clear inherited env | [ADR-0011](adr/0011-process-confinement.md)                                          | [`plugins/confinement/confinement_test.v`](../plugins/confinement/confinement_test.v), [`plugins/sidecar/sidecar_test.v`](../plugins/sidecar/sidecar_test.v)                                                                  |
+| **Interactive PTY terminal (`plugins/terminal`)** | Deny-by-default command allowlist (`allow_default_shells: false`), shell metacharacter rejection, resolved `allowed_cwd_roots` containment, blocked loader/shell env keys (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `IFS`, `PROMPT_COMMAND`), bounded session/write/scrollback/chunk limits, per-window session ownership, process-group SIGTERM/SIGKILL teardown, and `RTLD_NOW` + absolute-path-only `VULPI_WITTY_VT_LIB` dynamic loading for `libwitty-vt` (with built-in pure-V fallback). 12 capability-gated `terminal.*` IPC commands (`#312`, `#321`, `#322`) | [`plugins/terminal/terminal.v`](../plugins/terminal/terminal.v), [`plugins/adapters/terminal_adapters.v`](../plugins/adapters/terminal_adapters.v) | [`plugins/terminal/terminal_test.v`](../plugins/terminal/terminal_test.v), [`plugins/adapters/terminal_adapters_test.v`](../plugins/adapters/terminal_adapters_test.v), [`plugins/adapters/command_contract_test.v`](../plugins/adapters/command_contract_test.v) |
 | **Plugin SDK trust boundary**               | `PluginHost` strips undeclared capabilities from `PluginContext`, preserves all `deny` rules, and fails closed on `trusted: false` plugins under default `TrustPolicy.strict_trusted`                                                                                                                                | [ADR-0010](adr/0010-plugin-sdk-trust-boundary.md)                                    | [`plugins/plugins_test.v`](../plugins/plugins_test.v), [`plugins/adapters/adapters_fuzz_test.v`](../plugins/adapters/adapters_fuzz_test.v)                                                                                    |
 | **Signed updater verification**             | Ed25519 manifest signature verification (RFC 8032 known-answer tested) over version, SHA-256 digest and channel (platform, architecture, URL and expiry are not signed; see Known limitations), anti-downgrade version check, HTTPS-only URLs, SHA-256 artifact digest verification, max-bytes cap, and atomic swap with crash rollback                                                                                     | [ADR-0008](adr/0008-signed-updater.md)                                               | [`updater/updater_test.v`](../updater/updater_test.v)                                                                                                                                                                         |
 
@@ -105,6 +106,49 @@ remediated the following issues, each paired with automated CI regression tests:
 
 ---
 
+### Published GitHub Security Advisories (`v0.22.3`)
+
+Vulpi has **6 published GitHub Security Advisories** (all disclosed on 2026-12-25, affecting
+versions through `0.22.2` and fixed in [`v0.22.3`](../CHANGELOG.md#0223---2026-12-24)).
+Advisory publication reflects transparent vulnerability tracking and does **not** constitute an
+independent third-party security audit (see section 5).
+
+| Advisory | Severity | Affected Range | Summary | Remediation PR / Release |
+|:---------|:---------|:---------------|:--------|:-------------------------|
+| [`GHSA-m47c-4h64-9fqv`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-m47c-4h64-9fqv) | medium | `>= 0.15.0, <= 0.22.2` | HTTP error messages can leak signed-URL credentials | [`vulpi#290`](https://github.com/vulpi-apps/vulpi/pull/290) (`fd2b364`), `v0.22.3` |
+| [`GHSA-9cc6-384h-mh9p`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-9cc6-384h-mh9p) | medium | `>= 0.20.0, <= 0.22.2` | A TLS response cut without `close_notify` is reported as complete | [`vulpi#290`](https://github.com/vulpi-apps/vulpi/pull/290) (`fd2b364`), `v0.22.3` |
+| [`GHSA-hwxq-jvp9-xrgc`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-hwxq-jvp9-xrgc) | medium | `>= 0.20.0, <= 0.22.2` | Security settings in `vulpi.config.json` are accepted but not applied | [`vulpi#289`](https://github.com/vulpi-apps/vulpi/pull/289), `v0.22.3` |
+| [`GHSA-g6px-gcp9-8vv6`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-g6px-gcp9-8vv6) | medium | `>= 0.20.0, <= 0.22.2` | WebView security guards can be reported active without proof | [`vulpi#291`](https://github.com/vulpi-apps/vulpi/pull/291) (`2f343df`), `v0.22.3` |
+| [`GHSA-2h25-6q33-48w8`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-2h25-6q33-48w8) | low | `>= 0.15.0, <= 0.22.2` | Symlink race between validation and open when serving files from scheme handlers | [`vulpi#291`](https://github.com/vulpi-apps/vulpi/pull/291) (`2f343df`), `v0.22.3` |
+| [`GHSA-xcv9-4vm8-vwx5`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-xcv9-4vm8-vwx5) | low | `>= 0.15.0, <= 0.22.2` | Seccomp filter omits the architecture check on unsupported machines | [`vulpi#290`](https://github.com/vulpi-apps/vulpi/pull/290) (`fd2b364`), `v0.22.3` |
+
+Note: As of this reconciliation, the GitHub advisory metadata records `first_patched_version`
+as unset on the entries above even though the fixes landed in `v0.22.3` (see
+[`CHANGELOG.md`](../CHANGELOG.md#0223---2026-12-24)).
+
+### Recent Scope Additions for Audit Review (`v0.25.0+`)
+
+- **`plugins/terminal` (introduced in [`#312`](https://github.com/vulpi-apps/vulpi/pull/312),
+  Witty `0.0.17` C11 ABI upgrade in [`#321`](https://github.com/vulpi-apps/vulpi/pull/321) and
+  [`#322`](https://github.com/vulpi-apps/vulpi/pull/322)):** adds cross-platform PTY spawning,
+  dynamic `libwitty-vt` loading (`VULPI_WITTY_VT_LIB`), and 12 capability-gated `terminal.*` IPC
+  commands (`spawn`, `write`, `resize`, `snapshot`, `kill`, `list`, `engine_info`, `search`,
+  `selection`, `memory_usage`, `format`, `kitty_graphics`).
+- **Streaming binary IPC, HTTP/2 ALPN, and automation test bridge
+  ([`#306`](https://github.com/vulpi-apps/vulpi/pull/306)):** adds `ipc/binary_stream.v`,
+  `webview/binary_stream.v` (bounded channels, temp-file spooling, off-UI-thread pump with cancel
+  cleanup), HTTP/2 HPACK/ALPN framing in `plugins/http`, and loopback macOS `WKWebView` test
+  bridge `automation/bridge_driver.v` (stripped in `-prod` builds unless
+  `-d vulpi_allow_automation` is set).
+- **Advanced WebView options, cookies, downloads, `window.open`, and multi-webview
+  ([`#308`](https://github.com/vulpi-apps/vulpi/pull/308)):** adds `initialization_scripts`,
+  `proxy_url`, `incognito`, non-writable `window.__vulpi__` hardening, explicit non-wildcard
+  cookie capabilities (`require_explicit_cookie_capability`), download filename sanitization and
+  deny-by-default untrusted origins, host-answered `on_new_window`, and `ChildWebview` /
+  `MultiWebviewHost` with isolated per-child capabilities.
+
+---
+
 ### Default CSP and trusted origins
 
 - `webview.default_csp_header` uses `script-src 'self' vulpi:` (no `'unsafe-inline'`). Styles
@@ -141,9 +185,10 @@ is tracked in a public issue and is being addressed; entries are removed as the 
   automated unit/adversarial/fuzz test suites listed above, CodeQL, OpenSSF Scorecard, Zizmor,
   and SLSA OIDC build provenance.
 - **Project maturity:** Vulpi is a young, pre-1.0 project with a small maintainer team (two
-  effective maintainers at the time of writing) and no published security advisory history yet.
-  Treat the controls above as evidence of engineering intent and test coverage, not as a
-  substitute for an independent audit. The scope we propose for one is in
+  effective maintainers at the time of writing). Six public GitHub Security Advisories have been
+  published (see section 3); advisory publication is separate from independent third-party
+  audit assurance. Treat the controls above as evidence of engineering intent and test coverage,
+  not as a substitute for an independent audit. The scope we propose for one is in
   [`AUDIT_READINESS.md`](AUDIT_READINESS.md).
 - **Governance and process:** Reporting, response targets, and disclosure are defined in
   [`SECURITY.md`](../SECURITY.md); security release, backport, and patch-release stability rules

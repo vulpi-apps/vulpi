@@ -50,8 +50,12 @@ support lines.
    attested artifacts, `SHA256SUMS`, and an SBOM.
 6. **Announce**: publish the advisory and release together as described in `SECURITY.md`.
    Include affected and fixed versions, severity, impact, workarounds, and credit.
-7. **Follow up**: add a row to the remediation table in
-   [`docs/SECURITY_POSTURE.md`](SECURITY_POSTURE.md) once the advisory is public.
+7. **Follow up**: revisit both [`docs/SECURITY_POSTURE.md`](SECURITY_POSTURE.md) and
+   [`docs/AUDIT_READINESS.md`](AUDIT_READINESS.md) whenever a security advisory is published
+   or a privileged plugin/runtime surface (for example `plugins/terminal`, WebView isolation,
+   or IPC streaming) ships or expands. Add or update the advisory reconciliation table (keeping
+   independent audit status clearly separate from advisory publication) and update the proposed
+   audit scope and threat model before cutting the release.
 
 ## 4. Emergency Releases
 
