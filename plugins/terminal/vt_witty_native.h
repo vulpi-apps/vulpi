@@ -788,7 +788,9 @@ static size_t vulpi_witty_term_copy_title(VulpiWittyVtHandle *h, char *out_buf, 
         return 0;
     }
     size_t n = len < (out_cap - 1) ? len : (out_cap - 1);
-    memcpy(out_buf, ptr, n);
+    for (size_t i = 0; i < n; i++) {
+        out_buf[i] = ptr[i];
+    }
     out_buf[n] = '\0';
     return n;
 }
@@ -804,7 +806,9 @@ static size_t vulpi_witty_term_copy_cwd(VulpiWittyVtHandle *h, char *out_buf, si
         return 0;
     }
     size_t n = len < (out_cap - 1) ? len : (out_cap - 1);
-    memcpy(out_buf, ptr, n);
+    for (size_t i = 0; i < n; i++) {
+        out_buf[i] = ptr[i];
+    }
     out_buf[n] = '\0';
     return n;
 }
@@ -985,8 +989,12 @@ static int vulpi_witty_term_format(
         *out_len = 0;
         return 0;
     }
+    if (needed == SIZE_MAX) {
+        h->fmt_free(fmt);
+        return -1;
+    }
     size_t cap = needed + 1;
-    char *buf = (char *)malloc(cap);
+    char *buf = (char *)calloc(cap, 1);
     if (!buf) {
         h->fmt_free(fmt);
         return -1;
