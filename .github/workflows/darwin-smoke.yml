@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: vlang/setup-v@39e85ebb450a46c4411a8c23f3fd241e354bdc62
+      - uses: vlang/setup-v@b3b98e362e93a348dfa80173074973183f8c0683
         with:
           version: d339825c9603448b2cbff630078ffc2b746d5269
       - name: Build bridge-probe
