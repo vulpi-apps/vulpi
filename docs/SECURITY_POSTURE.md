@@ -122,9 +122,8 @@ independent third-party security audit (see section 5).
 | [`GHSA-2h25-6q33-48w8`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-2h25-6q33-48w8) | low | `>= 0.15.0, <= 0.22.2` | Symlink race between validation and open when serving files from scheme handlers | [`vulpi#291`](https://github.com/vulpi-apps/vulpi/pull/291) (`2f343df`), `v0.22.3` |
 | [`GHSA-xcv9-4vm8-vwx5`](https://github.com/vulpi-apps/vulpi/security/advisories/GHSA-xcv9-4vm8-vwx5) | low | `>= 0.15.0, <= 0.22.2` | Seccomp filter omits the architecture check on unsupported machines | [`vulpi#290`](https://github.com/vulpi-apps/vulpi/pull/290) (`fd2b364`), `v0.22.3` |
 
-Note: As of this reconciliation, the GitHub advisory metadata records `first_patched_version`
-as unset on the entries above even though the fixes landed in `v0.22.3` (see
-[`CHANGELOG.md`](../CHANGELOG.md#0223---2026-12-24)).
+Note: All 6 published advisories record `patched_versions: "0.22.3"` in the repository
+security-advisories API (see [`CHANGELOG.md`](../CHANGELOG.md#0223---2026-12-24)).
 
 ### Recent Scope Additions for Audit Review (`v0.25.0+`)
 

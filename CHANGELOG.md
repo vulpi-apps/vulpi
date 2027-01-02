@@ -2,44 +2,81 @@
 
 All notable changes to `vulpi-apps/vulpi` are documented in this file.
 
-## [Unreleased]
+## [0.26.0] - 2027-01-02
+
+Reaches `309` total canonical IPC commands (`308` adapter + `1` builtin), adds the first-party
+cross-platform PTY terminal plugin with Witty `0.0.17` `libwitty-vt` C11 ABI support, adds dynamic
+system tray menus and PNG icons, upgrades the pinned V `0.5.3` toolchain, improves IPC/CLI
+performance, and reconciles security advisory history and PTY audit scope.
+
+### Added
+
+- **First-party PTY terminal plugin (`#312`):** added `vulpi.plugins.terminal` with
+  deny-by-default command/cwd/env policies, POSIX PTY and Windows ConPTY lifecycle management,
+  bounded output chunk backpressure, pure-V `BuiltinVtEngine`, and initial `libwitty-vt` adapter.
+- **Witty `0.0.17` `libwitty-vt` C11 ABI binding (`#321`, `#322`):** added versioned/underscore
+  library probes (`libwitty-vt.so.0.1.0`, `libwitty-vt.0.1.0.dylib`, `libwitty_vt.*`), packed
+  SemVer ABI formatting, Tier 2 auto-promoted `WittyVtEngine` (`witty_vt_terminal_*`,
+  `witty_vt_render_state_*`, `witty_vt_formatter_*`, `witty_vt_memory_usage`), optional Tier 3
+  `dlsym` probes (`search`, `selection`, `grid_ref`, `kitty_graphics`,
+  `render_state_{begin,end}_update`), and 5 new deny-by-default IPC commands (`terminal.search`,
+  `terminal.selection`, `terminal.memory_usage`, `terminal.format`, `terminal.kitty_graphics`),
+  bringing `terminal.*` from 7 to 12 commands (`309` total canonical commands).
+- **Dynamic system tray menus and PNG icons (`#319`):** added dynamic tray menu updates, custom
+  PNG icons, and live controls across `webview`.
 
 ### Changed
 
-- **Unified V `0.5.3` (`d339825c96`) and `vlang/vc` (`0e2608dd51`) toolchain pin:** updated all
-  GitHub Actions workflows, `cmd/vulpi/version.v` (`tested_v_commit` / `tested_v_short_commit`),
-  and `AGENTS.md`, and migrated remaining non-reserved `x.json2` imports to top-level `json2`.
-- **IPC and HTTP serialization/scanning hot paths:** adopted `json2.decode_standard[T]` and
-  `json2.encode_append` in `ipc`, added `simd.U8x16` + `Mask8x16.bitmask()` HTTP header-end
+- **Unified V `0.5.3` (`d339825c96`) and `vlang/vc` (`0e2608dd51`) toolchain pin (`#313`):**
+  updated all GitHub Actions workflows, `cmd/vulpi/version.v` (`tested_v_commit` /
+  `tested_v_short_commit`), and `AGENTS.md`, and migrated remaining non-reserved `x.json2` imports
+  to top-level `json2`.
+- **IPC and HTTP serialization/scanning hot paths (`#313`):** adopted `json2.decode_standard[T]`
+  and `json2.encode_append` in `ipc`, added `simd.U8x16` + `Mask8x16.bitmask()` HTTP header-end
   scanning in `plugins/http`, and annotated zero-allocation parsers in `capabilities`, `ipc`,
   `webview`, and `plugins/http` with `@[noalloc]`.
-- **OAuth 2.0 PKCE stdlib integration:** delegated RFC 7636 `S256` verifier/challenge generation
-  in `plugins/oauth` to `vlib/x/oauth2`.
+- **OAuth 2.0 PKCE stdlib integration (`#313`):** delegated RFC 7636 `S256` verifier/challenge
+  generation in `plugins/oauth` to `vlib/x/oauth2`.
+
+### Performance
+
+- **IPC dispatch, `BinaryStore`, and binary size (`#314`):** reduced IPC dispatch overhead and
+  `BinaryStore` lock contention, and shrank Linux release binary size.
 
 ### Security
 
-- **Secret hygiene (`x.secret` and `crypto.subtle.secure_zero`):** guarded proxy passwords, URL
-  Basic-auth credentials, and `ProtocolRegistry` IPC binary frame tokens with `secret.Secret` so
-  formatting and JSON serialization emit `[REDACTED]`, hashed proxy pool keys so plaintext
-  passwords never enter connection-pool keys, and wiped Ed25519 private-key/seed and credential
-  byte buffers via `crypto.subtle.secure_zero`.
-- **Bounded decompression (bomb protection):** enforced `compress.deflate.decompress_gzip_bounded`
-  / `decompress_bounded` in `plugins/http`, `compress.zlib.decompress_bounded` in `cmd/vulpi` PNG
-  decoding, and `compress.szip.open_with_limits` with `szip.untrusted_limits()` in `cmd/vulpi`
-  WebView2 extraction and `bundler/android.v`.
-- **Formal model checking and property testing:** added `vlib/x/verify` finite model-checking
-  proofs (safety, deadlock-freedom, liveness, and mutation gates) for `capabilities.PermissionSet`
-  and multi-window IPC lifecycle invariants, plus `vlib/quick` shrinking property tests for path
-  confinement and IPC wire codec round-trips.
+- **Security advisory history and PTY audit scope (`#315`, `#323`):** linked and reconciled all 6
+  published GitHub Security Advisories (`v0.22.3` fixes in `#289`, `#290`, `#291`) across
+  `docs/SECURITY_POSTURE.md`, `docs/AUDIT_READINESS.md`, and `docs/SECURITY_RELEASE_POLICY.md`,
+  added `plugins/terminal` and `#306`/`#308` changes to proposed audit scope, and kept external
+  audit status separate from advisory publication.
+- **DevSkim-clean C11 ABI helpers (`#322`):** used overflow-checked `calloc` and bounded copy
+  loops in `plugins/terminal/vt_witty_native.h`.
+- **Secret hygiene (`x.secret` and `crypto.subtle.secure_zero`, `#313`):** guarded proxy
+  passwords, URL Basic-auth credentials, and `ProtocolRegistry` IPC binary frame tokens with
+  `secret.Secret` so formatting and JSON serialization emit `[REDACTED]`, hashed proxy pool keys
+  so plaintext passwords never enter connection-pool keys, and wiped Ed25519 private-key/seed and
+  credential byte buffers via `crypto.subtle.secure_zero`.
+- **Bounded decompression (bomb protection, `#313`):** enforced
+  `compress.deflate.decompress_gzip_bounded` / `decompress_bounded` in `plugins/http`,
+  `compress.zlib.decompress_bounded` in `cmd/vulpi` PNG decoding, and
+  `compress.szip.open_with_limits` with `szip.untrusted_limits()` in `cmd/vulpi` WebView2
+  extraction and `bundler/android.v`.
+- **Formal model checking and property testing (`#313`):** added `vlib/x/verify` finite
+  model-checking proofs (safety, deadlock-freedom, liveness, and mutation gates) for
+  `capabilities.PermissionSet` and multi-window IPC lifecycle invariants, plus `vlib/quick`
+  shrinking property tests for path confinement and IPC wire codec round-trips.
 
 ### Fixed
 
-- **`ipc` builds again with current V 0.5.3:** the binary dispatch read function values from maps
-  without an `or {}` block, which recent V compilers reject (`accessing a function map value
-  requires an or {} block outside unsafe`).
-- **Additional V 0.5.3 function-map `or {}` and `v vet -u` hygiene:** updated shortcut callback
-  map reads in `plugins/adapters` and `plugins/shortcuts` tests and removed 4 unnecessary `unsafe`
-  blocks flagged by `v vet -u` in `runtime/crash_hook.v`.
+- **`ipc` builds again with current V 0.5.3 (`#311`):** the binary dispatch read function values
+  from maps without an `or {}` block, which recent V compilers reject (`accessing a function map
+  value requires an or {} block outside unsafe`).
+- **Additional V 0.5.3 function-map `or {}` and `v vet -u` hygiene (`#313`):** updated shortcut
+  callback map reads in `plugins/adapters` and `plugins/shortcuts` tests and removed 4 unnecessary
+  `unsafe` blocks flagged by `v vet -u` in `runtime/crash_hook.v`.
+- **Windows `osinfo` collision (`#317`):** used `runtime.nr_cpus` instead of private
+  `C.SYSTEM_INFO` redeclaration.
 
 ## [0.25.0] - 2026-12-25
 
