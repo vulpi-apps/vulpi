@@ -724,7 +724,7 @@ fn test_witty_vt_full_0_0_17_tier2_tier3_c11_abi() {
 		info := vt.engine_info()
 		assert info.backend == 'libwitty-vt'
 		assert info.full_engine
-		assert info.abi_version == 'witty-vt-c-1.0.0'
+		assert info.abi_version == 'witty-vt-0.1.0 (abi 1.0.0)'
 		assert info.library_version == '0.1.0'
 		assert info.has_search_abi
 		assert info.has_selection_abi
@@ -780,5 +780,89 @@ fn test_witty_vt_full_0_0_17_tier2_tier3_c11_abi() {
 		assert kg.images[0].image_id == 99
 		assert kg.images[0].width == 320
 		assert kg.placements[0].z == -1
+	}
+}
+
+fn test_witty_vt_0_0_17_native_symbols_and_packed_abi() {
+	assert format_witty_abi_version(0x00010000, '0.1.0') == 'witty-vt-0.1.0 (abi 1.0.0)'
+	assert format_witty_abi_version(0x00010203, '') == 'ghostty-vt-c-1.2.3'
+	assert format_witty_abi_version(2, '') == 'ghostty-vt-c-2'
+
+	$if (linux && !android) || macos {
+		cc := os.find_abs_path_of_executable('cc') or { return }
+		tmp_dir := os.join_path(os.temp_dir(), 'vulpi_witty_0017_${os.getpid()}')
+		os.mkdir_all(tmp_dir)!
+		defer { os.rmdir_all(tmp_dir) or {} }
+
+		c_path := os.join_path(tmp_dir, 'mock_witty_0017.c')
+		lib_ext := $if macos { 'dylib' } $else { 'so' }
+		so_path := os.join_path(tmp_dir, 'libwitty_vt.${lib_ext}')
+
+		c_src := '#include <stdbool.h>\n' + '#include <stddef.h>\n' + '#include <stdint.h>\n' +
+			'#include <stdio.h>\n' + '#include <stdlib.h>\n' + '#include <string.h>\n' +
+			'typedef struct { uint8_t r, g, b; } Rgb;\n' +
+			'typedef struct { const uint16_t *a; size_t b; const uint16_t *c; size_t d; } Unk;\n' +
+			'typedef union { Unk u; int32_t ul; Rgb uc; uint8_t uc256; Rgb fg; Rgb bg; uint8_t b8; uint8_t f8; uint8_t bb8; uint8_t bf8; uint8_t b256; uint8_t f256; uint64_t pad[8]; } Val;\n' +
+			'typedef struct { int32_t tag; Val val; } Attr;\n' +
+			'typedef struct { uint16_t p[16]; size_t len; size_t idx; } Sgr;\n' +
+			'typedef struct { char buf[256]; size_t len; char title[256]; int valid; } Osc;\n' +
+			'uint32_t witty_vt_abi_version(void) { return (1u << 16); }\n' +
+			'const char *witty_vt_version_string(void) { return "0.1.0"; }\n' +
+			'int32_t witty_sgr_new(const void *a, void **out) { (void)a; *out = calloc(1, sizeof(Sgr)); return 0; }\n' +
+			'void witty_sgr_free(void *p) { free(p); }\n' +
+			'void witty_sgr_reset(void *p) { if (p) ((Sgr*)p)->idx = 0; }\n' +
+			'int32_t witty_sgr_set_params(void *p, const uint16_t *params, const char *seps, size_t len) {\n' +
+			'  (void)seps; Sgr *s = (Sgr*)p; if (len > 16) len = 16;\n' +
+			'  for (size_t i = 0; i < len; i++) s->p[i] = params[i];\n' +
+			'  s->len = len; s->idx = 0; return 0;\n' + '}\n' +
+			'bool witty_sgr_next(void *p, Attr *out) {\n' +
+			'  Sgr *s = (Sgr*)p; if (s->idx >= s->len) return false;\n' +
+			'  uint16_t v = s->p[s->idx++]; memset(out, 0, sizeof(*out));\n' +
+			'  if (v == 0) { out->tag = 0; return true; }\n' +
+			'  if (v == 1) { out->tag = 2; return true; }\n' +
+			'  out->tag = 1; return true;\n' + '}\n' +
+			'int32_t witty_osc_new(const void *a, void **out) { (void)a; *out = calloc(1, sizeof(Osc)); return 0; }\n' +
+			'void witty_osc_free(void *p) { free(p); }\n' +
+			'void witty_osc_reset(void *p) { Osc *o = (Osc*)p; o->len = 0; o->valid = 0; }\n' +
+			'void witty_osc_next(void *p, uint8_t b) { Osc *o = (Osc*)p; if (o->len + 1 < sizeof(o->buf)) o->buf[o->len++] = (char)b; }\n' +
+			'void *witty_osc_end(void *p, uint8_t term) {\n' +
+			'  (void)term; Osc *o = (Osc*)p; o->buf[o->len] = 0;\n' +
+			"  if (o->len > 2 && (o->buf[0] == '0' || o->buf[0] == '2') && o->buf[1] == ';') {\n" +
+			'    snprintf(o->title, sizeof(o->title), "%s", o->buf + 2); o->valid = 1;\n' +
+			'  }\n' + '  return o;\n' + '}\n' +
+			'int32_t witty_osc_command_type(void *cmd) { return ((Osc*)cmd)->valid ? 1 : 0; }\n' +
+			'bool witty_osc_command_data(void *cmd, int32_t k, void *out) {\n' +
+			'  Osc *o = (Osc*)cmd; if (k != 1 || !o->valid) return false;\n' +
+			'  *(const char**)out = o->title; return true;\n' + '}\n' +
+			'bool witty_paste_is_safe(const char *data, size_t len) {\n' +
+			"  for (size_t i = 0; i < len; i++) if (data[i] == '\\n') return false;\n" +
+			'  return true;\n' + '}\n'
+		os.write_file(c_path, c_src)!
+
+		mut proc := os.new_process(cc)
+		proc.set_args(['-shared', '-fPIC', '-o', so_path, c_path])
+		proc.wait()
+		code := proc.code
+		proc.close()
+		if code != 0 {
+			return
+		}
+
+		os.setenv('VULPI_WITTY_VT_LIB', so_path, true)
+		defer { os.unsetenv('VULPI_WITTY_VT_LIB') }
+
+		mut vt := new_vt_engine(40, 6, 32, true)
+		defer { vt.close() }
+		info := vt.engine_info()
+		assert info.backend == 'libwitty-vt'
+		assert info.witty_vt_available
+		assert info.abi_version == 'witty-vt-0.1.0 (abi 1.0.0)'
+		assert info.library_path == so_path
+		vt.feed('\x1b]0;Witty0017\x07\x1b[1mOK\x1b[0m'.bytes())
+		snap := vt.snapshot('witty17', SnapshotOptions{
+			include_cells: true
+		})
+		assert snap.title == 'Witty0017'
+		assert snap.cells[0][0].bold
 	}
 }

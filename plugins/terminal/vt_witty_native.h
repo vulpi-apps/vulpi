@@ -623,7 +623,7 @@ static int vulpi_witty_bind_symbols(VulpiWittyVtHandle *h) {
 }
 
 static VulpiWittyVtHandle *vulpi_witty_vt_open(const char *override_path) {
-    const char *candidates[6];
+    const char *candidates[8];
     int count = 0;
     if (override_path && override_path[0] != '\0') {
         candidates[count++] = override_path;
@@ -631,14 +631,18 @@ static VulpiWittyVtHandle *vulpi_witty_vt_open(const char *override_path) {
 #if defined(_WIN32)
     candidates[count++] = "witty-vt.dll";
     candidates[count++] = "libwitty-vt.dll";
+    candidates[count++] = "witty_vt.dll";
+    candidates[count++] = "libwitty_vt.dll";
 #elif defined(__APPLE__)
     candidates[count++] = "libwitty-vt.0.1.0.dylib";
     candidates[count++] = "libwitty-vt.0.dylib";
     candidates[count++] = "libwitty-vt.dylib";
+    candidates[count++] = "libwitty_vt.dylib";
 #elif defined(__linux__)
     candidates[count++] = "libwitty-vt.so.0.1.0";
     candidates[count++] = "libwitty-vt.so.0";
     candidates[count++] = "libwitty-vt.so";
+    candidates[count++] = "libwitty_vt.so";
 #endif
 
     for (int i = 0; i < count; i++) {

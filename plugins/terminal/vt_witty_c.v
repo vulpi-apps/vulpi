@@ -88,14 +88,21 @@ fn resolve_witty_vt_override_path() string {
 	return raw
 }
 
-fn format_witty_abi_version(raw u32) string {
-	if raw >= 0x00010000 {
-		major := (raw >> 16) & 0xff
-		minor := (raw >> 8) & 0xff
-		patch := raw & 0xff
-		return 'witty-vt-c-${major}.${minor}.${patch}'
+fn format_witty_abi_version(abi_raw u32, version_str string) string {
+	// witty-terminal/witty >= 0.0.17 packs ABI version as (major << 16) | (minor << 8) | patch.
+	if abi_raw >= 0x10000 {
+		major := (abi_raw >> 16) & 0xff
+		minor := (abi_raw >> 8) & 0xff
+		patch := abi_raw & 0xff
+		if version_str != '' {
+			return 'witty-vt-${version_str} (abi ${major}.${minor}.${patch})'
+		}
+		return 'ghostty-vt-c-${major}.${minor}.${patch}'
 	}
-	return 'ghostty-vt-c-${raw}'
+	if version_str != '' {
+		return 'witty-vt-${version_str} (abi ${abi_raw})'
+	}
+	return 'ghostty-vt-c-${abi_raw}'
 }
 
 // WittyVtEngine wraps the full native Witty 0.0.17 `libwitty-vt` C11 terminal engine
@@ -130,8 +137,8 @@ fn new_witty_vt_engine(cols int, rows int, max_scrollback int) ?VtEngine {
 		return none
 	}
 
-	abi_ver := format_witty_abi_version(handle.abi_version)
 	lib_ver := unsafe { cstring_to_vstring(&char(&handle.library_version[0])) }
+	abi_ver := format_witty_abi_version(handle.abi_version, lib_ver)
 	lib_path := unsafe { cstring_to_vstring(&char(&handle.library_path[0])) }
 
 	// Promote to the full native WittyVtEngine when Tier 2 exports are present.
