@@ -111,6 +111,6 @@ scaffolding only, see [ADR-0009](adr/0009-mobile-android-ios.md)).
   `GHSA-g6px-gcp9-8vv6`, `GHSA-2h25-6q33-48w8`, `GHSA-xcv9-4vm8-vwx5`), fixed in `v0.22.3`
   (`#289`, `#290`, `#291`); see section 3 of [`docs/SECURITY_POSTURE.md`](SECURITY_POSTURE.md).
   Note: advisory publication does not replace an independent third-party audit.
-- [ ] Reconcile `first_patched_version` metadata (`0.22.3`) on the 6 published GitHub Security
-  Advisories.
+- [x] Advisory `patched_versions` metadata confirmed as `"0.22.3"` on all 6 published GitHub
+  Security Advisories.
 - [ ] Third-party audit commissioned and findings tracked publicly ([#142](https://github.com/vulpi-apps/vulpi/issues/142)).
